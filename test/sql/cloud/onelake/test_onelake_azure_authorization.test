@@ -1,0 +1,78 @@
+# name: test/sql/cloud/onelake/test_onelake_azure_authorization.test
+# description: AUTHORIZATION_TYPE 'azure' against the live OneLake Iceberg REST catalog, with a token from the az cli
+# group: [onelake]
+
+# Needs an az login (CI: azure/login with GitHub OIDC) whose identity can read the lakehouse.
+# ONELAKE_WAREHOUSE is '<workspace id>/<lakehouse id>', ONELAKE_TABLE a '<schema>.<table>' in it.
+# See .github/workflows/test-onelake-azure.yml.
+require-env ONELAKE_WAREHOUSE
+
+require-env ONELAKE_TABLE
+
+include test/sql/init_requires
+
+require azure
+
+# Control: OneLake checks the bearer token, so the ATTACH below proves the token is valid
+statement ok
+CREATE SECRET onelake_bad_token (TYPE ICEBERG, TOKEN 'not-a-token');
+
+statement error
+ATTACH '{ONELAKE_WAREHOUSE}' AS onelake_bad (
+	TYPE ICEBERG,
+	URI 'https://onelake.table.fabric.microsoft.com/iceberg',
+	SECRET onelake_bad_token
+);
+----
+Unauthorized_401
+
+statement ok
+DROP SECRET onelake_bad_token;
+
+# The token comes from the credential chain (az cli), fetched by the azure extension in SQL
+statement ok
+CREATE SECRET onelake_az (TYPE azure, PROVIDER credential_chain, CHAIN 'cli', EXPORT_TOKEN true);
+
+statement ok
+ATTACH '{ONELAKE_WAREHOUSE}' AS onelake (
+	TYPE ICEBERG,
+	URI 'https://onelake.table.fabric.microsoft.com/iceberg',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET onelake_az
+);
+
+query I
+SELECT count(*) > 0 FROM duckdb_tables() WHERE database_name = 'onelake' AND schema_name || '.' || table_name = '{ONELAKE_TABLE}';
+----
+true
+
+# Load the table through the catalog and read its data files with the credentials OneLake vends
+query I
+SELECT count(*) > 0 FROM onelake.{ONELAKE_TABLE};
+----
+true
+
+# Treat the token as expired: every catalog request now re-creates the secret, re-running az cli,
+# and the catalog keeps working with the refreshed token
+statement ok
+SET iceberg_test_force_token_expiry=true;
+
+query I
+SELECT count(*) > 0 FROM onelake.{ONELAKE_TABLE};
+----
+true
+
+statement ok
+SET iceberg_test_force_token_expiry=false;
+
+# The refreshed secret still holds a token that expires in the future
+query I
+SELECT regexp_extract(secret_string, 'expiration_epoch_ms=(\d+)', 1)::BIGINT > epoch_ms(now()) FROM duckdb_secrets() WHERE name = 'onelake_az';
+----
+true
+
+statement ok
+DETACH onelake;
+
+statement ok
+DROP SECRET onelake_az;

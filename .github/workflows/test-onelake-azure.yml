@@ -1,0 +1,97 @@
+name: Test OneLake Azure Authorization Reusable
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: "Name of the DuckDB-Iceberg artifact to download"
+        required: true
+        type: string
+    secrets:
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      ONELAKE_WAREHOUSE:
+        required: false
+
+# azure/login exchanges the GitHub OIDC token for an Entra ID token
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test-onelake-azure:
+    name: Test AUTHORIZATION_TYPE 'azure' against OneLake
+    runs-on: ubuntu-latest
+    # Needs an Entra ID app with a federated credential for this repository and branch, and read access
+    # to the lakehouse; without the secrets (upstream, pull requests from forks) the job is skipped
+    env:
+      ASAN_SYMBOLIZER_PATH: "/usr/bin/llvm-symbolizer"
+      # detect_leaks=0: the Azure SDK keeps a global curl connection pool until exit, which LeakSanitizer
+      # reports (duckdb-azure's own token tests turn leak detection off for the same reason)
+      ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=0:external_symbolizer_path=/usr/bin/llvm-symbolizer"
+      LSAN_OPTIONS: "suppressions=${{ github.workspace }}/.combined-sanitizer-leak-suppressions.txt"
+      UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+
+    steps:
+      - name: Check for OneLake credentials
+        id: creds
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::AZURE_CLIENT_ID is not set, skipping the OneLake test"
+          fi
+
+      - name: Checkout repository
+        if: steps.creds.outputs.available == 'true'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: 'true'
+
+      - name: Download DuckDB-Iceberg artifact
+        if: steps.creds.outputs.available == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: build
+
+      - name: Extract relassert build artifact
+        if: steps.creds.outputs.available == 'true'
+        run: |
+          rm -rf build/relassert
+          tar -xzf build/relassert-artifact.tar.gz -C build
+          ls -lh build/relassert/test/unittest
+
+      - name: Prepare leak suppressions
+        if: steps.creds.outputs.available == 'true'
+        run: |
+          cp duckdb/.sanitizer-leak-suppressions.txt .combined-sanitizer-leak-suppressions.txt
+          printf '\n' >> .combined-sanitizer-leak-suppressions.txt
+          cat .sanitizer-leak-suppressions.txt >> .combined-sanitizer-leak-suppressions.txt
+
+      # needs llvm for the external symbolizer path
+      - name: Install dependencies
+        if: steps.creds.outputs.available == 'true'
+        run: |
+          sudo apt update -y -qq
+          sudo apt install -y -qq python3-venv tar pkg-config llvm
+
+      - name: Azure login (GitHub OIDC)
+        if: steps.creds.outputs.available == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Run OneLake tests
+        if: steps.creds.outputs.available == 'true'
+        env:
+          ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
+          ONELAKE_TABLE: test.calendar_iceberg
+        run: |
+          ./build/relassert/test/unittest --order lex "$PWD/test/sql/cloud/onelake/*"

@@ -1,0 +1,80 @@
+# name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_401_retry.test
+# description: AUTHORIZATION_TYPE 'azure' re-runs the credential chain once when the catalog answers 401
+# group: [azure_mock]
+
+# Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
+require-env AZURE_MOCK_SERVER_AVAILABLE
+
+include test/sql/init_requires
+
+require azure
+
+require json
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+statement ok
+CREATE SECRET az_retry (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+statement ok
+ATTACH 'warehouse' AS retry_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET az_retry
+);
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-1	1
+
+# The catalog rejects the (unexpired) token once, e.g. because it was revoked. The request is retried
+# with a token from a fresh run of the credential chain, so the query succeeds.
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reject_next?n=1');
+
+statement ok
+SHOW ALL TABLES;
+
+query III
+SELECT unauthorized, last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+1	azure-mock-token-2	2
+
+# The new token stays in use
+statement ok
+SHOW ALL TABLES;
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2
+
+# Only one retry: a catalog that keeps rejecting the token is an error, not a loop. A new ATTACH, so
+# the request cannot be answered from the namespaces the attached catalog has already listed.
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reject_next?n=2');
+
+statement error
+ATTACH 'warehouse' AS rejected_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET az_retry
+);
+----
+Unauthorized_401
+
+# Two rejections, one retry with one new token
+query II
+SELECT unauthorized, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+3	3
+
+statement ok
+DETACH retry_catalog;
+
+statement ok
+DROP SECRET az_retry;
