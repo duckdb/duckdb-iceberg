@@ -86,7 +86,10 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 	rest_api_objects::PlanTableScanRequest request;
 	request.snapshot_id = context.snapshot.snapshot->snapshot_id;
 	request.case_sensitive = true;
-	request.use_snapshot_schema = context.snapshot.snapshot->snapshot_id != context.metadata.current_snapshot_id;
+	//! Follow the schema the scan picked: branches read with the table schema, while snapshot ids,
+	//! timestamps and tags read with the snapshot's schema (REST spec, PlanTableScanRequest
+	//! 'use-snapshot-schema', open-api/rest-catalog-open-api.yaml:4406-4413 at apache-iceberg-1.10.0)
+	request.use_snapshot_schema = context.snapshot.schema_id != context.metadata.GetCurrentSchemaId();
 	// A filtered server plan can omit positional deletes outside the predicate. A replacement deletion
 	// vector must retain those positions too. The filtered view still applies the predicate locally.
 	if (!shared_state.Configuration().merge_on_read_target || context.metadata.iceberg_version < 3) {
