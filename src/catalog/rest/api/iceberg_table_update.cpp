@@ -6,6 +6,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 
@@ -91,10 +92,10 @@ int64_t IcebergCommitState::ReconstructTotalFilesSize(int32_t schema_id) {
 	return total_files_size;
 }
 
-static optional<IcebergManifestListEntry> RewriteManifestFile(const IcebergManifestListEntry &list_entry,
-                                                              IcebergSnapshotWriter &writer,
-                                                              IcebergCommitState &commit_state, int32_t schema_id,
-                                                              const VersionedIcebergManifestDeletes &deletes) {
+static optional<IcebergManifestListEntry>
+RewriteManifestFile(const IcebergManifestListEntry &list_entry, IcebergSnapshotWriter &writer,
+                    IcebergCommitState &commit_state, int32_t schema_id, const VersionedIcebergManifestDeletes &deletes,
+                    optional<sequence_number_t> rewrite_delete_sequence_bound) {
 	auto loaded_manifest = list_entry.HasManifestEntries()
 	                           ? list_entry
 	                           : IcebergManifestMerge::ScanManifestEntries(list_entry, commit_state, schema_id);
@@ -104,6 +105,15 @@ static optional<IcebergManifestListEntry> RewriteManifestFile(const IcebergManif
 	auto rewritten_entries = file.PrepareEntriesForRewrite(loaded_manifest.TakeManifestEntries());
 	bool removed_any_entries = false;
 	for (auto &manifest_entry : rewritten_entries) {
+		//! File sequence dates the append. Data sequence determines which old deletes can apply.
+		if (rewrite_delete_sequence_bound && file.content == IcebergManifestContentType::DATA &&
+		    manifest_entry.GetFileSequenceNumber(file) > *rewrite_delete_sequence_bound &&
+		    manifest_entry.GetSequenceNumber(file) <= *rewrite_delete_sequence_bound) {
+			throw TransactionException("iceberg_rewrite_data_files cannot retry removing delete files: newly appended "
+			                           "data file '%s' has data sequence %lld at or before the planned sequence %lld",
+			                           manifest_entry.data_file.file_path, manifest_entry.GetSequenceNumber(file),
+			                           *rewrite_delete_sequence_bound);
+		}
 		if (!deletes.IsInvalidated({manifest_entry.data_file.file_path, manifest_entry.data_file.content_offset})) {
 			continue;
 		}
@@ -134,10 +144,12 @@ static void DropManifestsWithoutLiveFiles(vector<IcebergManifestListEntry> &mani
 }
 
 void IcebergCommitState::WriteExistingManifests(IcebergSnapshotWriter &writer, int32_t schema_id,
-                                                optional_ptr<const VersionedIcebergManifestDeletes> manifest_deletes) {
+                                                optional_ptr<const VersionedIcebergManifestDeletes> manifest_deletes,
+                                                optional<sequence_number_t> rewrite_delete_sequence_bound) {
 	for (auto &manifest : manifests) {
 		if (manifest_deletes) {
-			auto replacement = RewriteManifestFile(manifest, writer, *this, schema_id, *manifest_deletes);
+			auto replacement = RewriteManifestFile(manifest, writer, *this, schema_id, *manifest_deletes,
+			                                       rewrite_delete_sequence_bound);
 			if (replacement) {
 				writer.AddExistingManifest(std::move(*replacement));
 				continue;
@@ -153,6 +165,10 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
                                          optional_ptr<const VersionedIcebergManifestDeletes> manifest_deletes) {
 	auto &metadata = GetTableMetadata();
 	auto parent = GetLatestSnapshot();
+	optional<sequence_number_t> rewrite_delete_sequence_bound;
+	if (operation == IcebergSnapshotOperationType::REPLACE && table_info.transaction_data) {
+		rewrite_delete_sequence_bound = table_info.transaction_data->ValidateRewriteCommit(metadata);
+	}
 	last_sequence_number = IcebergSnapshot::NextSequenceNumber(last_sequence_number);
 	IcebergSnapshotWriter writer(context, metadata, schema_id, operation, last_sequence_number, row_ids,
 	                             created_metadata_files, parent);
@@ -164,7 +180,7 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
 	if (parent && !parent->metrics.HasTotalFilesSize()) {
 		writer.SetTotalFilesSize(ReconstructTotalFilesSize(schema_id));
 	}
-	WriteExistingManifests(writer, schema_id, manifest_deletes);
+	WriteExistingManifests(writer, schema_id, manifest_deletes, rewrite_delete_sequence_bound);
 	return writer;
 }
 

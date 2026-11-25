@@ -1,4 +1,5 @@
 #include "maintenance/rewrite_data_files_executor.hpp"
+#include "maintenance/rewrite_data_files_planner.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -7,8 +8,41 @@
 
 namespace duckdb {
 
+static bool RewriteFormatMatches(const RewritePlan &plan, const IcebergTable &table_info) {
+	auto planned_version = plan.table_info->GetMetadata().iceberg_version;
+	auto current_version = table_info.GetMetadata().iceberg_version;
+	if (planned_version == current_version) {
+		return true;
+	}
+	//! A local format upgrade is replayed before the rewrite; it is not a concurrent layout change.
+	if (!table_info.transaction_data || table_info.transaction_data->initial_format_version != planned_version) {
+		return false;
+	}
+	for (auto &update : table_info.transaction_data->updates) {
+		if (update->type == IcebergTableUpdateType::UPGRADE_FORMAT_VERSION &&
+		    update->Cast<UpgradeFormatVersion>().format_version == current_version) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_info, const string &phase) {
-	auto snapshot = table_info.GetMetadata().GetLatestSnapshot();
+	auto &metadata = table_info.GetMetadata();
+	auto &planned_metadata = plan.table_info->GetMetadata();
+	if (metadata.table_uuid != planned_metadata.table_uuid || !RewriteFormatMatches(plan, table_info) ||
+	    metadata.GetCurrentSchemaId() != planned_metadata.GetCurrentSchemaId() ||
+	    metadata.default_spec_id != planned_metadata.default_spec_id ||
+	    metadata.HasSortOrder() != planned_metadata.HasSortOrder() ||
+	    (metadata.HasSortOrder() &&
+	     metadata.default_sort_order_id.GetIndex() != planned_metadata.default_sort_order_id.GetIndex()) ||
+	    metadata.location != planned_metadata.location ||
+	    metadata.write_data_path != planned_metadata.write_data_path ||
+	    metadata.write_metadata_path != planned_metadata.write_metadata_path) {
+		throw CatalogException("iceberg_rewrite_data_files: table changed incompatibly after planning during %s",
+		                       phase);
+	}
+	auto snapshot = metadata.GetLatestSnapshot();
 	if (plan.starting_snapshot_id < 0) {
 		if (snapshot) {
 			throw CatalogException(
@@ -16,7 +50,7 @@ void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_
 		}
 		return;
 	}
-	if (!snapshot || snapshot->snapshot_id != plan.starting_snapshot_id) {
+	if (!snapshot || !metadata.HasAppendOnlyLineage(plan.starting_snapshot_id, snapshot->snapshot_id)) {
 		throw CatalogException("iceberg_rewrite_data_files: table snapshot changed between planning (%lld) and %s (%s)",
 		                       plan.starting_snapshot_id, phase,
 		                       snapshot ? std::to_string(snapshot->snapshot_id) : "none");

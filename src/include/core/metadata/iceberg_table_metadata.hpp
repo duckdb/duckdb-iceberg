@@ -128,6 +128,8 @@ public:
 
 	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
+	//! Prove that tip descends from base through APPEND snapshots only. Missing history is not sufficient.
+	bool HasAppendOnlyLineage(int64_t base_snapshot_id, int64_t tip_snapshot_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
 	//! Searches every schema (current and historical) for a column with the given field-id.
 	//! Used to resolve equality-delete columns that have since been dropped from the table.

@@ -1,14 +1,18 @@
 #pragma once
 
-#include "maintenance/rewrite_data_files_planner.hpp"
+#include "duckdb/common/string.hpp"
+#include "duckdb/common/typedefs.hpp"
+#include "duckdb/common/vector.hpp"
 
 namespace duckdb {
 
+struct IcebergManifestEntry;
 struct IcebergTable;
 struct IcebergTransactionData;
+struct RewritePlan;
 
-//! Validate that the currently loaded table snapshot still matches the frozen
-//! rewrite plan. Empty-table plans require the table to remain snapshot-less.
+//! The write layout must remain compatible and only appends may follow the planned snapshot.
+//! Empty-table plans require the table to remain snapshot-less.
 void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_info, const string &phase);
 
 //! Maintenance plans from committed metadata and cannot follow pending table changes.
