@@ -137,7 +137,7 @@ private:
 	const IcebergTransactionAlterUpdate *GetAlterUpdate() const;
 	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
 	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
-	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
+	void CleanupMetadataFiles(ClientContext &context);
 	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
 	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update, const unordered_set<string> &table_keys,
@@ -150,6 +150,10 @@ private:
 	void EvictCachedTables();
 	//! Commit outcome unknown (5xx / no HTTP status); CleanupFiles() then keeps the written files.
 	bool commit_state_unknown = false;
+	//! Local validation after a rejected request cannot have published the staged files.
+	bool commit_request_started = false;
+	//! Manifests and manifest lists written by the current commit attempt, including partially staged tables.
+	vector<string> attempt_metadata_files;
 
 	struct CreatedTable {
 		string table_key;
