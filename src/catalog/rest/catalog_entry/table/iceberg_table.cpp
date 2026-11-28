@@ -56,7 +56,9 @@ void IcebergTable::VerifyReadEncryptionSupported() const {
 
 void IcebergTable::VerifyWriteEncryptionSupported() const {
 	for (auto &sse_type : GetS3EncryptionTypes()) {
-		if (!StringUtil::CIEquals(sse_type, "none")) {
+		// SSE-S3 needs no key, and S3 encrypts every new object with at least SSE-S3, so the files
+		// are encrypted even though the x-amz-server-side-encryption header is not sent
+		if (!StringUtil::CIEquals(sse_type, "none") && !StringUtil::CIEquals(sse_type, "s3")) {
 			throw NotImplementedException("Cannot write to Iceberg table '%s': the catalog requests S3 server-side "
 			                              "encryption with 's3.sse.type'='%s'",
 			                              name, sse_type);

@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/sigv4_mock/test_s3_sse.test
-# description: Writes are refused when the catalog asks for S3 server-side encryption, and reads refused when it asks for a customer-provided key
+# description: Writes are refused when the catalog asks for S3 server-side encryption other than SSE-S3, and reads refused when it asks for a customer-provided key
 # group: [sigv4_mock]
 
 # Requires: python3 scripts/sigv4_mock_server.py 19130
@@ -77,15 +77,14 @@ MERGE INTO sse.default.credential_config t USING (SELECT 1 AS id) s ON t.id = s.
 ----
 's3.sse.type'='dsse-kms'
 
+# SSE-S3 needs no key, so writes go ahead and only fail when they reach S3 with the mock credentials
 statement error
 INSERT INTO sse_catalog.default.catalog_config VALUES (1);
 ----
-'s3.sse.type'='s3'
+<!REGEX>:.*s3\.sse\.type.*
 
-statement error
+statement ok
 CALL iceberg_rewrite_data_files('sse_catalog.default.catalog_config');
-----
-'s3.sse.type'='s3'
 
 # A customer-provided key is needed to read the files too, so reads are refused as well
 statement error
