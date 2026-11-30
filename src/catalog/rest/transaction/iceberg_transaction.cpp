@@ -568,11 +568,7 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 			RemoveFilesBestEffort(context, fs, files.manifest_lists, "expired manifest list");
 			RemoveFilesBestEffort(context, fs, files.statistics_files, "expired statistics file");
 		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			if (error.Type() == ExceptionType::INTERRUPT) {
-				throw;
-			}
-			//! The expiration is committed; the files it left behind are orphans for a later cleanup.
+			//! The catalog already committed. Even an interrupted cleanup must not enter the commit failure path.
 			DUCKDB_LOG(context, IcebergLogType,
 			           "Iceberg Snapshot Expiration, could not determine the files of the expired snapshots of table "
 			           "\"%s\", nothing deleted: %s",
