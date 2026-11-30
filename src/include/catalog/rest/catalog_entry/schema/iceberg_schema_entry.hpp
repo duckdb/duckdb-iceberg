@@ -16,7 +16,7 @@ struct IRCAPISchema;
 class IcebergSchemaEntry : public SchemaCatalogEntry {
 public:
 	IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info, vector<string> namespace_items,
-	                   shared_ptr<IcebergSchemaEntry> parent = nullptr);
+	                   shared_ptr<IcebergSchemaEntry> parent, weak_ptr<const idx_t> &namespace_oid);
 	~IcebergSchemaEntry() override;
 
 	//! The levels of the namespace this schema represents
@@ -54,9 +54,6 @@ public:
 	string GetNamespaceKey() const {
 		return StringUtil::Join(namespace_items, ".");
 	}
-	string GetSchemaKey() const {
-		return this->catalog.GetName() + "." + GetNamespaceKey();
-	};
 	void LoadProperties(ClientContext &context);
 
 private:
@@ -66,6 +63,8 @@ private:
 	bool exists;
 	//! Keeps the parent namespace's entry alive
 	shared_ptr<IcebergSchemaEntry> parent;
+	//! Transaction-local entries and implicit ancestors share only their DuckDB object identifier.
+	shared_ptr<const idx_t> namespace_oid;
 
 public:
 	IcebergTableSet tables;

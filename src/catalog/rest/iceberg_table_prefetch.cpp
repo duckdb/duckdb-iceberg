@@ -175,8 +175,9 @@ void PrefetchStatementTablesInternal(ClientContext &context, SQLStatement &state
 			}
 			if (catalog->GetCatalogType() == "iceberg") {
 				auto &ic_catalog = catalog->Cast<IcebergCatalog>();
-				catalog_tables[ic_catalog].push_back(
-				    QualifiedName::FromCatalogSchema(candidate.GetCatalog(), candidate.GetSchemaPath(), name.Name()));
+				auto qualified =
+				    QualifiedName::FromCatalogSchema(candidate.GetCatalog(), candidate.GetSchemaPath(), name.Name());
+				catalog_tables[ic_catalog].push_back(ic_catalog.FoldName(qualified));
 			}
 			break;
 		}

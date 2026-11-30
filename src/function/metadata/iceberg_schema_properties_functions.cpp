@@ -166,7 +166,7 @@ static void SetIcebergSchemaPropertiesFunction(ClientContext &context, TableFunc
 
 	// populate removals to be sent to IRC API
 	auto &iceberg_transaction = IcebergTransaction::Get(context, iceberg_schema->catalog);
-	auto schema_key = iceberg_schema->GetSchemaKey();
+	auto &schema_key = iceberg_schema->namespace_items;
 	if (iceberg_transaction.schema_property_updates.find(schema_key) ==
 	    iceberg_transaction.schema_property_updates.end()) {
 		// not present, create one
@@ -206,7 +206,7 @@ static void RemoveIcebergSchemaPropertiesFunction(ClientContext &context, TableF
 	auto iceberg_schema = bind_data.iceberg_schema;
 	iceberg_schema->LoadProperties(context);
 
-	auto schema_key = iceberg_schema->GetSchemaKey();
+	auto &schema_key = iceberg_schema->namespace_items;
 
 	// reflect changes to IcebergSchemaEntry
 	for (auto property_to_remove : bind_data.remove_properties) {
@@ -251,7 +251,6 @@ static void GetIcebergSchemaPropertiesFunction(ClientContext &context, TableFunc
 	auto iceberg_schema = bind_data.iceberg_schema;
 	iceberg_schema->LoadProperties(context);
 
-	auto schema_key = iceberg_schema->GetSchemaKey();
 	auto &schema_properties = iceberg_schema->schema_info.properties;
 
 	if (schema_properties.empty()) {

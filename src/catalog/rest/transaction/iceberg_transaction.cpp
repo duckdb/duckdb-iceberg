@@ -742,7 +742,7 @@ void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 		vector<string> namespace_items;
 		auto namespace_identifier = IRCAPI::ParseSchemaName(schema_name);
 		IRCAPI::CommitNamespaceDrop(context, ic_catalog, namespace_identifier);
-		ic_catalog.GetSchemas().RemoveEntry(schema_name);
+		ic_catalog.GetSchemas().RemoveEntry(schema_name, true);
 	}
 	deleted_schemas.clear();
 }
@@ -750,13 +750,8 @@ void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 void IcebergTransaction::DoSchemaPropertyUpdates(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &properties_update : this->schema_property_updates) {
-		auto schema_name_with_catalog = properties_update.first;
-		auto catalog_splitter = schema_name_with_catalog.find(".");
-		auto schema_name_no_catalog = schema_name_with_catalog.erase(0, catalog_splitter + 1);
-
-		auto schema_property_updates = properties_update.second;
-		auto namespace_identifiers = IRCAPI::ParseSchemaName(schema_name_no_catalog);
-
+		auto &namespace_identifiers = properties_update.first;
+		auto &schema_property_updates = properties_update.second;
 		rest_api_objects::UpdateNamespacePropertiesRequest request;
 		request.removals = vector<string>();
 		request.removals->assign(schema_property_updates.removals.begin(), schema_property_updates.removals.end());

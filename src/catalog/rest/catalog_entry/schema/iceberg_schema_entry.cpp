@@ -37,9 +37,15 @@
 namespace duckdb {
 
 IcebergSchemaEntry::IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info, vector<string> namespace_items_p,
-                                       shared_ptr<IcebergSchemaEntry> parent_p)
+                                       shared_ptr<IcebergSchemaEntry> parent_p, weak_ptr<const idx_t> &cached_oid)
     : SchemaCatalogEntry(catalog, info, parent_p.get()), namespace_items(std::move(namespace_items_p)), exists(true),
-      parent(std::move(parent_p)), tables(*this) {
+      parent(std::move(parent_p)), namespace_oid(cached_oid.lock()), tables(*this) {
+	if (namespace_oid) {
+		oid = *namespace_oid;
+	} else {
+		namespace_oid = make_shared_ptr<idx_t>(oid);
+		cached_oid = namespace_oid;
+	}
 }
 
 IcebergSchemaEntry::~IcebergSchemaEntry() {

@@ -129,9 +129,12 @@ void IcebergSchemaSet::AddEntry(const string &name, shared_ptr<IcebergSchemaEntr
 	entries[name] = std::move(entry);
 }
 
-void IcebergSchemaSet::RemoveEntry(const string &name) {
+void IcebergSchemaSet::RemoveEntry(const string &name, bool dropped) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
 	entries.erase(name);
+	if (dropped) {
+		namespace_oids.erase(name);
+	}
 }
 
 shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntry(ClientContext &context, const string &name) {
@@ -163,7 +166,20 @@ shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransa
 		}
 	}
 	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), name, info.GetQualifiedName().Name()));
-	return make_shared_ptr<IcebergSchemaEntry>(catalog, info, std::move(namespace_items), std::move(parent));
+	// Rolled-back schema creates and their implicit ancestors need no permanent reservation.
+	if (namespace_oids.size() >= next_oid_cleanup) {
+		for (auto it = namespace_oids.begin(); it != namespace_oids.end();) {
+			if (it->second.expired()) {
+				it = namespace_oids.erase(it);
+			} else {
+				++it;
+			}
+		}
+		next_oid_cleanup = MaxValue<idx_t>(64, namespace_oids.size() * 2);
+	}
+	auto &namespace_oid = namespace_oids[StringUtil::Join(namespace_items, ".")];
+	return make_shared_ptr<IcebergSchemaEntry>(catalog, info, std::move(namespace_items), std::move(parent),
+	                                           namespace_oid);
 }
 
 void IcebergSchemaSet::LoadEntries(ClientContext &context) {

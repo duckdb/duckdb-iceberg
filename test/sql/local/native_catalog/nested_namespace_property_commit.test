@@ -1,0 +1,44 @@
+# name: test/sql/local/native_catalog/nested_namespace_property_commit.test
+# description: Schema property commits preserve the namespace when the attached catalog has a dotted alias
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+ATTACH '' AS "ice.lake" (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
+	ACCESS_DELEGATION_MODE 'none');
+
+statement ok
+CREATE SCHEMA "ice.lake".parent;
+
+statement ok
+CREATE SCHEMA "ice.lake".parent.child;
+
+# Both destinations exist so a misdirected commit can succeed.
+statement ok
+CREATE SCHEMA my_datalake.lake.parent.child;
+
+statement ok
+FROM set_iceberg_schema_properties('"ice.lake".parent.child', {'owner': 'nested'});
+
+query IT
+SELECT status, body::JSON->'properties'->>'owner' FROM iceberg_test_catalog_request('GET', '/v1/namespaces/parent%1Fchild', NULL);
+----
+200	nested
+
+query IT
+SELECT status, body::JSON->'properties'->>'owner' FROM iceberg_test_catalog_request('GET', '/v1/namespaces/lake%1Fparent%1Fchild', NULL);
+----
+200	NULL
+
+statement ok
+FROM remove_iceberg_schema_properties('"ice.lake"."parent.child"', ['owner']);
+
+query IT
+SELECT status, body::JSON->'properties'->>'owner' FROM iceberg_test_catalog_request('GET', '/v1/namespaces/parent%1Fchild', NULL);
+----
+200	NULL

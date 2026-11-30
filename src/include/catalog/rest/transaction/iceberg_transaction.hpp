@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
+
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
@@ -199,7 +201,7 @@ public:
 	//! Serialize rewrite finalization, including the initialization of transaction table state.
 	mutex rewrite_commit_lock;
 
-	unordered_map<string, SchemaPropertyUpdates> schema_property_updates;
+	map<vector<string>, SchemaPropertyUpdates> schema_property_updates;
 };
 
 void ApplyTableUpdate(IcebergTable &table_info, IcebergTransaction &iceberg_transaction,

@@ -251,7 +251,7 @@ void IcebergCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
 			// remove the entry if it exists locally
 			// it could have been created during the bind phase.
-			GetSchemas().RemoveEntry(schema_name);
+			GetSchemas().RemoveEntry(schema_name, false);
 			return;
 		}
 		throw CatalogException("Schema with name %s does not exist", Identifier(schema_name));

@@ -98,6 +98,7 @@ unique_ptr<LogicalOperator> ExpireSnapshotsBindOperator(ClientContext &context, 
 	//! Prepared maintenance statements must resolve the catalog again before execution.
 	input.binder->SetAlwaysRequireRebind();
 	auto &catalog = GetMaintenanceIcebergCatalog(context, plan_input.table_name, EXPIRE_SNAPSHOTS_NAME);
+	plan_input.table_name = catalog.FoldName(plan_input.table_name);
 	DatabaseModificationType modification;
 	modification |= DatabaseModificationType::ALTER_TABLE;
 	input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
