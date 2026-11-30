@@ -58,7 +58,8 @@ static void LoadMissingManifestCounts(ClientContext &context, const IcebergTable
 }
 
 static optional<int64_t> LoadExistingManifestList(ClientContext &context, const IcebergTableMetadata &metadata,
-                                                  vector<IcebergManifestListEntry> &existing_manifest_list) {
+                                                  vector<IcebergManifestListEntry> &existing_manifest_list,
+                                                  optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
 	existing_manifest_list.clear();
 
 	auto current_snapshot = metadata.GetLatestSnapshot();
@@ -71,7 +72,11 @@ static optional<int64_t> LoadExistingManifestList(ClientContext &context, const 
 	snapshot_info.snapshot = current_snapshot;
 	snapshot_info.schema_id = metadata.GetCurrentSchemaId();
 
-	IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, existing_manifest_list);
+	if (manifest_list) {
+		existing_manifest_list = *manifest_list;
+	} else {
+		IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, existing_manifest_list);
+	}
 	for (auto &manifest_list_entry : existing_manifest_list) {
 		LoadMissingManifestCounts(context, metadata, snapshot_info, manifest_list_entry);
 	}
@@ -102,6 +107,13 @@ IcebergTransactionData::IcebergTransactionData(ClientContext &context, IcebergTr
 	initial_format_version = table_info.GetMetadata().iceberg_version;
 	initial_schema_id = table_info.GetMetadata().GetCurrentSchemaId();
 	initial_snapshot_id = table_info.GetMetadata().current_snapshot_id;
+	initial_last_column_id = table_info.GetMetadata().last_column_id;
+	if (table_info.GetMetadata().HasLastPartitionId()) {
+		initial_last_partition_field_id = table_info.GetMetadata().GetLastPartitionFieldId();
+	} else {
+		//! V1 can omit last-partition-id. Infer it from all specs before this transaction adds any fields.
+		initial_last_partition_field_id = NumericCast<int32_t>(table_info.GetNextPartitionFieldId() - 1);
+	}
 	initial_default_spec_id = table_info.GetMetadata().default_spec_id;
 	if (table_info.GetMetadata().HasSortOrder()) {
 		initial_default_sort_order_id = table_info.GetMetadata().default_sort_order_id;
@@ -132,6 +144,10 @@ int64_t IcebergTransactionData::GetCommitRetryCount() const {
 		    it->second);
 	}
 	return result;
+}
+
+bool IcebergTransactionData::HasUpdate(IcebergTableUpdateType type) const {
+	return HasTableUpdate(updates, type);
 }
 
 bool IcebergTransactionData::ContainsDelete() const {
@@ -202,6 +218,10 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 	if (contains_merge) {
 		return false;
 	}
+	//! Likewise the files an INSERT OVERWRITE replaced, also when it only removes them (a DELETE snapshot).
+	if (contains_overwrite) {
+		return false;
+	}
 	if (updates.empty()) {
 		return false;
 	}
@@ -233,11 +253,13 @@ bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const 
 	return true;
 }
 
-void IcebergTransactionData::CacheExistingManifestList(lock_guard<mutex> &guard, const IcebergTableMetadata &metadata) {
+void IcebergTransactionData::CacheExistingManifestList(
+    lock_guard<mutex> &guard, const IcebergTableMetadata &metadata,
+    optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
 	if (!alters.empty()) {
 		return;
 	}
-	base_snapshot_id = LoadExistingManifestList(context, metadata, existing_manifest_list);
+	base_snapshot_id = LoadExistingManifestList(context, metadata, existing_manifest_list, manifest_list);
 	scan_sequence_number = IcebergSnapshot::NextSequenceNumber(metadata.last_sequence_number);
 }
 
@@ -351,6 +373,37 @@ void IcebergTransactionData::AddDeleteSnapshot(partitioned_manifest_entry_map_t 
 	AddSnapshotUpdate(std::move(add_snapshot), std::move(altered_manifests), merge_action);
 }
 
+void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &&data_files,
+                                                  IcebergManifestDeletes &&replaced_files, bool replace_partitions,
+                                                  optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
+	//! Serialize snapshot operations so transaction scans retain their insertion order.
+	lock_guard<mutex> guard(lock);
+	VerifyNoSnapshotExpiration(updates, "Data changes");
+
+	auto &table_metadata = table_info.GetMetadata();
+	CacheExistingManifestList(guard, table_metadata, manifest_list);
+
+	//! Without written rows the snapshot only removes files, which is a DELETE.
+	auto operation =
+	    data_files.empty() ? IcebergSnapshotOperationType::DELETE : IcebergSnapshotOperationType::OVERWRITE;
+	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
+	if (!data_files.empty()) {
+		auto manifest_metadata =
+		    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
+		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
+	}
+	// make sure we are still inserting into the current schema
+	if (table_metadata.current_snapshot_id) {
+		TableAddAssertCurrentSchemaId();
+	}
+	if (replace_partitions) {
+		//! The summary property with which Iceberg marks the snapshot of a ReplacePartitions operation
+		add_snapshot->SetSummaryProperty("replace-partitions", "true");
+	}
+	contains_overwrite = true;
+	AddSnapshotUpdate(std::move(add_snapshot), std::move(replaced_files), false);
+}
+
 void IcebergTransactionData::AddUpdateSnapshot(partitioned_manifest_entry_map_t &&delete_files,
                                                vector<IcebergManifestEntry> &&data_files,
                                                IcebergManifestDeletes &&altered_manifests, bool merge_action) {
@@ -372,6 +425,10 @@ void IcebergTransactionData::AddUpdateSnapshot(partitioned_manifest_entry_map_t 
 }
 
 void IcebergTransactionData::TableAddSchema(int32_t schema_id) {
+	if (!has_assert_create && !initial_last_column_id.IsValid()) {
+		throw InvalidConfigurationException(
+		    "Cannot add a schema to table '%s': Iceberg metadata is missing 'last-column-id'", table_info.name);
+	}
 	auto &schema = table_info.GetMetadata().GetSchemaFromId(schema_id);
 	auto add_schema_update = make_uniq<AddSchemaUpdate>(schema.Copy(), table_info.GetMetadata().last_column_id);
 	updates.push_back(std::move(add_schema_update));
@@ -379,8 +436,6 @@ void IcebergTransactionData::TableAddSchema(int32_t schema_id) {
 }
 
 void IcebergTransactionData::TableSetCurrentSchema(int32_t schema_id) {
-	// Reusing a historical schema can also overwrite a concurrent schema or identifier change.
-	assert_schema_id = true;
 	// Later specs and sort orders are validated against the schema current at this point in the transaction.
 	updates.push_back(make_uniq<SetCurrentSchema>(schema_id));
 }
@@ -403,24 +458,6 @@ void IcebergTransactionData::TableAddAssertUUID() {
 
 void IcebergTransactionData::TableAddAssertCurrentSchemaId() {
 	assert_schema_id = true;
-}
-
-void IcebergTransactionData::TableAddAssertLastAssignedFieldId() {
-	D_ASSERT(table_info.GetMetadata().HasLastColumnId());
-	requirements.push_back(make_uniq<AssertLastAssignedFieldIdRequirement>(
-	    static_cast<int32_t>(table_info.GetMetadata().GetLastColumnId())));
-}
-
-void IcebergTransactionData::TableAddAssertLastAssignedPartitionId() {
-	int32_t last_assigned_partition_id = 999;
-	if (table_info.GetMetadata().HasLastPartitionId()) {
-		last_assigned_partition_id = table_info.GetMetadata().GetLastPartitionFieldId();
-	}
-	requirements.push_back(make_uniq<AssertLastAssignedPartitionIdRequirement>(last_assigned_partition_id));
-}
-
-void IcebergTransactionData::TableAddAssertDefaultSpecId() {
-	requirements.push_back(make_uniq<AssertDefaultSpecIdRequirement>(table_info.GetMetadata().default_spec_id));
 }
 
 void IcebergTransactionData::TableAddUpradeFormatVersion() {
@@ -475,7 +512,20 @@ void IcebergTransactionData::TableRemoveProperties(const vector<string> &propert
 	updates.push_back(make_uniq<RemoveProperties>(properties));
 }
 
-void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapshot_ids) {
+void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files_p) {
+	if (!expired_snapshots.empty() && clean_expired_files != clean_expired_files_p) {
+		throw InvalidInputException("iceberg_expire_snapshots: 'clean_expired_files' must match the earlier call in "
+		                            "this transaction");
+	}
+	clean_expired_files = clean_expired_files_p;
+	//! The transaction's metadata loses these snapshots below; the cleanup needs their manifest lists.
+	auto &snapshots = table_info.GetMetadata().snapshots;
+	for (auto snapshot_id : snapshot_ids) {
+		auto entry = snapshots.find(snapshot_id);
+		if (entry != snapshots.end()) {
+			expired_snapshots.push_back(entry->second);
+		}
+	}
 	for (auto &update : updates) {
 		if (update->type == IcebergTableUpdateType::REMOVE_SNAPSHOTS) {
 			update->Cast<RemoveSnapshots>().AddSnapshotIds(snapshot_ids);
