@@ -100,9 +100,25 @@ SELECT * FROM iceberg_rewrite_data_files('a.b.c', delete_file_threshold => '2');
 ----
 'delete_file_threshold' must be a whole number, got 2
 
+# Both fractions disappear if validated as DOUBLE. Check the full DECIMAL precision.
+statement error
+SELECT * FROM iceberg_rewrite_data_files('cat.sch.tbl', delete_file_threshold => 1.00000000000000000001);
+----
+'delete_file_threshold' must be a whole number, got 1.00000000000000000001
+
+statement error
+SELECT * FROM iceberg_rewrite_data_files('cat.sch.tbl', delete_file_threshold => 9007199254740992.5);
+----
+'delete_file_threshold' must be a whole number, got 9007199254740992.5
+
+statement error
+SELECT * FROM iceberg_rewrite_data_files('cat.sch.tbl', delete_file_threshold => 9223372036854775807.0);
+----
+Catalog "cat" does not exist
+
 # A whole-valued DOUBLE is accepted
 statement error
-SELECT * FROM iceberg_rewrite_data_files('cat.sch.tbl', delete_file_threshold => 2.0);
+SELECT * FROM iceberg_rewrite_data_files('cat.sch.tbl', delete_file_threshold => 2.0::DOUBLE);
 ----
 Catalog "cat" does not exist
 

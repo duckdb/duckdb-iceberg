@@ -2,6 +2,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -51,17 +52,20 @@ static int64_t ParseByteSizeNamedParameter(const Value &value, const char *param
 //! for a finite whole number before it is narrowed.
 static int64_t ParseWholeNumberNamedParameter(const Value &value, const char *parameter_name) {
 	auto &type = value.type();
-	if (type.IsIntegral()) {
-		return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+	bool is_whole = type.IsIntegral();
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		// Converting to DOUBLE can discard fractional digits before we check them.
+		auto scale_factor = Hugeint::POWERS_OF_TEN[DecimalType::GetScale(type)];
+		is_whole = IntegralValue::Get(value) % scale_factor == 0;
+	} else if (type.IsFloating()) {
+		auto number = value.GetValue<double>();
+		is_whole = std::isfinite(number) && std::floor(number) == number;
 	}
-	if (type.IsNumeric()) {
-		auto as_double = value.DefaultCastAs(LogicalType::DOUBLE).GetValue<double>();
-		if (std::isfinite(as_double) && std::floor(as_double) == as_double) {
-			return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-		}
+	if (!is_whole) {
+		throw InvalidInputException("iceberg_rewrite_data_files: '%s' must be a whole number, got %s", parameter_name,
+		                            value.ToString());
 	}
-	throw InvalidInputException("iceberg_rewrite_data_files: '%s' must be a whole number, got %s", parameter_name,
-	                            value.ToString());
+	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
 }
 
 static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, TableFunctionBindInput &input) {

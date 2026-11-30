@@ -424,17 +424,19 @@ bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifest &del
 	return true;
 }
 
+static optional<int64_t> FindCount(const unordered_map<int32_t, int64_t> &counts, int32_t field_id) {
+	auto it = counts.find(field_id);
+	if (it == counts.end()) {
+		return nullopt;
+	}
+	return it->second;
+}
+
 void IcebergFilePruner::InitializeEqualityDeleteBounds(const IcebergDataFile &delete_file,
                                                        IcebergEqualityDeleteBounds &bounds) const {
 	auto &equality_ids = delete_file.equality_ids;
 
 	for (auto field_id : equality_ids) {
-		auto delete_null_count = delete_file.null_value_counts.find(field_id);
-		if (delete_null_count == delete_file.null_value_counts.end() || delete_null_count->second != 0) {
-			//! A NULL delete key can match NULL data values - require a known zero null count
-			continue;
-		}
-
 		auto delete_lower = delete_file.lower_bounds.find(field_id);
 		auto delete_upper = delete_file.upper_bounds.find(field_id);
 		if (delete_lower == delete_file.lower_bounds.end() || delete_upper == delete_file.upper_bounds.end()) {
@@ -447,14 +449,6 @@ void IcebergFilePruner::InitializeEqualityDeleteBounds(const IcebergDataFile &de
 			continue;
 		}
 		auto &column = *column_p;
-		if (column.type.id() == LogicalTypeId::FLOAT || column.type.id() == LogicalTypeId::DOUBLE) {
-			auto delete_nan_count = delete_file.nan_value_counts.find(field_id);
-			if (delete_nan_count == delete_file.nan_value_counts.end() || delete_nan_count->second != 0) {
-				//! Manifest bounds exclude NaNs - require a known zero NaN count
-				continue;
-			}
-		}
-
 		try {
 			auto delete_stats = IcebergPredicateStats::DeserializeBoundsForPruning(
 			    context, delete_lower->second, delete_upper->second, column.name, column.type);
@@ -462,7 +456,11 @@ void IcebergFilePruner::InitializeEqualityDeleteBounds(const IcebergDataFile &de
 			    delete_stats.upper_bound->IsNull()) {
 				continue;
 			}
-			bounds.columns.push_back({column, *delete_stats.lower_bound, *delete_stats.upper_bound});
+			// Bounds exclude NULL and NaN. An absent count leaves that value possible.
+			bool may_contain_null = FindCount(delete_file.null_value_counts, field_id) != 0;
+			bool may_contain_nan = column.type.IsFloating() && FindCount(delete_file.nan_value_counts, field_id) != 0;
+			bounds.columns.push_back(
+			    {column, *delete_stats.lower_bound, *delete_stats.upper_bound, may_contain_null, may_contain_nan});
 		} catch (std::exception &e) {
 			ErrorData error(e);
 			DUCKDB_LOG_DEBUG(context,
@@ -472,14 +470,6 @@ void IcebergFilePruner::InitializeEqualityDeleteBounds(const IcebergDataFile &de
 		}
 	}
 	bounds.initialized = true;
-}
-
-static optional<int64_t> FindCount(const unordered_map<int32_t, int64_t> &counts, int32_t field_id) {
-	auto it = counts.find(field_id);
-	if (it == counts.end()) {
-		return optional<int64_t>();
-	}
-	return it->second;
 }
 
 //! DeleteFileIndex.canContainEqDeletesForFile: the null and value counts can rule out a match even when bounds are
@@ -534,6 +524,11 @@ bool IcebergFilePruner::EqualityDeleteMatchesDataFile(const IcebergDataFile &del
 	for (auto &delete_stats : bounds.columns) {
 		auto &column = delete_stats.column.get();
 		auto field_id = column.id;
+		// Disjoint bounds rule out a match only if NULL and NaN cannot match across the two files.
+		if ((delete_stats.may_contain_null && FindCount(data_file.null_value_counts, field_id) != 0) ||
+		    (delete_stats.may_contain_nan && FindCount(data_file.nan_value_counts, field_id) != 0)) {
+			continue;
+		}
 		auto data_lower = data_file.lower_bounds.find(field_id);
 		auto data_upper = data_file.upper_bounds.find(field_id);
 		if (data_lower == data_file.lower_bounds.end() || data_upper == data_file.upper_bounds.end()) {
