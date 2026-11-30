@@ -38,15 +38,17 @@ public:
 	                                                  const string &name);
 
 public:
-	void LoadCredentials(ClientContext &context) const;
-	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials) const;
+	//! Resolve credential options in context and register the secrets in destination (defaults to context).
+	void LoadCredentials(ClientContext &context, optional_ptr<ClientContext> destination = nullptr) const;
+	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,
+	                     optional_ptr<ClientContext> destination = nullptr) const;
 	optional_ptr<CatalogEntry> GetLatestSchema();
 	idx_t GetIcebergVersion() const;
 	optional_ptr<CatalogEntry> GetSchemaVersion(optional_ptr<BoundAtClause> at);
 	optional_ptr<CatalogEntry> CreateSchemaVersion(const IcebergTableSchema &table_schema);
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
-	idx_t GetNextPartitionFieldId();
+	idx_t GetNextPartitionFieldId() const;
 	idx_t GetNextSortOrderId();
 	optional<int64_t> GetExistingSpecId(IcebergPartitionSpec &spec);
 	optional<int64_t> GetExistingSortOrderId(IcebergSortOrder &sort_order);

@@ -5,7 +5,7 @@
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
-#include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/unordered_map.hpp"
 
 #include <variant>
 
@@ -20,13 +20,13 @@ public:
 	int64_t offset = 0;
 	int64_t length = 0;
 	optional<string> compression_codec;
-	optional<case_insensitive_map_t<string>> properties;
+	optional<unordered_map<string, string>> properties;
 };
 
 struct IcebergPuffinFileMetadata {
 public:
 	vector<IcebergPuffinBlobMetadata> blobs;
-	optional<case_insensitive_map_t<string>> properties;
+	optional<unordered_map<string, string>> properties;
 };
 
 struct IcebergPuffinFileFooter {
@@ -54,7 +54,8 @@ private:
 //! Streams blobs to one Puffin file and records their individual byte ranges in its footer.
 class IcebergPuffinWriter {
 public:
-	IcebergPuffinWriter(FileSystem &fs, const string &path);
+	//! The QueryContext attributes the written bytes to the query's I/O metrics ("Data Written").
+	IcebergPuffinWriter(FileSystem &fs, const string &path, QueryContext context = QueryContext());
 	idx_t WriteBlob(const vector<data_t> &blob, IcebergPuffinBlobMetadata metadata);
 	//! Write the footer, close the file, and return the shared file size.
 	idx_t Finish();

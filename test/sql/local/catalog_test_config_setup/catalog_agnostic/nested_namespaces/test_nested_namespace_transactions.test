@@ -20,30 +20,22 @@ drop schema if exists my_datalake.nt_parent.nt_child;
 statement ok
 drop schema if exists my_datalake.nt_parent;
 
-# a parent and its child created in one transaction are visible in it, and gone after a rollback
+# The pending parent is visible. Creating its child needs a second REST request.
 statement ok
 begin;
 
 statement ok
 create schema my_datalake.nt_parent;
 
-statement ok
-create schema my_datalake.nt_parent.nt_child;
-
-statement ok
-create schema my_datalake.nt_parent.nt_child.nt_leaf;
-
 query II
 select schema_name, parent_schema from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\' order by all;
 ----
-nt_child	nt_parent
-nt_leaf	nt_child
 nt_parent	NULL
 
 statement error
 create schema my_datalake.nt_parent.nt_child;
 ----
-already exists
+cannot commit this transaction atomically
 
 statement ok
 rollback;
@@ -58,21 +50,18 @@ create table my_datalake.nt_parent.nt_child.t (i INTEGER);
 ----
 does not exist
 
-# the same statements committed: the parent is created before its children
+# Create each level in a separate transaction, starting with the parent.
 statement ok
-begin;
-
-statement ok
-create schema my_datalake.nt_parent.nt_child.nt_leaf;
+create schema my_datalake.nt_parent;
 
 statement ok
 create schema my_datalake.nt_parent.nt_child;
 
 statement ok
-create schema my_datalake.nt_parent;
+begin;
 
 statement ok
-commit;
+create schema my_datalake.nt_parent.nt_child.nt_leaf;
 
 query II
 select schema_name, parent_schema from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\' order by all;
@@ -80,6 +69,9 @@ select schema_name, parent_schema from duckdb_schemas() where database_name = 'm
 nt_child	nt_parent
 nt_leaf	nt_child
 nt_parent	NULL
+
+statement ok
+commit;
 
 # a table in a nested namespace
 statement ok
@@ -161,21 +153,29 @@ select count(*) from duckdb_schemas() where database_name = 'my_datalake' and sc
 ----
 1
 
-# a parent and its children dropped in one transaction: the children go first
+# A second drop would also require a separate request. Rollback preserves both namespaces.
 statement ok
 begin;
 
 statement ok
-drop schema my_datalake.nt_parent;
+drop schema my_datalake.nt_parent.nt_child.nt_leaf;
+
+statement error
+drop schema my_datalake.nt_parent.nt_child;
+----
+cannot commit this transaction atomically
 
 statement ok
-drop schema my_datalake.nt_parent.nt_child;
+rollback;
 
 statement ok
 drop schema my_datalake.nt_parent.nt_child.nt_leaf;
 
 statement ok
-commit;
+drop schema my_datalake.nt_parent.nt_child;
+
+statement ok
+drop schema my_datalake.nt_parent;
 
 query I
 select count(*) from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\';

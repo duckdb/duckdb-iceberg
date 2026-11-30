@@ -42,3 +42,33 @@ query IT
 SELECT status, body::JSON->'properties'->>'owner' FROM iceberg_test_catalog_request('GET', '/v1/namespaces/parent%1Fchild', NULL);
 ----
 200	NULL
+
+# The read cache and the write limit both distinguish namespaces with the same leaf name.
+statement ok
+BEGIN;
+
+statement ok
+FROM set_iceberg_schema_properties('my_datalake.parent.child', {'owner': 'pending'});
+
+query T
+SELECT value FROM iceberg_schema_properties('my_datalake."parent.child"') WHERE key = 'owner';
+----
+pending
+
+query I
+SELECT count(*) FROM iceberg_schema_properties('my_datalake.lake.parent.child') WHERE key = 'owner';
+----
+0
+
+statement error
+FROM set_iceberg_schema_properties('my_datalake.lake.parent.child', {'owner': 'second'});
+----
+cannot commit this transaction atomically
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM iceberg_schema_properties('my_datalake.parent.child') WHERE key = 'owner';
+----
+0

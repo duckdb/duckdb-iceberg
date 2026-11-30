@@ -137,9 +137,9 @@ void IcebergSchemaSet::RemoveEntry(const string &name, bool dropped) {
 	}
 }
 
-shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntry(ClientContext &context, const string &name) {
+shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntry(ClientContext &context, vector<string> namespace_items) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
-	return MakeEntryInternal(IcebergTransaction::Get(context, catalog), IRCAPI::ParseSchemaName(name));
+	return MakeEntryInternal(IcebergTransaction::Get(context, catalog), std::move(namespace_items));
 }
 
 shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransaction &transaction,

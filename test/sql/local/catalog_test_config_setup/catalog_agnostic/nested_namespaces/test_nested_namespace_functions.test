@@ -126,7 +126,7 @@ no version-hint could be found
 endloop
 
 # these only accept a table name
-foreach function iceberg_table_properties iceberg_load_table_response iceberg_view_metadata iceberg_rewrite_data_files
+foreach function iceberg_table_properties iceberg_load_table_response iceberg_view_metadata
 
 statement error
 select * from {function}('my_datalake.nf_missing.nf_child.t');
@@ -150,10 +150,14 @@ select * from iceberg_rollback_to_snapshot('my_datalake.nf_missing.nf_child.t', 
 ----
 does not exist
 
+foreach function iceberg_expire_snapshots iceberg_rewrite_data_files
+
 statement error
-select * from iceberg_expire_snapshots('my_datalake.nf_missing.nf_child.t');
+select * from {function}('my_datalake.nf_missing.nf_child.t');
 ----
 not found
+
+endloop
 
 # a longer name that does not start with an attached catalog is not a table name
 statement error

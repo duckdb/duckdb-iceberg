@@ -1,9 +1,11 @@
 #include "common/iceberg_utils.hpp"
+#include "duckdb/common/path.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -105,7 +107,22 @@ string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
 	//
 	// We read directly into the result string's buffer to avoid an intermediate copy,
 	// growing the buffer 2x when space runs out (amortized O(1) per byte).
-	auto handle = fs.OpenFile(file, FileFlags::FILE_FLAGS_READ);
+	//
+	// Opening a remote file normally costs a HEAD request (httpfs needs the size for range reads) before the
+	// first GET. These files are read whole, so ask for a full download instead: httpfs then skips the HEAD and
+	// fetches the object with a single GET, serving the reads below from that download. File systems that do not
+	// know the hint ignore it. A caller that already knows the size (or asked otherwise) is left alone.
+	OpenFileInfo to_open = file;
+	to_open.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	if (file.extended_info) {
+		*to_open.extended_info = *file.extended_info;
+	}
+	auto &open_options = to_open.extended_info->options;
+	if (open_options.find("file_size") == open_options.end() &&
+	    open_options.find("force_full_download") == open_options.end()) {
+		open_options["force_full_download"] = Value::BOOLEAN(true);
+	}
+	auto handle = fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
 	string result;
 	idx_t capacity = 32768;
 	idx_t size = 0;
@@ -309,9 +326,26 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 	auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
 	auto table_metadata = IcebergTableMetadata::Parse(metadata_path, *caching_fs, options.metadata_compression_codec);
-	return IcebergResolvedMetadata(
-	    std::move(table_location),
-	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata)));
+	auto metadata =
+	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
+	if (table_location == metadata_path) {
+		table_location = metadata->GetLocation();
+		if (options.allow_moved_paths) {
+			auto parent = Path::FromString(metadata_path).Parent();
+			if (fs.ExtractName(parent.ToString()) == "metadata") {
+				table_location = parent.Parent().ToString();
+			}
+		}
+	}
+	return IcebergResolvedMetadata(std::move(table_location), std::move(metadata));
+}
+
+string IcebergResolvedMetadata::ResolveStatisticsPath(const string &path, const IcebergOptions &options,
+                                                      FileSystem &fs) const {
+	if (!FileSystem::IsRemoteFile(path) && !StringUtil::StartsWith(path, "/") && !fs.IsPathAbsolute(path)) {
+		return fs.JoinPath(table_location, path);
+	}
+	return options.allow_moved_paths ? IcebergUtils::GetFullPath(table_location, path, fs) : path;
 }
 
 // Function to decompress a gz file content string

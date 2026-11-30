@@ -75,7 +75,14 @@
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_commit.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_conflict.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_history.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_one_statement.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_properties.test"
+			]
+		},
+		{
+			"reason": "Nessie sets gc.enabled=false, so orphan cleanup returns GC_DISABLED before scanning files.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/remove_orphan_files_commit.test"
 			]
 		},
 		{

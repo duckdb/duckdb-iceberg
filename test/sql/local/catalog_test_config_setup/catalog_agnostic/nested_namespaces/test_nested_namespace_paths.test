@@ -122,6 +122,18 @@ select answer from my_datalake.nn_parent.nn_child.created_as;
 42
 
 statement ok
+comment on column my_datalake.nn_parent.nn_child.created_as.answer is 'Nested answer';
+
+statement ok
+select * from my_datalake.nn_parent.nn_child.created_as limit 0;
+
+query T
+select comment from duckdb_columns() where database_name = 'my_datalake' and schema_name = 'nn_child'
+	and table_name = 'created_as' and column_name = 'answer';
+----
+Nested answer
+
+statement ok
 drop table my_datalake.nn_parent.nn_child.created_as;
 
 # the quoted dotted form names the same namespace

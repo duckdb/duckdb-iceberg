@@ -22,8 +22,8 @@ public:
 	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const string &name, OnEntryNotFound if_not_found);
 	void Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback);
 	vector<shared_ptr<IcebergSchemaEntry>> GetEntries(ClientContext &context);
-	//! Create an entry for the namespace 'name', without adding it to the set
-	shared_ptr<IcebergSchemaEntry> MakeEntry(ClientContext &context, const string &name);
+	//! Create an entry for the given namespace without adding it to the set
+	shared_ptr<IcebergSchemaEntry> MakeEntry(ClientContext &context, vector<string> namespace_items);
 	void AddEntry(const string &name, shared_ptr<IcebergSchemaEntry> entry);
 	void RemoveEntry(const string &name, bool dropped);
 

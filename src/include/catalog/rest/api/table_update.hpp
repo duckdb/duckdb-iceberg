@@ -96,6 +96,15 @@ struct AssertDefaultSpecIdRequirement : public IcebergTableRequirement {
 	int32_t default_spec_id;
 };
 
+struct AssertDefaultSortOrderIdRequirement : public IcebergTableRequirement {
+	static constexpr const IcebergTableRequirementType TYPE = IcebergTableRequirementType::ASSERT_DEFAULT_SORT_ORDER_ID;
+
+	explicit AssertDefaultSortOrderIdRequirement(int32_t default_sort_order_id);
+	void CreateRequirement(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) override;
+
+	int32_t default_sort_order_id;
+};
+
 struct AssignUUIDUpdate : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::ASSIGN_UUID;
 
@@ -205,6 +214,15 @@ struct SetSnapshotRef : public IcebergTableUpdate {
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 
 	int64_t snapshot_id;
+	string ref_name;
+};
+
+struct RemoveSnapshotRef : public IcebergTableUpdate {
+	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::REMOVE_SNAPSHOT_REF;
+
+	explicit RemoveSnapshotRef(string ref_name);
+	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
+
 	string ref_name;
 };
 

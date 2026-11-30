@@ -13,14 +13,15 @@ CREATE MACRO parent_links(cat) AS TABLE
 	FROM namespaces c LEFT JOIN namespaces p ON p.oid = c.parent_schema_oid
 	WHERE c.schema_name IN ('oid_branch', 'oid_leaf') ORDER BY c.schema_name;
 
-statement ok
-BEGIN;
-
+# The mock allows the leaf to exist before its ancestors. Its parent OID must survive their later creation.
 statement ok
 CREATE SCHEMA my_datalake.oid_root.oid_branch.oid_leaf;
 
 statement ok
 CREATE SCHEMA my_datalake.oid_root.oid_branch;
+
+statement ok
+BEGIN;
 
 statement ok
 CREATE SCHEMA my_datalake.oid_root;
