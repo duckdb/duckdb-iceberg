@@ -8,6 +8,7 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/storage/authorization/sigv4.hpp"
 #include "catalog/rest/storage/iceberg_table_secret_provider.hpp"
@@ -351,6 +352,37 @@ TEST_CASE("Authoritative metadata fallback does not poison a parsed generation",
 	auto embedded = make_shared_ptr<const IcebergLoadTableResponse>(std::move(embedded_wire));
 	REQUIRE(embedded->GetMetadata(*test.connection.context, table) != from_file);
 	REQUIRE(embedded->GetMetadata(*test.connection.context, table)->GetTableProperty("owner-test").empty());
+}
+
+TEST_CASE("An interrupted metadata reload preserves a committed snapshot expiration", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	test.Catalog().attach_options.use_metadata_location = true;
+	test.Query("ROLLBACK");
+	test.Query("SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL)");
+	test.Query("INSERT INTO lake.default.t VALUES (2)");
+	test.Query("SET VARIABLE expired_list = (SELECT manifest_list FROM iceberg_snapshots(lake.default.t) "
+	           "WHERE sequence_number = 1)");
+	test.Query("BEGIN");
+	test.Query(
+	    "FROM iceberg_expire_snapshots('lake.default.t', older_than => TIMESTAMP '2999-01-01', retain_last => 1)");
+
+	struct InterruptMetadataRead : public IcebergFileCredentialsCallback {
+		string GetFileSecret(ClientContext &, const IcebergTable &) override {
+			called = true;
+			throw InterruptException();
+		}
+		bool called = false;
+	};
+	auto interrupt = make_shared_ptr<InterruptMetadataRead>();
+	ExtensionCallback::Register(DBConfig::GetConfig(*test.connection.context), interrupt);
+	auto commit = test.connection.Query("COMMIT");
+	REQUIRE(interrupt->called);
+	auto state = test.Query("SELECT json_array_length(body::JSON, '$.metadata.snapshots'), "
+	                        "(SELECT count(*) FROM glob(getvariable('expired_list'))) "
+	                        "FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/t', NULL)");
+	REQUIRE(state->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(state->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
+	REQUIRE_FALSE(commit->HasError());
 }
 
 TEST_CASE("Concurrent readers share one parsed payload and release superseded generations", "[iceberg_cache]") {
