@@ -5,6 +5,7 @@ import pytest
 
 from conftest import is_active_catalog
 from duckdb_unittest import DuckDBUnittestRunner
+from scripts.data_generators.integration_config import load_test_config
 from spark_seed import SparkSeedTable
 
 
@@ -180,11 +181,24 @@ NDV_SEED = SparkSeedTable(
 )
 
 
-def _write_spark_statistics(spark, table, procedure):
-    snapshots = spark.sql(f"SELECT snapshot_id FROM {table}.snapshots ORDER BY parent_id NULLS FIRST").collect()
-    assert len(snapshots) == 2
+@pytest.fixture
+def load_statistics_metadata(rest_catalog, unittest_test_config):
+    test_env = load_test_config(unittest_test_config)["test_env"]
+    has_snapshot_history = any(entry["env_name"] == "SNAPSHOT_HISTORY_SUPPORT" for entry in test_env)
+
+    def load(table):
+        # Gravitino serves the metadata over REST, but Spark's .snapshots scan opens the metadata file on S3.
+        metadata = rest_catalog.load_table(table).metadata
+        assert len(metadata.snapshots) == (2 if has_snapshot_history else 1)
+        return metadata
+
+    return load
+
+
+def _write_spark_statistics(spark, table, procedure, snapshots):
     files = []
-    for (snapshot_id,) in snapshots:
+    for snapshot in snapshots:
+        snapshot_id = snapshot.snapshot_id
         [(path,)] = spark.sql(
             f"CALL {spark.catalog.currentCatalog()}.system.{procedure}("
             f"table => '{table}', snapshot_id => {snapshot_id}L)"
@@ -194,9 +208,10 @@ def _write_spark_statistics(spark, table, procedure):
 
 
 @pytest.mark.spark_seed_tables(NDV_SEED)
-def test_spark_table_statistics(spark_con, duckdb_runner):
+def test_spark_table_statistics(spark_con, duckdb_runner, load_statistics_metadata):
+    metadata = load_statistics_metadata(NDV_TABLE)
     expected = []
-    for snapshot_id, path in _write_spark_statistics(spark_con, NDV_TABLE, "compute_table_stats"):
+    for snapshot_id, path in _write_spark_statistics(spark_con, NDV_TABLE, "compute_table_stats", metadata.snapshots):
         # These small sketches are exact. Count the source values at the same snapshot.
         counts = spark_con.sql(
             f"""SELECT count(DISTINCT id) AS id, count(DISTINCT region) AS region,
@@ -265,13 +280,15 @@ def _spark_partition_counts(spark, table, snapshot_id, version):
         _partition_statistics_case(3, pytest.mark.requires_capabilities("format_v3")),
     ],
 )
-def test_spark_partition_statistics(table, version, spark_con, duckdb_runner):
-    files = _write_spark_statistics(spark_con, table, "compute_partition_stats")
+def test_spark_partition_statistics(table, version, spark_con, duckdb_runner, load_statistics_metadata):
+    metadata = load_statistics_metadata(table)
+    files = _write_spark_statistics(spark_con, table, "compute_partition_stats", metadata.snapshots)
     with duckdb_runner() as test:
-        for expected_deletes, (snapshot_id, path) in enumerate(files):
+        for snapshot_id, path in files:
             partitions = _spark_partition_counts(spark_con, table, snapshot_id, version)
             assert len(partitions) == 3
             delete_count = "position_delete_files" if version == 2 else "deletion_vectors"
+            expected_deletes = int(snapshot_id == metadata.current_snapshot_id)
             assert sum(row[delete_count] for row in partitions) == expected_deletes
             test.query(
                 "ITTTIIIIIII",
