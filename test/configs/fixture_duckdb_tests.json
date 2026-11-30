@@ -1696,10 +1696,9 @@
       ]
     },
     {
-      "reason": "Historical ASan heap-buffer-overflow in shredded VARIANT AnalyzeShred; requires sanitizer recheck before unskipping",
+      "reason": "PRIMARY KEY is not supported on Iceberg tables",
       "paths": [
-        "test/sql/storage/types/variant/index_fetch.test",
-        "test/sql/storage/types/variant/variant_shredded_slice.test"
+        "test/sql/storage/types/variant/index_fetch.test"
       ]
     },
     {
@@ -1945,12 +1944,6 @@
       "reason": "MAP with a NULL/unknown key type reaches the REST server and returns HTTP 500",
       "paths": [
         "test/sql/types/test_null_type.test"
-      ]
-    },
-    {
-      "reason": "Empty VARIANT object key is rewritten to element1 during the Iceberg round-trip",
-      "paths": [
-        "test/sql/storage/types/variant/variant_shredding_empty_keys.test"
       ]
     },
     {

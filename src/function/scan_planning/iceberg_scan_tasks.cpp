@@ -18,6 +18,12 @@ using TaskCodec = IcebergScanTaskCodec;
 struct IcebergScanTasksBindData : public TableFunctionData {
 	TaskCodec::InputLayout layout;
 	Value tasks;
+	//! The rows the tasks are expected to produce, before filters (EstimateTaskRows)
+	idx_t estimated_cardinality = 0;
+	//! Metadata supplied as a named argument is parsed at bind. Each execution owns its delete caches.
+	unique_ptr<const IcebergTableMetadata> call_metadata;
+	int32_t schema_id = 0;
+	Value snapshot_id {LogicalType::BIGINT};
 };
 
 enum class IcebergScanTasksExecutionMode : uint8_t { UNSELECTED, SINGLE_FILE, MULTI_FILE };
@@ -106,6 +112,13 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 		if (descriptor.IsNull()) {
 			throw InvalidInputException("iceberg_scan_tasks requires non-NULL task structs");
 		}
+		if (bind.call_metadata) {
+			if (!execution) {
+				execution = make_shared_ptr<IcebergTaskExecutionContext>(bind.call_metadata->Copy(), bind.schema_id);
+			}
+			return TaskCodec::ReadTask(context, descriptor, bind.layout, execution->metadata, execution->schema,
+			                           bind.snapshot_id);
+		}
 		auto schema = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::SCHEMA_ID, true);
 		auto snapshot = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::SNAPSHOT_ID, true);
 		auto metadata_value = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::METADATA, true);
@@ -121,13 +134,15 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 				    "iceberg_scan_tasks requires one metadata document, schema ID, and snapshot ID");
 			}
 		} else {
-			auto metadata = TaskCodec::ReadMetadata(text, IntegerValue::Get(schema), snapshot, bind.layout.schema_type);
+			auto metadata =
+			    TaskCodec::ReadMetadata(text, IntegerValue::Get(schema), snapshot, &bind.layout.schema_type);
 			execution = make_shared_ptr<IcebergTaskExecutionContext>(std::move(metadata), IntegerValue::Get(schema));
 			metadata_json = text;
 			schema_id = schema;
 			snapshot_id = snapshot;
 		}
-		return TaskCodec::ReadTask(descriptor, bind.layout, execution->metadata, execution->schema);
+		return TaskCodec::ReadTask(context, descriptor, bind.layout, execution->metadata, execution->schema,
+		                           snapshot_id);
 	}
 
 	unique_ptr<Expression> BindRowFilter(ClientContext &context, const IcebergScanTasksBindData &bind,
@@ -200,7 +215,64 @@ struct IcebergScanTasksLocalState : public LocalTableFunctionState {
 	unique_ptr<LocalTableFunctionState> scanner;
 };
 
-static unique_ptr<FunctionData> IcebergScanTasksBind(ClientContext &, TableFunctionBindInput &input,
+//! The rows a task is expected to produce: its data file's record count, less the deletes that name that file alone
+//! (deletion vectors and file-scoped position delete files). A position delete file shared by several data files
+//! and an equality delete file say nothing about how many of this file's rows they remove, so they are not counted.
+//! A task that is NULL or has no valid count is rejected when it is read; here it counts no rows.
+static idx_t EstimateTaskRows(const Value &task, const TaskCodec::InputLayout &layout) {
+	if (task.IsNull()) {
+		return 0;
+	}
+	auto &fields = StructValue::GetChildren(task);
+	auto &count = fields[layout.columns[TaskCodec::RECORD_COUNT]];
+	if (count.IsNull() || BigIntValue::Get(count) < 0) {
+		return 0;
+	}
+	const auto data_rows = UnsafeNumericCast<idx_t>(BigIntValue::Get(count));
+	auto &path = fields[layout.columns[TaskCodec::FILE_PATH]];
+	auto &deletes = fields[layout.columns[TaskCodec::DELETE_FILES]];
+	if (path.IsNull() || deletes.IsNull()) {
+		return data_rows;
+	}
+	//! Fields of TaskCodec::DeleteFileType(), which BindInput requires the delete files to have exactly
+	constexpr idx_t FILE_PATH = 0;
+	constexpr idx_t FILE_FORMAT = 1;
+	constexpr idx_t CONTENT = 2;
+	constexpr idx_t RECORD_COUNT = 4;
+	constexpr idx_t REFERENCED_DATA_FILE = 6;
+	auto &file_path = StringValue::Get(path);
+	auto &delete_files = ListValue::GetChildren(deletes);
+	unordered_set<string> counted_position_files;
+	auto rows = data_rows;
+	for (auto &delete_file : delete_files) {
+		if (delete_file.IsNull()) {
+			continue;
+		}
+		auto &delete_fields = StructValue::GetChildren(delete_file);
+		auto &delete_path = delete_fields[FILE_PATH];
+		auto &format = delete_fields[FILE_FORMAT];
+		auto &content = delete_fields[CONTENT];
+		auto &delete_count = delete_fields[RECORD_COUNT];
+		auto &referenced = delete_fields[REFERENCED_DATA_FILE];
+		if (delete_path.IsNull() || format.IsNull() || content.IsNull() ||
+		    IntegerValue::Get(content) != static_cast<int32_t>(IcebergManifestEntryContentType::POSITION_DELETES) ||
+		    delete_count.IsNull() || BigIntValue::Get(delete_count) < 0 || referenced.IsNull() ||
+		    StringValue::Get(referenced) != file_path) {
+			continue;
+		}
+		const auto deleted_rows = UnsafeNumericCast<idx_t>(BigIntValue::Get(delete_count));
+		if (StringUtil::CIEquals(StringValue::Get(format), "puffin")) {
+			// The vector includes all positional deletes for this file, including older files still in the task.
+			return data_rows - MinValue(data_rows, deleted_rows);
+		}
+		if (delete_files.size() == 1 || counted_position_files.insert(StringValue::Get(delete_path)).second) {
+			rows -= MinValue(rows, deleted_rows);
+		}
+	}
+	return rows;
+}
+
+static unique_ptr<FunctionData> IcebergScanTasksBind(ClientContext &context, TableFunctionBindInput &input,
                                                      vector<LogicalType> &types, vector<Identifier> &names) {
 	auto &tasks = input.inputs[0];
 	if (tasks.type().id() != LogicalTypeId::LIST ||
@@ -208,9 +280,74 @@ static unique_ptr<FunctionData> IcebergScanTasksBind(ClientContext &, TableFunct
 		throw BinderException("iceberg_scan_tasks requires a list of task structs");
 	}
 	auto result = make_uniq<IcebergScanTasksBindData>();
-	result->layout = TaskCodec::BindInput(ListType::GetChildType(tasks.type()), types, names);
+	auto &arguments = input.named_parameters;
+	LogicalType call_schema;
+	if (arguments.contains("metadata") || arguments.contains("schema_id") || arguments.contains("snapshot_id") ||
+	    arguments.contains("schema")) {
+		if (!arguments.contains("metadata") || !arguments.contains("schema_id")) {
+			throw BinderException(
+			    "iceberg_scan_tasks takes metadata and schema_id together, and snapshot_id and schema "
+			    "only with them");
+		}
+		auto &metadata = arguments.at("metadata");
+		auto &schema_id = arguments.at("schema_id");
+		if (metadata.IsNull() || schema_id.IsNull()) {
+			throw InvalidInputException("iceberg_scan_tasks metadata and schema_id cannot be NULL");
+		}
+		// JSON is a VARCHAR by its physical type.
+		if (metadata.type().id() != LogicalTypeId::VARCHAR && metadata.type().id() != LogicalTypeId::VARIANT) {
+			throw BinderException(
+			    "iceberg_scan_tasks argument 'metadata' has unexpected type %s (expected JSON, VARCHAR or VARIANT)",
+			    metadata.type().ToString());
+		}
+		auto json = metadata.CastAs(context, LogicalType::JSON());
+		result->schema_id = IntegerValue::Get(schema_id);
+		if (arguments.contains("snapshot_id")) {
+			result->snapshot_id = arguments.at("snapshot_id");
+		}
+		// snapshot_id and schema, named as iceberg_scan_plan()'s columns, select nothing here: when given, they are
+		// only checked against the document. (In the rows, the schema column's type also spells the scan's columns.)
+		optional_ptr<const LogicalType> given_schema;
+		if (arguments.contains("schema")) {
+			given_schema = arguments.at("schema").type();
+			if (given_schema->id() != LogicalTypeId::STRUCT) {
+				throw BinderException(
+				    "iceberg_scan_tasks argument 'schema' has unexpected type %s (expected a STRUCT of "
+				    "the scan's columns)",
+				    given_schema->ToString());
+			}
+		}
+		// A document that does not parse, or lacks the schema or the snapshot it comes with, fails here rather than
+		// at the first task.
+		result->call_metadata = make_uniq<IcebergTableMetadata>(TaskCodec::ReadMetadata(
+		    StringValue::Get(json), result->schema_id, result->snapshot_id, given_schema, "argument"));
+		// The scan's columns are the schema schema_id selects, spelled as the document spells them.
+		call_schema = TaskCodec::SchemaType(result->call_metadata->GetSchemaFromId(result->schema_id));
+	}
+	result->layout = TaskCodec::BindInput(ListType::GetChildType(tasks.type()),
+	                                      result->call_metadata ? &call_schema : nullptr, types, names);
 	result->tasks = tasks;
+	//! Without an estimate the optimizer takes the scan for one row, builds every hash join on it, and so never
+	//! sends it a join's runtime filters.
+	if (!tasks.IsNull()) {
+		//! Capped at the largest BIGINT: the optimizer takes estimates through doubles, and one of 2^64 does not
+		//! convert back.
+		constexpr idx_t MAX_ESTIMATE = idx_t(NumericLimits<int64_t>::Maximum());
+		for (auto &task : ListValue::GetChildren(tasks)) {
+			auto rows = EstimateTaskRows(task, result->layout);
+			result->estimated_cardinality = rows > MAX_ESTIMATE - result->estimated_cardinality
+			                                    ? MAX_ESTIMATE
+			                                    : result->estimated_cardinality + rows;
+		}
+	}
 	return std::move(result);
+}
+
+//! An estimate, not a maximum: a descriptor's record count is the caller's to state, and deletes, row filters and
+//! the scan's own filters only remove rows from it. iceberg_scan, whose counts are the manifests', gives both.
+static unique_ptr<NodeStatistics> IcebergScanTasksCardinality(ClientContext &, const FunctionData *bind_data) {
+	auto &bind = bind_data->Cast<IcebergScanTasksBindData>();
+	return make_uniq<NodeStatistics>(bind.estimated_cardinality);
 }
 
 static void IcebergScanTasksFunction(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
@@ -297,7 +434,17 @@ static virtual_column_map_t IcebergScanTasksVirtualColumns(ClientContext &, opti
 
 TableFunctionSet IcebergFunctions::GetIcebergScanTasksFunction() {
 	TableFunction function("iceberg_scan_tasks", {LogicalType::ANY}, IcebergScanTasksFunction, IcebergScanTasksBind);
+	// The tasks' shared context, once for the call rather than in every row (see IcebergScanTasksBindData): metadata
+	// as JSON, VARCHAR or VARIANT and schema_id, and optionally snapshot_id and schema, a value of the STRUCT type of
+	// the scan's columns, NULL or not.
+	function.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("snapshot_id", LogicalType::BIGINT)
+		    .Add("schema_id", LogicalType::INTEGER)
+		    .Add("metadata", LogicalType::ANY)
+		    .Add("schema", LogicalType::ANY);
+	});
 	function.get_virtual_columns = IcebergScanTasksVirtualColumns;
+	function.cardinality = IcebergScanTasksCardinality;
 	function.get_partition_stats = IcebergScanTasksGetPartitionStats;
 	function.init_global = [](ClientContext &context,
 	                          TableFunctionInitInput &input) -> unique_ptr<GlobalTableFunctionState> {
@@ -314,6 +461,11 @@ TableFunctionSet IcebergFunctions::GetIcebergScanTasksFunction() {
 	};
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
+	// Forward single-column expression filters (including NOT IN) to the task's Parquet reader. It applies
+	// the residual to rows that survive partition pruning. Throwing expressions must stay above the scan.
+	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &expr) {
+		return expr.IsConsistent() && !expr.CanThrow();
+	};
 	function.order_preservation_type = OrderPreservationType::NO_ORDER;
 	return TableFunctionSet(function);
 }
