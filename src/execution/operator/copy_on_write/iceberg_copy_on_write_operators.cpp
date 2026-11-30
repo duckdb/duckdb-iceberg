@@ -115,6 +115,10 @@ IcebergCopyOnWriteLineageCheck::IcebergCopyOnWriteLineageCheck(PhysicalPlan &phy
                                                                string statement)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.GetTypes(), child.estimated_cardinality),
       statement(std::move(statement)) {
+	if (types.size() < 2) {
+		throw InternalException("Copy-on-write %s: the kept rows do not end with the row lineage columns",
+		                        this->statement);
+	}
 	children.push_back(child);
 }
 
@@ -123,7 +127,6 @@ OperatorResultType IcebergCopyOnWriteLineageCheck::Execute(ExecutionContext &con
                                                            OperatorState &state) const {
 	//! The kept rows end with _row_id and _last_updated_sequence_number
 	auto column_count = input.ColumnCount();
-	D_ASSERT(column_count >= 2);
 	if (input.size() && (VectorOperations::HasNull(input.data[column_count - 2]) ||
 	                     VectorOperations::HasNull(input.data[column_count - 1]))) {
 		throw InvalidInputException("Copy-on-write %s cannot preserve uncommitted row lineage. "

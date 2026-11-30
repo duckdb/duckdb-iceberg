@@ -328,7 +328,11 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 	const bool with_row_lineage = table.table_info.GetMetadata().iceberg_version >= 3;
 	auto match_column_count = match_plan.types.size();
 	const idx_t lineage_column_count = with_row_lineage ? 1 : 0;
-	D_ASSERT(match_column_count >= 2 + lineage_column_count);
+	if (match_column_count < 2 + lineage_column_count) {
+		throw InternalException(
+		    "Copy-on-write UPDATE: the scan has %llu columns, expected the row id columns at the end",
+		    match_column_count);
+	}
 	vector<idx_t> row_id_indexes {match_column_count - lineage_column_count - 2,
 	                              match_column_count - lineage_column_count - 1};
 	vector<LogicalType> row_id_types {match_plan.types[row_id_indexes[0]], match_plan.types[row_id_indexes[1]]};
@@ -402,7 +406,10 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 
 	//! raw: the matched rows' filename and file_row_number, and for an UPDATE their new version, with the types of
 	//! the rows the rewrite writes
-	D_ASSERT(!is_update || values.size() == column_count);
+	if (is_update && values.size() != column_count) {
+		throw InternalException("Copy-on-write UPDATE: got %llu new values for the %llu written columns", values.size(),
+		                        column_count);
+	}
 	for (idx_t i = 0; i < values.size(); i++) {
 		if (values[i]->GetReturnType() != column_types[i]) {
 			values[i] = BoundCastExpression::AddCastToType(context, std::move(values[i]), column_types[i]);
@@ -561,7 +568,10 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	                                      CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	plan->ResolveOperatorTypes();
 	auto &rows_plan = planner.CreatePlan(*plan);
-	D_ASSERT(rows_plan.GetTypes().size() == column_count);
+	if (rows_plan.GetTypes().size() != column_count) {
+		throw InternalException("Copy-on-write %s: the planned rows have %llu columns, expected %llu", statement,
+		                        rows_plan.GetTypes().size(), column_count);
+	}
 	if (!touched_rows_ref.counter || (updated_rows_ref && !updated_rows_ref->counter)) {
 		throw InternalException("Copy-on-write %s: the rows are not counted", statement);
 	}
