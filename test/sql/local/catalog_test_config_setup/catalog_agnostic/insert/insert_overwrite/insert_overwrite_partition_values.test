@@ -335,11 +335,20 @@ EXECUTE overwrite_values(5.5, 1.5, 99);
 statement ok
 EXECUTE overwrite_values('05', '1.50', 25);
 
+# Padding does not change an exact value. A nonzero digit past the column's scale still matters.
+statement ok
+EXECUTE overwrite_values(repeat('0', 40) || '5', '1.5' || repeat('0', 40), 26);
+
+statement error
+EXECUTE overwrite_values(5, '1.50' || repeat('0', 40) || '1', 99);
+----
+the value does not fit the type exactly
+
 # nothing but the statements that were taken changed the table
 query IIITTTT
 SELECT id, i, b, d, w, y, x FROM my_datalake.default.overwrite_values;
 ----
-25	5	5	1.50	1.50	1.50	0.5
+26	5	5	1.50	1.50	1.50	0.5
 
 statement ok
 DEALLOCATE overwrite_values;

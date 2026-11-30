@@ -64,23 +64,32 @@ idx_t IcebergInsertOverwrite::ResolvePartitionColumn(const IcebergTableMetadata 
 
 namespace {
 
-//! Whether 'text' is a plain number, [+-]digits[.digits], and how many digits it has on each side of the point
-bool ParsePlainNumber(const string &text, idx_t &integer_digits, idx_t &fraction_digits) {
+//! The scale needed to represent a plain number exactly, ignoring trailing fractional zeros.
+optional<idx_t> RequiredScale(const string &text) {
 	idx_t position = 0;
 	if (position < text.size() && (text[position] == '+' || text[position] == '-')) {
 		position++;
 	}
-	integer_digits = 0;
-	fraction_digits = 0;
-	for (; position < text.size() && StringUtil::CharacterIsDigit(text[position]); position++) {
-		integer_digits++;
+	const auto integer_start = position;
+	while (position < text.size() && StringUtil::CharacterIsDigit(text[position])) {
+		position++;
 	}
+	bool has_digits = position > integer_start;
+	idx_t scale = 0;
 	if (position < text.size() && text[position] == '.') {
-		for (position++; position < text.size() && StringUtil::CharacterIsDigit(text[position]); position++) {
-			fraction_digits++;
+		const auto fraction_start = ++position;
+		while (position < text.size() && StringUtil::CharacterIsDigit(text[position])) {
+			if (text[position] != '0') {
+				scale = position + 1 - fraction_start;
+			}
+			position++;
 		}
+		has_digits |= position > fraction_start;
 	}
-	return position == text.size() && integer_digits + fraction_digits > 0;
+	if (!has_digits || position != text.size()) {
+		return nullopt;
+	}
+	return scale;
 }
 
 } // namespace
@@ -98,40 +107,26 @@ Value IcebergInsertOverwrite::CastPartitionValue(ClientContext &context, const V
 	if (value.IsNull()) {
 		return std::move(*result);
 	}
-	//! A cast that rounds, as an INSERT does, would replace the rows of another value: the value has to round-trip
-	Value source = value;
-	bool exact = true;
+	//! Rounding could select a different partition.
+	bool exact;
 	if (from_string) {
 		if (!type.IsIntegral() && type.id() != LogicalTypeId::DECIMAL) {
 			//! For every other type the cast is how the string is read
 			return std::move(*result);
 		}
-		//! The number the text denotes, with every digit it has: a type with fewer digits would round it first
+		//! The cast checked the range. Check the original digits for a fraction the column cannot represent.
 		auto text = value.GetValue<string>();
 		StringUtil::Trim(text);
-		idx_t integer_digits;
-		idx_t fraction_digits;
-		if (!ParsePlainNumber(text, integer_digits, fraction_digits)) {
+		auto scale = RequiredScale(text);
+		if (!scale) {
 			throw BinderException("PARTITION value %s cannot be used for column \"%s\" of type %s: a number for this "
 			                      "column is written as digits with an optional fraction",
 			                      value.ToSQLString(), column_name, type.ToString());
 		}
-		const auto digits = integer_digits + fraction_digits;
-		optional<Value> denoted;
-		if (digits <= Decimal::MAX_WIDTH_DECIMAL) {
-			auto denoted_type =
-			    LogicalType::DECIMAL(NumericCast<uint8_t>(digits), NumericCast<uint8_t>(fraction_digits));
-			denoted = Value(text).TryCastAs(context, denoted_type);
-		}
-		//! With more digits than a number holds it is no value of the column
-		exact = denoted.has_value();
-		if (denoted) {
-			source = std::move(*denoted);
-		}
-	}
-	if (exact) {
-		auto round_trip = result->TryCastAs(context, source.type());
-		exact = round_trip && Value::NotDistinctFrom(*round_trip, source);
+		exact = *scale <= (type.id() == LogicalTypeId::DECIMAL ? DecimalType::GetScale(type) : 0);
+	} else {
+		auto round_trip = result->TryCastAs(context, value.type());
+		exact = round_trip && Value::NotDistinctFrom(*round_trip, value);
 	}
 	if (!exact) {
 		throw BinderException(

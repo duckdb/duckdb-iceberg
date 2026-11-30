@@ -297,3 +297,37 @@ DROP TABLE my_datalake.default.overwrite_evolution2;
 
 statement ok
 DROP TABLE my_datalake.default.overwrite_evolution3;
+
+# After promotion, the old FLOAT value and the nearest DOUBLE to the same decimal are distinct partitions.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.overwrite_promoted;
+
+statement ok
+CREATE TABLE my_datalake.default.overwrite_promoted (id INTEGER, p FLOAT) PARTITIONED BY (p);
+
+statement ok
+INSERT INTO my_datalake.default.overwrite_promoted VALUES (1, 0.1);
+
+statement ok
+ALTER TABLE my_datalake.default.overwrite_promoted ALTER p TYPE DOUBLE;
+
+statement ok
+INSERT OVERWRITE my_datalake.default.overwrite_promoted VALUES (2, 0.1::DOUBLE);
+
+query II
+SELECT id, p = 0.1::DOUBLE FROM my_datalake.default.overwrite_promoted ORDER BY id;
+----
+1	false
+2	true
+
+statement ok
+INSERT OVERWRITE my_datalake.default.overwrite_promoted VALUES (3, 0.1::FLOAT::DOUBLE);
+
+query II
+SELECT id, p = 0.1::DOUBLE FROM my_datalake.default.overwrite_promoted ORDER BY id;
+----
+2	true
+3	false
+
+statement ok
+DROP TABLE my_datalake.default.overwrite_promoted;

@@ -31,6 +31,8 @@ static const char *WriteOperationName(IcebergWriteOperation operation) {
 	switch (operation) {
 	case IcebergWriteOperation::INSERT:
 		return "INSERT";
+	case IcebergWriteOperation::INSERT_OVERWRITE:
+		return "INSERT_OVERWRITE";
 	case IcebergWriteOperation::CTAS:
 		return "CTAS";
 	case IcebergWriteOperation::UPDATE:

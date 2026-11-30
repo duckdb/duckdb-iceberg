@@ -35,8 +35,10 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 
 namespace duckdb {
@@ -61,7 +63,7 @@ struct IcebergOverwritePartitionEntry {
 struct IcebergBoundOverwrite {
 	//! Every column the clause names
 	vector<string> partition_columns;
-	//! The entries that have a value, cast to the type of their column
+	//! The static entries in column type. An unbound parameter has a typed NULL placeholder until EXECUTE.
 	vector<std::pair<string, Value>> static_values;
 	//! A value is a parameter that has no value yet: the statement is only being prepared
 	bool missing_static_values = false;
@@ -326,7 +328,12 @@ protected:
 struct IcebergOverwritePlannerState : public ClientContextState {
 	static constexpr const char *NAME = "iceberg_insert_overwrite";
 
-	reference_map_t<const Binder, IcebergBoundOverwrite> pending;
+	struct PendingOverwrite {
+		IcebergBoundOverwrite bound;
+		//! For BY NAME the binder fills node.columns with the original query's output names.
+		optional_ptr<const vector<Identifier>> by_name_columns;
+	};
+	reference_map_t<const Binder, PendingOverwrite> pending;
 
 	void QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) override {
 		//! A bind that failed never reached the post-bind hook
@@ -340,7 +347,7 @@ void VerifyIcebergTable(TableCatalogEntry &table) {
 	}
 }
 
-//! Evaluates the static PARTITION values and adds them to the query of 'node', which supplies the other columns
+//! Binds the static PARTITION values. Positional inserts supply them as extra source columns.
 void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &node, IcebergBoundOverwrite &result) {
 	//! The table, found as the binder will find it. A missing table is the binder's error to report
 	auto table_name = input.binder.BindTableName(node.qualified_name);
@@ -380,53 +387,50 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 		auto expression = entry.value->Copy();
 		ConstantBinder value_binder(input.binder, input.context, "PARTITION values");
 		auto bound = value_binder.Bind(expression);
-		unique_ptr<ParsedExpression> written_value;
-		if (bound->HasParameter()) {
+		const auto has_parameter = bound->HasParameter();
+		Value value(column.Type());
+		if (has_parameter) {
 			//! PREPARE: the value comes with EXECUTE, which binds the statement again
 			result.missing_static_values = true;
-			written_value = entry.value->Copy();
 		} else {
 			if (!bound->IsFoldable()) {
 				throw BinderException("PARTITION value %s of column \"%s\" is not a constant", entry.value->ToString(),
 				                      entry.column);
 			}
-			auto value = IcebergInsertOverwrite::CastPartitionValue(
+			value = IcebergInsertOverwrite::CastPartitionValue(
 			    input.context, ExpressionExecutor::EvaluateScalar(input.context, *bound), column.Type(), column_name);
-			written_value = ConstantExpression::FromValue(value);
-			result.static_values.emplace_back(column_name, std::move(value));
 		}
-		//! Named after the column, for BY NAME
-		written_value->SetAlias(Identifier(column_name));
-		static_columns.insert(column_name);
-		static_column_names.emplace_back(column_name);
-		static_expressions.push_back(std::move(written_value));
+		if (node.column_order == InsertColumnOrder::INSERT_BY_POSITION) {
+			static_columns.insert(column_name);
+			static_column_names.emplace_back(column_name);
+			static_expressions.push_back(has_parameter ? entry.value->Copy() : ConstantExpression::FromValue(value));
+		}
+		result.static_values.emplace_back(column_name, std::move(value));
 	}
 
-	if (node.column_order == InsertColumnOrder::INSERT_BY_POSITION) {
-		if (node.columns.empty()) {
-			//! The query supplies the columns that have no static value, in table order
-			for (auto &column : table_columns.Physical()) {
-				if (!static_columns.count(column.Name().GetIdentifierName())) {
-					node.columns.push_back(column.Name());
-				}
+	if (node.column_order == InsertColumnOrder::INSERT_BY_NAME) {
+		//! Wrapping the query in SELECT * would disambiguate duplicate names before the INSERT binder sees them.
+		return;
+	}
+	if (node.columns.empty()) {
+		//! The query supplies the columns that have no static value, in table order
+		for (auto &column : table_columns.Physical()) {
+			if (!static_columns.count(column.Name().GetIdentifierName())) {
+				node.columns.push_back(column.Name());
 			}
-		}
-		for (auto &name : static_column_names) {
-			node.columns.push_back(name);
-		}
-		auto values_list = node.GetValuesList();
-		if (values_list) {
-			//! A VALUES list stays the source of the INSERT, which binds DEFAULT and the type of each column for it
-			for (auto &row : values_list->values) {
-				for (auto &expression : static_expressions) {
-					row.push_back(expression->Copy());
-				}
-			}
-			return;
 		}
 	}
-	if (node.GetValuesList()) {
-		//! BY NAME with a VALUES list: left as written, the binder refuses it
+	for (auto &name : static_column_names) {
+		node.columns.push_back(name);
+	}
+	auto values_list = node.GetValuesList();
+	if (values_list) {
+		//! A VALUES list stays the source of the INSERT, which binds DEFAULT and the type of each column for it
+		for (auto &row : values_list->values) {
+			for (auto &expression : static_expressions) {
+				row.push_back(expression->Copy());
+			}
+		}
 		return;
 	}
 	//! SELECT *, <static values> FROM (<query>)
@@ -482,7 +486,11 @@ void PreBindInsertOverwrite(PlannerExtensionInput &input, SQLStatement &statemen
 	}
 	auto state =
 	    input.context.registered_state->GetOrCreate<IcebergOverwritePlannerState>(IcebergOverwritePlannerState::NAME);
-	state->pending[input.binder] = std::move(bound);
+	auto &pending = state->pending[input.binder];
+	pending.bound = std::move(bound);
+	pending.by_name_columns = has_static_values && overwrite->column_order == InsertColumnOrder::INSERT_BY_NAME
+	                              ? &overwrite->columns
+	                              : nullptr;
 }
 
 void FindInserts(unique_ptr<LogicalOperator> &op, vector<reference<unique_ptr<LogicalOperator>>> &inserts) {
@@ -494,6 +502,23 @@ void FindInserts(unique_ptr<LogicalOperator> &op, vector<reference<unique_ptr<Lo
 	}
 }
 
+//! Bind BY NAME against the query as written, then fill the omitted static columns in table order.
+void ApplyStaticValuesByName(Binder &binder, LogicalInsert &insert, const vector<Identifier> &columns,
+                             const IcebergBoundOverwrite &overwrite) {
+	identifier_set_t source_names(columns.begin(), columns.end());
+	auto &source = insert.children[0];
+	auto projection = LogicalProjection::CreateIdentity(binder.GenerateTableIndex(), std::move(source));
+	for (auto &entry : overwrite.static_values) {
+		Identifier name(entry.first);
+		if (source_names.count(name)) {
+			throw BinderException("Duplicate column name %s in INSERT", name);
+		}
+		auto &column = insert.table.GetColumns().GetColumn(name);
+		projection->expressions[column.Physical().index] = make_uniq<BoundConstantExpression>(entry.second);
+	}
+	source = std::move(projection);
+}
+
 void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &statement) {
 	auto state = input.context.registered_state->Get<IcebergOverwritePlannerState>(IcebergOverwritePlannerState::NAME);
 	if (!state) {
@@ -503,7 +528,7 @@ void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &state
 	if (entry == state->pending.end()) {
 		return;
 	}
-	auto overwrite = std::move(entry->second);
+	auto pending = std::move(entry->second);
 	state->pending.erase(entry);
 
 	vector<reference<unique_ptr<LogicalOperator>>> inserts;
@@ -519,7 +544,10 @@ void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &state
 		throw InternalException("INSERT OVERWRITE was bound to %d inserts", inserts.size());
 	}
 	auto &insert = inserts[0].get();
-	auto wrapper = make_uniq<IcebergLogicalInsertOverwrite>(std::move(overwrite));
+	if (pending.by_name_columns) {
+		ApplyStaticValuesByName(input.binder, insert->Cast<LogicalInsert>(), *pending.by_name_columns, pending.bound);
+	}
+	auto wrapper = make_uniq<IcebergLogicalInsertOverwrite>(std::move(pending.bound));
 	wrapper->children.push_back(std::move(insert));
 	insert = std::move(wrapper);
 }

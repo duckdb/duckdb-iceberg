@@ -482,6 +482,8 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		operation = IcebergWriteOperation::UPDATE;
 	} else if (ctas_copy_op) {
 		operation = IcebergWriteOperation::CTAS;
+	} else if (overwrite) {
+		operation = IcebergWriteOperation::INSERT_OVERWRITE;
 	}
 	IcebergWrittenFiles::Record(context, table_info, operation, files);
 	return SinkFinalizeType::READY;

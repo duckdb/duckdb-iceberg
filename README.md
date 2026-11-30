@@ -11,7 +11,7 @@ stages in the connection's temporary table `temp.main.iceberg_written_files`.
 Each row contains `query_id`, `table`, `file_path`, `record_count`,
 `file_size_in_bytes`, `operation`, and `written_at`.
 
-The operation is `INSERT`, `CTAS`, `UPDATE`, `MERGE_INSERT`, `MERGE_UPDATE`,
+The operation is `INSERT`, `INSERT_OVERWRITE`, `CTAS`, `UPDATE`, `MERGE_INSERT`, `MERGE_UPDATE`,
 `COPY_ON_WRITE_DELETE`, or `REWRITE_DATA_FILES`. MERGE's insert and update actions
 share a query ID but have separate operation labels. Operations that write no new
 data files produce no rows.
