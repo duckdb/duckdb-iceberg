@@ -2,6 +2,7 @@
 
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -255,6 +256,13 @@ IRCAPITableCredentials IcebergTable::GetVendedCredentials(ClientContext &context
 	return GetVendedCredentials(context, storage_credentials);
 }
 
+static string CredentialLogTableName(ClientContext &context, const IcebergTable &table) {
+	auto schema_path = StringUtil::Join(table.schema.namespace_items, ".",
+	                                    [](const string &part) { return SQLQuotedIdentifier::ToString(part); });
+	return IcebergLogType::Redact(context,
+	                              StringUtil::Format("%s.%s.%s", table.catalog.GetName(), schema_path, table.name));
+}
+
 IRCAPITableCredentials
 IcebergTable::GetVendedCredentials(ClientContext &context,
                                    const vector<rest_api_objects::StorageCredential> &storage_credentials,
@@ -290,8 +298,7 @@ IcebergTable::GetVendedCredentials(ClientContext &context,
 	// Detect storage type from metadata location
 	const auto &table_location = GetMetadata().GetLocation();
 	string storage_type = DetectStorageType(table_location);
-	auto log_table_name = IcebergLogType::Redact(
-	    context, StringUtil::Format("%s.%s.%s", catalog.GetName(), schema.GetNamespaceKey(), name));
+	auto log_table_name = CredentialLogTableName(context, *this);
 	DUCKDB_LOG_DEBUG(
 	    context, "Iceberg table '%s': preparing %llu storage credentials for storage type '%s' at location '%s'",
 	    log_table_name, storage_credentials.size(), storage_type, IcebergLogType::Redact(context, table_location));
@@ -772,8 +779,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 
 	auto &info = *table_credentials.config;
 	D_ASSERT(info.scope.empty());
-	auto log_table_name = IcebergLogType::Redact(
-	    context, StringUtil::Format("%s.%s.%s", catalog.GetName(), schema.GetNamespaceKey(), name));
+	auto log_table_name = CredentialLogTableName(context, *this);
 	string storage_scope;
 	const char *scope_source;
 	auto data_path = GetMetadata().table_properties.find("write.data.path");
