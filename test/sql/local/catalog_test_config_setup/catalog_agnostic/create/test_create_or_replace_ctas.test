@@ -102,5 +102,47 @@ SELECT * FROM my_datalake.default.cor_ctas_failed;
 ----
 does not exist
 
+# An explicit location can name the same table. Reject relocation before publishing a new schema or rows.
+statement error
+CREATE OR REPLACE TABLE my_datalake.default.cor_ctas
+WITH ('location' = getvariable('cor_ctas_identity').location || '/other') AS SELECT 42 replacement;
+----
+cannot change the location
+
+foreach property format-version write.parquet.compression-codec
+
+statement error
+CREATE OR REPLACE TABLE my_datalake.default.cor_ctas WITH ('{property}' = NULL) AS SELECT 42 replacement;
+----
+Binder Error: NULL is not supported as a valid option
+
+endloop
+
+query I
+SELECT id FROM my_datalake.default.cor_ctas;
+----
+11
+
+statement ok
+CREATE TEMP SEQUENCE cor_property START 1;
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.cor_ctas
+WITH ('LOCATION' = getvariable('cor_ctas_identity').location || '/', 'generation' = nextval('cor_property'))
+AS SELECT 42 replacement;
+
+query III
+SELECT (SELECT replacement FROM my_datalake.default.cor_ctas),
+       metadata."table-uuid"::VARCHAR = getvariable('cor_ctas_identity').uuid,
+       metadata.location::VARCHAR = getvariable('cor_ctas_identity').location
+FROM iceberg_load_table_response(my_datalake.default.cor_ctas);
+----
+42	true	true
+
+query T
+SELECT value FROM iceberg_table_properties(my_datalake.default.cor_ctas) WHERE key = 'generation';
+----
+1
+
 statement ok
 DROP TABLE my_datalake.default.cor_ctas;

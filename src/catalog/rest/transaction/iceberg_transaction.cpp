@@ -199,7 +199,8 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		AssertCurrentSchemaIdRequirement requirement(transaction_data.initial_schema_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create && transaction_data.drops_field) {
+	// Replacements plan their files against the same layout IDs they publish at commit.
+	if (!has_assert_create && (transaction_data.drops_field || transaction_data.replaces_table)) {
 		AssertDefaultSpecIdRequirement spec(transaction_data.initial_default_spec_id);
 		spec.CreateRequirement(db, context, commit_state);
 		// V1 metadata can omit the default sort order, which means unsorted.

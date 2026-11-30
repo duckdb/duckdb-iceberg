@@ -317,18 +317,28 @@ TEST_CASE("Replacement and subsequent insertion do not open old manifests", "[ic
 	auto scan = test.connection.Query("SELECT * FROM lake.default.t");
 	REQUIRE(scan->HasError());
 	REQUIRE_THAT(scan->GetError(), Catch::Contains("unavailable-replacement-manifest.avro"));
+	Query(test.connection, "CALL enable_logging('HTTP')");
 	Query(test.connection, "BEGIN");
-	test.Replace();
+	test.Catalog().attach_options.purge_requested = true;
 	SECTION("Insert before committing the replacement") {
+		Query(test.connection, "CREATE OR REPLACE TABLE lake.default.t (id INTEGER)");
 		Query(test.connection, "INSERT INTO lake.default.t VALUES (7)");
 		Query(test.connection, "COMMIT");
 	}
 	SECTION("Insert after committing the replacement") {
+		Query(test.connection, "CREATE OR REPLACE TABLE lake.default.t (id INTEGER)");
 		Query(test.connection, "COMMIT");
 		Query(test.connection, "INSERT INTO lake.default.t VALUES (7)");
 	}
+	SECTION("CTAS commits without opening the old manifest list") {
+		Query(test.connection, "CREATE OR REPLACE TABLE lake.default.t AS SELECT 7 id");
+		Query(test.connection, "COMMIT");
+	}
 	REQUIRE(Scalar(test.connection, "SELECT id FROM lake.default.t") == Value::INTEGER(7));
 	REQUIRE(Scalar(test.connection, "SELECT count(*) FROM iceberg_snapshots(lake.default.t)") == Value::BIGINT(2));
+	REQUIRE(Scalar(test.connection, "SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'DELETE' "
+	                                "OR (request.type = 'POST' AND request.url LIKE '%/namespaces/default/tables')") ==
+	        Value::BIGINT(0));
 }
 
 TEST_CASE("Snapshotless replacement succeeds", "[iceberg_replacement]") {
@@ -493,6 +503,17 @@ TEST_CASE("Replacement definitions replace reset and reuse partitioning and sort
 	Query(test.connection, "INSERT INTO lake.default.t VALUES (8)");
 	Query(test.connection, "COMMIT");
 	CheckRows(test.connection, {8});
+}
+
+TEST_CASE("V1 replacement cannot reuse a partition field ID from a longer historical spec", "[iceberg_replacement]") {
+	ReplacementTest test(2, false);
+	Query(test.connection, "ALTER TABLE lake.default.t SET PARTITIONED BY (id)");
+	Query(test.connection, "ALTER TABLE lake.default.t RESET PARTITIONED BY");
+	Query(test.connection, "BEGIN");
+	// The mock stores v2 tables. Apply v1's positional rules to this history with spec 0 current again.
+	test.WritableTable().GetMetadataMutable().iceberg_version = 1;
+	REQUIRE_THROWS_WITH(test.Define("(id INTEGER) PARTITIONED BY (bucket(4, id))"),
+	                    Catch::Contains("reusing a previously assigned ID"));
 }
 
 TEST_CASE("Replacement definitions merge properties and keep table identity and location", "[iceberg_replacement]") {

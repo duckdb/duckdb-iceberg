@@ -13,8 +13,17 @@ include test/sql/init_requires
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.cor_history;
 
+# Empty CTAS on a missing target follows ordinary creation and has no snapshot.
 statement ok
-CREATE TABLE my_datalake.default.cor_history AS SELECT 1 a;
+CREATE OR REPLACE TABLE my_datalake.default.cor_history AS SELECT 1 a WHERE false;
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.cor_history);
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.cor_history VALUES (1);
 
 statement ok
 SET VARIABLE cor_snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.cor_history));

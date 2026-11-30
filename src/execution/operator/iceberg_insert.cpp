@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -1356,14 +1358,13 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 	auto binder = Binder::CreateBinder(context);
 	TableFunctionBinder property_binder(*binder, context, "format-version");
 	for (auto &option : create_info.options) {
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = property_binder.Bind(expr_copy);
-		if (bound_expr->HasParameter()) {
-			throw ParameterNotResolvedException();
-		}
-		auto val = ExpressionExecutor::EvaluateScalar(context, *bound_expr, true);
-		if (StringUtil::CIEquals(option.first, "format-version")) {
-			auto version = val.DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+		const auto is_version = StringUtil::CIEquals(option.first, "format-version");
+		auto val = IcebergTableSet::ParseTableProperty(property_binder, context, *option.second, option.first,
+		                                               is_version ? LogicalType::INTEGER : LogicalType::VARCHAR);
+		// The copy operator creates the table later. Use the same value for planning and for the catalog commit.
+		option.second = ConstantExpression::FromValue(val);
+		if (is_version) {
+			auto version = val.GetValue<int32_t>();
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
@@ -1371,11 +1372,14 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
 			}
 			metadata->iceberg_version = version;
+		} else if (!StringUtil::CIEquals(option.first, "location")) {
+			metadata->table_properties[option.first] = val.GetValue<string>();
 		}
-		metadata->table_properties[option.first] = val.GetValue<string>();
 	}
-	// Match the default persisted by CreateNewEntry when planning the first CTAS write.
-	metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	if (!replacement_metadata) {
+		// Only newly created tables get DuckDB's default for variant shredding.
+		metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	}
 
 	// Resolve nested field IDs and storage types exactly as table creation does.
 	int32_t last_column_id;

@@ -36,6 +36,7 @@
 #include "iceberg_options.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 
+#include <algorithm>
 #include <climits>
 
 namespace duckdb {
@@ -595,6 +596,43 @@ IcebergSortOrder IcebergTable::BuildSortOrder(ClientContext &context,
 	return BuildSortOrder(context, orders, schema, sort_order_id);
 }
 
+static void PreserveV1PartitionFields(IcebergPartitionSpec &spec, const IcebergPartitionSpec &previous,
+                                      idx_t next_field_id) {
+	auto requested_fields = std::move(spec.fields);
+	case_insensitive_set_t names;
+	for (auto &field : requested_fields) {
+		names.insert(field.GetPartitionSpecFieldName());
+	}
+	for (auto &field : previous.fields) {
+		auto match = std::find_if(requested_fields.begin(), requested_fields.end(),
+		                          [&](const IcebergPartitionSpecField &requested) { return field.Equals(requested); });
+		if (match != requested_fields.end()) {
+			match->partition_field_id = field.partition_field_id;
+			spec.fields.push_back(std::move(*match));
+			requested_fields.erase(match);
+		} else {
+			// V1 readers use positions. Keep the slot and its ID when the field is retired.
+			auto retired = field;
+			retired.transform = IcebergTransform("void");
+			auto name = field.GetPartitionSpecFieldName();
+			while (!names.insert(name).second) {
+				name += "_" + to_string(field.partition_field_id);
+			}
+			retired.SetPartitionSpecFieldName(name);
+			spec.fields.push_back(std::move(retired));
+		}
+	}
+	// An older default spec can be shorter than the table's allocation history.
+	if (!requested_fields.empty() && next_field_id != 1000 + spec.fields.size()) {
+		throw InvalidInputException("Cannot extend this Iceberg V1 partition spec with sequential field IDs without "
+		                            "reusing a previously assigned ID. Upgrade to format-version 2 or higher.");
+	}
+	for (auto &field : requested_fields) {
+		field.partition_field_id = next_field_id++;
+		spec.fields.push_back(std::move(field));
+	}
+}
+
 void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
                                     const vector<unique_ptr<ParsedExpression>> &partition_keys,
                                     const IcebergTableSchema &schema) {
@@ -637,11 +675,15 @@ void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
 		}
 	}
 	new_spec.FinalizeFieldNames(schema, first_new_field_id);
+	if (metadata.iceberg_version == 1) {
+		PreserveV1PartitionFields(new_spec, metadata.GetLatestPartitionSpec(), first_new_field_id);
+	}
 
 	// if spec definition already exists in a previous spec definition, set it to that spec id
 	// (some catalog may allow duplicate definitions, others not)
 	auto existing_spec_id = GetExistingSpecId(new_spec);
 	auto &transaction_data = GetOrCreateTransactionData(transaction);
+	transaction_data.TableAddAssertLastAssignedPartitionId();
 	if (existing_spec_id) {
 		metadata.default_spec_id = *existing_spec_id;
 		transaction_data.TableSetDefaultSpec();

@@ -350,8 +350,9 @@ void IcebergTableSet::ApplyListResult(IcebergListTablesResult tables) {
 	}
 }
 
-static Value ParseTableProperty(TableFunctionBinder &binder, ClientContext &context, const ParsedExpression &expr_ref,
-                                const string &property_name, const LogicalType &type) {
+Value IcebergTableSet::ParseTableProperty(TableFunctionBinder &binder, ClientContext &context,
+                                          const ParsedExpression &expr_ref, const string &property_name,
+                                          const LogicalType &type) {
 	auto expr = expr_ref.Copy();
 	auto bound_expr = binder.Bind(expr);
 	if (bound_expr->HasParameter()) {

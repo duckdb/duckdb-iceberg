@@ -41,6 +41,27 @@ SELECT metadata."format-version" FROM iceberg_load_table_response(my_datalake.de
 ----
 3
 
+# A replacement inherits Iceberg's unshredded layout when the existing table has no shredding property.
+statement ok
+ALTER TABLE my_datalake.default.cor_v3 RESET ('write.parquet.shred-variants');
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.cor_v3 AS SELECT 3::VARIANT v;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE cor_variant_file = (SELECT file_path FROM iceberg_metadata(my_datalake.default.cor_v3));
+
+query I
+SELECT count(*) FROM parquet_schema(getvariable('cor_variant_file')) WHERE name = 'typed_value';
+----
+0
+
+statement ok
+COMMIT;
+
 statement error
 CREATE OR REPLACE TABLE my_datalake.default.cor_v3 WITH ('FORMAT-VERSION' = 2) AS SELECT 4 id;
 ----

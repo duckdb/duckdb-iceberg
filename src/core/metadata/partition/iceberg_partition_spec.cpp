@@ -114,6 +114,7 @@ const vector<IcebergPartitionSpecField> &IcebergPartitionSpec::GetFields() const
 void IcebergPartitionSpecField::SetPartitionSpecFieldName(const string &column_name, const string &suffix) {
 	switch (transform.Type()) {
 	case IcebergTransformType::IDENTITY:
+	case IcebergTransformType::VOID_TRANSFORM:
 		name = column_name;
 		break;
 	case IcebergTransformType::BUCKET:
