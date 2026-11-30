@@ -110,7 +110,8 @@ COPY (
 	       1000::BIGINT AS manifest_length, 0::INTEGER AS partition_spec_id,
 	       0::INTEGER AS content, (idx + 3)::BIGINT AS sequence_number,
 	       2::BIGINT AS min_sequence_number, (idx + 3)::BIGINT AS added_snapshot_id,
-	       (CASE WHEN idx < 2 THEN 2 ELSE 0 END)::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count,
+	       (CASE WHEN '{layout}' = 'all' AND idx = 0 THEN NULL WHEN idx < 2 THEN 2 ELSE 0 END)::INTEGER AS added_files_count,
+	       0::INTEGER AS existing_files_count,
 	       ('{layout}' <> 'hidden')::INTEGER AS deleted_files_count,
 	       (CASE WHEN idx < 2 THEN 2 ELSE 0 END)::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count,
 	       ('{layout}' <> 'hidden')::BIGINT AS deleted_rows_count
@@ -152,10 +153,12 @@ SELECT count(*) FROM my_datalake.default.rewrite_manifests_tombstones;
 ----
 4
 
-query I
-SELECT count(*) FROM iceberg_manifests(my_datalake.default.rewrite_manifests_tombstones) WHERE content = 0;
+# The planner has to read one manifest's entries to recover its missing live-file count.
+query II
+SELECT count(*), count(*) FILTER (WHERE added_data_files_count IS NULL)
+FROM iceberg_manifests(my_datalake.default.rewrite_manifests_tombstones) WHERE content = 0;
 ----
-3
+3	1
 
 query I
 SELECT count(*) FROM iceberg_metadata(my_datalake.default.rewrite_manifests_tombstones) WHERE status = 'DELETED';
