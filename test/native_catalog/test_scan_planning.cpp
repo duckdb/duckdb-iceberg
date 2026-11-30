@@ -1,21 +1,30 @@
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/storage/table/row_group_order_options.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+#include "catalog/rest/api/iceberg_expression.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
+#include "planning/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
+#include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
+#include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>
 #include <condition_variable>
@@ -31,6 +40,57 @@ struct IcebergManifestStoreTest {
 		annotated_lock_guard<annotated_mutex> guard(store.lock);
 		annotated_lock_guard<annotated_mutex> delete_guard(store.delete_manifest_lock);
 		return store.delete_manifest_loads[index].use_count();
+	}
+};
+
+//! A probe of the load of a delete file lets a test wait until the file was read, without a production
+//! callback or a timed race.
+struct IcebergDeleteExecutionStateTest {
+	static shared_ptr<IcebergDeleteFileLoadState> Load(IcebergDeleteExecutionState &state,
+	                                                   const IcebergDeleteFile &file) {
+		lock_guard<mutex> guard(state.lock);
+		auto bucket = state.descriptor_loads.find(IcebergFileIdentity(file.file_path, file.content_offset));
+		if (bucket == state.descriptor_loads.end()) {
+			return nullptr;
+		}
+		for (auto &entry : bucket->second) {
+			if (entry.first == file) {
+				return entry.second;
+			}
+		}
+		return nullptr;
+	}
+	static bool Complete(IcebergDeleteExecutionState &state, const IcebergDeleteFile &file) {
+		auto load = Load(state, file);
+		if (!load) {
+			return false;
+		}
+		lock_guard<mutex> guard(load->lock);
+		return load->complete;
+	}
+	static bool HasReadTasks(IcebergDeleteExecutionState &state, const IcebergDeleteFile &file) {
+		auto load = Load(state, file);
+		if (!load) {
+			return false;
+		}
+		lock_guard<mutex> guard(load->lock);
+		return bool(load->read_tasks);
+	}
+	//! Completes a load that nothing completes, so that a failing test can join the worker that waits for it
+	static void Abandon(IcebergDeleteExecutionState &state, const IcebergDeleteFile &file) {
+		auto load = Load(state, file);
+		if (!load) {
+			return;
+		}
+		{
+			lock_guard<mutex> guard(load->lock);
+			if (load->complete) {
+				return;
+			}
+			load->error = ErrorData("Abandoned by the test");
+			load->complete = true;
+		}
+		load->cv.notify_all();
 	}
 };
 
@@ -99,6 +159,127 @@ struct PlanningTest {
 };
 
 } // namespace
+
+TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-point files", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	for (const auto &type : {LogicalType::FLOAT, LogicalType::DOUBLE}) {
+		CAPTURE(type);
+		IcebergTableSchema schema;
+		auto column = make_uniq<IcebergColumnDefinition>();
+		column->id = 17;
+		column->name = "a";
+		column->type = type;
+		column->required = false;
+		schema.columns.push_back(std::move(column));
+
+		IcebergManifestListEntry manifest(
+		    IcebergManifestFile("manifest.avro", 0, 1, IcebergManifest(0, IcebergManifestContentType::DATA, 1)));
+		BoundIcebergManifestListEntry binding(0, manifest, IcebergRowLineageMode::NONE);
+
+		// Missing NaN counts are distinct from an explicit zero. Bounds omit NaNs in either case.
+		for (int64_t nan_count : {-1, 0, 1}) {
+			CAPTURE(nan_count);
+			vector<IcebergManifestEntry> files(3);
+			vector<BoundIcebergManifestEntry> entries;
+			for (idx_t i = 0; i < files.size(); i++) {
+				auto &file = files[i].data_file;
+				files[i].status = IcebergManifestEntryStatusType::ADDED;
+				file.content = IcebergManifestEntryContentType::DATA;
+				file.record_count = 2;
+				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
+				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				REQUIRE_FALSE(bound.HasError());
+				REQUIRE(bound.HasValue());
+				file.lower_bounds[17] = bound.GetValue();
+				file.upper_bounds[17] = bound.GetValue();
+				file.null_value_counts[17] = 0;
+				if (nan_count >= 0) {
+					file.nan_value_counts[17] = nan_count;
+				}
+				entries.push_back(binding.BindEntry(files[i]));
+			}
+
+			IcebergScanOrder order;
+			order.Set(make_uniq<RowGroupOrderOptions>(StorageIndex(0), OrderByStatistics::MAX, OrderType::DESCENDING,
+			                                          OrderByNullType::NULLS_LAST, OrderByColumnType::NUMERIC, 1));
+			order.Apply(*connection.context, schema, false, entries);
+			if (nan_count == 0) {
+				REQUIRE(entries.size() == 1);
+				REQUIRE(&entries[0].entry == &files[2]);
+			} else {
+				// Every file can contain a NaN tied for first place, with an unknown secondary sort key.
+				REQUIRE(entries.size() == files.size());
+				for (auto &file : files) {
+					bool retained = false;
+					for (auto &entry : entries) {
+						retained |= &entry.entry == &file;
+					}
+					REQUIRE(retained);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips distant finite files",
+          "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	for (const auto &type : {LogicalType::FLOAT, LogicalType::DOUBLE}) {
+		CAPTURE(type);
+		IcebergTableSchema schema;
+		auto column = make_uniq<IcebergColumnDefinition>();
+		column->id = 17;
+		column->name = "a";
+		column->type = type;
+		column->required = false;
+		schema.columns.push_back(std::move(column));
+
+		IcebergManifestListEntry manifest(
+		    IcebergManifestFile("manifest.avro", 0, 1, IcebergManifest(0, IcebergManifestContentType::DATA, 1)));
+		BoundIcebergManifestListEntry binding(0, manifest, IcebergRowLineageMode::NONE);
+
+		// Bounds [1, 1], [2, 2], [3, 3] and [4, 4]. Only file 1 has no NaN count, so it can hold NaN.
+		vector<IcebergManifestEntry> files(4);
+		auto apply = [&](OrderByStatistics order_by, OrderType order_type, idx_t limit) {
+			vector<BoundIcebergManifestEntry> entries;
+			for (idx_t i = 0; i < files.size(); i++) {
+				auto &file = files[i].data_file;
+				files[i].status = IcebergManifestEntryStatusType::ADDED;
+				file.content = IcebergManifestEntryContentType::DATA;
+				file.record_count = 2;
+				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
+				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				REQUIRE_FALSE(bound.HasError());
+				REQUIRE(bound.HasValue());
+				file.lower_bounds[17] = bound.GetValue();
+				file.upper_bounds[17] = bound.GetValue();
+				file.null_value_counts[17] = 0;
+				if (i != 1) {
+					file.nan_value_counts[17] = 0;
+				}
+				entries.push_back(binding.BindEntry(files[i]));
+			}
+			IcebergScanOrder order;
+			order.Set(make_uniq<RowGroupOrderOptions>(StorageIndex(0), order_by, order_type,
+			                                          OrderByNullType::NULLS_LAST, OrderByColumnType::NUMERIC, limit));
+			order.Apply(*connection.context, schema, false, entries);
+			vector<bool> retained(files.size(), false);
+			for (auto &entry : entries) {
+				for (idx_t i = 0; i < files.size(); i++) {
+					retained[i] = retained[i] || &entry.entry == &files[i];
+				}
+			}
+			return retained;
+		};
+
+		// DESC: the file that can hold NaN comes first, the largest finite file follows, the other files are skipped
+		REQUIRE(apply(OrderByStatistics::MAX, OrderType::DESCENDING, 1) == vector<bool> {false, true, false, true});
+		// ASC: the rows of the file that can hold NaN are not counted before file 2, file 3 is skipped
+		REQUIRE(apply(OrderByStatistics::MIN, OrderType::ASCENDING, 3) == vector<bool> {true, true, true, false});
+	}
+}
 
 TEST_CASE("Iceberg partition filters borrow originals and own extracted paths", "[iceberg_planning]") {
 	DuckDB database(nullptr);
@@ -326,6 +507,15 @@ IcebergManifestEntry DeleteEntry(idx_t id, Value partition, optional<string> ref
 	return entry;
 }
 
+void SetFilePathBounds(IcebergDataFile &file, optional<string> lower, optional<string> upper) {
+	if (lower) {
+		file.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value::BLOB_RAW(*lower);
+	}
+	if (upper) {
+		file.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value::BLOB_RAW(*upper);
+	}
+}
+
 vector<idx_t> Candidates(const IcebergDeleteCandidateIndex &index, const IcebergDataFile &data, int32_t spec_id) {
 	vector<idx_t> result;
 	for (auto &bucket : index.Lookup(data.file_path, spec_id, IcebergFilePruner::PartitionValueMap(data))) {
@@ -346,6 +536,119 @@ IcebergPartitionSpec PartitionSpec() {
 }
 
 } // namespace
+
+TEST_CASE("Iceberg delete loads retain owned file scope in their cache identity", "[iceberg_planning]") {
+	PlanningTest test;
+	auto &context = *test.connection.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto delete_path = fs.JoinPath(test.root, "positions.parquet");
+	const string data_path = "data.parquet";
+	Query(test.connection, "COPY (SELECT 'data.parquet' AS file_path, 1::BIGINT AS pos) TO '" + delete_path +
+	                           "' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545})");
+	auto handle = fs.OpenFile(delete_path, FileFlags::FILE_FLAGS_READ);
+	vector<IcebergDeleteFile> descriptors;
+	{
+		auto file = DeleteEntry(0, Value(1)).data_file;
+		file.file_path = delete_path;
+		file.file_format = "parquet";
+		file.file_size_in_bytes = fs.GetFileSize(*handle);
+		file.content_offset = nullopt;
+		descriptors.emplace_back(file);
+		SetFilePathBounds(file, data_path, data_path);
+		descriptors.emplace_back(file);
+		file.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
+		descriptors.emplace_back(file);
+		SetFilePathBounds(file, data_path, data_path);
+		file.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
+		descriptors.emplace_back(file);
+	}
+	// Descriptors must remain usable after the manifest metadata is destroyed.
+	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
+	IcebergOptions options;
+	IcebergDeleteExecutionContext execution {context, fs, test.root, options, metadata};
+	IcebergDeleteExecutionState state;
+	vector<idx_t> order;
+	SECTION("Unscoped before scoped") {
+		order = {0, 1, 0};
+	}
+	SECTION("Scoped before unscoped") {
+		order = {1, 0, 1};
+	}
+	SECTION("NULL lower bound before scoped") {
+		order = {2, 1, 2};
+	}
+	SECTION("NULL upper bound before scoped") {
+		order = {3, 1, 3};
+	}
+	Query(test.connection, "BEGIN");
+	MetaTransaction::Get(context).SetActiveQuery(DatabaseManager::Get(context).GetNewQueryNumber());
+	for (auto index : order) {
+		auto plan = state.ProcessDeletes(execution, data_path, {descriptors[index]});
+		REQUIRE(plan.positional_deletes);
+		auto positions = state.GetExistingPositionalDeleteData(data_path);
+		REQUIRE(positions);
+		set<idx_t> rows;
+		positions->ToSet(rows);
+		REQUIRE(rows == set<idx_t> {1});
+		vector<IcebergFileIdentity> superseded;
+		if (index == 1) {
+			superseded.emplace_back(delete_path);
+		}
+		REQUIRE(positions->source_files == superseded);
+	}
+}
+
+TEST_CASE("Iceberg Puffin validation requires an explicit reference even with equal bounds", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	const string table_path = "unused";
+	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
+	metadata.iceberg_version = 3;
+	IcebergOptions options;
+	IcebergDeleteExecutionContext execution {context, fs, table_path, options, metadata};
+	auto file = DeleteEntry(0, Value(1)).data_file;
+	SetFilePathBounds(file, "data.parquet", "data.parquet");
+	IcebergDeleteScanEntry entry {IcebergDeleteFile(file), make_shared_ptr<IcebergDeleteFileLoadState>()};
+	REQUIRE_THROWS_WITH(IcebergDeleteFileScanner::ScanFiles(execution, {entry}),
+	                    Catch::Matchers::Contains("Puffin delete file is missing 'referenced_data_file'"));
+}
+
+TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refused", "[iceberg_planning]") {
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+	bitmaps.emplace(0, roaring::Roaring {1, 5, 9});
+	bitmaps.emplace(1, roaring::Roaring {7});
+	auto blob = IcebergDeletionVectorData::ToBlob(bitmaps);
+	IcebergFileIdentity file("data.parquet");
+	REQUIRE(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()));
+
+	//! Refused with a query error, not one that invalidates the database
+	auto refused = [&](vector<data_t> cut, bool fix_length) {
+		if (fix_length && cut.size() >= 2 * sizeof(uint32_t)) {
+			Store<uint32_t>(BSwap(static_cast<uint32_t>(cut.size() - 2 * sizeof(uint32_t))), cut.data());
+		}
+		try {
+			IcebergDeletionVectorData::FromBlob(file, cut.data(), cut.size());
+		} catch (InvalidInputException &) {
+			return true;
+		}
+		return false;
+	};
+	for (idx_t length = 0; length < blob.size(); length++) {
+		INFO("cut at " << length << " of " << blob.size() << " bytes");
+		vector<data_t> cut(blob.begin(), blob.begin() + NumericCast<int64_t>(length));
+		CHECK(refused(cut, false));
+		//! With a matching length field the parser reaches the bitmaps
+		CHECK(refused(cut, true));
+	}
+
+	//! Bytes between the bitmaps and the checksum
+	blob.insert(blob.end() - sizeof(uint32_t), 4, data_t(0));
+	Store<uint32_t>(BSwap(static_cast<uint32_t>(blob.size() - 2 * sizeof(uint32_t))), blob.data());
+	REQUIRE_THROWS_WITH(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()),
+	                    Catch::Matchers::Contains("4 bytes after its bitmaps"));
+}
 
 TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conservative fallbacks",
           "[iceberg_planning]") {
@@ -368,14 +671,36 @@ TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conser
 	entries.back().data_file.partition_info.clear();
 	entries.push_back(DeleteEntry(10, Value::INTEGER(1))); // unlike numeric types can compare equal
 	entries[3].data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	// Equal file_path bounds name the one data file a position delete file references.
+	entries.push_back(DeleteEntry(11, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "original.parquet", "original.parquet");
+	entries.push_back(DeleteEntry(12, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "other.parquet", "other.parquet");
+	// A range of paths, a one-sided bound, or bounds on an equality delete name no data file.
+	entries.push_back(DeleteEntry(13, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "other.parquet", "zzz.parquet");
+	entries.push_back(DeleteEntry(14, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "other.parquet", nullopt);
+	entries.push_back(DeleteEntry(15, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, nullopt, "other.parquet");
+	entries.push_back(DeleteEntry(16, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "other.parquet", "other.parquet");
+	entries.back().data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	// A NULL bound is not a path, whatever the other bound names.
+	entries.push_back(DeleteEntry(17, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, nullopt, "other.parquet");
+	entries.back().data_file.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
+	entries.push_back(DeleteEntry(18, Value::DOUBLE(1)));
+	SetFilePathBounds(entries.back().data_file, "other.parquet", nullopt);
+	entries.back().data_file.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
 	IcebergDeleteCandidateIndex index(context, std::move(entries), spec);
 	auto data = DeleteEntry(0, Value::DOUBLE(1)).data_file;
 	data.file_path = "original.parquet";
-	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {0, 1, 3, 9, 10});
+	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {0, 1, 3, 9, 10, 11, 13, 14, 15, 16, 17, 18});
 	REQUIRE(index.Entries()[0].data_file.content_offset != index.Entries()[1].data_file.content_offset);
 	// Only the original path participates in reference matching, even if a scan resolves a moved path.
 	data.file_path = "resolved/original.parquet";
-	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 9, 10});
+	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 9, 10, 13, 14, 15, 16, 17, 18});
 	data.partition_info[0].value = Value(LogicalType::INTEGER);
 	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {5, 9, 10});
 	data.partition_info[0].value = Value::DOUBLE(-std::numeric_limits<double>::quiet_NaN());
@@ -385,9 +710,9 @@ TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conser
 	REQUIRE(Candidates(index, data, 18).empty());
 	// Different types or missing fields cannot safely narrow the unreferenced bucket.
 	data.partition_info[0].value = Value::INTEGER(1);
-	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 4, 5, 6, 7, 9, 10});
+	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 4, 5, 6, 7, 9, 10, 13, 14, 15, 16, 17, 18});
 	data.partition_info.clear();
-	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 4, 5, 6, 7, 9, 10});
+	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {3, 4, 5, 6, 7, 9, 10, 13, 14, 15, 16, 17, 18});
 
 	IcebergDeleteCandidateIndex global(context, {DeleteEntry(0, Value::INTEGER(1)), DeleteEntry(1, Value::INTEGER(2))},
 	                                   IcebergPartitionSpec(0));
@@ -549,6 +874,11 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 				entry.data_file.file_format = "parquet";
 				entry.data_file.equality_ids = {1}; // missing bounds must stay conservative
 				entries.push_back(entry);
+				for (auto bounded_path : {"data.parquet", "other.parquet"}) {
+					auto bounded = entry;
+					SetFilePathBounds(bounded.data_file, string(bounded_path), string(bounded_path));
+					entries.push_back(std::move(bounded));
+				}
 				entry.data_file.referenced_data_file = "data.parquet";
 				entries.push_back(std::move(entry));
 			}
@@ -584,6 +914,96 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 					REQUIRE(indexed == exhaustive);
 				}
 			}
+		}
+	}
+}
+
+TEST_CASE("Iceberg deletes distinguish signed zeros in floating-point partitions", "[iceberg_planning]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (part DOUBLE)");
+	auto bound = test.Bind();
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto metadata = base.GetMetadata().Copy();
+	auto spec = PartitionSpec();
+	metadata.partition_specs.emplace(spec.spec_id, spec);
+	IcebergTableFilters filters;
+	IcebergFilePruner pruner(*test.connection.context, metadata, base.GetSchema(), filters);
+	IcebergManifest delete_manifest(spec.spec_id, IcebergManifestContentType::DELETE, 2);
+	IcebergManifest data_manifest(spec.spec_id, IcebergManifestContentType::DATA, 1);
+
+	auto applies = [&](const Value &delete_value, const Value &data_value) {
+		auto delete_entry = DeleteEntry(0, delete_value);
+		delete_entry.data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+		auto data_entry = DeleteEntry(0, data_value);
+		data_entry.data_file.content = IcebergManifestEntryContentType::DATA;
+		IcebergEqualityDeleteBounds bounds;
+		return pruner.DeleteFileMatchesDataFile(delete_manifest, delete_entry, data_manifest, data_entry,
+		                                        IcebergFilePruner::PartitionValueMap(data_entry.data_file), &bounds);
+	};
+	for (auto type_id : {LogicalTypeId::FLOAT, LogicalTypeId::DOUBLE}) {
+		const LogicalType type(type_id);
+		INFO(type.ToString());
+		auto positive_zero = Value::DOUBLE(0.0).DefaultCastAs(type);
+		auto negative_zero = Value::DOUBLE(-0.0).DefaultCastAs(type);
+		auto nan = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()).DefaultCastAs(type);
+		auto negative_nan = Value::DOUBLE(-std::numeric_limits<double>::quiet_NaN()).DefaultCastAs(type);
+		REQUIRE_FALSE(applies(positive_zero, negative_zero));
+		REQUIRE_FALSE(applies(negative_zero, positive_zero));
+		REQUIRE(applies(positive_zero, positive_zero));
+		REQUIRE(applies(negative_zero, negative_zero));
+		REQUIRE(applies(nan, negative_nan));
+	}
+}
+
+TEST_CASE("Iceberg server predicates preserve SQL comparisons with either sign of zero", "[iceberg_planning]") {
+	auto json = [](const rest_api_objects::Predicate &predicate) {
+		JSONWriter writer;
+		writer.SetRoot(predicate.ToJSON(writer));
+		auto text = writer.ToString();
+		return JSONDocument::Parse(text.data(), text.size());
+	};
+	for (auto &type : vector<LogicalType> {LogicalType::FLOAT, LogicalType::DOUBLE}) {
+		for (auto number : {0.0, -0.0}) {
+			auto zero = Value::DOUBLE(number).DefaultCastAs(type);
+			CAPTURE(type.ToString(), zero.ToString());
+			for (auto op : {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_NOTEQUAL,
+			                ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO,
+			                ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO}) {
+				auto filter = ExpressionFilter::CreateComparisonFilter(op, zero);
+				INFO(filter->ToString("p"));
+				auto converted = IcebergExpression::TryConvertFilter(*filter->expr, "p");
+				REQUIRE(converted);
+				auto doc = json(*converted);
+				auto root = doc->GetRoot();
+				if (op == ExpressionType::COMPARE_EQUAL || op == ExpressionType::COMPARE_NOTEQUAL) {
+					REQUIRE(root.GetMember("type").GetString() ==
+					        (op == ExpressionType::COMPARE_EQUAL ? "in" : "not-in"));
+					vector<bool> signs;
+					root.GetMember("values").IterateArray([&](JSONValue value) {
+						REQUIRE(value.GetNumber() == 0);
+						signs.push_back(std::signbit(value.GetNumber()));
+					});
+					std::sort(signs.begin(), signs.end());
+					CHECK(signs == vector<bool> {false, true});
+				} else {
+					auto value = root.GetMember("value").GetNumber();
+					CHECK(value == 0);
+					CHECK(std::signbit(value) == (op == ExpressionType::COMPARE_LESSTHAN ||
+					                              op == ExpressionType::COMPARE_GREATERTHANOREQUALTO));
+				}
+			}
+			auto other = Value::DOUBLE(2.5).DefaultCastAs(type);
+			auto set = IcebergExpression::SetExpression("in", "p", {zero, other, zero});
+			REQUIRE(set);
+			auto doc = json(*set);
+			vector<string> members;
+			doc->GetRoot().GetMember("values").IterateArray(
+			    [&](JSONValue value) { members.push_back(Value::DOUBLE(value.GetNumber()).ToString()); });
+			std::sort(members.begin(), members.end());
+			CHECK(members == vector<string> {"-0.0", "0.0", "2.5"});
+			// Never send a partially converted set if a later literal is unsupported.
+			auto null_value = Value(type);
+			CHECK_FALSE(IcebergExpression::SetExpression("in", "p", {zero, null_value}));
 		}
 	}
 }
@@ -695,6 +1115,82 @@ private:
 	idx_t opens = 0;
 };
 
+//! Holds every open of one of the given files until a second one overlaps it, and records the overlap.
+//! Once an open has waited in vain the gate stays open, so a serial reader still finishes.
+class OverlappingOpensFileSystem : public LocalFileSystem {
+public:
+	explicit OverlappingOpensFileSystem(unordered_set<string> paths_p) : paths(std::move(paths_p)) {
+	}
+	string GetName() const override {
+		return "OverlappingOpensFileSystem";
+	}
+	bool CanHandleFile(const string &file) override {
+		return paths.count(file) > 0;
+	}
+	unique_ptr<FileHandle> OpenFile(const string &file, FileOpenFlags flags,
+	                                optional_ptr<FileOpener> opener = nullptr) override {
+		{
+			unique_lock<mutex> guard(lock);
+			active++;
+			max_active = MaxValue(max_active, active);
+			cv.notify_all();
+			if (!gave_up && !cv.wait_for(guard, std::chrono::seconds(10), [&] { return max_active > 1 || gave_up; })) {
+				gave_up = true;
+				cv.notify_all();
+			}
+			active--;
+		}
+		return LocalFileSystem::OpenFile(file, flags, opener);
+	}
+	idx_t MaxOverlappingOpens() {
+		lock_guard<mutex> guard(lock);
+		return max_active;
+	}
+
+private:
+	unordered_set<string> paths;
+	mutex lock;
+	std::condition_variable cv;
+	idx_t active = 0;
+	idx_t max_active = 0;
+	bool gave_up = false;
+};
+
+//! Fails every open of one file, and lets a test wait until that happened.
+class FailingManifestFileSystem : public LocalFileSystem {
+public:
+	explicit FailingManifestFileSystem(string path_p) : path(std::move(path_p)) {
+	}
+	string GetName() const override {
+		return "FailingManifestFileSystem";
+	}
+	bool CanHandleFile(const string &file) override {
+		return file == path;
+	}
+	unique_ptr<FileHandle> OpenFile(const string &file, FileOpenFlags flags,
+	                                optional_ptr<FileOpener> opener = nullptr) override {
+		{
+			lock_guard<mutex> guard(lock);
+			opened = true;
+		}
+		cv.notify_all();
+		throw IOException("Injected delete manifest read failure");
+	}
+	bool WaitForOpen() {
+		unique_lock<mutex> guard(lock);
+		return cv.wait_for(guard, std::chrono::seconds(10), [&] { return opened; });
+	}
+	bool WasOpened() {
+		lock_guard<mutex> guard(lock);
+		return opened;
+	}
+
+private:
+	string path;
+	mutex lock;
+	std::condition_variable cv;
+	bool opened = false;
+};
 } // namespace
 
 TEST_CASE("Iceberg overlapping lazy delete loads publish atomically and propagate failures", "[iceberg_planning]") {
@@ -805,8 +1301,8 @@ TEST_CASE("Iceberg overlapping lazy delete loads publish atomically and propagat
 		annotated_lock_guard<annotated_mutex> guard(retry.lock);
 		retry.LoadManifestList();
 		auto descriptors = retry.DeleteManifests();
-		IcebergManifestFileScanInfo info(context.metadata, context.snapshot, descriptors, context.options, fs,
-		                                 context.path, nullptr, {0, 1});
+		IcebergManifestFileScanInfo info(context.context, context.metadata, context.snapshot, descriptors,
+		                                 context.options, fs, context.path, nullptr, {0, 1});
 		auto &cache = ObjectCache::GetObjectCache(context.context);
 		for (idx_t i = 0; i < 2; i++) {
 			auto cached = cache.GetWithTypePrefix<IcebergParsedManifest>(ManifestCacheKey(info, i));
@@ -822,6 +1318,159 @@ TEST_CASE("Iceberg overlapping lazy delete loads publish atomically and propagat
 			REQUIRE(indexes[0].index.get() == retained.get());
 		}
 	}
+}
+
+TEST_CASE("Iceberg delete manifest read failure on a waiting thread reaches the owner and waiter",
+          "[iceberg_planning]") {
+	bool interrupted = false;
+	SECTION("I/O failure on the waiting thread") {
+	}
+	SECTION("A query interrupt prevents the waiting thread from reading another manifest") {
+		interrupted = true;
+	}
+	PlanningTest test;
+	// Two read tasks, and no thread besides the two callers below that could run them.
+	Query(test.connection, "SET threads=2");
+	Query(test.connection, "SET external_threads=2");
+	Query(test.connection, "SET async_threads=0");
+	Query(test.connection, "SET enable_external_file_cache=false");
+	Query(test.connection, "SET iceberg_enable_manifest_cache=false");
+	Query(test.connection, "CREATE TABLE lake.default.t (id INTEGER) WITH "
+	                       "('format-version'=3, 'commit.manifest-merge.enabled'='false')");
+	Query(test.connection, "INSERT INTO lake.default.t SELECT range FROM range(10)");
+	Query(test.connection, "INSERT INTO lake.default.t SELECT range FROM range(10,20)");
+	Query(test.connection, "DELETE FROM lake.default.t WHERE id=1");
+	Query(test.connection, "DELETE FROM lake.default.t WHERE id=12");
+	auto bound = test.Bind();
+	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &fs = FileSystem::GetFileSystem(*test.connection.context);
+	IcebergScanPlanContext context {
+	    *test.connection.context, fs,     base.GetPath(), base.GetOptions(), base.GetSnapshot(), base.GetMetadata(),
+	    base.GetSchema(),         nullptr};
+	annotated_mutex planning_lock;
+	IcebergManifestStore store(planning_lock, context);
+	string held_path;
+	string failing_path;
+	{
+		annotated_lock_guard<annotated_mutex> guard(store.lock);
+		store.LoadManifestList();
+		REQUIRE(store.DeleteManifests().size() == 2);
+		held_path = store.DeleteManifests()[0].GetFile().manifest_path;
+		failing_path = store.DeleteManifests()[1].GetFile().manifest_path;
+	}
+	auto held = make_uniq<GatedManifestFileSystem>(held_path, 0);
+	auto failing = make_uniq<FailingManifestFileSystem>(failing_path);
+	auto &held_gate = *held;
+	auto &failing_gate = *failing;
+	auto &database_fs = FileSystem::GetFileSystem(*test.database.instance);
+	database_fs.RegisterSubSystem(std::move(held));
+	database_fs.RegisterSubSystem(std::move(failing));
+	auto read = [&](vector<idx_t> indexes) {
+		try {
+			store.ReadDeleteManifests(indexes, 0);
+			return string();
+		} catch (std::exception &ex) {
+			return string(ex.what());
+		}
+	};
+	// The owner's read task stays inside the open of the first manifest until the gate is released.
+	auto owner = std::async(std::launch::async, [&] { return read({0, 1}); });
+	auto owner_held = held_gate.WaitForReader();
+	auto owner_count = IcebergManifestStoreTest::LoadOwners(store, 0);
+	if (interrupted) {
+		context.context.Interrupt();
+	}
+	// The waiter can run the second task, which must honor the interrupt before attempting another open.
+	auto waiter = std::async(std::launch::async, [&] { return read({0}); });
+	bool waiter_progress;
+	if (interrupted) {
+		auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (IcebergManifestStoreTest::LoadOwners(store, 0) <= owner_count &&
+		       std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::yield();
+		}
+		waiter_progress = IcebergManifestStoreTest::LoadOwners(store, 0) > owner_count;
+	} else {
+		waiter_progress = failing_gate.WaitForOpen();
+	}
+	// Always unblock before assertions or future destruction, including on failure.
+	held_gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_error = waiter.get();
+	auto second_manifest_opened = failing_gate.WasOpened();
+	context.context.ClearInterrupt();
+	database_fs.UnregisterSubSystem("GatedManifestFileSystem");
+	database_fs.UnregisterSubSystem("FailingManifestFileSystem");
+	INFO(owner_error);
+	REQUIRE(owner_held);
+	REQUIRE(waiter_progress);
+	REQUIRE(StringUtil::Contains(owner_error, interrupted ? "Interrupted" : "Injected delete manifest read failure"));
+	REQUIRE(owner_error == waiter_error);
+	REQUIRE(second_manifest_opened == !interrupted);
+	// Clearing the interrupt does not publish a failed load or cause a retry on this store.
+	REQUIRE(read({0, 1}) == owner_error);
+	// Neither index is published, and the manifest that was read is not cached either.
+	annotated_lock_guard<annotated_mutex> guard(store.lock);
+	REQUIRE_THROWS_AS(store.GetDeleteIndexes({0}), InternalException);
+	REQUIRE_THROWS_AS(store.GetDeleteIndexes({1}), InternalException);
+	auto descriptors = store.DeleteManifests();
+	IcebergManifestFileScanInfo info(context.context, context.metadata, context.snapshot, descriptors, context.options,
+	                                 fs, context.path, nullptr, {0, 1});
+	auto &cache = ObjectCache::GetObjectCache(context.context);
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>(ManifestCacheKey(info, i)));
+	}
+}
+
+TEST_CASE("Iceberg delete manifests are read by waiting threads and by async threads", "[iceberg_planning]") {
+	bool single_data_file = false;
+	SECTION("Threads waiting for the load run its read tasks") {
+	}
+	SECTION("Async threads run the read tasks when no other thread waits") {
+		single_data_file = true;
+	}
+	PlanningTest test;
+	auto &connection = test.connection;
+	// Two threads, so a load of the delete manifests schedules two read tasks.
+	Query(connection, "SET threads=2");
+	if (!single_data_file) {
+		// Without async threads only a thread that waits for the load can run the second task.
+		Query(connection, "SET async_threads=0");
+	}
+	Query(connection, "SET enable_external_file_cache=false");
+	Query(connection, "SET iceberg_enable_manifest_cache=false");
+	Query(connection, "CREATE TABLE lake.default.t (id INTEGER) WITH "
+	                  "('format-version'=2, 'commit.manifest-merge.enabled'='false')");
+	Query(connection, "INSERT INTO lake.default.t SELECT range FROM range(10)");
+	if (!single_data_file) {
+		Query(connection, "INSERT INTO lake.default.t SELECT range FROM range(10,20)");
+	}
+	// Every DELETE adds a delete manifest with deletes for every data file, so the scan of each needs all four.
+	for (idx_t i = 0; i < 4; i++) {
+		Query(connection, StringUtil::Format("DELETE FROM lake.default.t WHERE id %% 10 = %llu", i));
+	}
+	auto manifests = connection.Query("SELECT DISTINCT manifest_path FROM iceberg_metadata(lake.default.t) "
+	                                  "WHERE manifest_content = 'DELETE'");
+	REQUIRE_FALSE(manifests->HasError());
+	unordered_set<string> delete_manifests;
+	for (idx_t i = 0; i < manifests->RowCount(); i++) {
+		delete_manifests.insert(manifests->Collection().GetValue(0, i).ToString());
+	}
+	REQUIRE(delete_manifests.size() == 4);
+
+	auto gated = make_uniq<OverlappingOpensFileSystem>(std::move(delete_manifests));
+	auto &gate = *gated;
+	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
+	fs.RegisterSubSystem(std::move(gated));
+	auto result = connection.Query("SELECT count(*) FROM lake.default.t");
+	auto overlapping_opens = gate.MaxOverlappingOpens();
+	fs.UnregisterSubSystem("OverlappingOpensFileSystem");
+
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(single_data_file ? 6 : 12));
+	// Both read tasks ran at once: the second on the thread that waits for the load, or on an async thread.
+	REQUIRE(overlapping_opens == 2);
 }
 
 TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction", "[iceberg_planning]") {
@@ -883,8 +1532,8 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(rewritten[0].status == IcebergManifestEntryStatusType::EXISTING);
 	REQUIRE(&first[0].GetManifestEntries()[0] == entry_address);
 
-	IcebergManifestFileScanInfo info(base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(), fs,
-	                                 base.GetPath(), nullptr, {0});
+	IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(),
+	                                 fs, base.GetPath(), nullptr, {0});
 	auto key = ManifestCacheKey(info, 0);
 	auto &cache = ObjectCache::GetObjectCache(context);
 	REQUIRE(cache.GetWithTypePrefix<IcebergParsedManifest>(key).get() == owner.get());
@@ -956,8 +1605,8 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 
 	// Publication-time validation failure cannot destroy entries already exposed
 	// to streaming consumers, nor publish the successful prefix of the load.
-	IcebergManifestFileScanInfo both_info(base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(), fs,
-	                                      base.GetPath(), nullptr, {0, 1});
+	IcebergManifestFileScanInfo both_info(context, base.GetMetadata(), base.GetSnapshot(), descriptors,
+	                                      base.GetOptions(), fs, base.GetPath(), nullptr, {0, 1});
 	auto second_key = ManifestCacheKey(both_info, 1);
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>(key);
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>(second_key);
@@ -988,7 +1637,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	info.partition_field_id_to_type[1000] = LogicalType::BIGINT;
 	REQUIRE(ManifestCacheKey(info, 0) != key);
 	auto metadata = base.GetMetadata().Copy();
-	IcebergManifestFileScanInfo changed(metadata, base.GetSnapshot(), descriptors, base.GetOptions(), fs,
+	IcebergManifestFileScanInfo changed(context, metadata, base.GetSnapshot(), descriptors, base.GetOptions(), fs,
 	                                    base.GetPath(), nullptr, {0});
 	REQUIRE(ManifestCacheKey(changed, 0) == key);
 	metadata.table_uuid += "-other";
@@ -1001,9 +1650,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(ManifestCacheKey(changed, 0) != key);
 	auto moved_options = base.GetOptions();
 	moved_options.allow_moved_paths = true;
-	IcebergManifestFileScanInfo moved_a(base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
+	IcebergManifestFileScanInfo moved_a(context, base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
 	                                    "/moved-a", nullptr, {0});
-	IcebergManifestFileScanInfo moved_b(base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
+	IcebergManifestFileScanInfo moved_b(context, base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
 	                                    "/moved-b", nullptr, {0});
 	REQUIRE(ManifestCacheKey(moved_a, 0) != ManifestCacheKey(moved_b, 0));
 	REQUIRE(ManifestCacheKey(moved_a, 0) != key);
@@ -1034,6 +1683,443 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>("lifetime");
 	REQUIRE(Candidates(*payload->DeleteIndex(), data, 17) == vector<idx_t> {0, 2});
 	REQUIRE(&payload->Entries()[0] == &payload->DeleteIndex()->Entries()[0]);
+}
+
+namespace {
+
+//! Fails every open of one delete file, and lets a test wait until that happened.
+class FailingDeleteFileSystem : public LocalFileSystem {
+public:
+	explicit FailingDeleteFileSystem(string path_p) : path(std::move(path_p)) {
+	}
+	string GetName() const override {
+		return "FailingDeleteFileSystem";
+	}
+	bool CanHandleFile(const string &file) override {
+		return file == path;
+	}
+	unique_ptr<FileHandle> OpenFile(const string &file, FileOpenFlags flags,
+	                                optional_ptr<FileOpener> opener = nullptr) override {
+		{
+			lock_guard<mutex> guard(lock);
+			opened = true;
+		}
+		cv.notify_all();
+		throw IOException("Injected delete file read failure");
+	}
+	bool WaitForOpen() {
+		unique_lock<mutex> guard(lock);
+		return cv.wait_for(guard, std::chrono::seconds(10), [&] { return opened; });
+	}
+
+private:
+	string path;
+	mutex lock;
+	std::condition_variable cv;
+	bool opened = false;
+};
+
+//! Throws from the next task start hook once armed, and lets a test wait until that happened.
+class ThrowingTaskStartState : public ClientContextState {
+public:
+	void OnTaskStart(ClientContext &context) override {
+		{
+			lock_guard<mutex> guard(lock);
+			if (!armed) {
+				return;
+			}
+			armed = false;
+			thrown = true;
+		}
+		cv.notify_all();
+		throw IOException("Injected task start failure");
+	}
+	void Arm() {
+		lock_guard<mutex> guard(lock);
+		armed = true;
+	}
+	bool WaitForThrow() {
+		unique_lock<mutex> guard(lock);
+		return cv.wait_for(guard, std::chrono::seconds(10), [&] { return thrown; });
+	}
+
+private:
+	mutex lock;
+	std::condition_variable cv;
+	bool armed = false;
+	bool thrown = false;
+};
+
+//! Waits until the delete file was read, for at most ten seconds.
+bool WaitForLoad(IcebergDeleteExecutionState &state, const IcebergDeleteFile &file) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!IcebergDeleteExecutionStateTest::Complete(state, file)) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
+
+//! A table of one data file with a position delete file per DELETE, whose delete files a test reads through
+//! the delete execution state of a scan, from the threads it chooses.
+struct DeleteFileLoadTest {
+	DeleteFileLoadTest(idx_t delete_files, const vector<string> &settings) {
+		auto &connection = test.connection;
+		for (auto &setting : settings) {
+			Query(connection, setting);
+		}
+		Query(connection, "CREATE TABLE lake.default.t (id INTEGER) WITH ('format-version'=2)");
+		Query(connection, "INSERT INTO lake.default.t SELECT range FROM range(1000)");
+		for (idx_t i = 0; i < delete_files; i++) {
+			Query(connection, StringUtil::Format("DELETE FROM lake.default.t WHERE id = %llu", i * 7));
+		}
+		bound = test.Bind();
+		auto task = Planner().GetScanTask(0);
+		REQUIRE(task);
+		data_file = task->original_file_path;
+		descriptors = task->delete_files;
+		REQUIRE(descriptors.size() == delete_files);
+	}
+
+	IcebergScanPlanner &Planner() {
+		return bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	}
+
+	//! Reads the delete files for a data file, as the scan of that data file does. Returns the error, if any.
+	string Read(const string &data_file_path, const vector<IcebergDeleteFile> &files) {
+		auto &planner = Planner();
+		auto &context = planner.GetContext();
+		IcebergDeleteExecutionContext execution {context,
+		                                         FileSystem::GetFileSystem(context),
+		                                         planner.GetPath(),
+		                                         planner.GetOptions(),
+		                                         planner.GetMetadata(),
+		                                         planner.GetFileSecret()};
+		try {
+			state.ProcessDeletes(execution, data_file_path, files);
+			return string();
+		} catch (std::exception &ex) {
+			return string(ex.what());
+		}
+	}
+
+	//! The positions the delete files hold, read by read_parquet
+	set<idx_t> DeletedPositions() {
+		set<idx_t> positions;
+		for (auto &descriptor : descriptors) {
+			auto result = test.connection.Query("SELECT pos FROM read_parquet('" + descriptor.file_path + "')");
+			if (result->HasError()) {
+				FAIL(result->GetError());
+			}
+			for (idx_t i = 0; i < result->RowCount(); i++) {
+				positions.insert(result->Collection().GetValue(0, i).GetValue<idx_t>());
+			}
+		}
+		return positions;
+	}
+
+	PlanningTest test;
+	unique_ptr<FunctionData> bound;
+	string data_file;
+	vector<IcebergDeleteFile> descriptors;
+	IcebergDeleteExecutionState state;
+};
+
+} // namespace
+
+TEST_CASE("Iceberg delete files a worker claims are read by waiting workers and by async threads",
+          "[iceberg_planning]") {
+	vector<string> settings;
+	bool waiting_worker = false;
+	SECTION("A waiting worker runs read tasks") {
+		// No scheduler thread exists, so only the two callers below can read a delete file: the claiming worker
+		// is the one held, and the worker that waits for it reads the last delete file.
+		settings = {"SET threads=2", "SET external_threads=2", "SET async_threads=0"};
+		waiting_worker = true;
+	}
+	SECTION("Async threads run read tasks when no worker waits") {
+		// No regular scheduler thread exists and no second caller, so while one read is held the last delete
+		// file is read by an async thread.
+		settings = {"SET threads=1", "SET async_threads=4"};
+	}
+	bool one_read_task = false;
+	SECTION("A claim of one read task is read by the claiming worker") {
+		one_read_task = true;
+	}
+	// One delete file more than two read tasks hold, so the last one is read by the third read task, which a
+	// waiting worker only gets to after the second. Or as many as a read task holds.
+	const auto task_size = IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK;
+	DeleteFileLoadTest test(one_read_task ? task_size : 2 * task_size + 1, settings);
+	const string other_data_file = "another-data-file.parquet";
+	auto &last = test.descriptors.back();
+	auto gated = make_uniq<GatedManifestFileSystem>(test.descriptors.front().file_path, 0);
+	auto &gate = *gated;
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	fs.RegisterSubSystem(std::move(gated));
+	// The read of the first delete file stays inside its open until the gate is released, so the claiming
+	// worker cannot be done before that.
+	auto owner = std::async(std::launch::async, [&] { return test.Read(test.data_file, test.descriptors); });
+	auto first_read_held = gate.WaitForReader();
+	std::future<string> waiter;
+	if (waiting_worker) {
+		waiter = std::async(std::launch::async, [&] { return test.Read(other_data_file, test.descriptors); });
+	}
+	bool read_while_held = false;
+	bool has_read_tasks = false;
+	if (one_read_task) {
+		has_read_tasks = IcebergDeleteExecutionStateTest::HasReadTasks(test.state, test.descriptors.front());
+	} else {
+		read_while_held = WaitForLoad(test.state, last);
+	}
+	// Always unblock before assertions or future destruction, including on failure.
+	gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_error = waiter.valid() ? waiter.get() : string();
+	fs.UnregisterSubSystem("GatedManifestFileSystem");
+	INFO(owner_error);
+	REQUIRE(first_read_held);
+	if (one_read_task) {
+		// Nothing was queued for a worker or an async thread to take.
+		REQUIRE_FALSE(has_read_tasks);
+	} else {
+		REQUIRE(read_while_held);
+	}
+	REQUIRE(owner_error.empty());
+	REQUIRE(waiter_error.empty());
+	// The claim is read: no delete file keeps its read tasks.
+	for (auto &descriptor : test.descriptors) {
+		REQUIRE_FALSE(IcebergDeleteExecutionStateTest::HasReadTasks(test.state, descriptor));
+	}
+	// Each worker has the deleted positions of its own data file: all of them, and none.
+	auto positions = test.state.GetExistingPositionalDeleteData(test.data_file);
+	REQUIRE(positions);
+	set<idx_t> deleted;
+	positions->ToSet(deleted);
+	REQUIRE(deleted.size() == test.descriptors.size());
+	REQUIRE(deleted == test.DeletedPositions());
+	REQUIRE_FALSE(test.state.GetExistingPositionalDeleteData(other_data_file));
+}
+
+TEST_CASE("Iceberg delete file read failure on a waiting worker reaches the owner and waiter", "[iceberg_planning]") {
+	// What the read of the first delete file does once the gate is released: 0 succeeds, 1 fails
+	int owner_failure = 0;
+	SECTION("One read fails") {
+	}
+	SECTION("The read of the claiming worker fails as well, later") {
+		owner_failure = 1;
+	}
+	// Three read tasks, and no thread besides the two callers below that could run them.
+	const auto task_size = IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK;
+	DeleteFileLoadTest test(2 * task_size + 1, {"SET threads=2", "SET external_threads=2", "SET async_threads=0"});
+	auto held = make_uniq<GatedManifestFileSystem>(test.descriptors.front().file_path, owner_failure);
+	auto failing = make_uniq<FailingDeleteFileSystem>(test.descriptors[task_size].file_path);
+	auto &held_gate = *held;
+	auto &failing_gate = *failing;
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	fs.RegisterSubSystem(std::move(held));
+	fs.RegisterSubSystem(std::move(failing));
+	// The claiming worker stays inside the open of the first delete file until the gate is released,
+	auto owner = std::async(std::launch::async, [&] { return test.Read(test.data_file, test.descriptors); });
+	auto owner_held = held_gate.WaitForReader();
+	// so the second read task, whose first delete file fails to open, runs on the waiting worker. That fails
+	// the claim.
+	auto waiter =
+	    std::async(std::launch::async, [&] { return test.Read("another-data-file.parquet", test.descriptors); });
+	auto waiter_failed = failing_gate.WaitForOpen();
+	// Always unblock before assertions or future destruction, including on failure.
+	held_gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_returned = waiter.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	if (!waiter_returned) {
+		for (auto &descriptor : test.descriptors) {
+			IcebergDeleteExecutionStateTest::Abandon(test.state, descriptor);
+		}
+	}
+	auto waiter_error = waiter.get();
+	fs.UnregisterSubSystem("GatedManifestFileSystem");
+	fs.UnregisterSubSystem("FailingDeleteFileSystem");
+	INFO(owner_error);
+	REQUIRE(owner_held);
+	REQUIRE(waiter_failed);
+	// No worker waits for a delete file that nothing reads.
+	REQUIRE(waiter_returned);
+	if (owner_failure) {
+		// Two reads failed. Which of the two errors the claim recorded first is not fixed, but it has one error.
+		REQUIRE((StringUtil::Contains(owner_error, "Injected delete file read failure") ||
+		         StringUtil::Contains(owner_error, "Injected delete manifest read failure")));
+	} else {
+		REQUIRE(StringUtil::Contains(owner_error, "Injected delete file read failure"));
+	}
+	REQUIRE(owner_error == waiter_error);
+	// A delete file that was read stays published, and one of a failed read task has the error of the claim.
+	// Whether the third read task still ran depends on when the failure was recorded, so its file is left out.
+	for (idx_t i = 0; i < 2 * task_size; i++) {
+		const auto read = !owner_failure && i < task_size;
+		REQUIRE(test.Read("a-third-data-file.parquet", {test.descriptors[i]}) == (read ? string() : owner_error));
+	}
+	for (auto &descriptor : test.descriptors) {
+		REQUIRE_FALSE(IcebergDeleteExecutionStateTest::HasReadTasks(test.state, descriptor));
+	}
+}
+
+TEST_CASE("Iceberg delete file read failure is published on every delete file of the claim that was not read",
+          "[iceberg_planning]") {
+	const auto task_size = IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK;
+	idx_t delete_files = 0;
+	idx_t failing_file = 0;
+	idx_t read_files = 0;
+	SECTION("A claim of three read tasks: the first is read, the second fails, the third is not run") {
+		delete_files = 2 * task_size + 1;
+		failing_file = task_size;
+		read_files = task_size;
+	}
+	SECTION("A claim without read tasks") {
+		delete_files = task_size;
+	}
+	// The caller is the only thread, so it runs the read tasks one after the other, in the order of the claim.
+	DeleteFileLoadTest test(delete_files, {"SET threads=1", "SET async_threads=0"});
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	fs.RegisterSubSystem(make_uniq<FailingDeleteFileSystem>(test.descriptors[failing_file].file_path));
+	auto owner_error = test.Read(test.data_file, test.descriptors);
+	fs.UnregisterSubSystem("FailingDeleteFileSystem");
+	REQUIRE(StringUtil::Contains(owner_error, "Injected delete file read failure"));
+	for (idx_t i = 0; i < test.descriptors.size(); i++) {
+		auto &descriptor = test.descriptors[i];
+		// Published, so that the read below cannot wait for it.
+		REQUIRE(IcebergDeleteExecutionStateTest::Complete(test.state, descriptor));
+		REQUIRE_FALSE(IcebergDeleteExecutionStateTest::HasReadTasks(test.state, descriptor));
+		// What was read before the failure stays read. Everything else has the one error of the claim.
+		REQUIRE(test.Read("another-data-file.parquet", {descriptor}) == (i < read_files ? string() : owner_error));
+	}
+}
+
+TEST_CASE("Iceberg delete file read task that fails before it runs reaches the owner and waiter",
+          "[iceberg_planning]") {
+	// Two read tasks, and no thread besides the two callers below that could run them.
+	DeleteFileLoadTest test(IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK + 1,
+	                        {"SET threads=2", "SET external_threads=2", "SET async_threads=0"});
+	auto hook =
+	    test.test.connection.context->registered_state->GetOrCreate<ThrowingTaskStartState>("throwing_task_start");
+	auto &last = test.descriptors.back();
+	auto gated = make_uniq<GatedManifestFileSystem>(test.descriptors.front().file_path, 0);
+	auto &gate = *gated;
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	fs.RegisterSubSystem(std::move(gated));
+	// The claiming worker stays inside the open of the first delete file until the gate is released,
+	auto owner = std::async(std::launch::async, [&] { return test.Read(test.data_file, test.descriptors); });
+	auto owner_held = gate.WaitForReader();
+	// so the next task to start is the second read task, on the waiting worker. Its start hook throws, which
+	// the task executor records without running or cancelling the task.
+	hook->Arm();
+	auto waiter =
+	    std::async(std::launch::async, [&] { return test.Read("another-data-file.parquet", test.descriptors); });
+	auto start_failed = hook->WaitForThrow();
+	// Always unblock before assertions or future destruction, including on failure.
+	gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_returned = waiter.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	if (!waiter_returned) {
+		for (auto &descriptor : test.descriptors) {
+			IcebergDeleteExecutionStateTest::Abandon(test.state, descriptor);
+		}
+	}
+	auto waiter_error = waiter.get();
+	fs.UnregisterSubSystem("GatedManifestFileSystem");
+	INFO(owner_error);
+	REQUIRE(owner_held);
+	REQUIRE(start_failed);
+	// No worker waits for a delete file that nothing reads.
+	REQUIRE(waiter_returned);
+	REQUIRE(StringUtil::Contains(owner_error, "Injected task start failure"));
+	REQUIRE(owner_error == waiter_error);
+	REQUIRE(test.Read("a-third-data-file.parquet", {last}) == owner_error);
+}
+
+TEST_CASE("Iceberg interrupted delete file reads settle every claimed load", "[iceberg_planning]") {
+	const auto task_size = IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK;
+	DeleteFileLoadTest test(2 * task_size + 1, {"SET threads=2", "SET external_threads=2", "SET async_threads=0"});
+	auto &context = *test.test.connection.context;
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	auto gated = make_uniq<GatedManifestFileSystem>(test.descriptors.front().file_path, 0);
+	auto &gate = *gated;
+	fs.RegisterSubSystem(std::move(gated));
+
+	auto owner = std::async(std::launch::async, [&] { return test.Read(test.data_file, test.descriptors); });
+	auto owner_held = gate.WaitForReader();
+	auto first_load = IcebergDeleteExecutionStateTest::Load(test.state, test.descriptors.front());
+	auto owners = first_load.use_count();
+	context.Interrupt();
+	auto waiter =
+	    std::async(std::launch::async, [&] { return test.Read("another-data-file.parquet", test.descriptors); });
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (first_load.use_count() <= owners && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::yield();
+	}
+	auto waiter_registered = first_load.use_count() > owners;
+	gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_returned = waiter.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	if (!waiter_returned) {
+		for (auto &descriptor : test.descriptors) {
+			IcebergDeleteExecutionStateTest::Abandon(test.state, descriptor);
+		}
+	}
+	auto waiter_error = waiter.get();
+	context.ClearInterrupt();
+	fs.UnregisterSubSystem("GatedManifestFileSystem");
+
+	INFO(owner_error);
+	REQUIRE(owner_held);
+	REQUIRE(waiter_registered);
+	REQUIRE(waiter_returned);
+	REQUIRE(StringUtil::Contains(owner_error, "Interrupted"));
+	REQUIRE(owner_error == waiter_error);
+	for (auto &descriptor : test.descriptors) {
+		REQUIRE(IcebergDeleteExecutionStateTest::Complete(test.state, descriptor));
+		REQUIRE_FALSE(IcebergDeleteExecutionStateTest::HasReadTasks(test.state, descriptor));
+	}
+	// Clearing the interrupt does not turn a cancelled cached load into a successful read.
+	REQUIRE(test.Read(test.data_file, {test.descriptors.back()}) == owner_error);
+}
+
+TEST_CASE("Iceberg delete file waiters can finish before an unrelated read fails", "[iceberg_planning]") {
+	const auto task_size = IcebergDeleteExecutionState::DELETE_FILES_PER_READ_TASK;
+	DeleteFileLoadTest test(2 * task_size + 1, {"SET threads=2", "SET external_threads=2", "SET async_threads=0"});
+	auto expected =
+	    test.test.connection.Query("SELECT pos FROM read_parquet('" + test.descriptors.back().file_path + "')");
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE(expected->RowCount() == 1);
+	auto expected_position = expected->Collection().GetValue(0, 0).GetValue<idx_t>();
+	auto gated = make_uniq<GatedManifestFileSystem>(test.descriptors.front().file_path, 1);
+	auto &gate = *gated;
+	auto &fs = FileSystem::GetFileSystem(*test.test.database.instance);
+	fs.RegisterSubSystem(std::move(gated));
+	auto owner = std::async(std::launch::async, [&] { return test.Read(test.data_file, test.descriptors); });
+	auto owner_held = gate.WaitForReader();
+	// A duplicate descriptor must neither be read twice nor make this waiter depend on other files.
+	auto waiter = std::async(std::launch::async, [&] {
+		return test.Read(test.data_file, {test.descriptors.back(), test.descriptors.back()});
+	});
+	auto waiter_finished = waiter.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	gate.Release();
+	auto owner_error = owner.get();
+	auto waiter_error = waiter.get();
+	fs.UnregisterSubSystem("GatedManifestFileSystem");
+
+	INFO(owner_error);
+	REQUIRE(owner_held);
+	REQUIRE(waiter_finished);
+	REQUIRE(waiter_error.empty());
+	REQUIRE(StringUtil::Contains(owner_error, "Injected delete manifest read failure"));
+	// A later failure cannot overwrite the completed load or the waiter's assembled positions.
+	REQUIRE(test.Read(test.data_file, {test.descriptors.back()}).empty());
+	auto positions = test.state.GetExistingPositionalDeleteData(test.data_file);
+	REQUIRE(positions);
+	set<idx_t> deleted;
+	positions->ToSet(deleted);
+	REQUIRE(deleted == set<idx_t> {expected_position});
 }
 
 namespace {
@@ -1284,6 +2370,15 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 		file.record_count = 2;
 		file.value_counts[field_id] = 2;
 		file.null_value_counts[field_id] = 0;
+		IcebergTableFilters not_null_filters;
+		not_null_filters.PushFilter(
+		    ColumnIndex(0),
+		    make_uniq<ExpressionFilter>(ExpressionFilter::CreateNullCheckExpression(
+		        make_uniq<BoundReferenceExpression>(type, 0ULL), ExpressionType::OPERATOR_IS_NOT_NULL)));
+		IcebergFilePruner not_null_pruner(*test.connection.context, metadata, schema, not_null_filters);
+		CHECK(not_null_pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_MIGHT_MATCH);
+		CHECK(not_null_pruner.FileMatchesFilter(manifest, entry, true) == Match::ROWS_MUST_MATCH);
+
 		auto zero = Value(0).DefaultCastAs(type);
 		auto one = Value(1).DefaultCastAs(type);
 		auto two = Value(2).DefaultCastAs(type);
@@ -1306,6 +2401,9 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 				file.nan_value_counts[field_id] = nan_count;
 			}
 			auto finite_only = nan_count == 0 ? Match::ROWS_MUST_MATCH : Match::ROWS_MIGHT_MATCH;
+			// Equal finite bounds cannot rule out a matching NaN unless the count is known to be zero.
+			check(ExpressionType::COMPARE_NOTEQUAL, one,
+			      nan_count == 0 ? Match::ROWS_CANNOT_MATCH : Match::ROWS_MIGHT_MATCH);
 			check(ExpressionType::COMPARE_LESSTHAN, two, finite_only);
 			check(ExpressionType::COMPARE_LESSTHANOREQUALTO, one, finite_only);
 			check(ExpressionType::COMPARE_EQUAL, one, finite_only);
@@ -1324,6 +2422,146 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 		file.lower_bounds.clear();
 		check(ExpressionType::COMPARE_GREATERTHAN, zero, Match::ROWS_MIGHT_MATCH);
 	}
+}
+
+TEST_CASE("Iceberg OR combines strict and inclusive matches in either child order", "[iceberg_metrics]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	using Match = IcebergMetricsMatch;
+	const auto any = ExpressionType::CONJUNCTION_OR;
+	const auto all = ExpressionType::CONJUNCTION_AND;
+	auto compare = [](ExpressionType op, int value) {
+		return ExpressionFilter::CreateComparisonFilter(op, Value(value));
+	};
+	auto none = compare(ExpressionType::COMPARE_LESSTHAN, 10);
+	auto some = compare(ExpressionType::COMPARE_EQUAL, 15);
+	auto every = compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, 10);
+	auto stats = MetricsBounds(Value(10), Value(20));
+
+	auto check_pair = [&](const ExpressionFilter &a, const ExpressionFilter &b, Match expected) {
+		CheckMetrics(context,
+		             ExpressionFilter(make_uniq<BoundConjunctionExpression>(any, a.expr->Copy(), b.expr->Copy())),
+		             stats, expected);
+		CheckMetrics(context,
+		             ExpressionFilter(make_uniq<BoundConjunctionExpression>(any, b.expr->Copy(), a.expr->Copy())),
+		             stats, expected);
+	};
+	check_pair(*none, *none, Match::ROWS_CANNOT_MATCH);
+	check_pair(*none, *some, Match::ROWS_MIGHT_MATCH);
+	check_pair(*some, *some, Match::ROWS_MIGHT_MATCH);
+	check_pair(*none, *every, Match::ROWS_MUST_MATCH);
+	check_pair(*some, *every, Match::ROWS_MUST_MATCH);
+	check_pair(*every, *every, Match::ROWS_MUST_MATCH);
+
+	// An optional comparison cannot prove that every row matches. A required sibling still can.
+	ExpressionFilter optional(CreateOptionalFilterExpression(every->expr->Copy(), LogicalType::INTEGER));
+	check_pair(optional, *none, Match::ROWS_MIGHT_MATCH);
+	check_pair(optional, *every, Match::ROWS_MUST_MATCH);
+	ExpressionFilter nested(make_uniq<BoundConjunctionExpression>(all, some->expr->Copy(), none->expr->Copy()));
+	check_pair(nested, *none, Match::ROWS_CANNOT_MATCH);
+	check_pair(nested, *some, Match::ROWS_MIGHT_MATCH);
+
+	// The >= arm no longer covers rows with NULL. Adding an IS NULL arm must keep the file.
+	stats.has_null = true;
+	check_pair(*none, *every, Match::ROWS_MIGHT_MATCH);
+	ExpressionFilter is_null(ExpressionFilter::CreateNullCheckExpression(
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL), ExpressionType::OPERATOR_IS_NULL));
+	check_pair(*none, is_null, Match::ROWS_MIGHT_MATCH);
+	stats.has_not_null = false;
+	stats.lower_bound.reset();
+	stats.upper_bound.reset();
+	check_pair(*some, *every, Match::ROWS_CANNOT_MATCH);
+	check_pair(*some, is_null, Match::ROWS_MUST_MATCH);
+}
+
+TEST_CASE("Iceberg NOT IN uses only provable exclusions", "[iceberg_metrics]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	using Match = IcebergMetricsMatch;
+	auto ref = [] {
+		return make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL);
+	};
+	auto negate = [](unique_ptr<Expression> child) {
+		auto op = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN);
+		op->GetChildrenMutable().push_back(std::move(child));
+		return ExpressionFilter(std::move(op));
+	};
+	auto excluded = [&](vector<Value> values) {
+		return negate(ExpressionFilter::CreateInExpression(ref(), std::move(values)));
+	};
+	auto singleton = MetricsBounds(Value(10), Value(10));
+	auto mixed = MetricsBounds(Value(10), Value(20));
+	auto list = excluded({Value(5), Value(10), Value(10)});
+	CheckMetrics(context, list, singleton, Match::ROWS_CANNOT_MATCH);
+	CheckMetrics(context, list, mixed, Match::ROWS_MIGHT_MATCH);
+	CheckMetrics(context, excluded({Value(5), Value(20)}), mixed, Match::ROWS_MIGHT_MATCH);
+	// truncate[1] identifies the source integer. truncate[10] can represent 10 through 19.
+	CheckMetrics(context, list, singleton, Match::ROWS_CANNOT_MATCH, IcebergTransform("truncate[1]"));
+	CheckMetrics(context, list, singleton, Match::ROWS_MIGHT_MATCH, IcebergTransform("truncate[10]"));
+	for (bool missing_upper : {false, true}) {
+		auto partial = singleton;
+		(missing_upper ? partial.upper_bound : partial.lower_bound).reset();
+		CheckMetrics(context, list, partial, Match::ROWS_MIGHT_MATCH);
+		CheckComparison(context, ExpressionType::COMPARE_NOTEQUAL, Value(10), partial, Match::ROWS_MIGHT_MATCH);
+	}
+	IcebergPredicateStats missing;
+	CheckMetrics(context, list, missing, Match::ROWS_MIGHT_MATCH);
+	missing.has_not_null = false;
+	CheckMetrics(context, list, missing, Match::ROWS_CANNOT_MATCH);
+
+	// No non-NULL probe can make NOT IN true when any list member is NULL.
+	auto null = Value(LogicalType::INTEGER);
+	CheckMetrics(context, excluded({null, Value(5)}), mixed, Match::ROWS_CANNOT_MATCH);
+	CheckMetrics(context, excluded({Value(5), null}), mixed, Match::ROWS_CANNOT_MATCH);
+
+	// CAST(x AS BOOLEAN) changes which values are equal. The bounds still describe integer x.
+	auto cast = BoundCastExpression::AddCastToType(context, ref(), LogicalType::BOOLEAN);
+	CheckMetrics(context, negate(ExpressionFilter::CreateInExpression(std::move(cast), {Value::BOOLEAN(false)})),
+	             MetricsBounds(Value(0), Value(10)), Match::ROWS_MIGHT_MATCH);
+	// b NOT IN (false, b IS NULL) is true for true rows and false for false rows.
+	auto bool_ref = [] {
+		return make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0ULL);
+	};
+	auto in = ExpressionFilter::CreateInExpression(bool_ref(), {Value::BOOLEAN(false)});
+	in->Cast<BoundOperatorExpression>().GetChildrenMutable().push_back(
+	    ExpressionFilter::CreateNullCheckExpression(bool_ref(), ExpressionType::OPERATOR_IS_NULL));
+	CheckMetrics(context, negate(std::move(in)), MetricsBounds(Value::BOOLEAN(false), Value::BOOLEAN(true)),
+	             Match::ROWS_MIGHT_MATCH);
+	mixed.has_null = true;
+	CheckMetrics(context, negate(ExpressionFilter::CreateNullCheckExpression(ref(), ExpressionType::OPERATOR_IS_NULL)),
+	             mixed, Match::ROWS_MIGHT_MATCH);
+}
+
+TEST_CASE("Iceberg ignores an unreadable partition bound and still uses other pruning evidence", "[iceberg_metrics]") {
+	using Match = IcebergMetricsMatch;
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (x INTEGER, y INTEGER) PARTITIONED BY (x, y)");
+	auto bound = test.Bind();
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &metadata = base.GetMetadata();
+	auto &spec = metadata.GetLatestPartitionSpec();
+	auto schema = LogicalType::STRUCT({{"x", LogicalType::INTEGER}, {"y", LogicalType::INTEGER}});
+	auto filters = Filters(*test.connection.context, schema, "x = 42 AND y = 7");
+	IcebergFilePruner pruner(*test.connection.context, metadata, base.GetSchema(), filters);
+	IcebergManifest manifest(spec.spec_id, IcebergManifestContentType::DATA, 1);
+	auto entry = MetricsEntry();
+	auto &file = entry.data_file;
+	file.partition_info = {{spec.fields[0].partition_field_id, Value("not an integer")},
+	                       {spec.fields[1].partition_field_id, Value(7)}};
+
+	// With no usable evidence for x, the file can neither be skipped nor guaranteed to match.
+	CHECK(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_MIGHT_MATCH);
+	CHECK(pruner.FileMatchesFilter(manifest, entry, true) == Match::ROWS_MIGHT_MATCH);
+
+	file.partition_info[1].value = Value(8);
+	CHECK(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_CANNOT_MATCH);
+	file.partition_info[1].value = Value(7);
+	SetIntegerMetrics(file, spec.fields[0].source_id, 43, 43);
+	CHECK(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_CANNOT_MATCH);
+	SetIntegerMetrics(file, spec.fields[0].source_id, 42, 42);
+	CHECK(pruner.FileMatchesFilter(manifest, entry, true) == Match::ROWS_MUST_MATCH);
 }
 
 TEST_CASE("Iceberg strict floating identity partitions need no file metrics", "[iceberg_metrics]") {
@@ -1476,6 +2714,19 @@ TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[
 	stats.has_null = true;
 	CheckComparison(context, ExpressionType::COMPARE_EQUAL, Value(10), stats, Match::ROWS_MIGHT_MATCH,
 	                IcebergTransform("void"));
+
+	// 22:30 belongs to hour -2, or -1 with the old rounding. Hour 0 is still out of range.
+	auto before_epoch = Value("1969-12-31 22:30:00").DefaultCastAs(LogicalType::TIMESTAMP);
+	IcebergTransform hour("hour");
+	for (int period : {-2, -1, 0}) {
+		auto bounds = MetricsBounds(Value(period), Value(period));
+		auto expected = period == 0 ? Match::ROWS_CANNOT_MATCH : Match::ROWS_MIGHT_MATCH;
+		CheckComparison(context, ExpressionType::COMPARE_EQUAL, before_epoch, bounds, expected, hour);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHANOREQUALTO, before_epoch, bounds, expected, hour);
+	}
+	// day(DATE) never rounded: 1969-12-31 cannot occur in epoch day 0.
+	CheckComparison(context, ExpressionType::COMPARE_EQUAL, Value::DATE(1969, 12, 31),
+	                MetricsBounds(Value(0), Value(0)), Match::ROWS_CANNOT_MATCH, IcebergTransform("day"));
 }
 
 TEST_CASE("Iceberg strict file metrics require proof for every filter and only cover data files", "[iceberg_metrics]") {
@@ -1525,6 +2776,40 @@ TEST_CASE("Iceberg strict file metrics require proof for every filter and only c
 	REQUIRE(pruner.FileMatchesFilter(manifest, entry, true) == Match::ROWS_MIGHT_MATCH);
 	SetIntegerMetrics(entry.data_file, other, 20, 20);
 	REQUIRE(pruner.FileMatchesFilter(manifest, entry, true) == Match::ROWS_MUST_MATCH);
+}
+
+TEST_CASE("Iceberg exclusion filters distinguish equality and position delete metrics", "[iceberg_metrics]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (k INTEGER)");
+	auto bound = test.Bind();
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto field_id = base.GetSchema().columns[0]->id;
+	IcebergManifest manifest(0, IcebergManifestContentType::DELETE, 1);
+	auto entry = MetricsEntry();
+	entry.data_file.equality_ids = {field_id};
+
+	// (k != 10 OR k < 5) cannot match a delete key of 10, but can match a key of 11.
+	IcebergTableFilters filters;
+	auto different = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_NOTEQUAL, Value(10));
+	auto less = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value(5));
+	auto either = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(different->expr),
+	                                                    std::move(less->expr));
+	filters.PushFilter(ColumnIndex(0), make_uniq<ExpressionFilter>(std::move(either)));
+	IcebergFilePruner pruner(*test.connection.context, base.GetMetadata(), base.GetSchema(), filters);
+	using Match = IcebergMetricsMatch;
+	entry.data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	SetIntegerMetrics(entry.data_file, field_id, 10, 11);
+	REQUIRE(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_MIGHT_MATCH);
+	SetIntegerMetrics(entry.data_file, field_id, 10, 10);
+	REQUIRE(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_CANNOT_MATCH);
+	entry.data_file.upper_bounds.clear();
+	REQUIRE(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_MIGHT_MATCH);
+
+	// Position deletes apply by path and row position, even when they carry extra row columns.
+	entry.data_file.content = IcebergManifestEntryContentType::POSITION_DELETES;
+	entry.data_file.equality_ids.clear();
+	SetIntegerMetrics(entry.data_file, field_id, 10, 10);
+	REQUIRE(pruner.FileMatchesFilter(manifest, entry) == Match::ROWS_MIGHT_MATCH);
 }
 
 TEST_CASE("Iceberg strict partition metrics cannot cover a sibling struct predicate", "[iceberg_metrics]") {

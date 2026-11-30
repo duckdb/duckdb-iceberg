@@ -5,11 +5,13 @@ add_library(
   iceberg_load_table_response.cpp
   iceberg_view_metadata.cpp
   iceberg_metadata.cpp
+  iceberg_move_column.cpp
   iceberg_partition_stats.cpp
   iceberg_partition_specs.cpp
   iceberg_schemas.cpp
   iceberg_partitions.cpp
   iceberg_refs.cpp
+  iceberg_remove_orphan_files.cpp
   iceberg_rewrite_data_files.cpp
   iceberg_rollback_to_snapshot.cpp
   iceberg_schema_properties_functions.cpp

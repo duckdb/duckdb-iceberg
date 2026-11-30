@@ -35,7 +35,7 @@ public:
 
 struct ManifestPartitions {
 public:
-	void Create(const IcebergTableMetadata &metadata, const IcebergTableSchema &target_schema,
+	void Create(ClientContext &context, const IcebergTableMetadata &metadata, const IcebergTableSchema &target_schema,
 	            const IcebergPartitionSpec &partition_spec, const vector<IcebergManifestEntry> &entries);
 
 public:
@@ -55,6 +55,11 @@ public:
 	}
 	bool Complete() const {
 		return FilesComplete() && RowsComplete();
+	}
+	//! True only when the counts prove the manifest holds nothing but DELETED entries. Unknown counts
+	//! (optional in V1 manifest lists) are treated as possibly non-zero.
+	bool HasNoLiveFiles() const {
+		return added_files_count && existing_files_count && *added_files_count == 0 && *existing_files_count == 0;
 	}
 
 public:
@@ -108,7 +113,7 @@ public:
 	}
 
 	//! Compute manifest attributes from content without taking ownership of its entries or assigning a file path.
-	static IcebergManifest CreateFromEntries(sequence_number_t sequence_number,
+	static IcebergManifest CreateFromEntries(ClientContext &context, sequence_number_t sequence_number,
 	                                         const IcebergTableMetadata &table_metadata,
 	                                         const IcebergManifestMetadata &manifest_metadata,
 	                                         const vector<IcebergManifestEntry> &entries,
@@ -194,7 +199,7 @@ public:
 
 public:
 	//! Adapt materialized entries to the scanner without a file path or manifest-level row-ID inheritance.
-	static IcebergManifestListEntry CreateForScan(sequence_number_t sequence_number,
+	static IcebergManifestListEntry CreateForScan(ClientContext &context, sequence_number_t sequence_number,
 	                                              const IcebergTableMetadata &table_metadata,
 	                                              const IcebergManifestMetadata &manifest_metadata,
 	                                              vector<IcebergManifestEntry> entries);

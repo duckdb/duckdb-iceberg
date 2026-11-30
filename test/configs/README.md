@@ -97,8 +97,8 @@ corresponding broader absence probes apply instead.
 
 Absence need not mean an error: metadata/history probes check missing history,
 and the staging probe checks that a table is already remotely visible before
-commit and survives rollback. Multi-table rejection also checks that rollback
-preserves both tables.
+commit and is dropped again on rollback. Multi-table rejection also checks
+that rollback preserves both tables.
 
 `ATOMIC_COMMIT_CONFLICT_SUPPORT` remains an explicit coverage gap. A catalog
 without atomic conflict detection can still serialize a particular run's writes;
@@ -134,8 +134,7 @@ only where support is verified. Remove the declaration when support is absent.
 Keep `skip_tests` for known bugs, unexplained failures, hardcoded fixture paths,
 and unavailable generated data. These are not evidence of absent capabilities.
 For example, the S3 Tables UNKNOWN skips describe acceptance behavior that
-differs from test expectations, and Gravitino's namespace-property skips assume
-an existing `namespace_id`. Neither justifies declaring the feature unsupported.
+differs from test expectations.
 The existing server-planning bug exceptions also remain explicit skips.
 
 Capability gates apply to whole files. Split tests when unrelated assertions
