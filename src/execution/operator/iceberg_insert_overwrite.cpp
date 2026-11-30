@@ -198,7 +198,7 @@ struct ReplacedFileCollector {
 			//! The table is one partition, which the written rows replace
 			replace_all = !written_files.empty();
 		} else {
-			//! Written files do not list a void field, committed ones list NULL for it: leave it out of the key
+			//! A void transform is always NULL and cannot distinguish partitions
 			replaced_spec_id = partition_spec.spec_id;
 			for (auto &field : partition_spec.fields) {
 				if (field.transform.Type() != IcebergTransformType::VOID_TRANSFORM) {
@@ -391,7 +391,7 @@ struct ReplacedFileCollector {
 
 	//! Collects from 'manifests' and from the files written earlier in the transaction. Data files first: which
 	//! delete files go depends on them
-	void Collect(optional_ptr<const IcebergOverwriteManifests> manifests) {
+	void Collect(ClientContext &context, optional_ptr<const IcebergOverwriteManifests> manifests) {
 		for (auto content : {IcebergManifestContentType::DATA, IcebergManifestContentType::DELETE}) {
 			if (manifests) {
 				for (const auto &list_entry : manifests->manifests) {
@@ -407,7 +407,7 @@ struct ReplacedFileCollector {
 			for (auto &alter : transaction_data->alters) {
 				for (const auto &pending_manifest : alter.get().GetPendingManifests()) {
 					if (pending_manifest.GetMetadata().content == content) {
-						AddManifest(pending_manifest.CreateScanEntry(metadata, sequence_number));
+						AddManifest(pending_manifest.CreateScanEntry(context, metadata, sequence_number));
 					}
 				}
 				sequence_number++;
@@ -427,7 +427,7 @@ void IcebergInsertOverwrite::PlanStaticOverwrite(ClientContext &context, const I
 	ReplacedFileCollector collector(context, table.GetMetadata(), table.transaction_data.get(), spec,
 	                                IcebergOverwriteMode::STATIC, {});
 	spec.planned_manifests = collector.LoadManifests(context, table);
-	collector.Collect(spec.planned_manifests.get());
+	collector.Collect(context, spec.planned_manifests.get());
 }
 
 void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &table,
@@ -451,7 +451,7 @@ void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &t
 	if (!collector.filters.HasFilters() || !manifests || !snapshot || manifests->snapshot_id != snapshot->snapshot_id) {
 		manifests = collector.LoadManifests(context, table);
 	}
-	collector.Collect(manifests.get());
+	collector.Collect(context, manifests.get());
 	if (written_files.empty() && collector.replaced_files.IsEmpty()) {
 		//! Nothing to stage, but that depended on the files of the table the transaction reads
 		lock_guard<mutex> guard(transaction_data.lock);
