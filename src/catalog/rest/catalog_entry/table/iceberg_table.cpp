@@ -597,9 +597,13 @@ IcebergSortOrder IcebergTable::BuildSortOrder(ClientContext &context,
 }
 
 static void PreserveV1PartitionFields(IcebergPartitionSpec &spec, const IcebergPartitionSpec &previous,
-                                      idx_t next_field_id) {
+                                      const IcebergTableSchema &schema, idx_t next_field_id) {
 	auto requested_fields = std::move(spec.fields);
 	case_insensitive_set_t names;
+	// A void partition field cannot share a name with a column in the replacement schema.
+	for (auto &field : schema.GetFullNames()) {
+		names.insert(field.second);
+	}
 	for (auto &field : requested_fields) {
 		names.insert(field.GetPartitionSpecFieldName());
 	}
@@ -676,7 +680,7 @@ void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
 	}
 	new_spec.FinalizeFieldNames(schema, first_new_field_id);
 	if (metadata.iceberg_version == 1) {
-		PreserveV1PartitionFields(new_spec, metadata.GetLatestPartitionSpec(), first_new_field_id);
+		PreserveV1PartitionFields(new_spec, metadata.GetLatestPartitionSpec(), schema, first_new_field_id);
 	}
 
 	// if spec definition already exists in a previous spec definition, set it to that spec id
