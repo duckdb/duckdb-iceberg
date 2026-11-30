@@ -933,7 +933,7 @@ class TestExpireSnapshots:
         ).commit()
         # The last two snapshots share their partition statistics file. Only the first file becomes unreachable.
         partition_paths = [
-            f"{table.location()}/metadata/{label}.parquet" for label in ("expired-stats", "shared-stats")
+            f"{table.location()}/metadata/{snapshot.snapshot_id}-partition-stats.parquet" for snapshot in snapshots[:2]
         ]
         for path in partition_paths:
             with table.io.new_output(path).create() as output_stream:
