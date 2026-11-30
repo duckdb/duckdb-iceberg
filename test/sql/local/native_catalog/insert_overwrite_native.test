@@ -438,9 +438,7 @@ DETACH overwrite_keep_files;
 statement ok
 DROP TABLE my_datalake.default.overwrite_native_not_null;
 
-# a partition spec with a void field next to a real one. A written file lists no value for the void field, a
-# committed one lists NULL; the two are the same partition. Rewriting a manifest of such a spec is not supported yet
-# (DELETE fails in the same way), so the overwrite fails: it must not keep the old rows next to the new ones
+# The void transform maps every v to NULL, so only p determines which partition the dynamic overwrite replaces.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.overwrite_native_void;
 
@@ -467,10 +465,10 @@ INSERT INTO my_datalake.default.overwrite_native_void VALUES (1, 1, 'a'), (2, 2,
 statement ok
 SET iceberg_partition_overwrite_mode = 'dynamic';
 
-statement error
+query I
 INSERT OVERWRITE my_datalake.default.overwrite_native_void VALUES (10, 1, 'new');
 ----
-<REGEX>:.*Cannot use this transform type.*
+1
 
 statement ok
 SET iceberg_partition_overwrite_mode = 'static';
@@ -478,8 +476,8 @@ SET iceberg_partition_overwrite_mode = 'static';
 query IIT
 SELECT id, p, v FROM my_datalake.default.overwrite_native_void ORDER BY id;
 ----
-1	1	a
 2	2	b
+10	1	new
 
 statement ok
 DROP TABLE my_datalake.default.overwrite_native_void;
