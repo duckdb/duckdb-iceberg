@@ -57,13 +57,15 @@ namespace {
 //! plan is already optimized and resolved, so it is planned as is rather than as a child of this tree.
 class LogicalCopyOnWriteMatches : public LogicalExtensionOperator {
 public:
-	LogicalCopyOnWriteMatches(LogicalOperator &match_plan, vector<idx_t> row_id_indexes,
+	LogicalCopyOnWriteMatches(TableIndex table_index, LogicalOperator &match_plan, vector<idx_t> row_id_indexes,
 	                          vector<LogicalType> row_id_types, vector<unique_ptr<Expression>> values)
-	    : match_plan(match_plan), row_id_indexes(std::move(row_id_indexes)), row_id_types(std::move(row_id_types)),
-	      values(std::move(values)) {
+	    : table_index(table_index), match_plan(match_plan), row_id_indexes(std::move(row_id_indexes)),
+	      row_id_types(std::move(row_id_types)), values(std::move(values)) {
 		types = GetRawTypes();
 	}
 
+	//! A leaf: its columns are bound to this index (the default binds one column only)
+	TableIndex table_index;
 	LogicalOperator &match_plan;
 	//! The filename and file_row_number columns of match_plan, and their types
 	vector<idx_t> row_id_indexes;
@@ -95,6 +97,10 @@ public:
 		return projection;
 	}
 
+	vector<ColumnBinding> GetColumnBindings() override {
+		return GenerateColumnBindings(table_index, types.size());
+	}
+
 	string GetExtensionName() const override {
 		return "iceberg_copy_on_write_matches";
 	}
@@ -107,12 +113,16 @@ protected:
 
 class LogicalCopyOnWriteMergePositions : public LogicalExtensionOperator {
 public:
-	LogicalCopyOnWriteMergePositions(PhysicalOperator &merge_plan, shared_ptr<IcebergMergeRemovedPositions> merge_rows,
+	LogicalCopyOnWriteMergePositions(TableIndex table_index, PhysicalOperator &merge_plan,
+	                                 shared_ptr<IcebergMergeRemovedPositions> merge_rows,
 	                                 shared_ptr<IcebergCopyOnWriteMergeResult> result)
-	    : merge_plan(merge_plan), merge_rows(std::move(merge_rows)), result(std::move(result)) {
+	    : table_index(table_index), merge_plan(merge_plan), merge_rows(std::move(merge_rows)),
+	      result(std::move(result)) {
 		types = {LogicalType::VARCHAR, LogicalType::BIGINT};
 	}
 
+	//! A leaf: its columns are bound to this index (the default binds one column only)
+	TableIndex table_index;
 	PhysicalOperator &merge_plan;
 	shared_ptr<IcebergMergeRemovedPositions> merge_rows;
 	shared_ptr<IcebergCopyOnWriteMergeResult> result;
@@ -120,6 +130,10 @@ public:
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		return planner.Make<IcebergCopyOnWriteMergePositions>(merge_plan, merge_rows, result);
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return GenerateColumnBindings(table_index, types.size());
 	}
 
 	string GetExtensionName() const override {
@@ -400,10 +414,11 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	shared_ptr<IcebergCopyOnWriteMergeResult> merge_result;
 	if (merge_plan) {
 		merge_result = make_shared_ptr<IcebergCopyOnWriteMergeResult>();
-		matches = make_uniq<LogicalCopyOnWriteMergePositions>(*merge_plan, std::move(merge_rows), merge_result);
+		matches = make_uniq<LogicalCopyOnWriteMergePositions>(binder->GenerateTableIndex(), *merge_plan,
+		                                                      std::move(merge_rows), merge_result);
 	} else {
-		matches = make_uniq<LogicalCopyOnWriteMatches>(match_plan, std::move(row_id_indexes), row_id_types,
-		                                               std::move(values));
+		matches = make_uniq<LogicalCopyOnWriteMatches>(binder->GenerateTableIndex(), match_plan,
+		                                               std::move(row_id_indexes), row_id_types, std::move(values));
 	}
 	auto raw_types = matches->types;
 	vector<Identifier> raw_names {"filename", "file_row_number"};
