@@ -556,9 +556,12 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 				    "GetTableInformation endpoint returned response code %s with message \"%s\"",
 				    EnumUtil::ToString(get_table_result.status_), get_table_result.error_->_error.message));
 			}
-			auto after = IcebergTableMetadata::FromTableMetadata(get_table_result.result_->result.metadata);
-			auto files =
-			    PlanExpiredSnapshotFiles(context, table.GetMetadata(), transaction_data.expired_snapshots, after);
+			auto after = get_table_result.result_->GetMetadata(context, table, false);
+			auto &before = table.GetMetadata();
+			if (after->table_uuid != before.table_uuid) {
+				throw InvalidConfigurationException("The table UUID changed after snapshot expiration");
+			}
+			auto files = PlanExpiredSnapshotFiles(context, before, transaction_data.expired_snapshots, *after);
 			auto &fs = FileSystem::GetFileSystem(context);
 			RemoveFilesBestEffort(context, fs, files.data_files, "expired data file");
 			RemoveFilesBestEffort(context, fs, files.manifests, "expired manifest");

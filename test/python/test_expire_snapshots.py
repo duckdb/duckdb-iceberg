@@ -914,7 +914,7 @@ class TestExpireSnapshots:
         }
 
     @JAVA_FIXTURE_ONLY
-    def test_cleanup_deletes_the_files_of_expired_snapshots(self, seeded_table, duckdb_runner):
+    def test_cleanup_deletes_the_files_of_expired_snapshots(self, seeded_table, duckdb_runner, rest_catalog):
         statistics = pytest.importorskip("pyiceberg.table.statistics")
         table, table_name = seeded_table("default.expire_snapshots_cleanup", 3)
         snapshots = _ordered_snapshots(table)
@@ -931,6 +931,32 @@ class TestExpireSnapshots:
                 blob_metadata=[],
             )
         ).commit()
+        # The last two snapshots share their partition statistics file. Only the first file becomes unreachable.
+        partition_paths = [
+            f"{table.location()}/metadata/{label}.parquet" for label in ("expired-stats", "shared-stats")
+        ]
+        for path in partition_paths:
+            with table.io.new_output(path).create() as output_stream:
+                output_stream.write(b"statistics")
+        namespace, name = table.name()
+        response = rest_catalog._session.post(
+            rest_catalog.url("namespaces/{namespace}/tables/{table}", namespace=namespace, table=name),
+            json={
+                "requirements": [],
+                "updates": [
+                    {
+                        "action": "set-partition-statistics",
+                        "partition-statistics": {
+                            "snapshot-id": snapshot.snapshot_id,
+                            "statistics-path": path,
+                            "file-size-in-bytes": 10,
+                        },
+                    }
+                    for snapshot, path in zip(snapshots, [partition_paths[0], partition_paths[1], partition_paths[1]])
+                ],
+            },
+        )
+        response.raise_for_status()
         table.refresh()
         manifest_lists = [snapshot.manifest_list for snapshot in snapshots]
         assert all(table.io.new_input(path).exists() for path in manifest_lists)
@@ -942,6 +968,7 @@ class TestExpireSnapshots:
         assert [snapshot.snapshot_id for snapshot in table.metadata.snapshots] == [snapshots[-1].snapshot_id]
         assert table.metadata.statistics == []
         assert not table.io.new_input(statistics_path).exists()
+        assert [table.io.new_input(path).exists() for path in partition_paths] == [False, True]
         # The expired manifest lists are gone; the retained one and every data file (all still live) stay.
         assert [table.io.new_input(path).exists() for path in manifest_lists] == [False, False, True]
         assert sorted(table.scan().to_arrow()["id"].to_pylist()) == [1, 2, 3]

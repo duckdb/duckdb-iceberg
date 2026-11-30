@@ -39,8 +39,8 @@ void ReadLivePaths(ClientContext &context, const IcebergTableMetadata &metadata,
 	manifest_files[0].ResetManifestEntries();
 	IcebergOptions options;
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto scan =
-	    AvroScan::ScanManifest(ScanInfoFor(metadata, snapshot), manifest_files, options, fs, "", metadata, context);
+	auto snapshot_info = ScanInfoFor(metadata, snapshot);
+	auto scan = AvroScan::ScanManifest(snapshot_info, manifest_files, options, fs, "", metadata, context);
 	auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
 	while (!reader->Finished()) {
 		reader->Read();
