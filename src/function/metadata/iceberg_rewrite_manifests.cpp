@@ -62,7 +62,10 @@ static unique_ptr<FunctionData> IcebergRewriteManifestsBind(ClientContext &conte
                                                             vector<Identifier> &names) {
 	auto ret = make_uniq<IcebergRewriteManifestsBindData>();
 
-	auto input_string = input.inputs[0].ToString();
+	if (input.inputs[0].IsNull()) {
+		throw InvalidInputException("iceberg_rewrite_manifests: table_name cannot be NULL");
+	}
+	auto input_string = StringValue::Get(input.inputs[0]);
 	auto table_entry = IcebergUtils::GetTableEntry(context, input_string);
 	auto &catalog = table_entry->Cast<InCatalogEntry>().catalog;
 	if (catalog.GetCatalogType() != "iceberg" || table_entry->type != CatalogType::TABLE_ENTRY) {
