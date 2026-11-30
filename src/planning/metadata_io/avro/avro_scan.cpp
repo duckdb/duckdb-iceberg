@@ -28,7 +28,8 @@ struct ManifestFileVirtualColumn {
 
 AvroScan::AvroScan(const string &path, ClientContext &context, shared_ptr<IcebergAvroScanInfo> avro_scan_info)
     : context(context), scan_info(avro_scan_info) {
-	if (scan_info->type == AvroScanInfoType::MANIFEST_FILE) {
+	if (scan_info->type == AvroScanInfoType::MANIFEST_FILE &&
+	    !scan_info->Cast<IcebergManifestFileScanInfo>().project_file_paths) {
 		FindCachedManifests();
 		if (scan_info->Cast<IcebergManifestFileScanInfo>().manifest_indexes.empty()) {
 			finished = true;
@@ -109,7 +110,7 @@ void AvroScan::FindCachedManifests() {
 			if (cached) {
 				auto metadata = cached->Validate(info, manifest);
 				manifest.ResetManifestEntries();
-				manifest.manifest_metadata.emplace(metadata);
+				info.SetManifestMetadata(index, std::move(metadata));
 				manifest.parsed_manifest = std::move(cached);
 				if (info.read_state) {
 					info.read_state->PushBatch({index, 0, manifest.GetManifestEntries().size()});
@@ -168,8 +169,9 @@ unique_ptr<AvroScan> AvroScan::ScanManifest(const IcebergSnapshotScanInfo &snaps
                                             optional_ptr<ManifestEntryReadState> read_state,
                                             vector<idx_t> manifest_indexes, IcebergFileSecret file_secret) {
 	D_ASSERT(!manifest_files.empty());
-	auto avro_scan_info = make_shared_ptr<IcebergManifestFileScanInfo>(
-	    metadata, snapshot_info, manifest_files, options, fs, iceberg_path, read_state, std::move(manifest_indexes));
+	auto avro_scan_info =
+	    make_shared_ptr<IcebergManifestFileScanInfo>(context, metadata, snapshot_info, manifest_files, options, fs,
+	                                                 iceberg_path, read_state, std::move(manifest_indexes));
 	avro_scan_info->file_secret = std::move(file_secret);
 	return make_uniq<AvroScan>("placeholder", context, std::move(avro_scan_info));
 }

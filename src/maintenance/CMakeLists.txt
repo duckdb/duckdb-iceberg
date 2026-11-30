@@ -3,6 +3,8 @@ add_library(
   expire_snapshots_operator.cpp
   expire_snapshots_planner.cpp
   maintenance_table_loader.cpp
+  orphan_scanner.cpp
+  remove_orphan_files_operator.cpp
   rewrite_data_files_executor.cpp
   rewrite_data_files_operator.cpp
   rewrite_data_files_planner.cpp
