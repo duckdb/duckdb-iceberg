@@ -22,6 +22,7 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
+#include "common/iceberg_properties.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -66,7 +67,7 @@ public:
 
 	void CollectMetadataFiles(const rest_api_objects::TableMetadata &source) {
 		if (source.properties) {
-			auto dir = source.properties->find("write.metadata.path");
+			auto dir = IcebergProperties::Find(*source.properties, "write.metadata.path");
 			if (dir != source.properties->end()) {
 				ProtectMetadataDirectory(ExpandStoredOrphanPath(fs, dir->second, "metadata directory"));
 			}
@@ -213,7 +214,7 @@ struct RemoveOrphanFilesResult {
 
 bool GCEnabled(const IcebergTableMetadata &metadata) {
 	const auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find("gc.enabled");
+	auto entry = IcebergProperties::Find(properties, "gc.enabled");
 	if (entry == properties.end() || StringUtil::CIEquals(entry->second, "true")) {
 		return true;
 	}

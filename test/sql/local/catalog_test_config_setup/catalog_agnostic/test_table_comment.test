@@ -11,7 +11,7 @@ DROP TABLE IF EXISTS my_datalake.default.table_comment_test;
 
 statement ok
 CREATE TABLE my_datalake.default.table_comment_test (id BIGINT)
-WITH ('comment' = 'Orders for the current year');
+WITH ('Comment' = 'Orders for the current year');
 
 # Resolve the table before inspecting its catalog entry: catalog listings may
 # initially contain only a lazy placeholder without the loaded metadata.
@@ -38,6 +38,18 @@ Updated table description
 
 statement ok
 ALTER TABLE my_datalake.default.table_comment_test RESET ('comment');
+
+statement ok
+DESCRIBE my_datalake.default.table_comment_test;
+
+query T
+SELECT comment FROM duckdb_tables()
+WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'table_comment_test';
+----
+Orders for the current year
+
+statement ok
+ALTER TABLE my_datalake.default.table_comment_test RESET ('Comment');
 
 statement ok
 DESCRIBE my_datalake.default.table_comment_test;

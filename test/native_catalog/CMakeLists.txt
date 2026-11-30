@@ -77,8 +77,9 @@ duckdb_link_extensions(
   iceberg_mock)
 
 # Drive overlapping LoadTable requests in a fixed order, without timing races.
-add_executable(unittest_iceberg_cache test_load_table_cache.cpp
-                                      test_metadata_reads.cpp)
+add_executable(
+  unittest_iceberg_cache test_load_table_cache.cpp test_json_maps.cpp
+                         test_metadata_reads.cpp)
 target_include_directories(
   unittest_iceberg_cache
   PRIVATE ${CMAKE_SOURCE_DIR}/third_party/catch

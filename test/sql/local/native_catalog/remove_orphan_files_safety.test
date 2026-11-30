@@ -150,6 +150,14 @@ SELECT error_code FROM iceberg_remove_orphan_files('my_datalake.default.orphan_m
 requires an absolute metadata log path
 
 statement ok
+FROM orphan_patch_response('{"metadata":{"properties":{"Write.Metadata.Path":"~/custom-meta"}}}');
+
+statement error
+SELECT error_code FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run => true);
+----
+requires an absolute metadata directory path
+
+statement ok
 RESET home_directory;
 
 foreach suffix ?rev=1 #old %20old
@@ -554,7 +562,7 @@ FROM iceberg_remove_orphan_files('my_datalake.default.OrphanBuy',
 PREFIX_MISMATCH	0
 
 statement ok
-ALTER TABLE my_datalake.default.OrphanBuy SET ('gc.enabled' = 'not-a-boolean');
+ALTER TABLE my_datalake.default.OrphanBuy SET ('GC.Enabled' = 'not-a-boolean');
 
 statement error
 SELECT * FROM iceberg_remove_orphan_files('my_datalake.default.OrphanBuy', dry_run => true);

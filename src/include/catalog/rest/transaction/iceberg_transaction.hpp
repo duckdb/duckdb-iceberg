@@ -70,7 +70,7 @@ private:
 };
 
 struct SchemaPropertyUpdates {
-	case_insensitive_map_t<string> updates;
+	unordered_map<string, string> updates;
 	set<string> removals;
 };
 
@@ -119,7 +119,7 @@ public:
 	enum class RequestType : uint8_t { TABLE, NAMESPACE, VIEW };
 	//! Check before staging a write that needs a new catalog request.
 	void VerifyCanAddRequest(RequestType request) const;
-	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
+	unordered_map<string, string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
 	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const string &schema_name);
 	//! Register a table the catalog created without stage-create, which exists there ahead of the commit.
 	void TableCreatedInCatalog(const string &table_key, const vector<string> &namespace_items, const string &name,

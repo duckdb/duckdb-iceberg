@@ -473,8 +473,8 @@ void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
 	                           "operation requires a separate REST request");
 }
 
-case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
-                                                                        const IcebergSchemaEntry &schema) {
+unordered_map<string, string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
+                                                                       const IcebergSchemaEntry &schema) {
 	auto &info = schema_properties[schema.name.GetIdentifierName()];
 	if (!info.properties_loaded) {
 		auto result = IRCAPI::GetNamespace(context, catalog, schema);
@@ -797,7 +797,7 @@ void IcebergTransaction::DoSchemaCreates(ClientContext &context) {
 
 		rest_api_objects::CreateNamespaceRequest request;
 		request._namespace.value = namespace_identifiers;
-		request.properties = case_insensitive_map_t<string>();
+		request.properties = unordered_map<string, string>();
 		auto create_body = RESTObjectToJSONString(request);
 
 		if (!IRCAPI::CommitNamespaceCreate(context, ic_catalog, schema_name, create_body)) {
