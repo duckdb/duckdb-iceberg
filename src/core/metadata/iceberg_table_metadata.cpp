@@ -46,15 +46,20 @@ optional<int64_t> IcebergStatisticsFile::GetDistinctCount(int32_t field_id) cons
 	return optional<int64_t>();
 }
 
+//! The field in the newest schema that has it, by schema id. Iceberg type promotions only widen a field, so its newest
+//! type reads every file written under an older schema; a dropped field has the type it was last written with.
+//! The schemas are a hash map, so taking the first one found would depend on their order in the metadata.
 optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
+	optional_ptr<const IcebergColumnDefinition> result;
+	int32_t result_schema_id = 0;
 	for (auto &schema_entry : schemas) {
-		auto &schema = *schema_entry.second;
-		auto column = schema.TryGetColumnByFieldId(field_id);
-		if (column) {
-			return column;
+		auto column = schema_entry.second->TryGetColumnByFieldId(field_id);
+		if (column && (!result || schema_entry.first > result_schema_id)) {
+			result = column;
+			result_schema_id = schema_entry.first;
 		}
 	}
-	return nullptr;
+	return result;
 }
 
 const IcebergTableSchema &IcebergTableMetadataSchemas::GetSchemaFromId(int32_t schema_id) const {

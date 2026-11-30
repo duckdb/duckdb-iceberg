@@ -1,0 +1,151 @@
+# name: test/sql/local/scan_tasks_equality_delete_type_promotion.test
+# description: Equality deletes on type-promoted fields read with the newest type, whatever the schemas' order
+# group: [local]
+
+include test/sql/init_requires
+
+require json
+
+# F1 was written under schema 0 (k int, f float, m decimal(9,2)), F2 under schema 1 (k long, f double,
+# m decimal(18,2)). The equality delete files were written under schema 1, so they hold the promoted types:
+# k = 3 and k = 2^33 (which no INT32 holds), f = 0.1 as a double, m = 1.25 as a decimal(18,2).
+statement ok
+copy (select * from (values
+    (0, 0::integer, 0.5::float, 0.00::decimal(9,2)),
+    (1, 1, 1.5, 1.25),
+    (2, 2, 2.5, 2.00),
+    (3, 3, 3.5, 3.00),
+    (4, 4, 4.5, 4.00)) t(id, k, f, m))
+to '{TEST_DIR}/promotion_f1.parquet' (format parquet, field_ids {id: 1, k: 2, f: 3, m: 4});
+
+statement ok
+copy (select * from (values
+    (10, 8589934592::bigint, 0.1::double, 10.00::decimal(18,2)),
+    (11, 11, 11.5, 11.00),
+    (12, 12, 12.5, 1.25)) t(id, k, f, m))
+to '{TEST_DIR}/promotion_f2.parquet' (format parquet, field_ids {id: 1, k: 2, f: 3, m: 4});
+
+statement ok
+copy (select * from (values (3::bigint), (8589934592::bigint)) t(k))
+to '{TEST_DIR}/promotion_delete_k.parquet' (format parquet, field_ids {k: 2});
+
+statement ok
+copy (select * from (values (0.1::double)) t(f))
+to '{TEST_DIR}/promotion_delete_f.parquet' (format parquet, field_ids {f: 3});
+
+statement ok
+copy (select * from (values (1.25::decimal(18,2))) t(m))
+to '{TEST_DIR}/promotion_delete_m.parquet' (format parquet, field_ids {m: 4});
+
+# A double that a float holds exactly, to delete a row of F1 when it is read at schema 0.
+statement ok
+copy (select * from (values (1.5::double)) t(f))
+to '{TEST_DIR}/promotion_delete_f15.parquet' (format parquet, field_ids {f: 3});
+
+statement ok
+create temp table promotion_sizes as select filename, size::bigint size from read_blob('{TEST_DIR}/promotion_*.parquet');
+
+statement ok
+create temp macro promotion_delete(name, field_id, records) as {
+    'file_path': '{TEST_DIR}/promotion_delete_' || name || '.parquet', 'file_format': 'PARQUET', 'content': 2,
+    'file_size_in_bytes': (select size from promotion_sizes where filename = '{TEST_DIR}/promotion_delete_' || name || '.parquet'),
+    'record_count': records::bigint, 'equality_ids': [field_id], 'referenced_data_file': NULL::varchar,
+    'content_offset': NULL::bigint, 'content_size_in_bytes': NULL::bigint};
+
+# The metadata of the table, its schemas listed in the order given.
+statement ok
+create temp macro promotion_metadata(schemas) as ('{"format-version": 2, "table-uuid": "00000000-0000-0000-0000-0000000000a7", "location": "{TEST_DIR}", "last-updated-ms": 0, "last-column-id": 4, "last-sequence-number": 3, "current-schema-id": 1, "schemas": [' || schemas || '], "partition-specs": [{"spec-id": 0, "fields": []}], "default-spec-id": 0, "last-partition-id": 999, "sort-orders": [{"order-id": 0, "fields": []}], "default-sort-order-id": 0}')::json::variant;
+
+statement ok
+set variable schema_0 = '{"schema-id": 0, "type": "struct", "fields": [{"id": 1, "name": "id", "required": false, "type": "int"}, {"id": 2, "name": "k", "required": false, "type": "int"}, {"id": 3, "name": "f", "required": false, "type": "float"}, {"id": 4, "name": "m", "required": false, "type": "decimal(9, 2)"}]}';
+
+statement ok
+set variable schema_1 = '{"schema-id": 1, "type": "struct", "fields": [{"id": 1, "name": "id", "required": false, "type": "int"}, {"id": 2, "name": "k", "required": false, "type": "long"}, {"id": 3, "name": "f", "required": false, "type": "double"}, {"id": 4, "name": "m", "required": false, "type": "decimal(18, 2)"}]}';
+
+foreach schema_order oldest_first newest_first
+
+statement ok
+set variable promotion_schemas = case '{schema_order}'
+    when 'oldest_first' then getvariable('schema_0') || ', ' || getvariable('schema_1')
+    else getvariable('schema_1') || ', ' || getvariable('schema_0') end;
+
+statement ok
+create or replace temp table promotion_tasks as select
+    '{TEST_DIR}/promotion_' || f || '.parquet' as file_path, 'PARQUET'::varchar file_format,
+    (select size from promotion_sizes where filename = '{TEST_DIR}/promotion_' || f || '.parquet') file_size_in_bytes,
+    n::bigint record_count, s::bigint sequence_number, NULL::bigint first_row_id,
+    0::integer partition_spec_id, {'1': NULL::integer} partition_constants,
+    [promotion_delete('k', 2, 2), promotion_delete('f', 3, 1), promotion_delete('m', 4, 1)] delete_files,
+    NULL::bigint snapshot_id, 1::integer schema_id, promotion_metadata(getvariable('promotion_schemas')) metadata,
+    NULL::struct(id integer, k bigint, f double, m decimal(18,2)) schema
+from (values ('f1', 5, 1), ('f2', 3, 2)) t(f, n, s);
+
+statement ok
+set variable promotion_task_list = (select list(t order by file_path) from promotion_tasks t);
+
+# Deleted: id 3 (k = 3), id 10 (k = 2^33, and f = 0.1), id 1 and id 12 (m = 1.25).
+query IIII
+select id, k, f, m from iceberg_scan_tasks(getvariable('promotion_task_list')) order by id;
+----
+0	0	0.5	0.00
+2	2	2.5	2.00
+4	4	4.5	4.00
+11	11	11.5	11.00
+
+# Each delete alone, so one promotion cannot hide another's failure.
+statement ok
+set variable promotion_k_only = (select list(t order by file_path)
+    from (select * replace ([promotion_delete('k', 2, 2)] as delete_files) from promotion_tasks) t);
+
+query I
+select list(id order by id) from iceberg_scan_tasks(getvariable('promotion_k_only'));
+----
+[0, 1, 2, 4, 11, 12]
+
+statement ok
+set variable promotion_f_only = (select list(t order by file_path)
+    from (select * replace ([promotion_delete('f', 3, 1)] as delete_files) from promotion_tasks) t);
+
+query I
+select list(id order by id) from iceberg_scan_tasks(getvariable('promotion_f_only'));
+----
+[0, 1, 2, 3, 4, 11, 12]
+
+statement ok
+set variable promotion_m_only = (select list(t order by file_path)
+    from (select * replace ([promotion_delete('m', 4, 1)] as delete_files) from promotion_tasks) t);
+
+query I
+select list(id order by id) from iceberg_scan_tasks(getvariable('promotion_m_only'));
+----
+[0, 2, 3, 4, 10, 11]
+
+# Read at schema 0, as a scan of a snapshot from before the promotion does: F1 alone, with its own types, and the
+# same delete values in the promoted types. They are compared in the wider type: k = 2^33 matches nothing, the
+# double 0.1 does not match the float 0.1 it would round to, and the double 1.5 matches the float 1.5.
+statement ok
+set variable promotion_old_schema = (select list(t) from (select * replace (
+        0::integer as schema_id,
+        [promotion_delete('k', 2, 2), promotion_delete('f', 3, 1), promotion_delete('m', 4, 1)] as delete_files,
+        NULL::struct(id integer, k integer, f float, m decimal(9,2)) as schema)
+    from promotion_tasks where file_path like '%promotion_f1.parquet') t);
+
+query IIII
+select id, k, f, m from iceberg_scan_tasks(getvariable('promotion_old_schema')) order by id;
+----
+0	0	0.5	0.00
+2	2	2.5	2.00
+4	4	4.5	4.00
+
+statement ok
+set variable promotion_old_schema_f15 = (select list(t) from (select * replace (
+        0::integer as schema_id, [promotion_delete('f15', 3, 1)] as delete_files,
+        NULL::struct(id integer, k integer, f float, m decimal(9,2)) as schema)
+    from promotion_tasks where file_path like '%promotion_f1.parquet') t);
+
+query I
+select list(id order by id) from iceberg_scan_tasks(getvariable('promotion_old_schema_f15'));
+----
+[0, 2, 3, 4]
+
+endloop

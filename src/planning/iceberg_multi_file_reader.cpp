@@ -14,6 +14,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 
 #include "common/iceberg_geography_type.hpp"
 #include "common/iceberg_utils.hpp"
@@ -543,8 +544,17 @@ unique_ptr<Expression> IcebergMultiFileReader::CreateEqualityDeleteExpression(
 
 				auto equality_column_index = state_entry->second;
 				auto &column = read_state.columns[equality_column_index];
-				auto bound_ref = make_uniq<BoundReferenceExpression>(column.type, equality_column_index);
+				unique_ptr<Expression> bound_ref =
+				    make_uniq<BoundReferenceExpression>(column.type, equality_column_index);
 				if (!constant.IsNull()) {
+					//! The delete file's values have the field's newest type, the scan its read schema's: a scan at a
+					//! schema from before a promotion reads the narrower type. Both are compared in the wider one, so
+					//! a delete value the narrower type cannot hold matches nothing and none is rounded to match.
+					if (constant.type() != column.type) {
+						auto compare_type = LogicalType::DefaultForceMaxLogicalType(column.type, constant.type());
+						bound_ref = BoundCastExpression::AddDefaultCastToType(std::move(bound_ref), compare_type);
+						constant = constant.DefaultCastAs(compare_type);
+					}
 					equalities.push_back(
 					    BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(bound_ref),
 					                                      make_uniq<BoundConstantExpression>(constant)));

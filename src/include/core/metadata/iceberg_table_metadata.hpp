@@ -129,8 +129,8 @@ public:
 	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
-	//! Searches every schema (current and historical) for a column with the given field-id.
-	//! Used to resolve equality-delete columns that have since been dropped from the table.
+	//! The column with the given field-id in the newest schema (highest schema id) that has it, current or historical:
+	//! a promoted field's widest type, a dropped field's last. Used to resolve equality-delete columns.
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
 	optional_ptr<const IcebergPartitionSpec> FindPartitionSpecById(int32_t spec_id) const;
 	optional_ptr<const IcebergSortOrder> FindSortOrderById(int32_t sort_id) const;
