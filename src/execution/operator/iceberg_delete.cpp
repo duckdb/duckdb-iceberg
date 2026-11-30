@@ -366,8 +366,13 @@ string PartitionGroupKey(const IcebergPartition &partition) {
 	string key = std::to_string(partition.partition_spec_id);
 	for (auto &field : sorted) {
 		key += ":" + std::to_string(field.field_id) + ":";
-		auto value = field.value.IsNull() ? string() : field.value.ToString();
-		key += std::to_string(value.size()) + ":" + value;
+		// NULL is marked separately: it must not collide with an empty string or binary value.
+		if (field.value.IsNull()) {
+			key += "n";
+			continue;
+		}
+		auto value = field.value.ToString();
+		key += "v" + std::to_string(value.size()) + ":" + value;
 	}
 	return key;
 }
