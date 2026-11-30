@@ -215,8 +215,10 @@ SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NU
 ----
 204
 
+# Leave the expired files in storage so orphan cleanup can identify the old data file.
 query II
-SELECT * FROM iceberg_expire_snapshots('my_datalake.default.orphan_cow', snapshot_ids => [getvariable('old_snapshot')]);
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.orphan_cow', snapshot_ids => [getvariable('old_snapshot')],
+	clean_expired_files => false);
 ----
 1	1
 
