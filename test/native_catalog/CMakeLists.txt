@@ -97,7 +97,8 @@ duckdb_link_extensions(
   httpfs
   iceberg_mock)
 
-add_executable(unittest_iceberg_planning test_scan_planning.cpp)
+add_executable(unittest_iceberg_planning test_scan_planning.cpp
+                                         test_insert_overwrite_pushdown.cpp)
 target_include_directories(
   unittest_iceberg_planning PRIVATE ${CMAKE_SOURCE_DIR}/third_party/catch
                                     ${CMAKE_CURRENT_LIST_DIR}/../../src/include)
