@@ -826,8 +826,6 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 
 		// Ensure schema is the same as current
 		transaction_data.TableAddAssertCurrentSchemaId();
-		// Ensure last assigned partition field id is up to date
-		transaction_data.TableAddAssertLastAssignedPartitionId();
 
 		updated_table.SetSortedBy(irc_transaction, sort_info.orders, current_schema);
 		return;

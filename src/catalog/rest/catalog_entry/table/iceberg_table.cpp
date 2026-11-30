@@ -471,7 +471,7 @@ idx_t IcebergTable::GetNextPartitionSpecId() {
 	return max_partition_spec_id + 1;
 }
 
-idx_t IcebergTable::GetNextPartitionFieldId() {
+idx_t IcebergTable::GetNextPartitionFieldId() const {
 	idx_t next_partition_field_id = 1000;
 	if (GetMetadata().HasLastPartitionId()) {
 		next_partition_field_id = GetMetadata().GetLastPartitionFieldId() + 1;
@@ -683,7 +683,6 @@ void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
 	// (some catalog may allow duplicate definitions, others not)
 	auto existing_spec_id = GetExistingSpecId(new_spec);
 	auto &transaction_data = GetOrCreateTransactionData(transaction);
-	transaction_data.TableAddAssertLastAssignedPartitionId();
 	if (existing_spec_id) {
 		metadata.default_spec_id = *existing_spec_id;
 		transaction_data.TableSetDefaultSpec();
@@ -760,13 +759,13 @@ static void AddHTTPSecretsToOptions(SecretEntry &http_secret_entry, case_insensi
 	                            : http_kv_secret.TryGetValue("verify_ssl").DefaultCastAs(LogicalType::BOOLEAN);
 }
 
-void IcebergTable::LoadCredentials(ClientContext &context) const {
+void IcebergTable::LoadCredentials(ClientContext &context, optional_ptr<ClientContext> destination) const {
 	VerifyReadEncryptionSupported();
 	if (catalog.attach_options.access_mode != IRCAccessDelegationMode::VENDED_CREDENTIALS) {
 		// assume secret already exists
 		return;
 	}
-	LoadCredentials(context, GetVendedCredentials(context));
+	LoadCredentials(context, GetVendedCredentials(context), destination);
 }
 
 //! Stores the secret of one vended credential. A credential of a storage type the Iceberg provider supports is built by
@@ -788,8 +787,10 @@ static void StoreVendedSecret(ClientContext &context, CreateSecretInput &info) {
 	                                    info.storage_type.GetIdentifierName());
 }
 
-void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials) const {
-	auto &transaction = IcebergTransaction::Get(context, catalog);
+void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,
+                                   optional_ptr<ClientContext> destination) const {
+	auto &secret_context = destination ? *destination : context;
+	IcebergTransaction::Get(secret_context, catalog);
 	if (catalog.attach_options.access_mode != IRCAccessDelegationMode::VENDED_CREDENTIALS) {
 		// assume secret already exists
 		return;
@@ -805,7 +806,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 			if (http_secret_entry) {
 				IcebergTableSecretProvider::AddHTTPSecretsToOptions(*http_secret_entry, info.options);
 			}
-			StoreVendedSecret(context, info);
+			StoreVendedSecret(secret_context, info);
 		}
 		return;
 	}
@@ -880,7 +881,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 		IcebergTableSecretProvider::AddHTTPSecretsToOptions(*http_secret_entry, info.options);
 	}
 
-	StoreVendedSecret(context, info);
+	StoreVendedSecret(secret_context, info);
 	// if there is no key_id, secret, token (S3/GCS) or account_name, connection_string (Azure) in the info,
 	// log that vended credentials has not worked
 	bool has_s3_creds = info.options.find("key_id") != info.options.end() ||
@@ -1087,13 +1088,16 @@ IcebergTransactionData &IcebergTable::GetOrCreateTransactionData(IcebergTransact
 	return *transaction_data;
 }
 
-shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(ClientContext &context,
-                                                                             const IcebergTable &table) const {
+shared_ptr<const IcebergTableMetadata>
+IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable &table, bool allow_fallback) const {
 	// Resolve the callback on every initialization, even when the file's parsed contents are already cached.
 	// Registration and authorization remain connection/transaction-specific.
 	optional<OpenFileInfo> metadata_file;
 	const bool use_metadata_file = table.catalog.attach_options.use_metadata_location && result.metadata_location;
-	auto log_fallback = [&](const std::exception &ex) {
+	auto handle_file_error = [&](const std::exception &ex) {
+		if (!allow_fallback) {
+			throw;
+		}
 		DUCKDB_LOG(context, IcebergLogType,
 		           "Could not load table metadata from metadata-location '%s': %s - falling back to the "
 		           "metadata embedded in the catalog response",
@@ -1103,7 +1107,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 		try {
 			metadata_file = IcebergFileCredentialsCallback::GetFileInfo(context, table, *result.metadata_location);
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	lock_guard<mutex> guard(lock);
@@ -1121,7 +1125,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
 			    IcebergTableMetadata::Parse(*metadata_file, *caching_fs, "none"));
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	auto parsed = make_shared_ptr<const IcebergTableMetadata>(

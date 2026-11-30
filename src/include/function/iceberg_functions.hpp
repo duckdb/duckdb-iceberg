@@ -39,6 +39,8 @@ private:
 	static TableFunctionSet GetIcebergViewMetadataFunction();
 	static TableFunctionSet GetIcebergColumnStatsFunction();
 	static TableFunctionSet GetIcebergPartitionStatsFunction();
+	static TableFunctionSet GetIcebergTableStatsFunction();
+	static TableFunctionSet GetIcebergPartitionStatisticsFunction();
 	static TableFunctionSet GetIcebergManifestsFunction();
 	static TableFunctionSet GetIcebergFilesFunction();
 	static TableFunctionSet GetIcebergToDuckLakeFunction();
@@ -49,6 +51,7 @@ private:
 	static TableFunctionSet SetIcebergSchemaPropertiesFunctions();
 	static TableFunctionSet RemoveIcebergSchemaPropertiesFunctions();
 	static TableFunctionSet GetIcebergExpireSnapshotsFunction();
+	static TableFunctionSet GetIcebergRemoveOrphanFilesFunction();
 	static TableFunctionSet GetIcebergRewriteDataFilesFunction();
 	static TableFunctionSet GetIcebergRollbackToSnapshotFunction();
 	static TableFunctionSet GetIcebergMoveColumnFunction();
