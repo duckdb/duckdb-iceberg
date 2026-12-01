@@ -40,6 +40,10 @@ public:
 //! One blob of a table statistics file, as listed in the table metadata ("blob-metadata")
 struct IcebergStatisticsBlob {
 public:
+	//! The number of distinct values the blob records, when it is a theta sketch of one field
+	optional<int64_t> GetDistinctCount() const;
+
+public:
 	string type;
 	int64_t snapshot_id = 0;
 	int64_t sequence_number = 0;
@@ -120,7 +124,7 @@ public:
 	static bool UnsafeVersionGuessingEnabled(ClientContext &context);
 	static string GetTableVersionFromHint(const string &path, FileSystem &fs, string version_format);
 	static string GuessTableVersion(const string &meta_path, FileSystem &fs, const IcebergOptions &options);
-	static string PickTableVersion(vector<OpenFileInfo> &found_metadata, string &version_pattern, string &glob);
+	static string PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob);
 
 	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
@@ -206,6 +210,8 @@ public:
 	vector<pair<int64_t /*snapshot_id*/, timestamp_ms_t>> snapshot_log;
 	//! Table statistics files, at most one per snapshot
 	vector<IcebergStatisticsFile> statistics;
+	//! Partition statistics files, at most one per snapshot
+	vector<IcebergStatisticsFile> partition_statistics;
 	vector<IcebergFieldMapping> mappings;
 
 	//! Custom write paths from table properties

@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
+
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
@@ -35,6 +37,7 @@ public:
 		return *catalog_table;
 	}
 	const IcebergTable &GetInfo() const;
+	bool IsUnmodifiedCatalogTable() const;
 	IcebergTable &GetOrCreateTransactionInfo(IcebergTransaction &transaction);
 
 public:
@@ -119,7 +122,7 @@ public:
 	//! Check before staging a write that needs a new catalog request.
 	void VerifyCanAddRequest(RequestType request) const;
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
-	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const string &schema_name);
+	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
 	//! Register a table the catalog created without stage-create, which exists there ahead of the commit.
 	void TableCreatedInCatalog(const string &table_key, const vector<string> &namespace_items, const string &name,
 	                           shared_ptr<const IcebergLoadTableResponse> created);
@@ -137,6 +140,8 @@ private:
 	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
 	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
 	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
+	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
+	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update, const unordered_set<string> &table_keys,
 	                        ClientContext &context);
 	void CleanupFiles();
@@ -212,8 +217,8 @@ public:
 
 private:
 	//! Loaded namespace properties and pending edits are visible only within this transaction.
-	unordered_map<string, IcebergSchemaInformation> schema_properties;
-	unordered_map<string, SchemaPropertyUpdates> schema_property_updates;
+	map<vector<string>, IcebergSchemaInformation> schema_properties;
+	map<vector<string>, SchemaPropertyUpdates> schema_property_updates;
 };
 
 //! Registers 'table_info' as changed in the transaction and applies 'callback' to its transaction-local state, while

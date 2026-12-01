@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -106,8 +108,43 @@ IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context)
     : GlobalSinkState(), context(context), insert_count(0) {
 }
 
+IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context, bool cleanup_enabled)
+    : GlobalSinkState(), context(context), insert_count(0), cleanup_enabled(cleanup_enabled) {
+}
+
+IcebergInsertGlobalState::~IcebergInsertGlobalState() { // NOLINT: allow internal exceptions
+	if (staged || !cleanup_enabled || produced_paths.empty()) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &path : produced_paths) {
+		try {
+			fs.TryRemoveFile(path);
+		} catch (...) {
+			DUCKDB_LOG_DEBUG(context, "Failed to clean up unstaged output file '%s'", path);
+		}
+	}
+}
+
+void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
+	lock_guard<mutex> guard(lock);
+	for (idx_t row = 0; row < chunk.size(); row++) {
+		auto path = chunk.GetValue(0, row).GetValue<string>();
+		if (path.empty()) {
+			throw InternalException("Iceberg write: COPY returned an empty file path");
+		}
+		produced_paths.push_back(std::move(path));
+	}
+}
+
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<IcebergInsertGlobalState>(context);
+	//! Only an INSERT OVERWRITE removes the files of a statement that fails: it is the one that sets 'staged'
+	bool cleanup_enabled = false;
+	if (overwrite) {
+		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
+		cleanup_enabled = table_info.catalog.attach_options.remove_files_on_delete;
+	}
+	return make_uniq<IcebergInsertGlobalState>(context, cleanup_enabled);
 }
 
 //===--------------------------------------------------------------------===//
@@ -332,6 +369,16 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
+	if (overwrite) {
+		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
+		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
+		global_state.RecordProducedPaths(chunk);
+		if (!global_state.returned_files) {
+			global_state.returned_files = make_uniq<ColumnDataCollection>(context.client, chunk.GetTypes());
+		}
+		global_state.returned_files->Append(chunk);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	AddWrittenFiles(global_state, chunk, effective_table);
 
 	return SinkResultType::NEED_MORE_INPUT;
@@ -365,6 +412,11 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 	auto &transaction = IcebergTransaction::Get(context, effective_table->catalog);
 	auto &iceberg_transaction = transaction.Cast<IcebergTransaction>();
 
+	if (global_state.returned_files) {
+		for (auto &returned_chunk : global_state.returned_files->Chunks()) {
+			AddWrittenFiles(global_state, returned_chunk, effective_table);
+		}
+	}
 	vector<IcebergManifestEntry> written_files;
 	{
 		lock_guard<mutex> guard(global_state.lock);
@@ -388,9 +440,18 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.
 			update_delete_op->Cast<IcebergDelete>().ScheduleDeletes(pipeline, event, delete_global_state, true);
 		}
+	} else if (overwrite) {
+		//! INSERT OVERWRITE: one snapshot that removes the replaced files and adds the written ones
+		ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
+			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+			IcebergInsertOverwrite::Stage(context, tbl, transaction_data, *overwrite, std::move(written_files));
+		});
+		global_state.staged = true;
 	} else {
 		// Stage an INSERT statement or a MERGE insert action; the latter may join an overwrite snapshot.
-		if (!written_files.empty()) {
+		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
+		if (!written_files.empty() ||
+		    (ctas_copy_op && table_info.transaction_data && table_info.transaction_data->replaces_table)) {
 			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 				IcebergManifestDeletes empty_deletes;
@@ -406,6 +467,8 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		operation = IcebergWriteOperation::UPDATE;
 	} else if (ctas_copy_op) {
 		operation = IcebergWriteOperation::CTAS;
+	} else if (overwrite) {
+		operation = IcebergWriteOperation::INSERT_OVERWRITE;
 	}
 	IcebergWrittenFiles::Record(context, table_info, operation, files);
 	return SinkFinalizeType::READY;
@@ -415,7 +478,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 // Helpers
 //===--------------------------------------------------------------------===//
 string IcebergInsert::GetName() const {
-	return "ICEBERG_INSERT";
+	return overwrite ? "ICEBERG_INSERT_OVERWRITE" : "ICEBERG_INSERT";
 }
 
 InsertionOrderPreservingMap<string> IcebergInsert::ParamsToString() const {
@@ -1338,17 +1401,29 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 		metadata->iceberg_version = default_version.GetValue<uint64_t>();
 	}
 	auto &create_info = info.Base().Cast<CreateTableInfo>();
+	shared_ptr<const IcebergTableMetadata> replacement_metadata;
+	if (create_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		auto &schema_entry = info.schema.Cast<IcebergSchemaEntry>();
+		auto &catalog = schema_entry.catalog.Cast<IcebergCatalog>();
+		auto transaction = catalog.GetCatalogTransaction(context);
+		auto name = catalog.FoldName(create_info.GetQualifiedName());
+		auto entry = schema_entry.GetEntry(transaction, CatalogType::TABLE_ENTRY, name.Name());
+		if (entry && entry->type == CatalogType::TABLE_ENTRY) {
+			replacement_metadata = entry->Cast<IcebergTableSchemaVersion>().table_info.GetMetadataOwner();
+			metadata->iceberg_version = replacement_metadata->iceberg_version;
+			metadata->table_properties = replacement_metadata->table_properties;
+		}
+	}
 	auto binder = Binder::CreateBinder(context);
 	TableFunctionBinder property_binder(*binder, context, "format-version");
 	for (auto &option : create_info.options) {
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = property_binder.Bind(expr_copy);
-		if (bound_expr->HasParameter()) {
-			throw ParameterNotResolvedException();
-		}
-		auto val = ExpressionExecutor::EvaluateScalar(context, *bound_expr, true);
-		if (option.first == "format-version") {
-			auto version = val.DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+		const auto is_version = StringUtil::CIEquals(option.first, "format-version");
+		auto val = IcebergTableSet::ParseTableProperty(property_binder, context, *option.second, option.first,
+		                                               is_version ? LogicalType::INTEGER : LogicalType::VARCHAR);
+		// The copy operator creates the table later. Use the same value for planning and for the catalog commit.
+		option.second = ConstantExpression::FromValue(val);
+		if (is_version) {
+			auto version = val.GetValue<int32_t>();
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
@@ -1356,16 +1431,22 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
 			}
 			metadata->iceberg_version = version;
+		} else if (!StringUtil::CIEquals(option.first, "location")) {
+			metadata->table_properties[option.first] = val.GetValue<string>();
 		}
-		metadata->table_properties[option.first] = val.GetValue<string>();
 	}
-	// Match the default persisted by CreateNewEntry when planning the first CTAS write.
-	metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	if (!replacement_metadata) {
+		// Only newly created tables get DuckDB's default for variant shredding.
+		metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	}
 
 	// Resolve nested field IDs and storage types exactly as table creation does.
 	int32_t last_column_id;
 	auto schema = IcebergCreateTableRequest::CreateIcebergSchema(context, *metadata, create_info.columns,
 	                                                             &create_info.constraints, last_column_id);
+	if (replacement_metadata) {
+		last_column_id = IcebergCreateTableRequest::AssignReplacementFieldIds(*schema, *replacement_metadata);
+	}
 	metadata->last_column_id = last_column_id;
 	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
 

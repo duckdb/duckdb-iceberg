@@ -24,7 +24,7 @@ vector<LogicalType> ExpireSnapshotsResultTypes() {
 
 IcebergTable &LoadTransactionVisibleTable(ClientContext &context, const QualifiedName &table_name,
                                           IcebergCatalog &catalog, IcebergTransaction &transaction) {
-	auto namespace_items = IRCAPI::ParseSchemaName(table_name.Schema().GetIdentifierName());
+	auto namespace_items = IRCAPI::ParseSchemaName(IcebergCatalog::GetNamespaceKey(table_name.SchemaPath()));
 	auto table_key = IcebergTable::GetTableKey(catalog, namespace_items, table_name.Name().GetIdentifierName());
 	auto transaction_state = transaction.GetLatestTableState(table_key);
 	if (!transaction_state) {
@@ -103,7 +103,7 @@ ExpireSnapshotsPlan ExecuteSnapshotExpiration(ClientContext &context, const Expi
 
 	ApplyTableUpdate(guard, visible_table, transaction, [&](IcebergTable &table) {
 		auto &transaction_data = table.GetOrCreateTransactionData(transaction);
-		transaction_data.TableRemoveSnapshots(plan.to_expire);
+		transaction_data.TableRemoveSnapshots(plan.to_expire, input.clean_expired_files);
 		//! Mirror the staged update so another call in this transaction replans
 		//! from the remaining snapshots.
 		ApplyExpirationToTransactionMetadata(table.GetMetadataMutable(), plan.to_expire);
