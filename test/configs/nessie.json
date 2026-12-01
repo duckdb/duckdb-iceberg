@@ -49,6 +49,12 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Nessie ignores removal of main; bare replacement of a table with a snapshot is rejected unless the transaction publishes a new snapshot. Covered separately in catalog_specifc/nessie/create/test_create_or_replace.test.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_table.test"
+			]
+		},
+		{
 			"reason": "Requires reparsing url paths in logs or paths in data files",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_read_partitioned_table_type_promotion.test",
@@ -66,6 +72,7 @@
 			"reason": "Nessie ignores the requested 'format-version' on CREATE TABLE and creates the table as V2, so V1 tables cannot be created",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/test_v1_unsupported_writes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_manifests_v1.test"
 			]
 		},

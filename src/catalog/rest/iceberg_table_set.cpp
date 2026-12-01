@@ -350,8 +350,9 @@ void IcebergTableSet::ApplyListResult(IcebergListTablesResult tables) {
 	}
 }
 
-static Value ParseTableProperty(TableFunctionBinder &binder, ClientContext &context, const ParsedExpression &expr_ref,
-                                const string &property_name, const LogicalType &type) {
+Value IcebergTableSet::ParseTableProperty(TableFunctionBinder &binder, ClientContext &context,
+                                          const ParsedExpression &expr_ref, const string &property_name,
+                                          const LogicalType &type) {
 	auto expr = expr_ref.Copy();
 	auto bound_expr = binder.Bind(expr);
 	if (bound_expr->HasParameter()) {
@@ -588,6 +589,12 @@ void IcebergTableSet::ReplaceDefinition(ClientContext &context, IcebergTable &ta
 			metadata.table_properties[property.first] = property.second;
 		}
 		transaction_data.TableSetProperties(properties);
+		auto comment = properties.find("comment");
+		if (comment != properties.end()) {
+			for (auto &version : table_info.schema_versions) {
+				version.second->comment = Value(comment->second);
+			}
+		}
 	}
 }
 

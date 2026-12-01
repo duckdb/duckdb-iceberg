@@ -1,5 +1,6 @@
 add_library(
   iceberg_maintenance OBJECT
+  expire_snapshots_cleanup.cpp
   expire_snapshots_operator.cpp
   expire_snapshots_planner.cpp
   maintenance_table_loader.cpp
