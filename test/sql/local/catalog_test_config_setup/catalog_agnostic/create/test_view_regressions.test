@@ -67,6 +67,16 @@ statement ok
 create view duplicate_names as select i as a, i + 1 as a from my_datalake.view_regressions.base;
 
 statement error
+create or replace table duplicate_names (i integer);
+----
+trying to replace with type Table
+
+statement error
+create or replace table duplicate_names as select 99 as i;
+----
+trying to replace with type Table
+
+statement error
 drop table if exists duplicate_names;
 ----
 <REGEX>:.*trying to drop type Table.*

@@ -213,13 +213,15 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		AssertLastAssignedPartitionIdRequirement requirement(transaction_data.initial_last_partition_field_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
+	// A concurrent layout change can invalidate the layout IDs chosen for replacement files.
+	const bool assert_both_layouts = transaction_data.drops_field || transaction_data.replaces_table;
 	if (!has_assert_create &&
-	    (transaction_data.drops_field || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SPEC))) {
+	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SPEC))) {
 		AssertDefaultSpecIdRequirement requirement(transaction_data.initial_default_spec_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
 	if (!has_assert_create &&
-	    (transaction_data.drops_field || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SORT_ORDER))) {
+	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SORT_ORDER))) {
 		//! V1 metadata may omit sort orders; its implicit default is the unsorted order.
 		int32_t default_sort_order_id = UNSORTED_SORT_ORDER_ID;
 		if (transaction_data.initial_default_sort_order_id.IsValid()) {
@@ -345,6 +347,17 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
+	// Nessie ignores removal of main. Without a new snapshot, it would retain the old rows under the new schema.
+	if (transaction_data.replaces_table && transaction_data.initial_snapshot_id && transaction_data.alters.empty()) {
+		auto &properties = table_info.catalog.catalog_properties;
+		auto nessie = properties.find("nessie.is-nessie-catalog");
+		if (nessie != properties.end() && StringUtil::CIEquals(nessie->second, "true")) {
+			throw NotImplementedException(
+			    "Nessie cannot commit CREATE OR REPLACE TABLE without a new snapshot because it does not support "
+			    "removing the current snapshot. Use CREATE OR REPLACE TABLE AS SELECT (with WHERE false for an "
+			    "empty replacement) or insert into the replacement in the same transaction.");
+		}
+	}
 	info.retryable = transaction_data.SupportsAppendRetry();
 	info.retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
 	if (!transaction_data.alters.empty()) {
