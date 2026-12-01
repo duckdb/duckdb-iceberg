@@ -490,7 +490,7 @@ void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
 
 case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
                                                                         const IcebergSchemaEntry &schema) {
-	auto &info = schema_properties[schema.name.GetIdentifierName()];
+	auto &info = schema_properties[schema.namespace_items];
 	if (!info.properties_loaded) {
 		auto result = IRCAPI::GetNamespace(context, catalog, schema);
 		if (result.error_) {
@@ -506,13 +506,13 @@ case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientCo
 	return info.properties;
 }
 
-SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(const string &schema_name) {
-	auto it = schema_property_updates.find(schema_name);
+SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items) {
+	auto it = schema_property_updates.find(namespace_items);
 	if (it != schema_property_updates.end()) {
 		return it->second;
 	}
 	VerifyCanAddRequest(RequestType::NAMESPACE);
-	return schema_property_updates[schema_name];
+	return schema_property_updates[namespace_items];
 }
 
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {
@@ -874,10 +874,9 @@ void IcebergTransaction::DoSchemaCreates(ClientContext &context) {
 void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &schema_name : deleted_schemas) {
-		vector<string> namespace_items;
 		auto namespace_identifier = IRCAPI::ParseSchemaName(schema_name);
 		IRCAPI::CommitNamespaceDrop(context, ic_catalog, namespace_identifier);
-		ic_catalog.GetSchemas().RemoveEntry(schema_name);
+		ic_catalog.GetSchemas().RemoveEntry(schema_name, true);
 	}
 	deleted_schemas.clear();
 }
@@ -885,9 +884,8 @@ void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 void IcebergTransaction::DoSchemaPropertyUpdates(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &properties_update : this->schema_property_updates) {
+		auto &namespace_identifiers = properties_update.first;
 		auto &schema_property_updates = properties_update.second;
-		auto namespace_identifiers = IRCAPI::ParseSchemaName(properties_update.first);
-
 		rest_api_objects::UpdateNamespacePropertiesRequest request;
 		request.removals = vector<string>();
 		request.removals->assign(schema_property_updates.removals.begin(), schema_property_updates.removals.end());
@@ -934,10 +932,11 @@ void IcebergTransaction::DoViewCreates(ClientContext &context) {
 		auto &view_info = view_entry.second;
 		auto &view_name = view_info->GetViewName().GetIdentifierName();
 		// Look up the schema entry from the catalog by name
-		auto &schema_entry = ic_catalog.schemas
-		                         .GetEntry(context, view_info->GetQualifiedName().Schema().GetIdentifierName(),
-		                                   OnEntryNotFound::THROW_EXCEPTION)
-		                         ->Cast<IcebergSchemaEntry>();
+		auto &schema_entry =
+		    ic_catalog.schemas
+		        .GetEntry(context, IcebergCatalog::GetNamespaceKey(view_info->GetQualifiedName().SchemaPath()),
+		                  OnEntryNotFound::THROW_EXCEPTION)
+		        ->Cast<IcebergSchemaEntry>();
 
 		// query may have been moved by ViewCatalogEntry::Initialize(), so use sql field or reconstruct
 		string view_sql;
