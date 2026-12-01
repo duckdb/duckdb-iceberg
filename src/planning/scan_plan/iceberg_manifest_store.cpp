@@ -40,35 +40,6 @@ struct IcebergDeleteManifestLoadState {
 	bool tasks_scheduled = false;
 };
 
-namespace {
-
-class ManifestReadTask : public BaseExecutorTask {
-public:
-	ManifestReadTask(IcebergManifestScanningState &state)
-	    : BaseExecutorTask(state.executor), context(state.context), reader(*state.scan) {
-	}
-
-	//! Read one manifest chunk per step. The wrapper loops this while draining and yields between steps.
-	TaskExecutionResult ExecuteTaskStep() override {
-		context.InterruptCheck();
-		if (!reader.Finished()) {
-			reader.Read();
-			return TaskExecutionResult::TASK_NOT_FINISHED;
-		}
-		return TaskExecutionResult::TASK_FINISHED;
-	}
-
-	string TaskType() const override {
-		return "IcebergManifestReadTask";
-	}
-
-private:
-	ClientContext &context;
-	manifest_file::ManifestReader reader;
-};
-
-} // namespace
-
 IcebergManifestStore::IcebergManifestStore(annotated_mutex &lock_p, IcebergScanPlanContext context_p)
     : lock(lock_p), context(std::move(context_p)) {
 }
@@ -254,7 +225,8 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 		auto &scheduler = TaskScheduler::GetScheduler(context.context);
 		auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), selected_committed_manifests.size());
 		for (idx_t i = 0; i < num_threads; i++) {
-			executor.ScheduleTask(make_uniq<ManifestReadTask>(*data_manifest_read_state));
+			executor.ScheduleTask(
+			    make_uniq<manifest_file::ManifestReadTask>(executor, context.context, *data_manifest_read_state->scan));
 		}
 	}
 
@@ -354,7 +326,8 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 				auto &scheduler = TaskScheduler::GetScheduler(context.context);
 				auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), to_read.size());
 				for (idx_t i = 0; i < num_threads; i++) {
-					executor.ScheduleTask(make_uniq<ManifestReadTask>(*new_load->scan_state));
+					executor.ScheduleTask(make_uniq<manifest_file::ManifestReadTask>(executor, context.context,
+					                                                                 *new_load->scan_state->scan));
 				}
 				{
 					lock_guard<mutex> guard(new_load->lock);

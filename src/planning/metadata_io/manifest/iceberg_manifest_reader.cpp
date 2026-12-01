@@ -9,16 +9,60 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 
 namespace duckdb {
 
 namespace manifest_file {
 
+ManifestReadTask::ManifestReadTask(TaskExecutor &executor, ClientContext &context, const AvroScan &scan)
+    : BaseExecutorTask(executor), context(context), reader(scan) {
+}
+
+TaskExecutionResult ManifestReadTask::ExecuteTaskStep() {
+	context.InterruptCheck();
+	if (!reader.Finished()) {
+		reader.Read();
+		return TaskExecutionResult::TASK_NOT_FINISHED;
+	}
+	return TaskExecutionResult::TASK_FINISHED;
+}
+
+string ManifestReadTask::TaskType() const {
+	return "IcebergManifestReadTask";
+}
+
 ManifestReader::ManifestReader(const AvroScan &scan) : BaseManifestReader(scan) {
 }
 
 ManifestReader::~ManifestReader() {
+}
+
+void ManifestReader::ReadAll(ClientContext &context, AvroScan &scan) {
+	if (!scan.Finished()) {
+		auto &scan_info = scan.scan_info->Cast<IcebergManifestFileScanInfo>();
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), scan_info.manifest_indexes.size());
+		if (num_threads <= 1) {
+			ManifestReader reader(scan);
+			while (!reader.Finished()) {
+				reader.Read();
+			}
+		} else {
+			// TaskExecutor unwinds before `scan` dies in the caller, cancelling and draining workers safely.
+			TaskExecutor executor(context, TaskSchedulerType::REGULAR);
+			vector<unique_ptr<BaseExecutorTask>> tasks;
+			tasks.reserve(num_threads);
+			for (idx_t i = 0; i < num_threads; i++) {
+				tasks.push_back(make_uniq<ManifestReadTask>(executor, context, scan));
+			}
+			executor.ScheduleTasks(std::move(tasks));
+			executor.WorkOnTasks();
+		}
+	}
+	scan.Complete();
 }
 
 void ManifestReader::Read() {
