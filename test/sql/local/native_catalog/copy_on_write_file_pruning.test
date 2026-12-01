@@ -1,0 +1,41 @@
+# name: test/sql/local/native_catalog/copy_on_write_file_pruning.test
+# description: The copy-on-write keep scan opens only touched data files even above the runtime IN filter threshold
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE my_datalake.default.cow_pruning (id INTEGER, part INTEGER) PARTITIONED BY (part)
+WITH ('format-version' = '2', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_pruning SELECT i, i % 8 FROM range(32) r(i);
+
+statement ok
+CREATE TEMP TABLE original_files AS
+SELECT DISTINCT part, parse_filename(filename) AS name FROM my_datalake.default.cow_pruning;
+
+statement ok
+SET dynamic_or_filter_threshold = 1;
+
+statement ok
+CALL enable_logging('FileSystem');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+DELETE FROM my_datalake.default.cow_pruning WHERE part IN (0, 7) AND id < 8;
+----
+2
+
+query II
+SELECT count(DISTINCT part) FILTER (WHERE part IN (0, 7)), count(DISTINCT part) FILTER (WHERE part NOT IN (0, 7))
+FROM duckdb_logs_parsed('FileSystem') l JOIN original_files f ON parse_filename(l.path) = f.name;
+----
+2	0
+
+statement ok
+CALL disable_logging();
