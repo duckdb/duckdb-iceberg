@@ -26,6 +26,12 @@ RemoveOrphanFilesPlanInput BindRemoveOrphanFilesArguments(ClientContext &context
 	}
 	RemoveOrphanFilesPlanInput result;
 	result.table_name = ResolveMaintenanceTableName(context, identifier, REMOVE_ORPHAN_FILES_NAME);
+	if (result.table_name.Path().size() > 3 && QualifiedName::ParseComponents(identifier).size() < 3) {
+		// A short name came through the catalog's dotted schema cache. Recheck all interpretations before cleanup.
+		result.table_name = QualifiedName(result.table_name.Catalog(),
+		                                  Identifier(IcebergCatalog::GetNamespaceKey(result.table_name.SchemaPath())),
+		                                  result.table_name.Name());
+	}
 	for (const auto &entry : input.named_parameters) {
 		const auto &option = entry.first;
 		auto &value = entry.second;

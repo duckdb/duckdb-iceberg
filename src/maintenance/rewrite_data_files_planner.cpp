@@ -683,9 +683,10 @@ static void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergT
 
 RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input) {
 	RewritePlan plan;
-	plan.table_name = input.table_name;
+	auto &catalog = GetMaintenanceIcebergCatalog(context, input.table_name, "iceberg_rewrite_data_files");
+	plan.table_name = catalog.FoldName(input.table_name);
 
-	auto table_info_ptr = ReloadIcebergTableShared(context, input.table_name, "iceberg_rewrite_data_files");
+	auto table_info_ptr = ReloadIcebergTableShared(context, plan.table_name, "iceberg_rewrite_data_files");
 	auto &table_info = *table_info_ptr;
 	ThrowIfTableHasPendingChanges(context, table_info);
 	auto &table_metadata = table_info.GetMetadata();

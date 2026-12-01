@@ -97,14 +97,10 @@ SELECT count(*) FROM copied a, copied b;
 statement ok
 SET iceberg_enable_scan_serialization = true;
 
-# This is the relevant shape of TPC-DS Q95: a two-scan CTE is referenced twice under a LIMIT. DuckDB
-# automatically inlines it by deep-copying its Iceberg scans; before serialization support it retained a CTE_SCAN.
-# Isolate that check from common-subplan elimination, which can introduce a new CTE after successful inlining.
+# TPC-DS Q95 references a two-scan CTE twice under a LIMIT.
 statement ok
-SET disabled_optimizers = 'common_subplan';
-
-query II
-EXPLAIN WITH pairs AS (
+CREATE TEMP VIEW q95_scan_serialization AS
+WITH pairs AS (
     SELECT a.order_no
     FROM my_datalake.default.scan_serialization_sales AS a,
          my_datalake.default.scan_serialization_sales AS b
@@ -120,11 +116,24 @@ WHERE s.order_no IN (SELECT order_no FROM pairs)
       WHERE r.order_no = p.order_no
   )
 LIMIT 100;
+
+# Disabling common-subplan elimination exposes whether DuckDB inlined the Iceberg scans.
+statement ok
+SET disabled_optimizers = 'common_subplan';
+
+query II
+EXPLAIN FROM q95_scan_serialization;
 ----
 logical_opt	<!REGEX>:.*CTE_SCAN.*
 
 statement ok
 RESET disabled_optimizers;
+
+# With common-subplan elimination enabled, the optimizer shares the two inlined copies.
+query II
+EXPLAIN FROM q95_scan_serialization;
+----
+logical_opt	<REGEX>:.*__common_subplan.*
 
 query I
 WITH pairs AS NOT MATERIALIZED (
