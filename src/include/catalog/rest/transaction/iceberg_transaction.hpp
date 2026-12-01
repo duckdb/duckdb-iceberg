@@ -1,9 +1,12 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
+
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
+#include "catalog/rest/catalog_entry/schema/iceberg_schema_information.hpp"
 #include "catalog/rest/transaction/iceberg_pending_schema_creates.hpp"
 #include "catalog/rest/api/iceberg_retry.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
@@ -34,6 +37,7 @@ public:
 		return *catalog_table;
 	}
 	const IcebergTable &GetInfo() const;
+	bool IsUnmodifiedCatalogTable() const;
 	IcebergTable &GetOrCreateTransactionInfo(IcebergTransaction &transaction);
 
 public:
@@ -114,6 +118,11 @@ public:
 	IcebergTable &DeleteTable(IcebergTable &table);
 	IcebergTable &RenameTable(IcebergTable &table, const string &new_name);
 	bool MultiTableCommitAvailable() const;
+	enum class RequestType : uint8_t { TABLE, NAMESPACE, VIEW };
+	//! Check before staging a write that needs a new catalog request.
+	void VerifyCanAddRequest(RequestType request) const;
+	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
+	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
 	//! Register a table the catalog created without stage-create, which exists there ahead of the commit.
 	void TableCreatedInCatalog(const string &table_key, const vector<string> &namespace_items, const string &name,
 	                           shared_ptr<const IcebergLoadTableResponse> created);
@@ -125,11 +134,14 @@ public:
 
 private:
 	bool HasTableUpdate() const;
+	idx_t CatalogRequestCount() const;
 	IcebergTransactionAlterUpdate *GetAlterUpdate();
 	const IcebergTransactionAlterUpdate *GetAlterUpdate() const;
 	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
 	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
 	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
+	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
+	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update, const unordered_set<string> &table_keys,
 	                        ClientContext &context);
 	void CleanupFiles();
@@ -197,13 +209,16 @@ public:
 	unordered_set<string> looked_up_entries;
 	mutex lock;
 	//! Operators and table functions of one statement run on different threads. This lock serializes the ones that
-	//! change the table state of this transaction: ApplyTableUpdate, a snapshot expiration from loading its table to
-	//! staging its update, and the table creation of a CREATE TABLE AS.
+	//! change catalog state: table updates, snapshot expiration, the table creation of a CREATE TABLE AS, and
+	//! accesses to transaction-local namespace properties.
 	//! Lock order: IcebergCopyToFile::create_lock before table_update_lock, and table_update_lock before
 	//! IcebergTransaction::lock and IcebergTransactionData::lock.
 	mutex table_update_lock;
 
-	unordered_map<string, SchemaPropertyUpdates> schema_property_updates;
+private:
+	//! Loaded namespace properties and pending edits are visible only within this transaction.
+	map<vector<string>, IcebergSchemaInformation> schema_properties;
+	map<vector<string>, SchemaPropertyUpdates> schema_property_updates;
 };
 
 //! Registers 'table_info' as changed in the transaction and applies 'callback' to its transaction-local state, while

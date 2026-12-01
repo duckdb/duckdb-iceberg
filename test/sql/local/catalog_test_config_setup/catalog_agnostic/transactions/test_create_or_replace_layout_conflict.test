@@ -1,0 +1,69 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_create_or_replace_layout_conflict.test
+# description: Replacement cannot publish files for a partition spec or sort order claimed by a concurrent writer
+# group: [transactions]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+foreach layout PARTITIONED SORTED
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cor_layout_conflict;
+
+statement ok
+CREATE TABLE my_datalake.default.cor_layout_conflict AS SELECT 1 a, 2 b;
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+CREATE OR REPLACE TABLE my_datalake.default.cor_layout_conflict {layout} BY (a) AS SELECT 10 a, 20 b;
+
+# A metadata-only commit can claim the same layout ID without changing the schema or snapshot.
+statement ok
+ALTER TABLE my_datalake.default.cor_layout_conflict SET {layout} BY (b);
+
+statement error writer
+COMMIT;
+----
+Conflict_409
+
+query II
+SELECT * FROM my_datalake.default.cor_layout_conflict;
+----
+1	2
+
+statement ok
+DROP TABLE my_datalake.default.cor_layout_conflict;
+
+endloop
+
+# Restoring the old default does not free a partition field ID that another writer allocated.
+statement ok
+CREATE TABLE my_datalake.default.cor_layout_conflict AS SELECT 1 a, 2 b;
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+CREATE OR REPLACE TABLE my_datalake.default.cor_layout_conflict PARTITIONED BY (a) AS SELECT 10 a, 20 b;
+
+statement ok
+ALTER TABLE my_datalake.default.cor_layout_conflict SET PARTITIONED BY (b);
+
+statement ok
+ALTER TABLE my_datalake.default.cor_layout_conflict RESET PARTITIONED BY;
+
+statement error writer
+COMMIT;
+----
+Conflict_409
+
+query II
+SELECT * FROM my_datalake.default.cor_layout_conflict;
+----
+1	2
+
+statement ok
+DROP TABLE my_datalake.default.cor_layout_conflict;

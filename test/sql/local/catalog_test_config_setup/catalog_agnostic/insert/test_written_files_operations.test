@@ -162,4 +162,24 @@ SELECT operation, sum(record_count) FROM duckdb_logs_parsed('IcebergDataFileWrit
 INSERT	5
 
 statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+INSERT OVERWRITE my_datalake.default.written_files_operations VALUES (0, 0), (1, 10);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.written_files_operations SELECT 0, 0 WHERE false;
+
+query TI
+SELECT operation, sum(record_count) FROM temp.main.iceberg_written_files GROUP BY operation;
+----
+INSERT_OVERWRITE	2
+
+query TI
+SELECT operation, sum(record_count) FROM duckdb_logs_parsed('IcebergDataFileWritten') GROUP BY operation ORDER BY operation;
+----
+INSERT	5
+INSERT_OVERWRITE	2
+
+statement ok
 DROP TABLE my_datalake.default.written_files_operations;

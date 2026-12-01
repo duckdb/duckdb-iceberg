@@ -29,6 +29,8 @@ public:
 	int64_t GetCommitRetryCount() const;
 	bool SupportsAppendRetry() const;
 	bool RetryStateMatches(const IcebergTable &table_info) const;
+	//! Whether an update of this type is part of the transaction
+	bool HasUpdate(IcebergTableUpdateType type) const;
 	//! Whether this transaction stages a DELETE snapshot; gates the commit-retry safety check.
 	bool ContainsDelete() const;
 	void VerifySnapshotExpirationAllowed() const;
@@ -45,15 +47,18 @@ public:
 	                       bool merge_action = false);
 	void AddUpdateSnapshot(partitioned_manifest_entry_map_t &&delete_files, vector<IcebergManifestEntry> &&data_files,
 	                       IcebergManifestDeletes &&altered_manifests, bool merge_action = false);
+	//! INSERT OVERWRITE: one snapshot that removes 'replaced_files' and adds 'data_files', a DELETE without data
+	//! files. 'replace_partitions' marks the snapshot of a dynamic overwrite. 'manifest_list' is the manifest list of
+	//! the table's snapshot, which the caller read to find the replaced files: it is not read again.
+	void AddOverwriteSnapshot(vector<IcebergManifestEntry> &&data_files, IcebergManifestDeletes &&replaced_files,
+	                          bool replace_partitions,
+	                          optional_ptr<const vector<IcebergManifestListEntry>> manifest_list);
 	// add a schema update for a table
 	void TableAddSchema(int32_t schema_id);
 	void TableSetCurrentSchema(int32_t schema_id);
 	void TableAddAssertCreate();
 	void TableAddAssertUUID();
 	void TableAddAssertCurrentSchemaId();
-	void TableAddAssertLastAssignedFieldId();
-	void TableAddAssertLastAssignedPartitionId();
-	void TableAddAssertDefaultSpecId();
 	void TableAssignUUID();
 	void TableAddUpradeFormatVersion();
 	void TableAddPartitionSpec();
@@ -62,7 +67,7 @@ public:
 	void TableSetDefaultSpec();
 	void TableSetProperties(const case_insensitive_map_t<string> &properties);
 	void TableRemoveProperties(const vector<string> &properties);
-	void TableRemoveSnapshots(const vector<int64_t> &snapshot_ids);
+	void TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files);
 	void TableSetLocation();
 	//! Roll main back to an ancestor snapshot (Spark rollback_to_snapshot semantics).
 	void TableRollbackToSnapshot(int64_t snapshot_id);
@@ -70,7 +75,9 @@ public:
 	void TableReplaceContents(IcebergTableMetadata &metadata);
 
 private:
-	void CacheExistingManifestList(lock_guard<mutex> &guard, const IcebergTableMetadata &metadata);
+	//! 'manifest_list': the manifest list of the table's snapshot, when the caller has read it
+	void CacheExistingManifestList(lock_guard<mutex> &guard, const IcebergTableMetadata &metadata,
+	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
 	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
@@ -89,6 +96,8 @@ public:
 	string initial_table_uuid;
 	int32_t initial_format_version;
 	int32_t initial_schema_id;
+	optional_idx initial_last_column_id;
+	int32_t initial_last_partition_field_id;
 	int32_t initial_default_spec_id = 0;
 	optional_idx initial_default_sort_order_id;
 	optional<int64_t> initial_snapshot_id;
@@ -102,11 +111,16 @@ public:
 	//! schema updates etc.
 	vector<unique_ptr<IcebergTableUpdate>> updates;
 	vector<unique_ptr<IcebergTableRequirement>> requirements;
+	//! Snapshots iceberg_expire_snapshots removes, for the file cleanup after the commit
+	vector<IcebergSnapshot> expired_snapshots;
+	bool clean_expired_files = true;
 	//! Cached manifest list from the source snapshot
 	vector<IcebergManifestListEntry> existing_manifest_list;
 
 	//! Each data-changing statement creates an alter; the actions of one MERGE share an alter.
 	vector<reference<IcebergAddSnapshot>> alters;
+	//! A pending V3 snapshot assigns lineage at commit, including to retained files from before an upgrade.
+	bool has_pending_v3_snapshot = false;
 	//! Snapshot this transaction is based on (the tip when the manifest list was first cached).
 	//! Drives the delete commit-retry safety check.
 	optional<int64_t> base_snapshot_id;
@@ -116,6 +130,10 @@ public:
 
 	//! If we perform an update that relies on the current schema id staying unchanged
 	bool assert_schema_id = false;
+	//! A replacement definition depends on the last assigned field ID even if it reuses an existing schema.
+	bool assert_last_assigned_field_id = false;
+	//! A dropped field must still be unused by the default partition spec and sort order at commit.
+	bool drops_field = false;
 	//! Whether this transaction explicitly requires the table to be newly created.
 	bool has_assert_create = false;
 	//! Whether this transaction rolls main back (TableRollbackToSnapshot)
@@ -124,6 +142,8 @@ public:
 	bool has_maintenance_rewrite = false;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.
 	bool contains_merge = false;
+	//! An INSERT OVERWRITE chose the files it replaces against the snapshot it read: its commit can't be re-applied.
+	bool contains_overwrite = false;
 	mutable mutex lock;
 };
 

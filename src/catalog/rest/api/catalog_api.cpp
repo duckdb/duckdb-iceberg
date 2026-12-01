@@ -147,8 +147,11 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
 }
 
 bool IRCAPI::VerifySchemaExistence(ClientContext &context, IcebergCatalog &catalog, const string &schema) {
-	auto namespace_items = ParseSchemaName(schema);
+	return VerifySchemaExistence(context, catalog, ParseSchemaName(schema));
+}
 
+bool IRCAPI::VerifySchemaExistence(ClientContext &context, IcebergCatalog &catalog,
+                                   const vector<string> &namespace_items) {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
@@ -595,6 +598,14 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergCatalog &catal
 	// some catalogs also answer other conflicts with a 409
 	if (response->status == HTTPStatusCode::Conflict_409 && VerifySchemaExistence(context, catalog, schema)) {
 		return false;
+	}
+	// some catalogs only create a nested namespace inside an existing parent
+	auto parent_end = schema.rfind('.');
+	if (response->status == HTTPStatusCode::NotFound_404 && parent_end != string::npos) {
+		auto parent = schema.substr(0, parent_end);
+		if (!VerifySchemaExistence(context, catalog, parent)) {
+			throw CatalogException("Cannot create schema \"%s\": parent schema \"%s\" does not exist", schema, parent);
+		}
 	}
 	if (response->status != HTTPStatusCode::OK_200) {
 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",

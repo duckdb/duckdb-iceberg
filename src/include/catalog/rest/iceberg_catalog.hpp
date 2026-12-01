@@ -156,6 +156,11 @@ public:
 	string FoldIdentifier(const string &name) const;
 	//! Applies IDENTIFIER_CASE to the schema and name parts, keeping the catalog alias as written
 	QualifiedName FoldName(const QualifiedName &name) const;
+	//! The key of a namespace in the schema set: its schema parts, from 'start' on, joined with '.'
+	static string GetNamespaceKey(const vector<Identifier> &schema_path, idx_t start = 0);
+	bool SupportsNestedSchemas() const override {
+		return true;
+	}
 
 public:
 	void Initialize(bool load_builtin) override;
@@ -183,10 +188,15 @@ public:
 	//! standalone DELETE into metadata-only deletes, so MERGE must plan its delete action through here directly.
 	PhysicalOperator &PlanDeleteOperation(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
 	                                      PhysicalOperator &plan);
+	//! Plans a copy-on-write UPDATE itself; any other UPDATE plans its child and continues below
+	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op) override;
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                             PhysicalOperator &plan) override;
 	PhysicalOperator &PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
 	                                PhysicalOperator &plan) override;
+	PhysicalOperator &PlanCopyOnWriteMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
+	                                           LogicalMergeInto &op, PhysicalOperator &plan,
+	                                           IcebergTableSchemaVersion &table);
 	unique_ptr<LogicalOperator> BindCreateIndex(Binder &binder, CreateStatement &stmt, TableCatalogEntry &table,
 	                                            unique_ptr<LogicalOperator> plan) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;

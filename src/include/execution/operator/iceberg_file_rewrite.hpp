@@ -31,15 +31,9 @@ struct IcebergFileRewriteInput {
 class IcebergFileRewriteGlobalState : public IcebergInsertGlobalState {
 public:
 	IcebergFileRewriteGlobalState(ClientContext &context, IcebergTable &table_info);
-	~IcebergFileRewriteGlobalState() override;
 
 	IcebergTable &table_info;
-	vector<string> produced_paths;
 	idx_t added_data_files = 0;
-	//! Capture the catalog's cleanup policy while table_info is alive.
-	const bool cleanup_enabled;
-	//! Once staged, the transaction owns these files, including when publication has not happened yet.
-	bool staged = false;
 };
 
 //! Writes replacement data files and stages their additions and input-file invalidations together.
@@ -50,8 +44,10 @@ public:
 	IcebergFileRewrite(PhysicalPlan &physical_plan, vector<LogicalType> types, idx_t estimated_cardinality,
 	                   IcebergWriteOperation write_operation);
 
+	//! The rows are the table's columns, followed by the lineage columns that virtual_columns selects
 	void PlanCopy(ClientContext &context, PhysicalPlanGenerator &planner, const IcebergTableMetadata &metadata,
-	              PhysicalOperator &rows, optional_idx target_file_size = optional_idx());
+	              PhysicalOperator &rows, optional_idx target_file_size = optional_idx(),
+	              IcebergInsertVirtualColumns virtual_columns = IcebergInsertVirtualColumns::NONE);
 
 	bool IsSink() const override {
 		return !children.empty();

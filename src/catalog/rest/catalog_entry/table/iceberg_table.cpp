@@ -2,6 +2,7 @@
 
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -36,6 +37,7 @@
 #include "iceberg_options.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 
+#include <algorithm>
 #include <climits>
 
 namespace duckdb {
@@ -255,6 +257,13 @@ IRCAPITableCredentials IcebergTable::GetVendedCredentials(ClientContext &context
 	return GetVendedCredentials(context, storage_credentials);
 }
 
+static string CredentialLogTableName(ClientContext &context, const IcebergTable &table) {
+	auto schema_path = StringUtil::Join(table.schema.namespace_items, ".",
+	                                    [](const string &part) { return SQLQuotedIdentifier::ToString(part); });
+	return IcebergLogType::Redact(context,
+	                              StringUtil::Format("%s.%s.%s", table.catalog.GetName(), schema_path, table.name));
+}
+
 IRCAPITableCredentials
 IcebergTable::GetVendedCredentials(ClientContext &context,
                                    const vector<rest_api_objects::StorageCredential> &storage_credentials,
@@ -290,8 +299,7 @@ IcebergTable::GetVendedCredentials(ClientContext &context,
 	// Detect storage type from metadata location
 	const auto &table_location = GetMetadata().GetLocation();
 	string storage_type = DetectStorageType(table_location);
-	auto log_table_name =
-	    IcebergLogType::Redact(context, StringUtil::Format("%s.%s.%s", catalog.GetName(), schema.name, name));
+	auto log_table_name = CredentialLogTableName(context, *this);
 	DUCKDB_LOG_DEBUG(
 	    context, "Iceberg table '%s': preparing %llu storage credentials for storage type '%s' at location '%s'",
 	    log_table_name, storage_credentials.size(), storage_type, IcebergLogType::Redact(context, table_location));
@@ -362,7 +370,7 @@ IcebergTable::GetVendedCredentials(ClientContext &context,
 		if (IcebergTableSecretProvider::SupportsStorageType(storage_type)) {
 			create_secret_input.provider = IcebergTableSecretProvider::Provider();
 			create_secret_input.options["refresh_info"] = IcebergTableSecretProvider::MakeRefreshInfo(
-			    catalog.GetName().GetIdentifierName(), schema.name.GetIdentifierName(), name);
+			    catalog.GetName().GetIdentifierName(), schema.GetNamespaceKey(), name);
 		}
 
 		ParseConfigOptions(credential.config, create_secret_input.options, context, storage_type);
@@ -401,7 +409,7 @@ IcebergTable::GetVendedCredentials(ClientContext &context,
 		if (IcebergTableSecretProvider::SupportsStorageType(storage_type)) {
 			config.provider = IcebergTableSecretProvider::Provider();
 			config.options["refresh_info"] = IcebergTableSecretProvider::MakeRefreshInfo(
-			    catalog.GetName().GetIdentifierName(), schema.name.GetIdentifierName(), name);
+			    catalog.GetName().GetIdentifierName(), schema.GetNamespaceKey(), name);
 		}
 	} else if (result.storage_credentials.empty()) {
 		DUCKDB_LOG_DEBUG(context, "Iceberg table '%s': no usable vended credentials or config options available",
@@ -418,6 +426,11 @@ bool IcebergTable::IsRenamed() const {
 optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableSchema &table_schema) {
 	CreateTableInfo info;
 	info.SetTableName(Identifier(name));
+	const auto &properties = GetMetadata().GetTableProperties();
+	auto comment = properties.find("comment");
+	if (comment != properties.end()) {
+		info.comment = Value(comment->second);
+	}
 	for (auto &col : table_schema.columns) {
 		LogicalIndex column_index(info.columns.LogicalColumnCount());
 		info.columns.AddColumn(col->GetColumnDefinition());
@@ -444,7 +457,7 @@ optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableS
 idx_t IcebergTable::GetMaxSchemaId() {
 	idx_t max_schema_id = 0;
 	if (schema_versions.empty()) {
-		throw CatalogException("No schema versions found for table '%s.%s'", schema.name.GetIdentifierName(), name);
+		throw CatalogException("No schema versions found for table '%s.%s'", schema.GetNamespaceKey(), name);
 	}
 	for (auto &schema : schema_versions) {
 		if (schema.first > max_schema_id) {
@@ -465,7 +478,7 @@ idx_t IcebergTable::GetNextPartitionSpecId() {
 	return max_partition_spec_id + 1;
 }
 
-idx_t IcebergTable::GetNextPartitionFieldId() {
+idx_t IcebergTable::GetNextPartitionFieldId() const {
 	idx_t next_partition_field_id = 1000;
 	if (GetMetadata().HasLastPartitionId()) {
 		next_partition_field_id = GetMetadata().GetLastPartitionFieldId() + 1;
@@ -590,6 +603,47 @@ IcebergSortOrder IcebergTable::BuildSortOrder(ClientContext &context,
 	return BuildSortOrder(context, orders, schema, sort_order_id);
 }
 
+static void PreserveV1PartitionFields(IcebergPartitionSpec &spec, const IcebergPartitionSpec &previous,
+                                      const IcebergTableSchema &schema, idx_t next_field_id) {
+	auto requested_fields = std::move(spec.fields);
+	case_insensitive_set_t names;
+	// A void partition field cannot share a name with a column in the replacement schema.
+	for (auto &field : schema.GetFullNames()) {
+		names.insert(field.second);
+	}
+	for (auto &field : requested_fields) {
+		names.insert(field.GetPartitionSpecFieldName());
+	}
+	for (auto &field : previous.fields) {
+		auto match = std::find_if(requested_fields.begin(), requested_fields.end(),
+		                          [&](const IcebergPartitionSpecField &requested) { return field.Equals(requested); });
+		if (match != requested_fields.end()) {
+			match->partition_field_id = field.partition_field_id;
+			spec.fields.push_back(std::move(*match));
+			requested_fields.erase(match);
+		} else {
+			// V1 readers use positions. Keep the slot and its ID when the field is retired.
+			auto retired = field;
+			retired.transform = IcebergTransform("void");
+			auto name = field.GetPartitionSpecFieldName();
+			while (!names.insert(name).second) {
+				name += "_" + to_string(field.partition_field_id);
+			}
+			retired.SetPartitionSpecFieldName(name);
+			spec.fields.push_back(std::move(retired));
+		}
+	}
+	// An older default spec can be shorter than the table's allocation history.
+	if (!requested_fields.empty() && next_field_id != 1000 + spec.fields.size()) {
+		throw InvalidInputException("Cannot extend this Iceberg V1 partition spec with sequential field IDs without "
+		                            "reusing a previously assigned ID. Upgrade to format-version 2 or higher.");
+	}
+	for (auto &field : requested_fields) {
+		field.partition_field_id = next_field_id++;
+		spec.fields.push_back(std::move(field));
+	}
+}
+
 void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
                                     const vector<unique_ptr<ParsedExpression>> &partition_keys,
                                     const IcebergTableSchema &schema) {
@@ -632,6 +686,9 @@ void IcebergTable::SetPartitionedBy(IcebergTransaction &transaction,
 		}
 	}
 	new_spec.FinalizeFieldNames(schema, first_new_field_id);
+	if (metadata.iceberg_version == 1) {
+		PreserveV1PartitionFields(new_spec, metadata.GetLatestPartitionSpec(), schema, first_new_field_id);
+	}
 
 	// if spec definition already exists in a previous spec definition, set it to that spec id
 	// (some catalog may allow duplicate definitions, others not)
@@ -713,13 +770,13 @@ static void AddHTTPSecretsToOptions(SecretEntry &http_secret_entry, case_insensi
 	                            : http_kv_secret.TryGetValue("verify_ssl").DefaultCastAs(LogicalType::BOOLEAN);
 }
 
-void IcebergTable::LoadCredentials(ClientContext &context) const {
+void IcebergTable::LoadCredentials(ClientContext &context, optional_ptr<ClientContext> destination) const {
 	VerifyReadEncryptionSupported();
 	if (catalog.attach_options.access_mode != IRCAccessDelegationMode::VENDED_CREDENTIALS) {
 		// assume secret already exists
 		return;
 	}
-	LoadCredentials(context, GetVendedCredentials(context));
+	LoadCredentials(context, GetVendedCredentials(context), destination);
 }
 
 //! Stores the secret of one vended credential. A credential of a storage type the Iceberg provider supports is built by
@@ -741,8 +798,10 @@ static void StoreVendedSecret(ClientContext &context, CreateSecretInput &info) {
 	                                    info.storage_type.GetIdentifierName());
 }
 
-void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials) const {
-	auto &transaction = IcebergTransaction::Get(context, catalog);
+void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,
+                                   optional_ptr<ClientContext> destination) const {
+	auto &secret_context = destination ? *destination : context;
+	IcebergTransaction::Get(secret_context, catalog);
 	if (catalog.attach_options.access_mode != IRCAccessDelegationMode::VENDED_CREDENTIALS) {
 		// assume secret already exists
 		return;
@@ -758,15 +817,14 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 			if (http_secret_entry) {
 				IcebergTableSecretProvider::AddHTTPSecretsToOptions(*http_secret_entry, info.options);
 			}
-			StoreVendedSecret(context, info);
+			StoreVendedSecret(secret_context, info);
 		}
 		return;
 	}
 
 	auto &info = *table_credentials.config;
 	D_ASSERT(info.scope.empty());
-	auto log_table_name =
-	    IcebergLogType::Redact(context, StringUtil::Format("%s.%s.%s", catalog.GetName(), schema.name, name));
+	auto log_table_name = CredentialLogTableName(context, *this);
 	string storage_scope;
 	const char *scope_source;
 	auto data_path = GetMetadata().table_properties.find("write.data.path");
@@ -833,7 +891,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 		IcebergTableSecretProvider::AddHTTPSecretsToOptions(*http_secret_entry, info.options);
 	}
 
-	StoreVendedSecret(context, info);
+	StoreVendedSecret(secret_context, info);
 	// if there is no key_id, secret, token (S3/GCS) or account_name, connection_string (Azure) in the info,
 	// log that vended credentials has not worked
 	bool has_s3_creds = info.options.find("key_id") != info.options.end() ||
@@ -1040,13 +1098,16 @@ IcebergTransactionData &IcebergTable::GetOrCreateTransactionData(IcebergTransact
 	return *transaction_data;
 }
 
-shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(ClientContext &context,
-                                                                             const IcebergTable &table) const {
+shared_ptr<const IcebergTableMetadata>
+IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable &table, bool allow_fallback) const {
 	// Resolve the callback on every initialization, even when the file's parsed contents are already cached.
 	// Registration and authorization remain connection/transaction-specific.
 	optional<OpenFileInfo> metadata_file;
 	const bool use_metadata_file = table.catalog.attach_options.use_metadata_location && result.metadata_location;
-	auto log_fallback = [&](const std::exception &ex) {
+	auto handle_file_error = [&](const std::exception &ex) {
+		if (!allow_fallback) {
+			throw;
+		}
 		DUCKDB_LOG(context, IcebergLogType,
 		           "Could not load table metadata from metadata-location '%s': %s - falling back to the "
 		           "metadata embedded in the catalog response",
@@ -1056,7 +1117,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 		try {
 			metadata_file = IcebergFileCredentialsCallback::GetFileInfo(context, table, *result.metadata_location);
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	lock_guard<mutex> guard(lock);
@@ -1074,7 +1135,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
 			    IcebergTableMetadata::Parse(*metadata_file, *caching_fs, "none"));
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	auto parsed = make_shared_ptr<const IcebergTableMetadata>(

@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -20,11 +21,13 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -105,8 +108,43 @@ IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context)
     : GlobalSinkState(), context(context), insert_count(0) {
 }
 
+IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context, bool cleanup_enabled)
+    : GlobalSinkState(), context(context), insert_count(0), cleanup_enabled(cleanup_enabled) {
+}
+
+IcebergInsertGlobalState::~IcebergInsertGlobalState() { // NOLINT: allow internal exceptions
+	if (staged || !cleanup_enabled || produced_paths.empty()) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &path : produced_paths) {
+		try {
+			fs.TryRemoveFile(path);
+		} catch (...) {
+			DUCKDB_LOG_DEBUG(context, "Failed to clean up unstaged output file '%s'", path);
+		}
+	}
+}
+
+void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
+	lock_guard<mutex> guard(lock);
+	for (idx_t row = 0; row < chunk.size(); row++) {
+		auto path = chunk.GetValue(0, row).GetValue<string>();
+		if (path.empty()) {
+			throw InternalException("Iceberg write: COPY returned an empty file path");
+		}
+		produced_paths.push_back(std::move(path));
+	}
+}
+
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<IcebergInsertGlobalState>(context);
+	//! Only an INSERT OVERWRITE removes the files of a statement that fails: it is the one that sets 'staged'
+	bool cleanup_enabled = false;
+	if (overwrite) {
+		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
+		cleanup_enabled = table_info.catalog.attach_options.remove_files_on_delete;
+	}
+	return make_uniq<IcebergInsertGlobalState>(context, cleanup_enabled);
 }
 
 //===--------------------------------------------------------------------===//
@@ -144,10 +182,6 @@ static ColumnIndex GetColumnIndexBySourceId(const IcebergTableSchema &schema, id
 static bool IsTopLevelColumnSourceId(const IcebergTableSchema &schema, idx_t source_id) {
 	auto column_index = GetColumnIndexBySourceId(schema, source_id);
 	return column_index.ChildIndexCount() == 0;
-}
-
-static string GetColumnNameBySourceId(const IcebergTableSchema &schema, idx_t source_id) {
-	return schema.GetColumnByFieldId(source_id).name;
 }
 
 //! SPEC (Appendix A): `unknown` has no physical Parquet type and must be omitted from data files.
@@ -217,7 +251,7 @@ static Value GetWrittenFieldIdValue(const IcebergColumnDefinition &column) {
 
 //! Whether every partition value is a top-level written column, so the copy operator can partition on the
 //! columns themselves. Transforms, nested sources and columns absent from the data file (unknown) need a
-//! computed partition value instead.
+//! computed partition value instead. Floating-point identity fields need a key that distinguishes signed zeros.
 static bool CanWriteIdentityPartitionsDirectly(const IcebergPartitionSpec &spec, const IcebergTableSchema &schema) {
 	for (auto &field : spec.fields) {
 		if (field.transform.Type() == IcebergTransformType::VOID_TRANSFORM) {
@@ -229,7 +263,8 @@ static bool CanWriteIdentityPartitionsDirectly(const IcebergPartitionSpec &spec,
 		if (!IsTopLevelColumnSourceId(schema, field.source_id)) {
 			return false;
 		}
-		if (!IsWrittenToDataFile(schema.GetColumnByFieldId(field.source_id).type)) {
+		auto &type = schema.GetColumnByFieldId(field.source_id).type;
+		if (!IsWrittenToDataFile(type) || type.IsFloating()) {
 			return false;
 		}
 	}
@@ -262,47 +297,30 @@ void IcebergInsertGlobalState::AddFiles(DataChunk &chunk, const string &table_na
 		auto table_current_schema_id = table_metadata.GetCurrentSchemaId();
 		auto &ic_schema = table_metadata.GetSchemaFromId(table_current_schema_id);
 
-		auto ic_partition_info = table_metadata.GetLatestPartitionSpec();
-
-		// Build a map from partition column name to its partition spec field
-		// To be used later to add partitioning info to the data file
-		case_insensitive_map_t<reference<const IcebergPartitionSpecField>> partition_colname_to_field;
-
-		// The copy operator reports a partition value under the name of the column it partitioned on: a computed
-		// column named after the partition field, or the written column itself when every field is the identity
-		// of a top-level column (see BuildWriteLayout).
-		if (!CanWriteIdentityPartitionsDirectly(ic_partition_info, ic_schema)) {
-			for (auto &partition_field : ic_partition_info.fields) {
-				partition_colname_to_field.emplace(partition_field.GetPartitionSpecFieldName(), partition_field);
-			}
-		} else {
-			for (auto &partition_field : ic_partition_info.fields) {
-				auto actual_col_name = GetColumnNameBySourceId(ic_schema, partition_field.source_id);
-				partition_colname_to_field.emplace(actual_col_name, partition_field);
+		const auto &spec = table_metadata.GetLatestPartitionSpec();
+		const bool direct = CanWriteIdentityPartitionsDirectly(spec, ic_schema);
+		case_insensitive_map_t<Value> copy_values;
+		if (!partition_values.IsNull()) {
+			for (auto &entry : MapValue::GetChildren(partition_values)) {
+				auto &pair = StructValue::GetChildren(entry);
+				copy_values.emplace(StringValue::Get(pair[0]), pair[1]);
 			}
 		}
-
-		if (!partition_values.IsNull()) {
-			// Populate partition_info from the partition values in the chunk
-			auto &partition_children = MapValue::GetChildren(partition_values);
-			for (auto &partition_val : partition_children) {
-				auto &struct_val = StructValue::GetChildren(partition_val);
-				auto &partition_name = StringValue::Get(struct_val[0]);
-
-				auto field_it = partition_colname_to_field.find(partition_name);
-				D_ASSERT(field_it != partition_colname_to_field.end());
-				auto &partition_field = field_it->second.get();
-				auto source_type = ic_schema.GetColumnTypeFromFieldId(partition_field.source_id);
-
-				IcebergPartitionInfo info;
-				info.field_id = partition_field.partition_field_id;
-				if (!struct_val[1].IsNull()) {
-					info.value = Value(StringValue::Get(struct_val[1]));
-				} else {
-					info.value = Value();
-				}
-				data_file.partition_info.push_back(std::move(info));
+		for (auto &field : spec.fields) {
+			// COPY omits void keys. Their slots in the Iceberg partition tuple are always null.
+			IcebergPartitionInfo info {field.partition_field_id, Value()};
+			if (field.transform.Type() != IcebergTransformType::VOID_TRANSFORM) {
+				// Direct identity partitions use the written column name. Computed keys use the partition label.
+				auto &name =
+				    direct ? ic_schema.GetColumnByFieldId(field.source_id).name : field.GetPartitionSpecFieldName();
+				auto &text = copy_values.at(name);
+				auto &source_type = ic_schema.GetColumnTypeFromFieldId(field.source_id);
+				// Decode COPY's text in the write schema. After FLOAT -> DOUBLE, for example, parsing "0.1"
+				// as DOUBLE would give a different value than widening the FLOAT that was written.
+				auto bounds_type = field.transform.GetBoundsType(source_type);
+				info.value = text.DefaultTryCastAs(bounds_type, nullptr, true).value_or(text);
 			}
+			data_file.partition_info.push_back(std::move(info));
 		}
 		// Partitioning alone does not imply sorted data. Only advertise the explicit sort order
 		// enforced by PlanCopyForInsert (PhysicalOrder or the partitioned copy writer).
@@ -351,6 +369,16 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
+	if (overwrite) {
+		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
+		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
+		global_state.RecordProducedPaths(chunk);
+		if (!global_state.returned_files) {
+			global_state.returned_files = make_uniq<ColumnDataCollection>(context.client, chunk.GetTypes());
+		}
+		global_state.returned_files->Append(chunk);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	AddWrittenFiles(global_state, chunk, effective_table);
 
 	return SinkResultType::NEED_MORE_INPUT;
@@ -384,6 +412,11 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 	auto &transaction = IcebergTransaction::Get(context, effective_table->catalog);
 	auto &iceberg_transaction = transaction.Cast<IcebergTransaction>();
 
+	if (global_state.returned_files) {
+		for (auto &returned_chunk : global_state.returned_files->Chunks()) {
+			AddWrittenFiles(global_state, returned_chunk, effective_table);
+		}
+	}
 	vector<IcebergManifestEntry> written_files;
 	{
 		lock_guard<mutex> guard(global_state.lock);
@@ -407,9 +440,18 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.
 			update_delete_op->Cast<IcebergDelete>().ScheduleDeletes(pipeline, event, delete_global_state, true);
 		}
+	} else if (overwrite) {
+		//! INSERT OVERWRITE: one snapshot that removes the replaced files and adds the written ones
+		ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
+			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+			IcebergInsertOverwrite::Stage(context, tbl, transaction_data, *overwrite, std::move(written_files));
+		});
+		global_state.staged = true;
 	} else {
 		// Stage an INSERT statement or a MERGE insert action; the latter may join an overwrite snapshot.
-		if (!written_files.empty()) {
+		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
+		if (!written_files.empty() ||
+		    (ctas_copy_op && table_info.transaction_data && table_info.transaction_data->replaces_table)) {
 			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 				IcebergManifestDeletes empty_deletes;
@@ -425,6 +467,8 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		operation = IcebergWriteOperation::UPDATE;
 	} else if (ctas_copy_op) {
 		operation = IcebergWriteOperation::CTAS;
+	} else if (overwrite) {
+		operation = IcebergWriteOperation::INSERT_OVERWRITE;
 	}
 	IcebergWrittenFiles::Record(context, table_info, operation, files);
 	return SinkFinalizeType::READY;
@@ -434,7 +478,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 // Helpers
 //===--------------------------------------------------------------------===//
 string IcebergInsert::GetName() const {
-	return "ICEBERG_INSERT";
+	return overwrite ? "ICEBERG_INSERT_OVERWRITE" : "ICEBERG_INSERT";
 }
 
 InsertionOrderPreservingMap<string> IcebergInsert::ParamsToString() const {
@@ -495,6 +539,15 @@ static bool CastTimestampNsToTimestampFloor(Vector &source, Vector &result, idx_
 			return timestamp_t(input.value);
 		}
 		return timestamp_t(IcebergNanosToMicrosFloor(input.value));
+	});
+	return true;
+}
+
+template <class T>
+static bool CastFloatingPartitionKey(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	auto &heap = StringVector::GetStringHeap(result);
+	UnaryExecutor::Execute<T, string_t>(source, result, count, [&](T value) {
+		return Value::IsNan(value) ? string_t("nan") : StringCast::Operation(value, heap);
 	});
 	return true;
 }
@@ -715,6 +768,23 @@ static OrderByNullType GetDuckDBNullOrder(const string &null_order) {
 	throw NotImplementedException("Unsupported Iceberg null order '%s'", null_order);
 }
 
+template <class FLOAT, class UINT>
+static bool CastFloatingSortKey(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	static_assert(sizeof(FLOAT) == sizeof(UINT), "Floating-point sort keys must match the input width");
+	UnaryExecutor::Execute<FLOAT, UINT>(source, result, count, [](FLOAT value) {
+		constexpr auto sign_bit = UINT(1) << (sizeof(UINT) * 8 - 1);
+		auto bits = Load<UINT>(const_data_ptr_cast(&value));
+		bool negative = (bits & sign_bit) != 0;
+		if (Value::IsNan(value)) {
+			// NaNs of each sign tie, beyond their respective infinity.
+			return negative ? NumericLimits<UINT>::Minimum() : NumericLimits<UINT>::Maximum();
+		}
+		// Reverse the negative bit patterns and move nonnegative ones above them, putting -0 just before +0.
+		return negative ? ~bits : (bits ^ sign_bit);
+	});
+	return true;
+}
+
 static void GenerateSortOrderExpressions(ClientContext &context, const IcebergCopyInput &copy_input,
                                          IcebergCopyOptions &result) {
 	if (!copy_input.table_metadata.HasSortOrder()) {
@@ -726,6 +796,13 @@ static void GenerateSortOrderExpressions(ClientContext &context, const IcebergCo
 	}
 	for (auto &field : sort_order.fields) {
 		auto expr = GetTransformExpression(context, copy_input, field.source_id, field.transform, "sorting");
+		if (expr->GetReturnType().id() == LogicalTypeId::FLOAT) {
+			expr = BoundCastExpression::Create(std::move(expr), LogicalType::UINTEGER,
+			                                   BoundCastInfo(CastFloatingSortKey<float, uint32_t>));
+		} else if (expr->GetReturnType().id() == LogicalTypeId::DOUBLE) {
+			expr = BoundCastExpression::Create(std::move(expr), LogicalType::UBIGINT,
+			                                   BoundCastInfo(CastFloatingSortKey<double, uint64_t>));
+		}
 		result.order_columns.emplace_back(GetDuckDBOrderType(field.direction), GetDuckDBNullOrder(field.null_order),
 		                                  std::move(expr));
 	}
@@ -889,6 +966,15 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 		write_column.name = field.GetPartitionSpecFieldName();
 		write_column.source =
 		    GetTransformExpression(context, copy_input, field.source_id, field.transform, "partitioning");
+		if (write_column.source->GetReturnType().IsFloating()) {
+			// COPY groups floating keys using SQL equality. Route by round-trip text with a single NaN spelling;
+			// the Parquet column stays numeric.
+			auto cast = write_column.source->GetReturnType().id() == LogicalTypeId::FLOAT
+			                ? CastFloatingPartitionKey<float>
+			                : CastFloatingPartitionKey<double>;
+			write_column.source =
+			    BoundCastExpression::Create(std::move(write_column.source), LogicalType::VARCHAR, BoundCastInfo(cast));
+		}
 		write_column.type = write_column.source->GetReturnType();
 		write_column.is_computed_partition_value = true;
 		write_column.transform = field.transform.Type();
@@ -1315,17 +1401,29 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 		metadata->iceberg_version = default_version.GetValue<uint64_t>();
 	}
 	auto &create_info = info.Base().Cast<CreateTableInfo>();
+	shared_ptr<const IcebergTableMetadata> replacement_metadata;
+	if (create_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		auto &schema_entry = info.schema.Cast<IcebergSchemaEntry>();
+		auto &catalog = schema_entry.catalog.Cast<IcebergCatalog>();
+		auto transaction = catalog.GetCatalogTransaction(context);
+		auto name = catalog.FoldName(create_info.GetQualifiedName());
+		auto entry = schema_entry.GetEntry(transaction, CatalogType::TABLE_ENTRY, name.Name());
+		if (entry && entry->type == CatalogType::TABLE_ENTRY) {
+			replacement_metadata = entry->Cast<IcebergTableSchemaVersion>().table_info.GetMetadataOwner();
+			metadata->iceberg_version = replacement_metadata->iceberg_version;
+			metadata->table_properties = replacement_metadata->table_properties;
+		}
+	}
 	auto binder = Binder::CreateBinder(context);
 	TableFunctionBinder property_binder(*binder, context, "format-version");
 	for (auto &option : create_info.options) {
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = property_binder.Bind(expr_copy);
-		if (bound_expr->HasParameter()) {
-			throw ParameterNotResolvedException();
-		}
-		auto val = ExpressionExecutor::EvaluateScalar(context, *bound_expr, true);
-		if (option.first == "format-version") {
-			auto version = val.DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+		const auto is_version = StringUtil::CIEquals(option.first, "format-version");
+		auto val = IcebergTableSet::ParseTableProperty(property_binder, context, *option.second, option.first,
+		                                               is_version ? LogicalType::INTEGER : LogicalType::VARCHAR);
+		// The copy operator creates the table later. Use the same value for planning and for the catalog commit.
+		option.second = ConstantExpression::FromValue(val);
+		if (is_version) {
+			auto version = val.GetValue<int32_t>();
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
@@ -1333,16 +1431,22 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
 			}
 			metadata->iceberg_version = version;
+		} else if (!StringUtil::CIEquals(option.first, "location")) {
+			metadata->table_properties[option.first] = val.GetValue<string>();
 		}
-		metadata->table_properties[option.first] = val.GetValue<string>();
 	}
-	// Match the default persisted by CreateNewEntry when planning the first CTAS write.
-	metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	if (!replacement_metadata) {
+		// Only newly created tables get DuckDB's default for variant shredding.
+		metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	}
 
 	// Resolve nested field IDs and storage types exactly as table creation does.
 	int32_t last_column_id;
 	auto schema = IcebergCreateTableRequest::CreateIcebergSchema(context, *metadata, create_info.columns,
 	                                                             &create_info.constraints, last_column_id);
+	if (replacement_metadata) {
+		last_column_id = IcebergCreateTableRequest::AssignReplacementFieldIds(*schema, *replacement_metadata);
+	}
 	metadata->last_column_id = last_column_id;
 	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
 

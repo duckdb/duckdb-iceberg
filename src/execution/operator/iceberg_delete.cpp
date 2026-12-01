@@ -335,8 +335,8 @@ IcebergPuffinBlobMetadata DeletionVectorMetadata(const IcebergDeleteFileInfo &fi
 	metadata.fields.push_back(MultiFileReader::DELETE_POS_FIELD_ID);
 	metadata.snapshot_id = -1;
 	metadata.sequence_number = -1;
-	metadata.properties = case_insensitive_map_t<string> {{"referenced-data-file", file.data_file_path},
-	                                                      {"cardinality", std::to_string(file.delete_count)}};
+	metadata.properties = unordered_map<string, string> {{"referenced-data-file", file.data_file_path},
+	                                                     {"cardinality", std::to_string(file.delete_count)}};
 	return metadata;
 }
 
@@ -532,6 +532,11 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 	}
 	if (pending_deletes.IsEmpty()) {
 		// An empty UPDATE may have no source scan after optimization.
+		return;
+	}
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it, instead of writing delete files
+		copy_on_write_merge_rows->Add(std::move(pending_deletes));
 		return;
 	}
 	if (!multi_file_list) {
@@ -740,9 +745,8 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 		auto &alter = irc_transaction.GetOrCreateAlter();
 		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V3 is not supported yet: a rewrite has to carry each kept row's lineage into the new files. A V3 DELETE
-		//! continues below, where a copy-on-write mode is refused as before.
-		if (table_metadata.iceberg_version == 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
+		//! V1 tables continue below, where a DELETE is refused
+		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
 			table_entry.table_info.VerifyWriteEncryptionSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
