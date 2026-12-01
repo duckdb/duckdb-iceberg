@@ -28,9 +28,6 @@ create table my_datalake.default.comment_table(
 statement ok
 COMMENT ON COLUMN my_datalake.default.comment_table.id IS 'Primary identifier';
 
-statement ok
-describe my_datalake.default.comment_table;
-
 query II
 select column_name, comment from duckdb_columns()
 where database_name = 'my_datalake' and table_name = 'comment_table'
@@ -42,10 +39,6 @@ payload	NULL
 
 statement ok
 COMMENT ON COLUMN my_datalake.default.comment_table.id IS NULL;
-
-# FIXME: we have to issue another query to re-fetch the updated state of the table
-statement ok
-select * from my_datalake.default.comment_table LIMIT 0;
 
 query II
 select column_name, comment from duckdb_columns()

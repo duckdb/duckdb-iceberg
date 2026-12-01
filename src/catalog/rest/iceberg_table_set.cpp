@@ -240,6 +240,7 @@ IcebergTableSchemaVersion &IcebergTableSet::GetOrCreateDummy(IcebergTable &table
 void IcebergTableSet::Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback) {
 	annotated_lock_guard<annotated_mutex> lock(entry_lock);
 	LoadEntriesInternal(context);
+	RefreshStaleEntries(context);
 	if (catalog.Cast<IcebergCatalog>().attach_options.table_resolution == IcebergTableResolution::EAGER) {
 		ScanEagerEntries(context, callback);
 		return;
@@ -299,6 +300,31 @@ void IcebergTableSet::RenameEntry(const string &name, const string &new_name, Ic
 	CreateEntryInternal(new_name, std::move(new_table), old_version);
 	if (old_version) {
 		throw TransactionException("Table %s was already created by a different transaction!", new_name);
+	}
+}
+
+void IcebergTableSet::MarkStale(const string &name) {
+	annotated_lock_guard<annotated_mutex> lock(entry_lock);
+	auto entry = entries.find(name);
+	if (entry != entries.end()) {
+		entry->second->stale = true;
+	}
+}
+
+void IcebergTableSet::RefreshStaleEntries(ClientContext &context) {
+	for (auto &entry : entries) {
+		auto &table = *entry.second;
+		if (!table.stale) {
+			continue;
+		}
+		try {
+			table.RefreshFromCatalog(context);
+			table.stale = false;
+		} catch (std::exception &ex) {
+			context.InterruptCheck();
+			//! The entry keeps its previous state and stays stale, so the next scan tries again.
+			WarnTableLoadFailure(context, table, ErrorData(ex));
+		}
 	}
 }
 
