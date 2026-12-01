@@ -31,9 +31,10 @@ DELETE FROM my_datalake.default.cow_pruning WHERE part IN (0, 7) AND id < 8;
 ----
 2
 
+# Parsed Windows file logs can lose path separators, but retain the generated basename.
 query II
 SELECT count(DISTINCT part) FILTER (WHERE part IN (0, 7)), count(DISTINCT part) FILTER (WHERE part NOT IN (0, 7))
-FROM duckdb_logs_parsed('FileSystem') l JOIN original_files f ON parse_filename(l.path) = f.name;
+FROM duckdb_logs_parsed('FileSystem') l JOIN original_files f ON ends_with(l.path, f.name) WHERE l.op = 'OPEN';
 ----
 2	0
 
