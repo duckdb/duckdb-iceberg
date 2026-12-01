@@ -276,6 +276,11 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 				//! No evidence for this filter; the remaining filters can still rule the file out.
 				continue;
 			}
+			//! An extracted cast can change ordering, and an array has the bounds of its elements.
+			//! These bounds describe the stored field.
+			if (column_index.IsPushdownExtract() && column_index.GetScanType().id() != LogicalTypeId::VARIANT) {
+				continue;
+			}
 			//! A filter on an extracted field refers to that field, so compare against the field's bounds
 			vector<string> path;
 			bool path_supported = true;
