@@ -1,0 +1,248 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_count_star_with_deletion_vectors.test
+# description: count(*) is answered from the manifests when the only deletes are deletion vectors
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.count_star_dv;
+
+statement ok
+CREATE TABLE my_datalake.default.count_star_dv (p INT, id INT)
+PARTITIONED BY (p) WITH ('format-version' = 3);
+
+statement ok
+INSERT INTO my_datalake.default.count_star_dv SELECT i % 8, i FROM range(800) t(i);
+
+query I
+DELETE FROM my_datalake.default.count_star_dv WHERE id % 10 = 0;
+----
+80
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv;
+----
+720
+
+# the count comes from the manifests: the plan has no scan of the table
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_dv;
+----
+physical_plan	<REGEX>:.*COLUMN_DATA_SCAN.*
+
+# a second delete merges into the existing vectors, so each row is counted once
+query I
+DELETE FROM my_datalake.default.count_star_dv WHERE id % 7 = 0;
+----
+103
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv;
+----
+617
+
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_dv;
+----
+physical_plan	<REGEX>:.*COLUMN_DATA_SCAN.*
+
+# the same count from reading the rows
+query I
+SELECT count(*) FROM (SELECT id FROM my_datalake.default.count_star_dv WHERE id >= 0);
+----
+617
+
+# a vector that removes every row
+query I
+DELETE FROM my_datalake.default.count_star_dv WHERE id >= 0;
+----
+617
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv;
+----
+0
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.count_star_dv_filter;
+
+statement ok
+CREATE TABLE my_datalake.default.count_star_dv_filter (p INT, id INT)
+PARTITIONED BY (p) WITH ('format-version' = 3);
+
+statement ok
+INSERT INTO my_datalake.default.count_star_dv_filter SELECT i % 4, i FROM range(100) t(i);
+
+query I
+DELETE FROM my_datalake.default.count_star_dv_filter WHERE id % 5 = 0;
+----
+20
+
+# the planner leaves a filtered count to the scan
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv_filter WHERE p = 1;
+----
+20
+
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_dv_filter WHERE p = 1;
+----
+physical_plan	<!REGEX>:.*COLUMN_DATA_SCAN.*
+
+# so are the changes of the transaction
+statement ok
+BEGIN;
+
+query I
+DELETE FROM my_datalake.default.count_star_dv_filter WHERE id < 10;
+----
+8
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv_filter;
+----
+72
+
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_dv_filter;
+----
+physical_plan	<!REGEX>:.*COLUMN_DATA_SCAN.*
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_dv_filter;
+----
+72
+
+# position delete files of a v2 table can repeat a position, so they are counted by reading the rows
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.count_star_v2;
+
+statement ok
+CREATE TABLE my_datalake.default.count_star_v2 (id INT) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.count_star_v2 SELECT i FROM range(100) t(i);
+
+query I
+DELETE FROM my_datalake.default.count_star_v2 WHERE id % 2 = 0;
+----
+50
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_v2;
+----
+50
+
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_v2;
+----
+physical_plan	<!REGEX>:.*COLUMN_DATA_SCAN.*
+
+# every snapshot gives the count of its own rows: the vectors of the later ones do not apply to the earlier ones
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.count_star_tt;
+
+statement ok
+CREATE TABLE my_datalake.default.count_star_tt (p INT, id INT)
+PARTITIONED BY (p) WITH ('format-version' = 3);
+
+statement ok
+INSERT INTO my_datalake.default.count_star_tt SELECT i % 4, i FROM range(100) t(i);
+
+query I
+DELETE FROM my_datalake.default.count_star_tt WHERE id % 10 = 0;
+----
+10
+
+query I
+DELETE FROM my_datalake.default.count_star_tt WHERE id % 3 = 0;
+----
+30
+
+statement ok
+SET VARIABLE first_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.count_star_tt') ORDER BY sequence_number LIMIT 1
+);
+
+statement ok
+SET VARIABLE second_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.count_star_tt') ORDER BY sequence_number LIMIT 1 OFFSET 1
+);
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_tt AT (VERSION => getvariable('first_snapshot'));
+----
+100
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_tt AT (VERSION => getvariable('second_snapshot'));
+----
+90
+
+query II
+EXPLAIN SELECT count(*) FROM my_datalake.default.count_star_tt AT (VERSION => getvariable('second_snapshot'));
+----
+physical_plan	<REGEX>:.*COLUMN_DATA_SCAN.*
+
+query I
+SELECT count(*) FROM (SELECT id FROM my_datalake.default.count_star_tt AT (VERSION => getvariable('second_snapshot')) WHERE id >= 0);
+----
+90
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_tt;
+----
+60
+
+query I
+SELECT count(*) FROM (SELECT id FROM my_datalake.default.count_star_tt WHERE id >= 0);
+----
+60
+
+# a table upgraded from v2 whose old position delete file is replaced by the vector of the next DELETE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.count_star_upgrade;
+
+statement ok
+CREATE TABLE my_datalake.default.count_star_upgrade (id INT) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.count_star_upgrade SELECT i FROM range(100) t(i);
+
+query I
+DELETE FROM my_datalake.default.count_star_upgrade WHERE id % 2 = 0;
+----
+50
+
+statement ok
+ALTER TABLE my_datalake.default.count_star_upgrade SET ('format-version' = 3);
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_upgrade;
+----
+50
+
+query I
+DELETE FROM my_datalake.default.count_star_upgrade WHERE id % 5 = 0;
+----
+10
+
+query I
+SELECT count(*) FROM my_datalake.default.count_star_upgrade;
+----
+40
+
+query I
+SELECT count(*) FROM (SELECT id FROM my_datalake.default.count_star_upgrade WHERE id >= 0);
+----
+40
