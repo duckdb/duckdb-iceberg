@@ -11,8 +11,6 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
-#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -185,7 +183,7 @@ protected:
 unique_ptr<Expression> BindRowNumber(ClientContext &context) {
 	auto select = make_uniq<SelectNode>();
 	Parser parser(context);
-	auto expressions = parser.ParseExpressionList("row_number() OVER ()");
+	auto expressions = parser.ParseExpressionList("system.main.row_number() OVER ()");
 	D_ASSERT(expressions.size() == 1);
 	select->select_list.push_back(std::move(expressions[0]));
 	select->from_table = make_uniq<EmptyTableRef>();
@@ -495,11 +493,14 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	auto touched = dict_ref();
 	auto touched_index = touched->table_index;
 	auto touched_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-	auto &touched_join_ref = *touched_join;
 	touched_join->conditions.emplace_back(ColumnRef(row_id_types[0], keep_index, column_count),
 	                                      ColumnRef(dict_types[0], touched_index, 0), ExpressionType::COMPARE_EQUAL);
 	touched_join->AddChild(std::move(keep));
-	touched_join->AddChild(std::move(touched));
+	//! Record the distinct filenames on the build side so the keep scan can skip every untouched file.
+	auto touched_files = make_uniq<LogicalCopyOnWriteRowCount>(std::move(touched), 0);
+	auto &touched_files_ref = *touched_files;
+	touched_join->AddChild(std::move(touched_files));
+	keep_get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
 
 	//! ANTI JOIN deletee ON dict.file_no = deletee.file_no AND keep.file_row_number = deletee.file_row_number
 	auto anti_join = make_uniq<LogicalComparisonJoin>(JoinType::ANTI);
@@ -545,16 +546,6 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 		                                      std::move(updated_rows), LogicalOperatorType::LOGICAL_UNION, true);
 	}
 
-	//! The join with dict restricts the keep scan to the touched files at runtime: its build side becomes a filter on
-	//! the constant `filename` column, which the scan evaluates once per file, skipping every other file unread.
-	Optimizer optimizer(*binder, context);
-	JoinFilterPushdownOptimizer join_filter_pushdown(optimizer);
-	join_filter_pushdown.VisitOperator(*rows);
-	if (touched_join_ref.filter_pushdown) {
-		//! The statement's predicate usually selects few rows, so the touched files are worth filtering on
-		touched_join_ref.filter_pushdown->build_side_has_filter = true;
-	}
-
 	//! The statement's plan is resolved already; only the new operators above the raw CTE body need it.
 	ColumnBindingResolver dict_resolver;
 	dict_resolver.VisitOperator(*dict);
@@ -572,9 +563,12 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 		throw InternalException("Copy-on-write %s: the planned rows have %llu columns, expected %llu", statement,
 		                        rows_plan.GetTypes().size(), column_count);
 	}
-	if (!touched_rows_ref.counter || (updated_rows_ref && !updated_rows_ref->counter)) {
+	if (!touched_files_ref.counter || !touched_rows_ref.counter || (updated_rows_ref && !updated_rows_ref->counter)) {
 		throw InternalException("Copy-on-write %s: the rows are not counted", statement);
 	}
+	touched_files_ref.counter->keep_filters = keep_get.dynamic_filters;
+	//! BindKeepScan appends filename and file_row_number to the scan's requested columns.
+	touched_files_ref.counter->keep_filename = ProjectionIndex(keep_get.GetColumnIds().size() - 2);
 
 	//! Use the same replacement-file writer and snapshot staging as maintenance rewrites.
 	auto &rewrite = planner

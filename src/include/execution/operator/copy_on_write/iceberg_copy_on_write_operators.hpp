@@ -15,6 +15,7 @@
 
 namespace duckdb {
 
+class DynamicTableFilterSet;
 class IcebergMultiFileList;
 struct IcebergTable;
 
@@ -26,6 +27,9 @@ public:
 
 	//! The column with the filename, if the files are recorded
 	optional_idx file_column;
+	//! The dictionary counter publishes its filenames before the keep scan starts.
+	shared_ptr<DynamicTableFilterSet> keep_filters;
+	ProjectionIndex keep_filename;
 
 	//! The number of rows that passed; valid once its pipeline has finished
 	idx_t GetCount() const;
@@ -41,6 +45,11 @@ public:
 	bool ParallelOperator() const override {
 		return true;
 	}
+	bool RequiresOperatorFinalize() const override {
+		return bool(keep_filters);
+	}
+	OperatorFinalResultType OperatorFinalize(Pipeline &pipeline, Event &event, ClientContext &context,
+	                                         OperatorFinalizeInput &input) const override;
 
 	string GetName() const override;
 };

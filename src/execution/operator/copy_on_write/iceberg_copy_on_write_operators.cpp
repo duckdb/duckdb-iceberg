@@ -2,6 +2,9 @@
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/deletes/iceberg_delete_data.hpp"
@@ -88,6 +91,20 @@ OperatorResultType IcebergCopyOnWriteRowCounter::Execute(ExecutionContext &conte
 	}
 	chunk.Reference(input);
 	return OperatorResultType::NEED_MORE_INPUT;
+}
+
+OperatorFinalResultType IcebergCopyOnWriteRowCounter::OperatorFinalize(Pipeline &pipeline, Event &event,
+                                                                       ClientContext &context,
+                                                                       OperatorFinalizeInput &input) const {
+	keep_filters->ClearFilters(*this);
+	auto files = std::move(input.global_state.Cast<RowCounterGlobalState>().files);
+	if (!files.empty()) {
+		auto column = make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, idx_t(0));
+		auto filter =
+		    ExpressionFilter::CreateInExpression(std::move(column), vector<Value>(files.begin(), files.end()));
+		keep_filters->PushFilter(*this, keep_filename, make_uniq<ExpressionFilter>(std::move(filter)));
+	}
+	return OperatorFinalResultType::FINISHED;
 }
 
 const unordered_set<string> &IcebergCopyOnWriteRowCounter::GetFiles() const {
