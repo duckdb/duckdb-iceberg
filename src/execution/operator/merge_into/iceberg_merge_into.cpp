@@ -11,43 +11,45 @@
 namespace duckdb {
 
 //! A copy-on-write MERGE plans its actions as a merge-on-read MERGE does, except that its UPDATE and DELETE actions
-//! hand the rows they remove to a rewrite that runs after the MERGE, instead of writing delete files. That rewrite
-//! replaces the matched data files in the snapshot the MERGE's own data files are staged in.
+//! write no delete files: the rewrite that runs after the MERGE drops the rows they take, reading their positions from
+//! the MERGE's join, and replaces the matched data files in the snapshot the MERGE's own data files are staged in.
 PhysicalOperator &IcebergCatalog::PlanCopyOnWriteMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                            LogicalMergeInto &op, PhysicalOperator &plan,
                                                            IcebergTableSchemaVersion &table) {
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	op.table.Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
-	irc_transaction.planning_merge_into = true;
-	optional_ptr<PhysicalOperator> merge;
-	try {
-		merge = Catalog::PlanMergeInto(context, planner, op, plan);
-		irc_transaction.planning_merge_into = false;
-	} catch (...) {
-		irc_transaction.planning_merge_into = false;
-		throw;
-	}
-	auto merge_rows = make_shared_ptr<IcebergMergeRemovedPositions>();
-	for (auto &action : merge->Cast<PhysicalMergeInto>().actions) {
-		switch (action->action_type) {
-		case MergeActionType::MERGE_INSERT:
-			action->op->Cast<IcebergInsert>().merge_action = true;
-			break;
-		case MergeActionType::MERGE_UPDATE: {
-			// The updated rows are written as new files; the rows they replace are dropped by the rewrite
-			auto &insert = action->op->Cast<IcebergInsert>();
-			insert.merge_action = true;
-			insert.update_delete_op->Cast<IcebergDelete>().copy_on_write_merge_rows = merge_rows;
-			break;
+	auto plan_merge = [&](PhysicalOperator &input) -> PhysicalOperator & {
+		irc_transaction.planning_merge_into = true;
+		optional_ptr<PhysicalOperator> merge;
+		try {
+			merge = Catalog::PlanMergeInto(context, planner, op, input);
+			irc_transaction.planning_merge_into = false;
+		} catch (...) {
+			irc_transaction.planning_merge_into = false;
+			throw;
 		}
-		case MergeActionType::MERGE_DELETE:
-			action->op->Cast<IcebergDelete>().copy_on_write_merge_rows = merge_rows;
-			break;
-		default:
-			break;
+		for (auto &action : merge->Cast<PhysicalMergeInto>().actions) {
+			switch (action->action_type) {
+			case MergeActionType::MERGE_INSERT:
+				action->op->Cast<IcebergInsert>().merge_action = true;
+				break;
+			case MergeActionType::MERGE_UPDATE: {
+				// The updated rows are written as new files; the rows they replace are dropped by the rewrite
+				auto &insert = action->op->Cast<IcebergInsert>();
+				insert.merge_action = true;
+				insert.update_delete_op->Cast<IcebergDelete>().copy_on_write_merge = true;
+				break;
+			}
+			case MergeActionType::MERGE_DELETE:
+				action->op->Cast<IcebergDelete>().copy_on_write_merge = true;
+				break;
+			default:
+				break;
+			}
 		}
-	}
-	return IcebergCopyOnWrite::PlanMerge(context, planner, op, *merge, table, std::move(merge_rows));
+		return *merge;
+	};
+	return IcebergCopyOnWrite::PlanMerge(context, planner, op, plan, table, plan_merge);
 }
 
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,

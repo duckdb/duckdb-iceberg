@@ -136,6 +136,10 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 		return SinkResultType::FINISHED;
 	}
 
+	if (copy_on_write_merge) {
+		//! The rewrite after a copy-on-write MERGE takes these positions from the MERGE's join
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
 
 	auto &file_name_vector = chunk.data[row_id_indexes[0]];
@@ -519,6 +523,10 @@ private:
 void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDeleteGlobalState &global_state,
                                     bool stage_snapshot) const {
 	D_ASSERT(!is_equality_delete);
+	if (copy_on_write_merge) {
+		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it
+		return;
+	}
 	auto pending_deletes = global_state.TakePendingDeletes();
 	if (global_state.merge_deletes) {
 		D_ASSERT(stage_snapshot);
@@ -532,11 +540,6 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 	}
 	if (pending_deletes.IsEmpty()) {
 		// An empty UPDATE may have no source scan after optimization.
-		return;
-	}
-	if (copy_on_write_merge_rows) {
-		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it, instead of writing delete files
-		copy_on_write_merge_rows->Add(std::move(pending_deletes));
 		return;
 	}
 	if (!multi_file_list) {
