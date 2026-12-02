@@ -1,10 +1,10 @@
 add_subdirectory(copy)
+add_subdirectory(copy_on_write)
 add_subdirectory(merge_into)
 
 add_library(
   iceberg_execution_operator OBJECT
   iceberg_copy_to_file.cpp
-  iceberg_copy_on_write_delete.cpp
   iceberg_delete.cpp
   iceberg_file_rewrite.cpp
   iceberg_insert.cpp
