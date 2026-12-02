@@ -918,6 +918,40 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 	}
 }
 
+TEST_CASE("All-NULL equality deletes require evidence before pruning a data file without bounds",
+          "[iceberg_planning]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (group_id INTEGER, id INTEGER)");
+	auto bound = test.Bind();
+	auto &planner = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &schema = planner.GetSchema();
+	auto field_id = schema.columns[1]->id;
+	IcebergTableFilters filters;
+	IcebergFilePruner pruner(*test.connection.context, planner.GetMetadata(), schema, filters);
+	IcebergManifest data_manifest(0, IcebergManifestContentType::DATA, 1);
+	IcebergManifest delete_manifest(0, IcebergManifestContentType::DELETE, 2);
+	IcebergManifestEntry data_entry, delete_entry;
+	data_entry.status = delete_entry.status = IcebergManifestEntryStatusType::ADDED;
+	data_entry.data_file.content = IcebergManifestEntryContentType::DATA;
+	delete_entry.data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	// No metrics for the first equality key. The second key can still rule out a match.
+	delete_entry.data_file.equality_ids = {schema.columns[0]->id, field_id};
+	delete_entry.data_file.record_count = 2;
+	delete_entry.data_file.null_value_counts[field_id] = 2;
+	delete_entry.data_file.value_counts[field_id] = 2;
+	data_entry.data_file.record_count = 3;
+	data_entry.data_file.value_counts[field_id] = 3;
+	IcebergEqualityDeleteBounds bounds;
+	auto applies = [&] {
+		return pruner.DeleteFileMatchesDataFile(delete_manifest, delete_entry, data_manifest, data_entry, {}, &bounds);
+	};
+	REQUIRE(applies()); // Missing null counts allow a match.
+	data_entry.data_file.null_value_counts[field_id] = 1;
+	REQUIRE(applies());
+	data_entry.data_file.null_value_counts[field_id] = 0;
+	REQUIRE_FALSE(applies());
+}
+
 TEST_CASE("Iceberg deletes distinguish signed zeros in floating-point partitions", "[iceberg_planning]") {
 	PlanningTest test;
 	Query(test.connection, "CREATE TABLE lake.default.t (part DOUBLE)");

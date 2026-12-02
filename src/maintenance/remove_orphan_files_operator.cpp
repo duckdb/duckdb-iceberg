@@ -15,7 +15,6 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/main/connection.hpp"
-#include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -320,53 +319,60 @@ bool DeleteListedFile(FileSystem &fs, const string &path) {
 }
 
 // Check complete namespaces: a catalog may expose a leaf without exposing its parents.
-void FindOrphanNamespace(ClientContext &context, IcebergCatalog &catalog, const string &name, idx_t start,
-                         vector<string> &prefix, vector<string> &match) {
+void FindOrphanNamespace(ClientContext &context, IcebergCatalog &catalog, const vector<Identifier> &path, idx_t level,
+                         idx_t start, vector<string> &prefix, vector<string> &match) {
+	if (level == path.size()) {
+		context.InterruptCheck();
+		if (IRCAPI::VerifySchemaExistence(context, catalog, prefix)) {
+			if (!match.empty()) {
+				throw InvalidInputException("%s: ambiguous Iceberg namespace '%s'", REMOVE_ORPHAN_FILES_NAME,
+				                            IcebergCatalog::GetNamespaceKey(path));
+			}
+			match = prefix;
+		}
+		return;
+	}
+	const auto &name = path[level].GetIdentifierName();
 	for (auto dot = name.find('.', start + 1); dot < name.size() - 1; dot = name.find('.', dot + 1)) {
 		prefix.push_back(name.substr(start, dot - start));
-		FindOrphanNamespace(context, catalog, name, dot + 1, prefix, match);
+		FindOrphanNamespace(context, catalog, path, level, dot + 1, prefix, match);
 		prefix.pop_back();
 	}
 	prefix.push_back(name.substr(start));
-	context.InterruptCheck();
-	if (IRCAPI::VerifySchemaExistence(context, catalog, prefix)) {
-		if (!match.empty()) {
-			throw InvalidInputException("%s: ambiguous Iceberg namespace '%s'", REMOVE_ORPHAN_FILES_NAME, name);
-		}
-		match = prefix;
-	}
+	FindOrphanNamespace(context, catalog, path, level + 1, 0, prefix, match);
 	prefix.pop_back();
 }
 
-unique_ptr<IcebergSchemaEntry> ResolveDottedOrphanSchema(ClientContext &context, IcebergCatalog &catalog,
+shared_ptr<IcebergSchemaEntry> ResolveDottedOrphanSchema(ClientContext &context, IcebergCatalog &catalog,
                                                          IcebergTransaction &transaction,
                                                          const QualifiedName &table_name) {
-	const auto &name = table_name.Schema().GetIdentifierName();
-	const auto dot_count = std::count(name.begin(), name.end(), '.');
-	if (dot_count == 0) {
+	const auto path = table_name.SchemaPath();
+	if (path.size() <= 1 && table_name.Schema().GetIdentifierName().find('.') == string::npos) {
 		return nullptr;
 	}
+	auto name = IcebergCatalog::GetNamespaceKey(path);
 	if (transaction.deleted_schemas.count(name) || transaction.created_schemas.Contains(name)) {
 		throw TransactionException("%s requires an unmodified catalog namespace '%s'", REMOVE_ORPHAN_FILES_NAME, name);
 	}
-	// The cache flattens ["a.b"] and ["a", "b"] to "a.b". Each dot can double the number of REST lookups.
+	// Each dot inside a component can double the number of REST lookups. Explicit component boundaries are fixed.
 	static constexpr int MAX_NAMESPACE_DOTS = 6;
+	idx_t dot_count = 0;
+	for (const auto &part : path) {
+		const auto &value = part.GetIdentifierName();
+		dot_count += std::count(value.begin(), value.end(), '.');
+	}
 	if (dot_count > MAX_NAMESPACE_DOTS) {
 		throw InvalidInputException("%s: cannot verify Iceberg namespaces with more than %d dots",
 		                            REMOVE_ORPHAN_FILES_NAME, MAX_NAMESPACE_DOTS);
 	}
 	vector<string> match;
 	vector<string> prefix;
-	FindOrphanNamespace(context, catalog, name, 0, prefix, match);
+	FindOrphanNamespace(context, catalog, path, 0, 0, prefix, match);
 	if (match.empty()) {
 		throw InvalidInputException("%s: schema '%s' not found in catalog '%s'", REMOVE_ORPHAN_FILES_NAME, name,
 		                            table_name.Catalog().GetIdentifierName());
 	}
-	CreateSchemaInfo info;
-	info.SetQualifiedName(table_name.WithName(Identifier()));
-	auto schema = make_uniq<IcebergSchemaEntry>(catalog, info);
-	schema->namespace_items = std::move(match);
-	return schema;
+	return catalog.GetSchemas().MakeEntry(context, std::move(match));
 }
 
 RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const RemoveOrphanFilesPlanInput &input) {

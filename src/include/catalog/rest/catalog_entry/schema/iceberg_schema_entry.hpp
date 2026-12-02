@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/string_util.hpp"
 
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
@@ -13,10 +14,11 @@ struct IRCAPISchema;
 
 class IcebergSchemaEntry : public SchemaCatalogEntry {
 public:
-	IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info);
+	IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info, vector<string> namespace_items,
+	                   shared_ptr<IcebergSchemaEntry> parent, weak_ptr<const idx_t> &namespace_oid);
 	~IcebergSchemaEntry() override;
 
-	//! The various levels of namespaces this flattened representation represents
+	//! The levels of the namespace this schema represents
 	vector<string> namespace_items;
 
 public:
@@ -48,9 +50,13 @@ public:
 	void DropEntry(ClientContext &context, DropInfo &info, bool delete_entry = false);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 	bool HandleCreateConflict(CatalogTransaction &transaction, CatalogType catalog_type, const string &entry_name,
-	                          OnCreateConflict on_conflict);
+	                          OnCreateConflict on_conflict, optional_ptr<IcebergTable> &replacement_table);
 	bool DoesExist() const {
 		return exists;
+	}
+	//! The levels joined with '.': the key of this namespace in the schema set and in transaction state
+	string GetNamespaceKey() const {
+		return StringUtil::Join(namespace_items, ".");
 	}
 
 private:
@@ -58,6 +64,10 @@ private:
 	// does the schema actually exist? default is true, but this is set to false
 	// when a verify schema request is made.
 	bool exists;
+	//! Keeps the parent namespace's entry alive
+	shared_ptr<IcebergSchemaEntry> parent;
+	//! Transaction-local entries and implicit ancestors share only their DuckDB object identifier.
+	shared_ptr<const idx_t> namespace_oid;
 
 public:
 	IcebergTableSet tables;
