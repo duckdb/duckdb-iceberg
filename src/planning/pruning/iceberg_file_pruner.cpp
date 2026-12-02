@@ -320,6 +320,11 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 			stats.geometry_stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(column.type));
 		}
 		ApplyNullCounts(data_file, column_id, stats, parents);
+		if (column.type.id() == LogicalTypeId::VARIANT) {
+			//! The null count leaves out variant nulls, which are read as NULL. A field is also NULL where a row
+			//! lacks it or holds a null.
+			stats.has_null = true;
+		}
 
 		auto nan_counts_it = data_file.nan_value_counts.find(column_id);
 		if (nan_counts_it != data_file.nan_value_counts.end()) {
