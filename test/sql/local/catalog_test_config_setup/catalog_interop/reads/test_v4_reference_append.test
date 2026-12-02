@@ -1,6 +1,6 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_append.test
 # description: Open a Spark-written V4 table with a Parquet root manifest through the REST catalog
-# group: [catalog_interop]
+# group: [reads]
 
 require-env CATALOG_TEST_CONFIG_SETUP
 

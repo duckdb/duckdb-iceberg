@@ -41,17 +41,13 @@ class IcebergSparkRest(IcebergConnection):
     default_s3_key_id = "admin"
     default_s3_secret = "password"
 
-    def __init__(self, runtime=None, *, package_repository=None):
+    def __init__(self, runtime=None):
         super().__init__(self.connection_key, "demo")
         self.runtime = get_spark_runtime(runtime)
-        self.package_repository = package_repository
         self.con = self.get_connection()
 
     def get_connection(self):
-        repositories = f"--repositories {self.package_repository} " if self.package_repository else ""
-        os.environ["PYSPARK_SUBMIT_ARGS"] = (
-            f"{repositories}--packages {self.runtime.runtime_package},{self.runtime.aws_bundle_package} pyspark-shell"
-        )
+        os.environ["PYSPARK_SUBMIT_ARGS"] = self.runtime.pyspark_submit_args
         os.environ["AWS_REGION"] = "us-east-1"
         os.environ["AWS_ACCESS_KEY_ID"] = os.getenv("S3_KEY_ID", self.default_s3_key_id)
         os.environ["AWS_SECRET_ACCESS_KEY"] = os.getenv("S3_SECRET", self.default_s3_secret)
