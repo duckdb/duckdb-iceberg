@@ -110,7 +110,12 @@ unique_ptr<GlobalSinkState> IcebergDelete::GetGlobalSinkState(ClientContext &con
 }
 
 unique_ptr<LocalSinkState> IcebergDelete::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<IcebergDeleteLocalState>();
+	auto result = make_uniq<IcebergDeleteLocalState>();
+	if (copy_on_write_merge_rows) {
+		result->merge_rows = make_uniq<ColumnDataCollection>(context.client, copy_on_write_merge_rows->position_types);
+		result->merge_rows->InitializeAppend(result->merge_rows_append);
+	}
+	return std::move(result);
 }
 
 //===--------------------------------------------------------------------===//
@@ -136,11 +141,35 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 		return SinkResultType::FINISHED;
 	}
 
-	if (copy_on_write_merge) {
-		//! The rewrite after a copy-on-write MERGE takes these positions from the MERGE's join
+	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows. Store a file number per row, the
+		//! path once per file.
+		auto &merge_rows = *copy_on_write_merge_rows;
+		auto &file_names = chunk.data[row_id_indexes[0]];
+		DataChunk positions;
+		positions.Initialize(Allocator::Get(context.client), merge_rows.position_types, chunk.size());
+		auto file_numbers = FlatVector::GetDataMutable<int64_t>(positions.data[0]);
+		UnifiedVectorFormat file_name_data;
+		file_names.ToUnifiedFormat(file_name_data);
+		auto file_name_values = UnifiedVectorFormat::GetData<string_t>(file_name_data);
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			auto file_idx = file_name_data.sel->get_index(i);
+			if (!file_name_data.validity.RowIsValid(file_idx)) {
+				throw InternalException("Filename cannot be NULL!");
+			}
+			auto &file_name = file_name_values[file_idx];
+			if (local_state.last_merge_file_no == 0 || file_name != string_t(local_state.last_merge_file)) {
+				local_state.last_merge_file = file_name.GetString();
+				local_state.last_merge_file_no = merge_rows.FileNumber(local_state.last_merge_file);
+			}
+			file_numbers[i] = local_state.last_merge_file_no;
+		}
+		positions.data[1].Reference(chunk.data[row_id_indexes[1]]);
+		positions.SetCardinality(chunk.size());
+		local_state.merge_rows->Append(local_state.merge_rows_append, positions);
 		return SinkResultType::NEED_MORE_INPUT;
 	}
-	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
 
 	auto &file_name_vector = chunk.data[row_id_indexes[0]];
 	auto &file_row_number = chunk.data[row_id_indexes[1]];
@@ -177,6 +206,10 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 SinkCombineResultType IcebergDelete::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &global_state = input.global_state.Cast<IcebergDeleteGlobalState>();
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (copy_on_write_merge_rows) {
+		copy_on_write_merge_rows->Combine(*local_state.merge_rows);
+		return SinkCombineResultType::FINISHED;
+	}
 	global_state.FinalFlush(local_state);
 	return SinkCombineResultType::FINISHED;
 }
@@ -523,7 +556,7 @@ private:
 void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDeleteGlobalState &global_state,
                                     bool stage_snapshot) const {
 	D_ASSERT(!is_equality_delete);
-	if (copy_on_write_merge) {
+	if (copy_on_write_merge_rows) {
 		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it
 		return;
 	}

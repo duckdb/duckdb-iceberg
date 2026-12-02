@@ -17,6 +17,7 @@ namespace duckdb {
 class DynamicTableFilterSet;
 class IcebergMultiFileList;
 struct IcebergTable;
+struct IcebergCopyOnWriteMergeRows;
 
 //! Passes its rows through unchanged and counts them; with a file column, also records the distinct files. With a sum
 //! column, it adds up that BIGINT column instead of counting the rows.
@@ -85,7 +86,7 @@ public:
 	                          IcebergCopyOnWriteRowCounter &touched_rows,
 	                          optional_ptr<IcebergCopyOnWriteRowCounter> updated_rows,
 	                          optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows,
-	                          optional_ptr<IcebergCopyOnWriteRowCounter> removed_rows,
+	                          shared_ptr<IcebergCopyOnWriteMergeRows> removed_rows,
 	                          const IcebergMultiFileList &target_files, unique_ptr<LogicalOperator> logical_plan);
 
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
@@ -109,9 +110,9 @@ private:
 	//! For an UPDATE: the updated rows, written after the kept ones
 	optional_ptr<IcebergCopyOnWriteRowCounter> updated_rows;
 	//! For a MERGE: the row count the MERGE returns (a sum over its output), and the positions its UPDATE and DELETE
-	//! actions take (raw's rows), counted with duplicates
+	//! actions took (raw's rows, with duplicates)
 	optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows;
-	optional_ptr<IcebergCopyOnWriteRowCounter> removed_rows;
+	shared_ptr<IcebergCopyOnWriteMergeRows> removed_rows;
 	//! The file list of the keep scan, which reads every touched file. It has loaded their delete files, which are
 	//! removed together with them. Not the DELETE's own scan: in a DELETE ... USING, the scan that a matched row's
 	//! filename comes from can be the source's.

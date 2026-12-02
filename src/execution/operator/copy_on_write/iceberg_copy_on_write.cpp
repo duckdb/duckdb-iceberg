@@ -7,10 +7,10 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
-#include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -23,9 +23,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
@@ -113,20 +111,26 @@ protected:
 	}
 };
 
-//! A leaf that hands an already planned physical plan back to the planner: the MERGE's join, planned by DuckDB before
-//! the catalog sees the MERGE, as the body of the `matched` CTE
-class LogicalCopyOnWriteInput : public LogicalExtensionOperator {
+//! The body of the `merged` CTE for a MERGE: the planned MERGE, its one-row output (its count) added up. Every scan of
+//! what its actions collected (see LogicalCopyOnWriteMergeScan) reads `merged` too, so it runs after the MERGE.
+class LogicalCopyOnWriteMerged : public LogicalExtensionOperator {
 public:
-	LogicalCopyOnWriteInput(TableIndex table_index, PhysicalOperator &plan) : table_index(table_index), plan(plan) {
-		types = plan.GetTypes();
+	LogicalCopyOnWriteMerged(TableIndex table_index, PhysicalOperator &merge_plan)
+	    : table_index(table_index), merge_plan(merge_plan) {
+		types = {LogicalType::BIGINT};
 	}
 
+	//! A leaf: its columns are bound to this index
 	TableIndex table_index;
-	PhysicalOperator &plan;
+	PhysicalOperator &merge_plan;
+	//! The MERGE's count, once planned
+	optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
-		return plan;
+		auto &merged = planner.Make<IcebergCopyOnWriteRowCounter>(merge_plan, optional_idx(), optional_idx(0));
+		merged_rows = merged.Cast<IcebergCopyOnWriteRowCounter>();
+		return merged;
 	}
 
 	vector<ColumnBinding> GetColumnBindings() override {
@@ -134,71 +138,51 @@ public:
 	}
 
 	string GetExtensionName() const override {
-		return "iceberg_copy_on_write_input";
+		return "iceberg_copy_on_write_merged";
 	}
 
 protected:
 	void ResolveTypes() override {
-		types = plan.GetTypes();
+		types = {LogicalType::BIGINT};
 	}
 };
 
-//! The body of `raw` for a MERGE, on two scans of `matched` (its children):
+//! A scan of a collection the MERGE's actions fill, once the MERGE has run:
 //!
-//!   SELECT m.filename, m.file_row_number FROM matched m, (<the MERGE on matched>) merged WHERE <removes>
+//!   SELECT c.* FROM collection c, merged
 //!
-//! The cross product's build side is the MERGE's output, one row with its count, so the MERGE has run, and staged its
-//! own files, before raw is read; `merged` is that count. removes is true for a row the MERGE gives to an UPDATE or
-//! DELETE action, the rows whose old version the rewrite drops.
-class LogicalCopyOnWriteMergeMatches : public LogicalExtensionOperator {
+//! Its child is a scan of the `merged` CTE (one row): the cross product's build side, so the collection is only read
+//! once the MERGE and its actions have finished.
+class LogicalCopyOnWriteMergeScan : public LogicalExtensionOperator {
 public:
-	LogicalCopyOnWriteMergeMatches(TableIndex table_index, unique_ptr<LogicalOperator> merge_input,
-	                               unique_ptr<LogicalOperator> matched, unique_ptr<Expression> removes,
-	                               idx_t row_id_start, vector<LogicalType> raw_types,
-	                               IcebergCopyOnWrite::MergePlanner plan_merge)
-	    : table_index(table_index), removes(std::move(removes)), row_id_start(row_id_start),
-	      raw_types(std::move(raw_types)), plan_merge(std::move(plan_merge)) {
-		children.push_back(std::move(merge_input));
-		children.push_back(std::move(matched));
-		types = this->raw_types;
+	LogicalCopyOnWriteMergeScan(TableIndex table_index, ColumnDataCollection &collection,
+	                            unique_ptr<LogicalOperator> merged)
+	    : table_index(table_index), collection(collection) {
+		types = collection.Types();
+		children.push_back(std::move(merged));
 	}
 
-	//! A leaf for its parent: its columns are bound to this index
+	//! Its columns are bound to this index
 	TableIndex table_index;
-	unique_ptr<Expression> removes;
-	//! The filename and file_row_number columns of matched, and their types
-	idx_t row_id_start;
-	vector<LogicalType> raw_types;
-	IcebergCopyOnWrite::MergePlanner plan_merge;
-	//! The MERGE's count, once planned
-	optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows;
+	ColumnDataCollection &collection;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
-		auto &merge = plan_merge(planner.CreatePlan(*children[0]));
-		auto &merged = planner.Make<IcebergCopyOnWriteRowCounter>(merge, optional_idx(), optional_idx(0));
-		merged_rows = merged.Cast<IcebergCopyOnWriteRowCounter>();
-
-		auto &matched = planner.CreatePlan(*children[1]);
-		vector<unique_ptr<Expression>> filter_list;
-		filter_list.push_back(removes->Copy());
-		auto &filter =
-		    planner.Make<PhysicalFilter>(matched.GetTypes(), std::move(filter_list), matched.estimated_cardinality);
-		filter.children.push_back(matched);
-
-		auto cross_types = filter.GetTypes();
+		auto &merged = planner.CreatePlan(*children[0]);
+		auto &scan =
+		    planner.Make<PhysicalColumnDataScan>(types, PhysicalOperatorType::COLUMN_DATA_SCAN, estimated_cardinality,
+		                                         optionally_owned_ptr<ColumnDataCollection>(&collection));
+		auto cross_types = types;
 		for (auto &type : merged.GetTypes()) {
 			cross_types.push_back(type);
 		}
 		auto &cross =
-		    planner.Make<PhysicalCrossProduct>(std::move(cross_types), filter, merged, filter.estimated_cardinality);
-
+		    planner.Make<PhysicalCrossProduct>(std::move(cross_types), scan, merged, scan.estimated_cardinality);
 		vector<unique_ptr<Expression>> select_list;
-		for (idx_t i = 0; i < raw_types.size(); i++) {
-			select_list.push_back(make_uniq<BoundReferenceExpression>(raw_types[i], row_id_start + i));
+		for (idx_t i = 0; i < types.size(); i++) {
+			select_list.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
 		}
-		auto &projection =
-		    planner.Make<PhysicalProjection>(raw_types, std::move(select_list), cross.estimated_cardinality);
+		auto &projection = planner.Make<PhysicalProjection>(types, std::move(select_list), cross.estimated_cardinality);
 		projection.children.push_back(cross);
 		return projection;
 	}
@@ -208,12 +192,12 @@ public:
 	}
 
 	string GetExtensionName() const override {
-		return "iceberg_copy_on_write_merge_matches";
+		return "iceberg_copy_on_write_merge_scan";
 	}
 
 protected:
 	void ResolveTypes() override {
-		types = raw_types;
+		types = collection.Types();
 	}
 };
 
@@ -366,13 +350,10 @@ protected:
 	}
 };
 
-//! For a MERGE: its join, the planner of the MERGE itself, and which of the join's rows its UPDATE and DELETE actions
-//! take
+//! For a MERGE: the planned MERGE, and the rows its UPDATE and DELETE actions take
 struct MergeRewrite {
-	PhysicalOperator &input;
-	IcebergCopyOnWrite::MergePlanner plan_merge;
-	unique_ptr<Expression> removes;
-	idx_t row_id_start;
+	PhysicalOperator &merge_plan;
+	shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows;
 };
 
 //! Plans a copy-on-write DELETE (values empty), UPDATE (values: the new version of each matched row, evaluated on
@@ -447,74 +428,13 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 	                       std::move(values));
 }
 
-namespace {
-
-unique_ptr<Expression> BooleanConstant(bool value) {
-	return make_uniq<BoundConstantExpression>(Value::BOOLEAN(value));
-}
-
-unique_ptr<Expression> IsNull(unique_ptr<Expression> child) {
-	auto result = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
-	result->GetChildrenMutable().push_back(std::move(child));
-	return std::move(result);
-}
-
-//! CASE WHEN <condition 1> THEN <action 1 takes the row> WHEN … ELSE false END: as in PhysicalMergeInto, the first
-//! action of the row's kind whose condition is true (not NULL) takes it, and a row no action takes stays unchanged
-unique_ptr<Expression> RemovedByActions(LogicalMergeInto &op, MergeActionCondition kind) {
-	auto entry = op.actions.find(kind);
-	if (entry == op.actions.end() || entry->second.empty()) {
-		return BooleanConstant(false);
-	}
-	auto result = make_uniq<BoundCaseExpression>(LogicalType::BOOLEAN);
-	for (auto &action : entry->second) {
-		BoundCaseCheck check;
-		check.when_expr = action->condition ? action->condition->Copy() : BooleanConstant(true);
-		check.then_expr = BooleanConstant(action->action_type == MergeActionType::MERGE_UPDATE ||
-		                                  action->action_type == MergeActionType::MERGE_DELETE);
-		result->CaseChecksMutable().push_back(std::move(check));
-	}
-	result->ElseMutable() = BooleanConstant(false);
-	return std::move(result);
-}
-
-//! Whether the MERGE gives a row of its join to an UPDATE or DELETE action, on the MERGE's input columns. The row's
-//! kind follows PhysicalMergeInto::ComputeMatches: no source row (the marker is NULL) is NOT MATCHED BY SOURCE, no
-//! target row (the first row id column is NULL) is NOT MATCHED BY TARGET, which only inserts, anything else MATCHED.
-unique_ptr<Expression> MergeRemoves(LogicalMergeInto &op, const vector<LogicalType> &input_types) {
-	auto target_row = [&]() {
-		return make_uniq<BoundReferenceExpression>(input_types[op.row_id_start], op.row_id_start);
-	};
-	auto result = make_uniq<BoundCaseExpression>(LogicalType::BOOLEAN);
-	if (op.source_marker.IsValid()) {
-		auto marker = op.source_marker.GetIndex();
-		BoundCaseCheck no_source;
-		no_source.when_expr = IsNull(make_uniq<BoundReferenceExpression>(input_types[marker], marker));
-		no_source.then_expr = RemovedByActions(op, MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE);
-		result->CaseChecksMutable().push_back(std::move(no_source));
-	}
-	BoundCaseCheck no_target;
-	no_target.when_expr = IsNull(target_row());
-	no_target.then_expr = BooleanConstant(false);
-	result->CaseChecksMutable().push_back(std::move(no_target));
-	result->ElseMutable() = RemovedByActions(op, MergeActionCondition::WHEN_MATCHED);
-	return std::move(result);
-}
-
-} // namespace
-
 PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner,
-                                                LogicalMergeInto &op, PhysicalOperator &merge_input,
-                                                IcebergTableSchemaVersion &table, MergePlanner plan_merge) {
-	auto &input_types = merge_input.GetTypes();
-	if (input_types.size() < op.row_id_start + 2) {
-		throw InternalException("Copy-on-write MERGE: the join has %llu columns, expected the row id columns from %llu",
-		                        input_types.size(), op.row_id_start);
-	}
-	//! Built before the MERGE is planned: its planning takes the actions' conditions
-	MergeRewrite merge {merge_input, std::move(plan_merge), MergeRemoves(op, input_types), op.row_id_start};
-	return PlanJoinRewrite(context, planner, table, op, {},
-	                       {input_types[op.row_id_start], input_types[op.row_id_start + 1]}, {}, merge);
+                                                LogicalMergeInto &op, PhysicalOperator &merge_plan,
+                                                IcebergTableSchemaVersion &table,
+                                                shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows) {
+	vector<LogicalType> row_id_types {merge_rows->file_types[0], merge_rows->position_types[1]};
+	MergeRewrite merge {merge_plan, std::move(merge_rows)};
+	return PlanJoinRewrite(context, planner, table, op, {}, std::move(row_id_types), {}, merge);
 }
 
 namespace {
@@ -560,94 +480,101 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	MaxTableIndex(*keep, max_index);
 	TableIndex raw_index(MaxValue(max_index + 1, binder->GenerateTableIndex().index));
 	TableIndex dict_index(raw_index.index + 1);
-	TableIndex matched_index(raw_index.index + 2);
+	TableIndex merged_index(raw_index.index + 2);
+	vector<LogicalType> dict_types {LogicalType::VARCHAR, LogicalType::BIGINT};
 
-	//! For a MERGE, raw is the positions of the rows of its join (`matched`) that its UPDATE and DELETE actions take,
-	//! counted; match_plan is the MERGE's logical plan, used only for its table indexes
 	unique_ptr<LogicalOperator> matches;
-	optional_ptr<LogicalCopyOnWriteMergeMatches> merge_matches;
-	optional_ptr<LogicalCopyOnWriteRowCount> removed_rows_ref;
+	unique_ptr<LogicalOperator> dict;
+	vector<LogicalType> raw_types;
+	vector<Identifier> raw_names {"filename", "file_row_number"};
+	unique_ptr<LogicalOperator> deletee;
+	TableIndex deletee_index;
+	unique_ptr<LogicalOperator> touched;
+	TableIndex touched_index;
+	//! For a MERGE: its count, and what its actions collected
+	unique_ptr<LogicalOperator> merged;
+	optional_ptr<LogicalCopyOnWriteMerged> merged_ref;
 	if (merge) {
-		auto &matched_types = merge->input.GetTypes();
-		vector<Identifier> matched_names;
-		for (idx_t i = 0; i < matched_types.size(); i++) {
-			matched_names.emplace_back("c" + to_string(i));
-		}
-		auto matched_ref = [&]() {
-			return make_uniq<LogicalCTERef>(binder->GenerateTableIndex(), matched_index, matched_types, matched_names);
+		//! dict and deletee are what the MERGE's actions collected: (filename, file_no) per file, (file_no,
+		//! file_row_number) per removed row. match_plan is the MERGE's logical plan, used only for its table indexes.
+		auto merged_body = make_uniq<LogicalCopyOnWriteMerged>(binder->GenerateTableIndex(), merge->merge_plan);
+		merged_ref = merged_body.get();
+		merged = std::move(merged_body);
+		auto merged_scan = [&]() {
+			return make_uniq<LogicalCTERef>(binder->GenerateTableIndex(), merged_index,
+			                                vector<LogicalType> {LogicalType::BIGINT}, vector<Identifier> {"count"});
 		};
-		auto merge_body = make_uniq<LogicalCopyOnWriteMergeMatches>(
-		    binder->GenerateTableIndex(), matched_ref(), matched_ref(), std::move(merge->removes), merge->row_id_start,
-		    row_id_types, std::move(merge->plan_merge));
-		merge_matches = merge_body.get();
-		auto removed_rows = make_uniq<LogicalCopyOnWriteRowCount>(std::move(merge_body));
-		removed_rows_ref = removed_rows.get();
-		matches = std::move(removed_rows);
+		deletee_index = binder->GenerateTableIndex();
+		deletee = make_uniq<LogicalCopyOnWriteMergeScan>(deletee_index, *merge->merge_rows->positions, merged_scan());
+		touched_index = binder->GenerateTableIndex();
+		touched = make_uniq<LogicalCopyOnWriteMergeScan>(touched_index, *merge->merge_rows->files, merged_scan());
+		dict_types = merge->merge_rows->file_types;
 	} else {
 		matches = make_uniq<LogicalCopyOnWriteMatches>(binder->GenerateTableIndex(), match_plan,
 		                                               std::move(row_id_indexes), row_id_types, std::move(values));
+		raw_types = matches->types;
+		for (idx_t i = 2; i < raw_types.size(); i++) {
+			raw_names.emplace_back("value" + to_string(i - 2));
+		}
 	}
-	auto raw_types = matches->types;
-	vector<Identifier> raw_names {"filename", "file_row_number"};
-	for (idx_t i = 2; i < raw_types.size(); i++) {
-		raw_names.emplace_back("value" + to_string(i - 2));
-	}
-
 	auto raw_ref = [&]() {
 		return make_uniq<LogicalCTERef>(binder->GenerateTableIndex(), raw_index, raw_types, raw_names);
 	};
-	vector<LogicalType> dict_types {LogicalType::VARCHAR, LogicalType::BIGINT};
 	auto dict_ref = [&]() {
 		return make_uniq<LogicalCTERef>(binder->GenerateTableIndex(), dict_index, dict_types,
 		                                vector<Identifier> {"filename", "file_no"});
 	};
 
-	//! dict: SELECT filename, row_number() OVER () AS file_no FROM (SELECT DISTINCT filename FROM raw), one row per
-	//! touched file
-	auto paths_ref = raw_ref();
-	auto paths_ref_index = paths_ref->table_index;
-	auto paths_index = binder->GenerateTableIndex();
-	vector<unique_ptr<Expression>> paths_list;
-	paths_list.push_back(ColumnRef(row_id_types[0], paths_ref_index, 0));
-	auto paths = make_uniq<LogicalProjection>(paths_index, std::move(paths_list));
-	paths->AddChild(std::move(paths_ref));
-	vector<unique_ptr<Expression>> distinct_targets;
-	distinct_targets.push_back(ColumnRef(row_id_types[0], paths_index, 0));
-	auto distinct_paths = make_uniq<LogicalDistinct>(std::move(distinct_targets), DistinctType::DISTINCT);
-	distinct_paths->AddChild(std::move(paths));
-	auto window_index = binder->GenerateTableIndex();
-	auto numbering = make_uniq<LogicalWindow>(window_index);
-	numbering->expressions.push_back(BindRowNumber(context));
-	numbering->AddChild(std::move(distinct_paths));
-	vector<unique_ptr<Expression>> dict_list;
-	dict_list.push_back(ColumnRef(row_id_types[0], paths_index, 0));
-	dict_list.push_back(ColumnRef(dict_types[1], window_index, 0));
-	unique_ptr<LogicalOperator> dict = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(dict_list));
-	dict->AddChild(std::move(numbering));
+	if (!merge) {
+		//! dict: SELECT filename, row_number() OVER () AS file_no FROM (SELECT DISTINCT filename FROM raw), one row per
+		//! touched file
+		auto paths_ref = raw_ref();
+		auto paths_ref_index = paths_ref->table_index;
+		auto paths_index = binder->GenerateTableIndex();
+		vector<unique_ptr<Expression>> paths_list;
+		paths_list.push_back(ColumnRef(row_id_types[0], paths_ref_index, 0));
+		auto paths = make_uniq<LogicalProjection>(paths_index, std::move(paths_list));
+		paths->AddChild(std::move(paths_ref));
+		vector<unique_ptr<Expression>> distinct_targets;
+		distinct_targets.push_back(ColumnRef(row_id_types[0], paths_index, 0));
+		auto distinct_paths = make_uniq<LogicalDistinct>(std::move(distinct_targets), DistinctType::DISTINCT);
+		distinct_paths->AddChild(std::move(paths));
+		auto window_index = binder->GenerateTableIndex();
+		auto numbering = make_uniq<LogicalWindow>(window_index);
+		numbering->expressions.push_back(BindRowNumber(context));
+		numbering->AddChild(std::move(distinct_paths));
+		vector<unique_ptr<Expression>> dict_list;
+		dict_list.push_back(ColumnRef(row_id_types[0], paths_index, 0));
+		dict_list.push_back(ColumnRef(dict_types[1], window_index, 0));
+		dict = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(dict_list));
+		dict->AddChild(std::move(numbering));
 
-	//! deletee: SELECT dict.file_no, raw.file_row_number FROM raw JOIN dict USING (filename). dict, one row per
-	//! file, is the build side.
-	auto deletee_raw = raw_ref();
-	auto deletee_raw_index = deletee_raw->table_index;
-	auto deletee_dict = dict_ref();
-	auto deletee_dict_index = deletee_dict->table_index;
-	auto numbering_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-	numbering_join->conditions.emplace_back(ColumnRef(row_id_types[0], deletee_raw_index, 0),
-	                                        ColumnRef(dict_types[0], deletee_dict_index, 0),
-	                                        ExpressionType::COMPARE_EQUAL);
-	numbering_join->AddChild(std::move(deletee_raw));
-	numbering_join->AddChild(std::move(deletee_dict));
-	auto deletee_index = binder->GenerateTableIndex();
-	vector<unique_ptr<Expression>> deletee_list;
-	deletee_list.push_back(ColumnRef(dict_types[1], deletee_dict_index, 1));
-	deletee_list.push_back(ColumnRef(row_id_types[1], deletee_raw_index, 1));
-	auto deletee = make_uniq<LogicalProjection>(deletee_index, std::move(deletee_list));
-	deletee->AddChild(std::move(numbering_join));
+		//! deletee: SELECT dict.file_no, raw.file_row_number FROM raw JOIN dict USING (filename). dict, one row per
+		//! file, is the build side.
+		auto deletee_raw = raw_ref();
+		auto deletee_raw_index = deletee_raw->table_index;
+		auto deletee_dict = dict_ref();
+		auto deletee_dict_index = deletee_dict->table_index;
+		auto numbering_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+		numbering_join->conditions.emplace_back(ColumnRef(row_id_types[0], deletee_raw_index, 0),
+		                                        ColumnRef(dict_types[0], deletee_dict_index, 0),
+		                                        ExpressionType::COMPARE_EQUAL);
+		numbering_join->AddChild(std::move(deletee_raw));
+		numbering_join->AddChild(std::move(deletee_dict));
+		deletee_index = binder->GenerateTableIndex();
+		vector<unique_ptr<Expression>> deletee_list;
+		deletee_list.push_back(ColumnRef(dict_types[1], deletee_dict_index, 1));
+		deletee_list.push_back(ColumnRef(row_id_types[1], deletee_raw_index, 1));
+		deletee = make_uniq<LogicalProjection>(deletee_index, std::move(deletee_list));
+		deletee->AddChild(std::move(numbering_join));
+
+		auto touched_dict = dict_ref();
+		touched_index = touched_dict->table_index;
+		touched = std::move(touched_dict);
+	}
 
 	//! keep JOIN dict ON keep.filename = dict.filename: dict has each file once, so this only adds the file number to
 	//! the rows of the touched files
-	auto touched = dict_ref();
-	auto touched_index = touched->table_index;
 	auto touched_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
 	touched_join->conditions.emplace_back(ColumnRef(row_id_types[0], keep_index, column_count),
 	                                      ColumnRef(dict_types[0], touched_index, 0), ExpressionType::COMPARE_EQUAL);
@@ -703,22 +630,19 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	}
 
 	//! The statement's plan is resolved already; only the new operators above the raw CTE body need it.
-	ColumnBindingResolver dict_resolver;
-	dict_resolver.VisitOperator(*dict);
 	ColumnBindingResolver rows_resolver;
 	rows_resolver.VisitOperator(*rows);
-
-	auto with_dict = make_uniq<LogicalMaterializedCTE>("dict", dict_index, 2, std::move(dict), std::move(rows),
-	                                                   CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
-	unique_ptr<LogicalOperator> plan =
-	    make_uniq<LogicalMaterializedCTE>("raw", raw_index, raw_types.size(), std::move(matches), std::move(with_dict),
-	                                      CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	unique_ptr<LogicalOperator> plan;
 	if (merge) {
-		//! matched: the MERGE's join, read by the MERGE and by raw
-		auto input = make_uniq<LogicalCopyOnWriteInput>(binder->GenerateTableIndex(), merge->input);
-		auto column_count = input->types.size();
-		plan = make_uniq<LogicalMaterializedCTE>("matched", matched_index, column_count, std::move(input),
-		                                         std::move(plan), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		plan = make_uniq<LogicalMaterializedCTE>("merged", merged_index, 1, std::move(merged), std::move(rows),
+		                                         CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	} else {
+		ColumnBindingResolver dict_resolver;
+		dict_resolver.VisitOperator(*dict);
+		auto with_dict = make_uniq<LogicalMaterializedCTE>("dict", dict_index, 2, std::move(dict), std::move(rows),
+		                                                   CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		plan = make_uniq<LogicalMaterializedCTE>("raw", raw_index, raw_types.size(), std::move(matches),
+		                                         std::move(with_dict), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	}
 	plan->ResolveOperatorTypes();
 	auto &rows_plan = planner.CreatePlan(*plan);
@@ -727,7 +651,7 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 		                        rows_plan.GetTypes().size(), column_count);
 	}
 	if (!touched_files_ref.counter || !touched_rows_ref.counter || (updated_rows_ref && !updated_rows_ref->counter) ||
-	    (merge && (!merge_matches->merged_rows || !removed_rows_ref->counter))) {
+	    (merge && !merged_ref->merged_rows)) {
 		throw InternalException("Copy-on-write %s: the rows are not counted", statement);
 	}
 	touched_files_ref.counter->keep_filters = keep_get.dynamic_filters;
@@ -739,8 +663,8 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	    planner
 	        .Make<IcebergCopyOnWriteRewrite>(table.table_info, *touched_rows_ref.counter,
 	                                         updated_rows_ref ? updated_rows_ref->counter : nullptr,
-	                                         merge ? merge_matches->merged_rows : nullptr,
-	                                         merge ? removed_rows_ref->counter : nullptr, target_files, std::move(plan))
+	                                         merge ? merged_ref->merged_rows : nullptr,
+	                                         merge ? merge->merge_rows : nullptr, target_files, std::move(plan))
 	        .Cast<IcebergCopyOnWriteRewrite>();
 	rewrite.PlanCopy(context, planner, metadata, rows_plan, optional_idx(),
 	                 with_row_lineage ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER

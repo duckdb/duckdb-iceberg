@@ -8,6 +8,7 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/deletes/iceberg_delete_data.hpp"
+#include "execution/operator/iceberg_delete.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 
 namespace duckdb {
@@ -196,12 +197,12 @@ IcebergCopyOnWriteRewrite::IcebergCopyOnWriteRewrite(PhysicalPlan &physical_plan
                                                      IcebergCopyOnWriteRowCounter &touched_rows,
                                                      optional_ptr<IcebergCopyOnWriteRowCounter> updated_rows,
                                                      optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows,
-                                                     optional_ptr<IcebergCopyOnWriteRowCounter> removed_rows,
+                                                     shared_ptr<IcebergCopyOnWriteMergeRows> removed_rows,
                                                      const IcebergMultiFileList &target_files,
                                                      unique_ptr<LogicalOperator> logical_plan)
     : IcebergFileRewrite(physical_plan, {LogicalType::BIGINT}, 1, IcebergWriteOperation::COPY_ON_WRITE_DELETE),
       table(table), touched_rows(touched_rows), updated_rows(updated_rows), merged_rows(merged_rows),
-      removed_rows(removed_rows), target_files(target_files), logical_plan(std::move(logical_plan)) {
+      removed_rows(std::move(removed_rows)), target_files(target_files), logical_plan(std::move(logical_plan)) {
 }
 
 unique_ptr<GlobalSinkState> IcebergCopyOnWriteRewrite::GetGlobalSinkState(ClientContext &context) const {
@@ -217,6 +218,9 @@ SourceResultType IcebergCopyOnWriteRewrite::GetDataInternal(ExecutionContext &co
 	                            : GetDeletedCount(state.insert_count.load());
 	chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(count)));
 	chunk.SetChildCardinality(1);
+	if (removed_rows) {
+		removed_rows->Reset();
+	}
 	return SourceResultType::FINISHED;
 }
 
@@ -235,7 +239,7 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	}
 	//! A MERGE writes its new rows itself, so this rewrite writes only the kept rows: touched - kept is the number
 	//! of distinct positions removed. More positions than that means its actions matched a row more than once.
-	if (removed_rows && removed_rows->GetCount() != GetDeletedCount(state.insert_count.load())) {
+	if (removed_rows && removed_rows->Count() != GetDeletedCount(state.insert_count.load())) {
 		throw NotImplementedException(
 		    "The same row was updated multiple times - this is not (yet) supported in Iceberg. Eliminate "
 		    "duplicate matches prior to running the MERGE");

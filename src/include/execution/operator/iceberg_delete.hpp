@@ -11,6 +11,7 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
@@ -51,6 +52,68 @@ class IcebergDeleteLocalState : public LocalSinkState {
 public:
 	string current_file_name;
 	vector<idx_t> file_row_numbers;
+	//! In a copy-on-write MERGE: this thread's (file_no, file_row_number) of the rows its action takes, and the last
+	//! file it numbered
+	unique_ptr<ColumnDataCollection> merge_rows;
+	ColumnDataAppendState merge_rows_append;
+	string last_merge_file;
+	int64_t last_merge_file_no = 0;
+};
+
+//! The rows the UPDATE and DELETE actions of a copy-on-write MERGE take, which the rewrite that runs after the MERGE
+//! drops: `positions` holds (file_no, file_row_number) per row, `files` (filename, file_no) per file, so a path is
+//! stored once, not per row. Both are ColumnDataCollections, which the buffer manager tracks and can spill; each
+//! thread appends its positions to its own collection and combines it here at the end.
+struct IcebergCopyOnWriteMergeRows {
+	IcebergCopyOnWriteMergeRows(ClientContext &context, const LogicalType &file_type, const LogicalType &position_type)
+	    : position_types {LogicalType::BIGINT, position_type}, file_types {file_type, LogicalType::BIGINT},
+	      positions(make_uniq<ColumnDataCollection>(context, position_types)),
+	      files(make_uniq<ColumnDataCollection>(context, file_types)) {
+		files->InitializeAppend(files_append);
+	}
+
+	vector<LogicalType> position_types;
+	vector<LogicalType> file_types;
+	mutex lock;
+	unique_ptr<ColumnDataCollection> positions;
+	unique_ptr<ColumnDataCollection> files;
+	ColumnDataAppendState files_append;
+	unordered_map<string, int64_t> file_numbers;
+
+	//! The number of a file, numbering it (and adding it to `files`) the first time
+	int64_t FileNumber(const string &file) {
+		lock_guard<mutex> guard(lock);
+		auto entry = file_numbers.find(file);
+		if (entry != file_numbers.end()) {
+			return entry->second;
+		}
+		auto file_no = NumericCast<int64_t>(file_numbers.size() + 1);
+		file_numbers.emplace(file, file_no);
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), file_types, 1);
+		chunk.SetValue(0, 0, Value(file));
+		chunk.SetValue(1, 0, Value::BIGINT(file_no));
+		chunk.SetCardinality(1);
+		files->Append(files_append, chunk);
+		return file_no;
+	}
+	void Combine(ColumnDataCollection &local) {
+		lock_guard<mutex> guard(lock);
+		positions->Combine(local);
+	}
+	idx_t Count() {
+		lock_guard<mutex> guard(lock);
+		return positions->Count();
+	}
+	//! Once the rewrite is done: frees the positions
+	void Reset() {
+		lock_guard<mutex> guard(lock);
+		positions->Reset();
+		files_append.current_chunk_state.handles.clear();
+		files->Reset();
+		files->InitializeAppend(files_append);
+		file_numbers.clear();
+	}
 };
 
 struct IcebergDeleteFileInfo {
@@ -174,9 +237,9 @@ public:
 
 	//! Contribute this action's files to the active MERGE's snapshot.
 	bool merge_action = false;
-	//! In a copy-on-write MERGE: ignore the rows, write no delete files. The rewrite that runs after the MERGE drops
-	//! them, taking their positions from the MERGE's join.
-	bool copy_on_write_merge = false;
+	//! In a copy-on-write MERGE: collect the rows' (filename, file_row_number) here instead of writing delete files;
+	//! the rewrite that runs after the MERGE drops them
+	shared_ptr<IcebergCopyOnWriteMergeRows> copy_on_write_merge_rows;
 	//! Immutable participant information assigned by MERGE planning.
 	optional_idx merge_delete_action_index;
 	idx_t merge_delete_action_count = 0;
