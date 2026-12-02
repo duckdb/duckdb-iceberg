@@ -108,9 +108,10 @@ SELECT count(id) FROM {source};
 statement ok
 SET VARIABLE count_id_bytes = scan_data_bytes();
 
-# counting the rows reads the footers and nothing else, reading 'id' over a megabyte more
+# counting the rows reads the footers at most (nothing when the manifests give the count of a table with deletion
+# vectors), reading 'id' over a megabyte more
 query III
-SELECT getvariable('count_star_bytes') = getvariable('footer_bytes'), getvariable('footer_bytes') > 0,
+SELECT getvariable('count_star_bytes') <= getvariable('footer_bytes'), getvariable('footer_bytes') > 0,
        getvariable('count_id_bytes') - getvariable('footer_bytes') > 1000000;
 ----
 true	true	true
