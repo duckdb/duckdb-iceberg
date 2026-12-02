@@ -29,11 +29,12 @@ namespace duckdb {
 struct IcebergEqualityDeleteReadColumn {
 	int32_t field_id;
 	idx_t expression_index;
-	LogicalType type;
+	const Expression &GetKeyExpression(const MultiFileReaderData &reader_data) const;
 };
 
 struct IcebergEqualityDeleteReadState {
-	IcebergEqualityDeleteReadState(vector<IcebergEqualityDeleteReadColumn> columns_p,
+	IcebergEqualityDeleteReadState(const MultiFileReaderData &reader_data,
+	                               vector<IcebergEqualityDeleteReadColumn> columns_p,
 	                               const unordered_set<int32_t> &local_ids,
 	                               const unordered_map<int32_t, Value> &partition_constants)
 	    : columns(std::move(columns_p)) {
@@ -42,7 +43,7 @@ struct IcebergEqualityDeleteReadState {
 			if (local_ids.count(field_id) || partition_constants.count(field_id)) {
 				field_indexes.emplace(field_id, i);
 			}
-			types.push_back(columns[i].type);
+			types.push_back(columns[i].GetKeyExpression(reader_data).GetReturnType());
 		}
 	}
 
@@ -149,19 +150,14 @@ protected:
 	                                          const unordered_map<int32_t, Value> &partition_constants);
 
 private:
-	static unique_ptr<Expression>
-	CreateEqualityDeleteExpression(const vector<reference<const IcebergEqualityDeleteFile>> &delete_files,
-	                               const IcebergEqualityDeleteReadState &read_state,
-	                               const vector<bool> &accelerated_files);
+	static unique_ptr<Expression> CreateEqualityDeleteExpression(
+	    ClientContext &context, const vector<reference<const IcebergEqualityDeleteFile>> &delete_files,
+	    const IcebergEqualityDeleteReadState &read_state, const vector<bool> &accelerated_files);
 	static vector<IcebergEqualityDeleteReadColumn>
 	AddEqualityDeleteColumns(const IcebergTableMetadataSchemas &schemas,
 	                         const vector<reference<const IcebergEqualityDeleteFile>> &delete_files,
 	                         vector<MultiFileColumnDefinition> &scan_columns, vector<ColumnIndex> &scan_column_ids,
 	                         MultiFileReaderData &reader_data, ClientContext &context);
-	static IcebergEqualityDeleteReadColumn
-	AddEqualityDeleteColumn(const IcebergTableMetadataSchemas &schemas, int32_t field_id,
-	                        vector<MultiFileColumnDefinition> &scan_columns, vector<ColumnIndex> &scan_column_ids,
-	                        MultiFileReaderData &reader_data, ClientContext &context);
 	//! 'scan_columns' is this file's copy of the table columns (see InitializeTaskReader), so setting a default on
 	//! a nested field only affects this file
 	static void ApplyPartitionDefaults(const unordered_map<int32_t, Value> &constants,

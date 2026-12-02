@@ -46,20 +46,18 @@ optional<int64_t> IcebergStatisticsFile::GetDistinctCount(int32_t field_id) cons
 	return optional<int64_t>();
 }
 
-//! The field in the newest schema that has it, by schema id. Iceberg type promotions only widen a field, so its newest
-//! type reads every file written under an older schema; a dropped field has the type it was last written with.
-//! The schemas are a hash map, so taking the first one found would depend on their order in the metadata.
-optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
-	optional_ptr<const IcebergColumnDefinition> result;
-	int32_t result_schema_id = 0;
-	for (auto &schema_entry : schemas) {
-		auto column = schema_entry.second->TryGetColumnByFieldId(field_id);
-		if (column && (!result || schema_entry.first > result_schema_id)) {
-			result = column;
-			result_schema_id = schema_entry.first;
+optional_ptr<const IcebergTableSchema> IcebergTableMetadataSchemas::FindSchemaWithFieldId(int32_t field_id) const {
+	for (auto it = schemas.rbegin(); it != schemas.rend(); ++it) {
+		if (it->second->GetSourceIdMap().count(field_id)) {
+			return it->second;
 		}
 	}
-	return result;
+	return nullptr;
+}
+
+optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
+	auto schema = FindSchemaWithFieldId(field_id);
+	return schema ? schema->TryGetColumnByFieldId(field_id) : nullptr;
 }
 
 const IcebergTableSchema &IcebergTableMetadataSchemas::GetSchemaFromId(int32_t schema_id) const {
@@ -470,7 +468,7 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	if (table_metadata.encryption_keys && !table_metadata.encryption_keys->empty()) {
 		throw NotImplementedException("Iceberg table encryption is not supported (encryption-keys is not empty)");
 	}
-	unordered_map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
 	if (table_metadata.schemas) {
 		for (auto &schema : *table_metadata.schemas) {
 			if (!schema.object_1.schema_id) {

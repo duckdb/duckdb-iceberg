@@ -7,6 +7,7 @@
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -156,14 +157,6 @@ static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &contex
 	}
 }
 
-static void InitializeFromOtherChunk(DataChunk &target, DataChunk &other, const vector<column_t> &column_ids) {
-	vector<LogicalType> types;
-	for (auto id : column_ids) {
-		types.push_back(other.data[id].GetType());
-	}
-	target.InitializeEmpty(types);
-}
-
 static void ColumnsReferencedByEqualityIds(DataChunk &source, DataChunk &result,
                                            const vector<MultiFileColumnDefinition> &global_columns,
                                            const vector<int32_t> &equality_ids) {
@@ -175,17 +168,24 @@ static void ColumnsReferencedByEqualityIds(DataChunk &source, DataChunk &result,
 		id_to_column[column.identifier.GetValue<int32_t>()] = column_idx;
 	}
 
-	vector<column_t> column_ids;
 	for (auto id : equality_ids) {
 		auto entry = id_to_column.find(id);
 		if (entry == id_to_column.end()) {
 			throw InvalidConfigurationException("Equality-delete field id %d is missing from the global delete schema",
 			                                    id);
 		}
-		column_ids.push_back(entry->second);
+		auto &values = source.data[entry->second];
+		if (values.GetType().id() == LogicalTypeId::UNION) {
+			// Every row in this Parquet column has the same physical type, including typed NULLs.
+			// An absent column is entirely NULL, so either member supplies the same keys.
+			union_tag_t tag = 0;
+			UnionVector::TryGetTag(values, 0, tag);
+			result.data.emplace_back(Vector::Ref(UnionVector::GetMember(values, tag)));
+		} else {
+			result.data.emplace_back(Vector::Ref(values));
+		}
 	}
-	InitializeFromOtherChunk(result, source, column_ids);
-	result.ReferenceColumns(source, column_ids);
+	result.SetCardinalityUnsafe(source.size());
 }
 
 static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
@@ -246,6 +246,18 @@ BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
 				    data_file.file_path, field_id);
 			}
 			auto schema_column = column->GetMultiFileColumnDefinition();
+			// A DATE and its promoted timestamp have different ranges. Preserve the file's own type
+			// through the batch scan so a historical date need never be converted to nanoseconds.
+			if (column->type.id() == LogicalTypeId::TIMESTAMP || column->type.id() == LogicalTypeId::TIMESTAMP_NS) {
+				bool had_date = false;
+				schemas.ForEachSchema([&](const IcebergTableSchema &schema) {
+					auto field = schema.TryGetColumnByFieldId(field_id);
+					had_date |= field && field->type.id() == LogicalTypeId::DATE;
+				});
+				if (had_date) {
+					schema_column.type = LogicalType::UNION({{"date", LogicalType::DATE}, {"timestamp", column->type}});
+				}
+			}
 			schema_column.name = Identifier(StringUtil::Format("r%d", field_id));
 			schema_column.default_expression = ConstantExpression::FromValue(Value(schema_column.type));
 			schema.push_back(std::move(schema_column));

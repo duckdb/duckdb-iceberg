@@ -22,6 +22,7 @@
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "core/expression/iceberg_predicate_stats.hpp"
+#include "core/expression/iceberg_value.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 
@@ -63,6 +64,20 @@ IcebergEqualityDeleteFastFilter::BuildResult IcebergMultiFileReaderGlobalState::
     const IcebergEqualityDeleteReadState &read_state, ClientContext &context, Allocator &allocator) {
 	return equality_delete_fast_filter_cache.GetOrCreate(delete_files, read_state.field_indexes, read_state.types,
 	                                                     context, allocator);
+}
+
+const Expression &IcebergEqualityDeleteReadColumn::GetKeyExpression(const MultiFileReaderData &reader_data) const {
+	auto &expression = *reader_data.expressions[expression_index];
+	if (BoundCastExpression::IsCast(expression)) {
+		auto &child = BoundCastExpression::Child(expression.Cast<BoundFunctionExpression>());
+		auto target = expression.GetReturnType().id();
+		if (child.GetReturnType().id() == LogicalTypeId::DATE &&
+		    (target == LogicalTypeId::TIMESTAMP || target == LogicalTypeId::TIMESTAMP_NS)) {
+			// Compare the date before projecting it. Deleted dates can be outside the timestamp's range.
+			return child;
+		}
+	}
+	return expression;
 }
 
 using MultiFileColumnPath = vector<idx_t>;
@@ -215,25 +230,32 @@ IcebergMultiFileReader::InitializeGlobalState(ClientContext &context, const Mult
 // presence checks and NULL shortcuts below are not yet verified for all name-mapped files. In particular,
 // a field resolvable through name mapping must not be treated as absent. Cover both the expression and
 // fast-filter paths when addressing this limitation.
-IcebergEqualityDeleteReadColumn IcebergMultiFileReader::AddEqualityDeleteColumn(
-    const IcebergTableMetadataSchemas &schemas, int32_t field_id, vector<MultiFileColumnDefinition> &scan_columns,
-    vector<ColumnIndex> &scan_column_ids, MultiFileReaderData &reader_data, ClientContext &context) {
-	auto field_id_to_scan_column = CreateFieldIdMap(scan_columns);
+static IcebergEqualityDeleteReadColumn
+AddEqualityDeleteColumn(const IcebergTableMetadataSchemas &schemas, int32_t field_id,
+                        const unordered_map<int32_t, MultiFileColumnPath> &field_id_to_scan_column,
+                        vector<MultiFileColumnDefinition> &scan_columns, vector<ColumnIndex> &scan_column_ids,
+                        MultiFileReaderData &reader_data, ClientContext &context) {
 	MultiFileColumnPath column_path;
 	auto field_entry = field_id_to_scan_column.find(field_id);
 	if (field_entry == field_id_to_scan_column.end()) {
-		auto column = schemas.FindColumnByFieldId(field_id);
-		if (!column) {
+		auto schema = schemas.FindSchemaWithFieldId(field_id);
+		if (!schema) {
 			throw InvalidConfigurationException(
 			    "Column %d must be read to apply equality deletes, but no schema contains that field id", field_id);
 		}
-		auto new_column = column->GetMultiFileColumnDefinition();
+		// Restore the historical root and extract the key at its original path. A nested Parquet field
+		// cannot be read by appending its leaf as a top-level scan column.
+		auto &index = schema->GetSourceIdMap().at(field_id);
+		auto new_column = schema->columns[index.GetPrimaryIndex()]->GetMultiFileColumnDefinition();
 		// Equality-delete matching treats a field that is absent from a data file as NULL,
 		// independently of any historical initial default.
 		new_column.default_expression = ConstantExpression::FromValue(Value(new_column.type));
 		scan_columns.push_back(std::move(new_column));
 		column_path.push_back(scan_columns.size() - 1);
-		DUCKDB_LOG(context, IcebergLogType, "Reading dropped column '%s' privately for equality deletes", column->name);
+		for (auto &child : index.GetChildIndexes()) {
+			column_path.push_back(child.GetPrimaryIndex());
+		}
+		DUCKDB_LOG(context, IcebergLogType, "Reading dropped field %d privately for equality deletes", field_id);
 	} else {
 		column_path = field_entry->second;
 	}
@@ -260,7 +282,7 @@ IcebergEqualityDeleteReadColumn IcebergMultiFileReader::AddEqualityDeleteColumn(
 		scan_column_ids.push_back(std::move(equality_column_id));
 		reader_data.extra_columns.push_back(column.type);
 	}
-	return {field_id, expression_index, column.type};
+	return {field_id, expression_index};
 }
 
 vector<IcebergEqualityDeleteReadColumn> IcebergMultiFileReader::AddEqualityDeleteColumns(
@@ -275,9 +297,14 @@ vector<IcebergEqualityDeleteReadColumn> IcebergMultiFileReader::AddEqualityDelet
 	}
 
 	vector<IcebergEqualityDeleteReadColumn> result;
+	if (required_field_ids.empty()) {
+		return result;
+	}
+	// Private historical roots may repeat a projected struct's ID with a different layout.
+	auto projected_fields = CreateFieldIdMap(scan_columns);
 	for (auto field_id : required_field_ids) {
-		result.push_back(
-		    AddEqualityDeleteColumn(schemas, field_id, scan_columns, scan_column_ids, reader_data, context));
+		result.push_back(AddEqualityDeleteColumn(schemas, field_id, projected_fields, scan_columns, scan_column_ids,
+		                                         reader_data, context));
 	}
 	return result;
 }
@@ -464,8 +491,13 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 	}
 	ApplyPartitionDefaults(partition_constants, local_ids, scan_columns, scan_column_ids, schemas);
 
+	auto initialized = CreateMapping(context, reader_data, scan_columns, scan_column_ids, table_filters,
+	                                 gstate.file_list, bind_data.reader_bind, bind_data.virtual_columns);
+	if (initialized == ReaderInitializeType::SKIP_READING_FILE) {
+		return initialized;
+	}
 	auto equality_delete_state =
-	    make_uniq<IcebergEqualityDeleteReadState>(std::move(read_columns), local_ids, partition_constants);
+	    make_uniq<IcebergEqualityDeleteReadState>(reader_data, std::move(read_columns), local_ids, partition_constants);
 	vector<bool> accelerated_files;
 	Value fast_filter_setting;
 	if (context.TryGetCurrentSetting("iceberg_equality_delete_fast_filter", fast_filter_setting) &&
@@ -483,12 +515,11 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 		equality_delete_state->fast_filter = std::move(built.filter);
 		accelerated_files = std::move(built.accelerated_files);
 	}
-	equality_delete_state->expression =
-	    CreateEqualityDeleteExpression(delete_plan.equality_deletes, *equality_delete_state, accelerated_files);
+	equality_delete_state->expression = CreateEqualityDeleteExpression(context, delete_plan.equality_deletes,
+	                                                                   *equality_delete_state, accelerated_files);
 	iceberg_state.CacheEqualityDeleteReadState(file_id, std::move(equality_delete_state));
 
-	return CreateMapping(context, reader_data, scan_columns, scan_column_ids, table_filters, gstate.file_list,
-	                     bind_data.reader_bind, bind_data.virtual_columns);
+	return initialized;
 }
 
 void IcebergMultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const MultiFileOptions &file_options,
@@ -500,7 +531,7 @@ void IcebergMultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, cons
 }
 
 unique_ptr<Expression> IcebergMultiFileReader::CreateEqualityDeleteExpression(
-    const vector<reference<const IcebergEqualityDeleteFile>> &delete_files,
+    ClientContext &context, const vector<reference<const IcebergEqualityDeleteFile>> &delete_files,
     const IcebergEqualityDeleteReadState &read_state, const vector<bool> &accelerated_files) {
 	if (delete_files.empty()) {
 		return nullptr;
@@ -543,21 +574,21 @@ unique_ptr<Expression> IcebergMultiFileReader::CreateEqualityDeleteExpression(
 				}
 
 				auto equality_column_index = state_entry->second;
-				auto &column = read_state.columns[equality_column_index];
-				unique_ptr<Expression> bound_ref =
-				    make_uniq<BoundReferenceExpression>(column.type, equality_column_index);
+				auto &probe_type = read_state.types[equality_column_index];
+				auto bound_ref = make_uniq<BoundReferenceExpression>(probe_type, equality_column_index);
 				if (!constant.IsNull()) {
-					//! The delete file's values have the field's newest type, the scan its read schema's: a scan at a
-					//! schema from before a promotion reads the narrower type. Both are compared in the wider one, so
-					//! a delete value the narrower type cannot hold matches nothing and none is rounded to match.
-					if (constant.type() != column.type) {
-						auto compare_type = LogicalType::DefaultForceMaxLogicalType(column.type, constant.type());
-						bound_ref = BoundCastExpression::AddDefaultCastToType(std::move(bound_ref), compare_type);
-						constant = constant.DefaultCastAs(compare_type);
+					if (constant.type() != probe_type) {
+						// A key outside the probe type's domain cannot match this file.
+						auto key = IcebergValue::TryCastExact(context, constant, probe_type);
+						if (!key) {
+							equalities.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+							continue;
+						}
+						constant = std::move(*key);
 					}
 					equalities.push_back(
 					    BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(bound_ref),
-					                                      make_uniq<BoundConstantExpression>(constant)));
+					                                      make_uniq<BoundConstantExpression>(std::move(constant))));
 				} else {
 					auto is_not_null =
 					    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
@@ -602,18 +633,13 @@ void IcebergMultiFileReader::FinalizeChunk(ClientContext &context, const MultiFi
 	D_ASSERT(global_state);
 	auto &iceberg_state = global_state->Cast<IcebergMultiFileReaderGlobalState>();
 
-	//! Base class finalization first
-	MultiFileReader::FinalizeChunk(context, bind_data, reader, reader_data, input_chunk, output_chunk, executor,
-	                               global_state);
-
 	auto file_id = reader.file_list_idx.GetIndex();
 	auto &equality_delete_state = iceberg_state.GetEqualityDeleteReadState(file_id);
 	auto equality_delete_expression = equality_delete_state.expression.get();
 	if (equality_delete_expression || equality_delete_state.fast_filter) {
 		ExpressionExecutor equality_delete_executor(context);
 		for (auto &column : equality_delete_state.columns) {
-			D_ASSERT(column.expression_index < reader_data.expressions.size());
-			equality_delete_executor.AddExpression(*reader_data.expressions[column.expression_index]);
+			equality_delete_executor.AddExpression(column.GetKeyExpression(reader_data));
 		}
 		DataChunk equality_delete_chunk;
 		equality_delete_chunk.Initialize(context, equality_delete_state.types);
@@ -629,8 +655,13 @@ void IcebergMultiFileReader::FinalizeChunk(ClientContext &context, const MultiFi
 		if (equality_delete_state.fast_filter) {
 			result_count = equality_delete_state.fast_filter->Filter(equality_delete_chunk, sel_vec, result_count);
 		}
-		output_chunk.Slice(sel_vec, result_count);
+		if (result_count != input_count) {
+			input_chunk.Slice(sel_vec, result_count);
+			output_chunk.SetChildCardinality(result_count);
+		}
 	}
+	MultiFileReader::FinalizeChunk(context, bind_data, reader, reader_data, input_chunk, output_chunk, executor,
+	                               global_state);
 }
 
 bool IcebergMultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
