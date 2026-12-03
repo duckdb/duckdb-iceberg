@@ -1,4 +1,5 @@
 #include "planning/pruning/iceberg_file_pruner.hpp"
+#include "planning/scan_plan/iceberg_resolved_data_file.hpp"
 
 #include "core/expression/iceberg_predicate_stats.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -190,22 +191,13 @@ bool IcebergFilePruner::PartitionValuesMatchFilter(int32_t spec_id, const vector
 	return true;
 }
 
-bool IcebergFilePruner::FilePartitionMatchesFilter(const IcebergDataFile &data_file,
-                                                   const IcebergManifest &manifest_file, bool evaluate_strict,
-                                                   vector<ColumnIndex> &covered_columns) const {
-	return PartitionValuesMatchFilter(manifest_file.partition_spec_id, data_file.partition_info,
-	                                  data_file.nan_value_counts, data_file.file_path, evaluate_strict,
-	                                  covered_columns);
-}
-
 bool IcebergFilePruner::PartitionMatchesFilter(int32_t spec_id, const vector<IcebergPartitionInfo> &partition_info,
                                                const string &file_path) const {
 	vector<ColumnIndex> covered_columns;
 	return PartitionValuesMatchFilter(spec_id, partition_info, {}, file_path, false, covered_columns);
 }
 
-IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &manifest_file,
-                                                         const IcebergManifestEntry &manifest_entry,
+IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const IcebergDataFile &data_file,
                                                          bool evaluate_strict) const {
 	D_ASSERT(table_filters.HasFilters());
 	unordered_set<int32_t> mapping_field_ids;
@@ -215,9 +207,9 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 		}
 	}
 
-	auto &data_file = manifest_entry.data_file;
 	vector<ColumnIndex> covered_columns;
-	if (!FilePartitionMatchesFilter(data_file, manifest_file, evaluate_strict, covered_columns)) {
+	if (!PartitionValuesMatchFilter(spec_id, data_file.partition_info, data_file.nan_value_counts, data_file.file_path,
+	                                evaluate_strict, covered_columns)) {
 		return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
 	}
 
@@ -358,9 +350,8 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 }
 
 bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifest &delete_manifest,
-                                                      const IcebergManifest &data_manifest,
-                                                      const IcebergManifestEntry &data_manifest_entry) const {
-	if (delete_manifest.sequence_number < data_manifest_entry.GetSequenceNumber(data_manifest)) {
+                                                      const IcebergResolvedDataFile &data) const {
+	if (delete_manifest.sequence_number < RequireDataSequenceNumber(data.sequence_number)) {
 		return false;
 	}
 
@@ -373,7 +364,7 @@ bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifest &del
 	if (delete_partition_spec.IsUnpartitioned()) {
 		return true;
 	}
-	if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
+	if (delete_manifest.partition_spec_id != data.partition_spec_id) {
 		return false;
 	}
 	if (!delete_manifest.partitions.has_partitions) {
@@ -390,7 +381,7 @@ bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifest &del
 	}
 
 	unordered_map<uint64_t, reference<const Value>> partition_values;
-	for (auto &partition : data_manifest_entry.data_file.partition_info) {
+	for (auto &partition : data.file.partition_info) {
 		partition_values.emplace(partition.field_id, partition.value);
 	}
 
@@ -587,19 +578,18 @@ partition_value_map_t IcebergFilePruner::PartitionValueMap(const IcebergDataFile
 
 bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergManifest &delete_manifest,
                                                   const IcebergManifestEntry &delete_manifest_entry,
-                                                  const IcebergManifest &data_manifest,
-                                                  const IcebergManifestEntry &data_manifest_entry,
+                                                  const IcebergDataFile &data_file, int32_t data_spec_id,
+                                                  optional<sequence_number_t> sequence_number,
                                                   const partition_value_map_t &data_partition_values,
                                                   optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const {
 	auto &delete_file = delete_manifest_entry.data_file;
-	auto &data_file = data_manifest_entry.data_file;
 	auto referenced_data_file = delete_file.SingleReferencedDataFile();
 	if (referenced_data_file && *referenced_data_file != data_file.file_path) {
 		return false;
 	}
 
 	auto delete_sequence_number = delete_manifest_entry.GetSequenceNumber(delete_manifest);
-	auto data_sequence_number = data_manifest_entry.GetSequenceNumber(data_manifest);
+	auto data_sequence_number = RequireDataSequenceNumber(sequence_number);
 
 	switch (delete_file.content) {
 	case IcebergManifestEntryContentType::EQUALITY_DELETES: {
@@ -625,7 +615,7 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergManifest &delete_
 		                            delete_manifest.partition_spec_id);
 	}
 	if (!partition_spec_it->second.IsUnpartitioned()) {
-		if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
+		if (delete_manifest.partition_spec_id != data_spec_id) {
 			return false;
 		}
 

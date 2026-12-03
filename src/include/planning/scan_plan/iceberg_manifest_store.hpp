@@ -3,7 +3,6 @@
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
-#include "planning/metadata_io/manifest/bound_iceberg_manifest_entry.hpp"
 
 namespace duckdb {
 

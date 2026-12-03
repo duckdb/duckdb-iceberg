@@ -77,15 +77,12 @@ private:
 
 	void InitializeView(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
 	void EnsureScanOrderApplied(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	optional_ptr<const BoundIcebergManifestEntry> GetDataFile(idx_t file_id,
-	                                                          annotated_lock_guard<annotated_mutex> &guard) const
+	optional_ptr<const IcebergResolvedDataFile> GetDataFile(idx_t file_id,
+	                                                        annotated_lock_guard<annotated_mutex> &guard) const
 	    DUCKDB_REQUIRES(shared_state->lock);
-	IcebergDataFileDescriptor CreateDataFileDescriptor(const BoundIcebergManifestEntry &entry) const
+	IcebergDataFileDescriptor CreateDataFileDescriptor(const IcebergResolvedDataFile &entry) const
 	    DUCKDB_REQUIRES(shared_state->lock);
-	bool TryGetNextBatch(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	void FinishScanTasks(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	void StartDataManifestScan(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	vector<IcebergDeleteFile> ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry &data_manifest_entry) const;
+	vector<IcebergDeleteFile> ResolveApplicableDeleteFiles(const IcebergResolvedDataFile &data) const;
 
 private:
 	shared_ptr<IcebergScanPlanState> shared_state;
@@ -107,11 +104,8 @@ private:
 	mutable mutex delete_predicate_lock;
 	mutable unordered_map<idx_t, unordered_map<idx_t, unique_ptr<DeletePredicateResult>>> delete_entry_matches;
 	mutable atomic<bool> has_matching_delete_manifests {true};
-	mutable IcebergDataViewCursor data_view_cursor DUCKDB_GUARDED_BY(shared_state->lock);
-	mutable vector<BoundIcebergManifestEntry> data_manifest_entries DUCKDB_GUARDED_BY(shared_state->lock);
-	//! Like delete_manifests, the descriptor vector is frozen after initialization.
-	mutable vector<BoundIcebergManifestListEntry> data_manifests;
-	mutable vector<bool> data_manifest_matches DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable IcebergDataFileScan data_scan DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable vector<IcebergResolvedDataFile> data_files DUCKDB_GUARDED_BY(shared_state->lock);
 	mutable IcebergScanOrder scan_order DUCKDB_GUARDED_BY(shared_state->lock);
 	//! Lifetime totals for this filtered planner view, emitted once on destruction.
 	//! Visits are added once per lookup; predicates count only cache initialization.

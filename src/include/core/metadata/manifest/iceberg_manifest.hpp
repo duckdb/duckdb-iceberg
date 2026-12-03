@@ -23,6 +23,8 @@ struct IcebergManifest;
 
 using sequence_number_t = int64_t;
 
+sequence_number_t RequireDataSequenceNumber(optional<sequence_number_t> sequence_number);
+
 enum class IcebergManifestEntryContentType : uint8_t { DATA = 0, POSITION_DELETES = 1, EQUALITY_DELETES = 2 };
 
 enum class IcebergManifestEntryStatusType : uint8_t { EXISTING = 0, ADDED = 1, DELETED = 2 };
