@@ -460,9 +460,6 @@ DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, con
 	if (spec_it == metadata.GetPartitionSpecs().end()) {
 		return DeleteApplyMatch::AMBIGUOUS;
 	}
-	if (spec_it->second.IsUnpartitioned()) {
-		return DeleteApplyMatch::YES;
-	}
 	if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
 		return DeleteApplyMatch::NO;
 	}
