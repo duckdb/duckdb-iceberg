@@ -17,6 +17,7 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
@@ -1537,6 +1538,10 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(first[0].parsed_manifest);
 	REQUIRE_FALSE(first[1].HasManifestEntries());
 	auto owner = first[0].parsed_manifest;
+	IcebergDataManifestRef carried;
+	carried.target = owner->DataManifest();
+	auto &avro = std::get<shared_ptr<const IcebergAvroDataManifest>>(carried.target);
+	REQUIRE(avro->entries.get() == &first[0].GetManifestEntries());
 	auto entry_address = &owner->Entries()[0];
 	auto file = descriptors[0].GetFile();
 	file.sequence_number = 100;
@@ -1545,6 +1550,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	vector<IcebergManifestListEntry> second {IcebergManifestListEntry(file), descriptors[1]};
 	REQUIRE(read(second, {0, 1}) == 1);
 	REQUIRE(second[0].parsed_manifest.get() == owner.get());
+	REQUIRE(second[0].parsed_manifest->DataManifest().get() == avro.get());
 	REQUIRE(&second[0].GetManifestEntries()[0] == entry_address);
 	REQUIRE(second[1].GetManifestEntries().size() == 1);
 	const auto &entry = second[0].GetManifestEntries()[0];
@@ -1695,6 +1701,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 TEST_CASE("Iceberg frozen partition index survives its creating connection and cache eviction", "[iceberg_planning]") {
 	DuckDB database(nullptr);
 	shared_ptr<IcebergParsedManifest> payload;
+	IcebergDeleteManifestRef carried;
 	auto spec = PartitionSpec();
 	auto data = DeleteEntry(0, Value(string(100, 'x'))).data_file;
 	{
@@ -1707,6 +1714,9 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 		    {DeleteEntry(0, Value(string(100, 'x'))), DeleteEntry(1, Value()),
 		     DeleteEntry(2, Value(string(100, 'x')))});
 		payload = make_shared_ptr<IcebergParsedManifest>(*creator.context, manifest, metadata, 32);
+		carried.target = payload->DeleteManifest();
+		REQUIRE(carried.target->delete_index.get() == payload->DeleteIndex().get());
+		REQUIRE(carried.target->entries.get() == &manifest.GetManifestEntries());
 		auto &cache = ObjectCache::GetObjectCache(*creator.context);
 		cache.PutWithTypePrefix<IcebergParsedManifest>("lifetime", payload);
 	}
@@ -1715,8 +1725,10 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	REQUIRE(cache.GetWithTypePrefix<IcebergParsedManifest>("lifetime").get() == payload.get());
 	REQUIRE(Candidates(*payload->DeleteIndex(), data, 17) == vector<idx_t> {0, 2});
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>("lifetime");
-	REQUIRE(Candidates(*payload->DeleteIndex(), data, 17) == vector<idx_t> {0, 2});
-	REQUIRE(&payload->Entries()[0] == &payload->DeleteIndex()->Entries()[0]);
+	payload.reset();
+	const auto &index = *carried.target->delete_index;
+	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {0, 2});
+	REQUIRE(&index.Entries() == carried.target->entries.get());
 }
 
 namespace {

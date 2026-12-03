@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "core/metadata/manifest/iceberg_avro_manifest.hpp"
 #include "core/metadata/partition/iceberg_partition.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/shared_ptr.hpp"
@@ -102,32 +102,6 @@ struct IcebergManifestRef : public IcebergTrackedFileFields {
 	IcebergManifestTracking tracking;
 	IcebergManifestInfo manifest_info;
 };
-
-//! Immutable contents of a carried-forward data or delete manifest, in original entry order.
-template <IcebergManifestContentType CONTENT>
-struct IcebergAvroManifest {
-	//! manifest_info.format_version on the parent. The Avro header retains the actual writer version.
-	static constexpr int32_t MANIFEST_INFO_FORMAT_VERSION = 0;
-
-	IcebergAvroManifest(IcebergManifestMetadata metadata_p, shared_ptr<const vector<IcebergManifestEntry>> entries_p)
-	    : metadata(std::move(metadata_p)), entries(std::move(entries_p)) {
-		if (metadata.content != CONTENT) {
-			throw InternalException("Cannot use an Avro %s manifest as a %s manifest",
-			                        IcebergManifestContentTypeToString(metadata.content),
-			                        IcebergManifestContentTypeToString(CONTENT));
-		}
-		if (!entries) {
-			throw InternalException("A loaded Avro manifest requires an entry vector");
-		}
-	}
-
-	IcebergManifestMetadata metadata;
-	//! Can share the entries owned by an IcebergManifestListEntry or the Avro manifest cache.
-	shared_ptr<const vector<IcebergManifestEntry>> entries;
-};
-
-using IcebergAvroDataManifest = IcebergAvroManifest<IcebergManifestContentType::DATA>;
-using IcebergAvroDeleteManifest = IcebergAvroManifest<IcebergManifestContentType::DELETE>;
 
 //! Parquet manifests store schema-id and format-version in the file header.
 struct IcebergTrackedManifestHeader {

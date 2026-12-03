@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "core/metadata/manifest/iceberg_avro_manifest.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
@@ -8,10 +8,10 @@ namespace duckdb {
 
 class IcebergManifestFileScanInfo;
 
-//! Immutable file content, independent of manifest-list inheritance and scan state.
+//! Cache entry for a decoded Avro manifest. The raw header is retained to revalidate each referencing descriptor.
 class IcebergParsedManifest : public ObjectCacheEntry {
 public:
-	IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &manifest,
+	IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &source,
 	                      const IcebergTableMetadata &metadata, idx_t key_size);
 
 	static string ObjectType() {
@@ -24,21 +24,28 @@ public:
 		return estimated_memory;
 	}
 	const vector<IcebergManifestEntry> &Entries() const {
-		return *entries;
+		return *SharedEntries();
 	}
 	const shared_ptr<const vector<IcebergManifestEntry>> &SharedEntries() const {
-		return entries;
+		return std::visit(
+		    [](const auto &avro) -> const auto & { return avro->entries; }, contents);
 	}
-	const shared_ptr<const IcebergDeleteCandidateIndex> &DeleteIndex() const {
-		return delete_index;
+	const shared_ptr<const IcebergAvroDataManifest> &DataManifest() const {
+		return std::get<shared_ptr<const IcebergAvroDataManifest>>(contents);
+	}
+	const shared_ptr<const IcebergAvroDeleteManifest> &DeleteManifest() const {
+		return std::get<shared_ptr<const IcebergAvroDeleteManifest>>(contents);
+	}
+	shared_ptr<const IcebergDeleteCandidateIndex> DeleteIndex() const {
+		auto deletes = std::get_if<shared_ptr<const IcebergAvroDeleteManifest>>(&contents);
+		return deletes ? (*deletes)->delete_index : nullptr;
 	}
 	IcebergManifestMetadata Validate(const IcebergManifestFileScanInfo &scan,
 	                                 const IcebergManifestListEntry &manifest) const;
 
 private:
-	const shared_ptr<const vector<IcebergManifestEntry>> entries;
+	std::variant<shared_ptr<const IcebergAvroDataManifest>, shared_ptr<const IcebergAvroDeleteManifest>> contents;
 	const InsertionOrderPreservingMap<Value> header;
-	shared_ptr<const IcebergDeleteCandidateIndex> delete_index;
 	idx_t estimated_memory;
 };
 
