@@ -18,6 +18,7 @@
 #include "common/iceberg_geography_type.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
+#include "planning/deletes/iceberg_equality_delete_columns.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "core/expression/iceberg_predicate_stats.hpp"
@@ -64,26 +65,12 @@ IcebergEqualityDeleteFastFilter::BuildResult IcebergMultiFileReaderGlobalState::
 	                                                     context, allocator);
 }
 
-using MultiFileColumnPath = vector<idx_t>;
-
-static void PopulateFieldIdMap(const vector<MultiFileColumnDefinition> &columns,
-                               unordered_map<int32_t, MultiFileColumnPath> &field_id_map,
-                               MultiFileColumnPath &column_path) {
-	for (idx_t i = 0; i < columns.size(); i++) {
-		auto &column = columns[i];
-		column_path.push_back(i);
-		if (!column.identifier.IsNull()) {
-			field_id_map[column.GetIdentifierFieldId()] = column_path;
-		}
-		PopulateFieldIdMap(column.children, field_id_map, column_path);
-		column_path.pop_back();
-	}
-}
+using MultiFileColumnPath = IcebergColumnPath;
 
 static unordered_map<int32_t, MultiFileColumnPath> CreateFieldIdMap(const vector<MultiFileColumnDefinition> &columns) {
 	unordered_map<int32_t, MultiFileColumnPath> result;
-	MultiFileColumnPath column_path;
-	PopulateFieldIdMap(columns, result, column_path);
+	IcebergEqualityDeleteColumns::ForEachFieldId(
+	    columns, [&](int32_t field_id, const MultiFileColumnPath &path) { result[field_id] = path; });
 	return result;
 }
 
@@ -226,12 +213,20 @@ IcebergEqualityDeleteReadColumn IcebergMultiFileReader::AddEqualityDeleteColumn(
 			throw InvalidConfigurationException(
 			    "Column %d must be read to apply equality deletes, but no schema contains that field id", field_id);
 		}
-		auto new_column = column->GetMultiFileColumnDefinition();
+		IcebergFieldPath field_path;
+		if (!IcebergEqualityDeleteColumns::TryGetStructFieldPath(schemas, *column, field_path)) {
+			throw InvalidConfigurationException(
+			    "Column %d must be read to apply equality deletes, but it is inside a list or a map", field_id);
+		}
+		//! A dropped field is read inside the structs that held it, as its own column
+		vector<MultiFileColumnDefinition> new_columns;
+		IcebergEqualityDeleteColumns::AddField(new_columns, field_path);
 		// Equality-delete matching treats a field that is absent from a data file as NULL,
 		// independently of any historical initial default.
-		new_column.default_expression = ConstantExpression::FromValue(Value(new_column.type));
-		scan_columns.push_back(std::move(new_column));
+		IcebergEqualityDeleteColumns::FinalizeColumn(new_columns[0]);
+		scan_columns.push_back(std::move(new_columns[0]));
 		column_path.push_back(scan_columns.size() - 1);
+		column_path.resize(field_path.size(), 0);
 		DUCKDB_LOG(context, IcebergLogType, "Reading dropped column '%s' privately for equality deletes", column->name);
 	} else {
 		column_path = field_entry->second;
