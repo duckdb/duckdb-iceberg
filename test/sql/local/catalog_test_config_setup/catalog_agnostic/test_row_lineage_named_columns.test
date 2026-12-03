@@ -1,0 +1,330 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/test_row_lineage_named_columns.test
+# description: On a v3 table, a statement that has to write a row lineage column is refused when a table column has that name
+# group: [catalog_agnostic]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# The names of the lineage columns are not reserved: a table with such a column can be created, written to and read
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_row_id;
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_row_id (id INTEGER, _row_id INTEGER) WITH ('format-version' = '3');
+
+query I
+INSERT INTO my_datalake.default.lineage_named_row_id VALUES (1, 10), (2, 20), (3, 30), (4, 40);
+----
+4
+
+# the table column hides the lineage column of the same name
+
+query II
+SELECT id, _row_id FROM my_datalake.default.lineage_named_row_id ORDER BY id;
+----
+1	10
+2	20
+3	30
+4	40
+
+# Statements that write no lineage column keep working: a merge-on-read DELETE and the DELETE action of a
+# merge-on-read MERGE write deletion vectors only, and an insert-only MERGE is an append
+
+query I
+DELETE FROM my_datalake.default.lineage_named_row_id WHERE id = 1;
+----
+1
+
+query I
+MERGE INTO my_datalake.default.lineage_named_row_id AS t USING (SELECT 2 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+----
+1
+
+query I
+MERGE INTO my_datalake.default.lineage_named_row_id AS t USING (SELECT 5 AS id, 50 AS v) AS s ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v);
+----
+1
+
+statement ok
+SET VARIABLE lineage_named_snapshot = (
+    SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.lineage_named_row_id)
+    ORDER BY sequence_number DESC LIMIT 1);
+
+# A merge-on-read UPDATE moves the updated row to a new data file and stores its _row_id there. The file would hold two
+# columns named _row_id, so the statement is refused
+
+statement error
+UPDATE my_datalake.default.lineage_named_row_id SET _row_id = 31 WHERE id = 3;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+statement error
+MERGE INTO my_datalake.default.lineage_named_row_id AS t USING (SELECT 3 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET _row_id = 31;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# the refusal does not depend on the rows the statement matches
+
+statement error
+UPDATE my_datalake.default.lineage_named_row_id SET _row_id = 31 WHERE false;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# A copy-on-write DELETE or UPDATE rewrites data files with both lineage columns
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_row_id SET (
+    'write.delete.mode' = 'copy-on-write',
+    'write.update.mode' = 'copy-on-write'
+);
+
+statement error
+DELETE FROM my_datalake.default.lineage_named_row_id WHERE id = 3;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+statement error
+UPDATE my_datalake.default.lineage_named_row_id SET _row_id = 31 WHERE id = 3;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# a DELETE of every row and a TRUNCATE would write no data file, and are refused as well
+
+statement error
+DELETE FROM my_datalake.default.lineage_named_row_id;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+statement error
+TRUNCATE my_datalake.default.lineage_named_row_id;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# so does a compaction
+
+statement error
+CALL iceberg_rewrite_data_files('my_datalake.default.lineage_named_row_id', rewrite_all := true);
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# the refused statements changed nothing
+
+query II
+SELECT id, _row_id FROM my_datalake.default.lineage_named_row_id ORDER BY id;
+----
+3	30
+4	40
+5	50
+
+query I
+SELECT snapshot_id = getvariable('lineage_named_snapshot') FROM iceberg_snapshots(my_datalake.default.lineage_named_row_id)
+ORDER BY sequence_number DESC LIMIT 1;
+----
+true
+
+# Renaming the column is the way out. The copy-on-write DELETE then rewrites the file of rows 3 and 4, and row 4
+# keeps its lineage
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_row_id RENAME COLUMN _row_id TO row_id_value;
+
+query I
+DELETE FROM my_datalake.default.lineage_named_row_id WHERE id = 3;
+----
+1
+
+query IIII
+SELECT id, row_id_value, _row_id, _last_updated_sequence_number FROM my_datalake.default.lineage_named_row_id ORDER BY id;
+----
+4	40	3	1
+5	50	4	4
+
+# the DELETE replaced the data file of rows 3 and 4; a merge-on-read DELETE would have kept its four records
+
+query I
+SELECT sum(record_count) FROM iceberg_metadata(my_datalake.default.lineage_named_row_id)
+WHERE content = 'DATA' AND status != 'DELETED';
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_row_id;
+
+# A merge-on-read UPDATE writes _row_id only, so a column named _last_updated_sequence_number is not in its way
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_sequence_number;
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_sequence_number (id INTEGER, _last_updated_sequence_number INTEGER)
+WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.lineage_named_sequence_number VALUES (1, 10), (2, 20), (3, 30);
+
+query I
+UPDATE my_datalake.default.lineage_named_sequence_number SET id = 22 WHERE id = 2;
+----
+1
+
+query III
+SELECT id, _last_updated_sequence_number, _row_id FROM my_datalake.default.lineage_named_sequence_number ORDER BY id;
+----
+1	10	0
+3	30	2
+22	20	1
+
+# a copy-on-write rewrite writes _last_updated_sequence_number as well, so the same UPDATE is refused in that mode
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_sequence_number SET (
+    'write.delete.mode' = 'copy-on-write',
+    'write.update.mode' = 'copy-on-write'
+);
+
+statement error
+UPDATE my_datalake.default.lineage_named_sequence_number SET id = 11 WHERE id = 1;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_last_updated_sequence_number" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_last_updated_sequence_number" TO ...
+
+statement error
+DELETE FROM my_datalake.default.lineage_named_sequence_number WHERE id = 1;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_last_updated_sequence_number" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_last_updated_sequence_number" TO ...
+
+query III
+SELECT id, _last_updated_sequence_number, _row_id FROM my_datalake.default.lineage_named_sequence_number ORDER BY id;
+----
+1	10	0
+3	30	2
+22	20	1
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_sequence_number;
+
+# The Parquet writer matches column names without regard to case, so _ROW_ID is in the way too
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_upper_case;
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_upper_case (id INTEGER, "_ROW_ID" INTEGER) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.lineage_named_upper_case VALUES (1, 10), (2, 20), (3, 30);
+
+statement error
+UPDATE my_datalake.default.lineage_named_upper_case SET id = 22 WHERE id = 2;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_ROW_ID" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_ROW_ID" TO ...
+
+query I
+SELECT id FROM my_datalake.default.lineage_named_upper_case ORDER BY id;
+----
+1
+2
+3
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_upper_case;
+
+# A struct field with the name is not in the way: the lineage column is a top-level column of the data file
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_struct_field;
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_struct_field (id INTEGER, s STRUCT(_row_id INTEGER, v INTEGER))
+WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.lineage_named_struct_field VALUES (1, {'_row_id': 10, 'v': 1}), (2, {'_row_id': 20, 'v': 2});
+
+query I
+UPDATE my_datalake.default.lineage_named_struct_field SET id = 22 WHERE id = 2;
+----
+1
+
+query IIII
+SELECT id, s, _row_id, _last_updated_sequence_number FROM my_datalake.default.lineage_named_struct_field ORDER BY id;
+----
+1	{'_row_id': 10, 'v': 1}	0	1
+22	{'_row_id': 20, 'v': 2}	1	2
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_struct_field;
+
+# A statement that has to write both lineage columns names every table column that is in its way
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_both;
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_both (
+    id INTEGER,
+    _last_updated_sequence_number INTEGER,
+    _row_id INTEGER
+) WITH ('format-version' = '3', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.lineage_named_both VALUES (1, 100, 10), (2, 200, 20), (3, 300, 30);
+
+statement error
+DELETE FROM my_datalake.default.lineage_named_both WHERE id = 1;
+----
+Not implemented Error: Cannot write row lineage for this table: its columns "_row_id" and "_last_updated_sequence_number" have the names of row lineage columns. Rename the columns with ALTER TABLE ... RENAME COLUMN ... TO ...
+
+# a compaction that selects no file to rewrite is not refused; one that selects a file has to write both lineage columns
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.lineage_named_both');
+----
+0	0	0	0	0
+
+statement error
+CALL iceberg_rewrite_data_files('my_datalake.default.lineage_named_both', rewrite_all := true);
+----
+Not implemented Error: Cannot write row lineage for this table: its columns "_row_id" and "_last_updated_sequence_number" have the names of row lineage columns. Rename the columns with ALTER TABLE ... RENAME COLUMN ... TO ...
+
+# a merge-on-read UPDATE writes _row_id only
+
+statement error
+UPDATE my_datalake.default.lineage_named_both SET id = 11 WHERE id = 1;
+----
+Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_both RENAME COLUMN _row_id TO row_id_value;
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_both RENAME COLUMN _last_updated_sequence_number TO sequence_number_value;
+
+query I
+DELETE FROM my_datalake.default.lineage_named_both WHERE id = 1;
+----
+1
+
+query IIIII
+SELECT id, sequence_number_value, row_id_value, _row_id, _last_updated_sequence_number
+FROM my_datalake.default.lineage_named_both ORDER BY id;
+----
+2	200	20	1	1
+3	300	30	2	1
+
+# the DELETE replaced the data file; a merge-on-read DELETE would have kept its three records
+
+query I
+SELECT sum(record_count) FROM iceberg_metadata(my_datalake.default.lineage_named_both)
+WHERE content = 'DATA' AND status != 'DELETED';
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_both;

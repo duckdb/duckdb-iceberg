@@ -82,6 +82,19 @@ a survivor's row ID or last update sequence, commit the earlier changes before
 running the DELETE. Removing a whole file or rewriting only rows with assigned
 lineage is supported in the same transaction.
 
+## Columns named like row lineage columns
+
+The names `_row_id` and `_last_updated_sequence_number` are not reserved. A
+table can have columns with these names, in any letter case, and such a column
+hides the row lineage column of the same name in queries. On a format version 3
+table, a statement that has to store that lineage column in a data file is
+refused: an UPDATE and a MERGE with an UPDATE action store `_row_id`; a
+copy-on-write DELETE or UPDATE and `iceberg_rewrite_data_files` store both
+columns. Such an UPDATE, DELETE or MERGE is refused whatever rows it matches,
+even none; `iceberg_rewrite_data_files` is refused once it selects a file to
+rewrite. Rename the column with `ALTER TABLE ... RENAME COLUMN` to run these
+statements. INSERT, reads and a merge-on-read DELETE work without the rename.
+
 ## Development setup
 
 Clone the repository with its DuckDB and extension tooling submodules:
