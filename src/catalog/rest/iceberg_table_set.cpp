@@ -318,8 +318,11 @@ void IcebergTableSet::RefreshStaleEntries(ClientContext &context) {
 			continue;
 		}
 		try {
-			table.RefreshFromCatalog(context);
-			table.stale = false;
+			//! Reload into a new entry and swap it in, like a lookup does. Scans hand out references into the old
+			//! entry that outlive this lock, and transactions that scanned it keep it alive.
+			auto reloaded = IcebergTable::CreatePlaceholder(catalog.Cast<IcebergCatalog>(), schema, table.name);
+			reloaded->RefreshFromCatalog(context);
+			entry.second = std::move(reloaded);
 		} catch (std::exception &ex) {
 			context.InterruptCheck();
 			//! The entry keeps its previous state and stays stale, so the next scan tries again.
