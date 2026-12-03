@@ -221,6 +221,10 @@ IcebergTracking ReadTracking(const Record &tracking, bool root, bool needs_row_i
 	result.sequence_number = tracking.Optional<int64_t>(manifest_file::SEQUENCE_NUMBER);
 	result.file_sequence_number = tracking.Optional<int64_t>(manifest_file::FILE_SEQUENCE_NUMBER);
 	result.first_row_id = tracking.Optional<int64_t>(manifest_file::FIRST_ROW_ID);
+	if (result.sequence_number.value_or(0) < 0 || result.file_sequence_number.value_or(0) < 0 ||
+	    result.first_row_id.value_or(0) < 0) {
+		throw InvalidInputException("Parquet manifest tracking requires nonnegative sequence numbers and first_row_id");
+	}
 	if (root && (!result.snapshot_id || !result.sequence_number || !result.file_sequence_number ||
 	             (needs_row_id && !result.first_row_id))) {
 		throw InvalidInputException("Missing tracking identity in Parquet root manifest");

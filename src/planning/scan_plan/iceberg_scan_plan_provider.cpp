@@ -82,8 +82,8 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 			scan_planning_mode = ScanPlanningMode::CLIENT_SIDE_ONLY;
 		}
 	}
-	if (!table_entry || context.transaction_data || table_entry->table_info.IsRenamed() ||
-	    scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
+	if (!table_entry || context.transaction_data || context.snapshot.HasRootManifest() ||
+	    table_entry->table_info.IsRenamed() || scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
 		server_side_planning_enabled = false;
 	}
 

@@ -85,7 +85,7 @@ void IcebergCopyToFile::EnsureTableCreated(ClientContext &context) const {
 	}
 	auto &ic_table = table->Cast<IcebergTableSchemaVersion>();
 	// The table config from the create response is only known now, before any file is written.
-	ic_table.table_info.VerifyWriteEncryptionSupported();
+	ic_table.table_info.VerifyWriteSupported();
 	// Load any per-table credentials (e.g. SigV4 for the data location).
 	ic_table.PrepareIcebergScanFromEntry(context);
 

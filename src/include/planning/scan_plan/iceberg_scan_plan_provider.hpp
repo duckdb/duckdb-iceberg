@@ -22,6 +22,7 @@ struct IcebergDataFileScan {
 	IcebergDataViewCursor manifest_cursor;
 	vector<IcebergResolvedDataFile> files;
 	idx_t next_file = 0;
+	idx_t next_root_file = 0;
 };
 
 class IcebergScanPlanProvider {
@@ -63,6 +64,7 @@ public:
 	ClientSideScanPlanProvider(IcebergScanPlanState &shared_state, IcebergScanPlanContext context);
 
 	void LoadManifestList() override DUCKDB_REQUIRES(store.lock);
+	void GetDataFileBatch(IcebergDataFileScan &scan) override DUCKDB_REQUIRES(store.lock);
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) override
 	    DUCKDB_REQUIRES(store.lock);
 	void ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count) override;

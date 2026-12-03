@@ -206,7 +206,7 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 		auto &data = data_scan.files[data_scan.next_file++];
 		auto &file = data.file;
 		IcebergPartition partition {data.partition_spec_id, file.partition_info};
-		if (GetOptions().allow_moved_paths) {
+		if (GetOptions().allow_moved_paths && !GetSnapshot().HasRootManifest()) {
 			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {
 				shared_state->data_file_partitions[entry_path] = partition;
@@ -244,8 +244,9 @@ IcebergDataFileDescriptor IcebergScanPlanner::CreateDataFileDescriptor(const Ice
 	auto &file = entry.file;
 	IcebergDataFileDescriptor task;
 	task.original_file_path = file.file_path;
-	task.file_path =
-	    GetOptions().allow_moved_paths ? IcebergUtils::GetFullPath(GetPath(), file.file_path, fs) : file.file_path;
+	task.file_path = GetOptions().allow_moved_paths && !GetSnapshot().HasRootManifest()
+	                     ? IcebergUtils::GetFullPath(GetPath(), file.file_path, fs)
+	                     : file.file_path;
 	task.file_format = file.file_format;
 	task.file_size_in_bytes = file.file_size_in_bytes;
 	task.record_count = file.record_count;
@@ -303,7 +304,7 @@ bool IcebergScanPlanner::HasInvalidatedFiles() const {
 
 unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	//! The manifest counts still include the files replaced earlier in this transaction
-	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles()) {
+	if (GetMetadata().iceberg_version == 1 || GetSnapshot().HasRootManifest() || HasInvalidatedFiles()) {
 		return nullptr;
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
@@ -353,7 +354,7 @@ unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(column_t colu
 }
 
 void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) const {
-	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles()) {
+	if (GetMetadata().iceberg_version == 1 || GetSnapshot().HasRootManifest() || HasInvalidatedFiles()) {
 		return;
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);

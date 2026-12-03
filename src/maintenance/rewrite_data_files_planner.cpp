@@ -718,7 +718,7 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		                            plan.target_file_size_bytes, input.max_file_size_bytes.value());
 	}
 	plan.table_info = std::move(table_info_ptr);
-	table_info.VerifyWriteEncryptionSupported();
+	table_info.VerifyWriteSupported();
 
 	//! Reject an unknown or historical output spec before reading manifests.
 	auto output_spec_id = ResolveOutputSpecId(input, table_metadata);

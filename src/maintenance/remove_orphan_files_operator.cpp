@@ -231,7 +231,8 @@ bool CatalogMatchesMetadataFile(const rest_api_objects::TableMetadata &left,
 	       left.current_snapshot_id.value_or(-1) == right.current_snapshot_id.value_or(-1);
 }
 
-void RequireUniqueSnapshotIds(const rest_api_objects::TableMetadata &source, const IcebergTableMetadata &parsed) {
+void ValidateOrphanScanMetadata(const rest_api_objects::TableMetadata &source, const IcebergTableMetadata &parsed) {
+	parsed.RequireWritableVersion();
 	// The parsed map retains only one manifest list per snapshot ID.
 	if (source.snapshots && source.snapshots->size() != parsed.snapshots.size()) {
 		throw InvalidConfigurationException("Duplicate snapshot ID in Iceberg table metadata");
@@ -281,7 +282,7 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 		                           REMOVE_ORPHAN_FILES_NAME);
 	}
 	auto metadata = IcebergTableMetadata::FromTableMetadata(contents);
-	RequireUniqueSnapshotIds(contents, metadata);
+	ValidateOrphanScanMetadata(contents, metadata);
 	(void)metadata.GetLatestSnapshot();
 	ValidateRetainedSnapshots(metadata, embedded);
 	if (!GCEnabled(metadata)) {
@@ -420,7 +421,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	auto response = load_table(state ? &state->GetInfo().GetMetadata() : nullptr);
 	IcebergTable table_info(catalog, schema, name, response);
 	const auto &catalog_metadata = table_info.GetMetadata();
-	RequireUniqueSnapshotIds(response->result.metadata, catalog_metadata);
+	ValidateOrphanScanMetadata(response->result.metadata, catalog_metadata);
 	if (!GCEnabled(catalog_metadata)) {
 		return RemoveOrphanFilesResult(GC_DISABLED);
 	}
@@ -483,7 +484,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		return result;
 	}
 	auto latest = IcebergTableMetadata::FromTableMetadata(head.metadata);
-	RequireUniqueSnapshotIds(head.metadata, latest);
+	ValidateOrphanScanMetadata(head.metadata, latest);
 	if (!GCEnabled(latest)) {
 		result.error_code = GC_DISABLED;
 		return result;

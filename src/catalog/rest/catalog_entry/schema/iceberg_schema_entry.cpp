@@ -1054,9 +1054,9 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				throw InvalidInputException("Cannot downgrade format-version from %d to %d", current_version,
 				                            new_format_version.GetIndex());
 			}
-			if ((int32_t)new_format_version.GetIndex() > MAX_ICEBERG_FORMAT_VERSION) {
+			if ((int32_t)new_format_version.GetIndex() > MAX_ICEBERG_WRITE_VERSION) {
 				throw InvalidInputException("Cannot upgrade format-version to %d, the highest supported version is %d",
-				                            new_format_version.GetIndex(), MAX_ICEBERG_FORMAT_VERSION);
+				                            new_format_version.GetIndex(), MAX_ICEBERG_WRITE_VERSION);
 			}
 			updated_table.GetMetadataMutable().iceberg_version = (int32_t)new_format_version.GetIndex();
 			transaction_data.TableAddUpradeFormatVersion();

@@ -401,8 +401,8 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 		if (iceberg_version.GetIndex() < 1) {
 			throw InvalidInputException("The lowest supported iceberg version is 1!");
 		}
-		if (iceberg_version.GetIndex() > MAX_ICEBERG_FORMAT_VERSION) {
-			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
+		if (iceberg_version.GetIndex() > MAX_ICEBERG_WRITE_VERSION) {
+			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_WRITE_VERSION);
 		}
 	} else {
 		Value default_version_value;
@@ -532,8 +532,8 @@ void IcebergTableSet::ReplaceDefinition(ClientContext &context, IcebergTable &ta
 		if (format_version < 1) {
 			throw InvalidInputException("The lowest supported iceberg version is 1!");
 		}
-		if (format_version > MAX_ICEBERG_FORMAT_VERSION) {
-			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
+		if (format_version > MAX_ICEBERG_WRITE_VERSION) {
+			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_WRITE_VERSION);
 		}
 		auto current_version = NumericCast<int32_t>(metadata.iceberg_version);
 		if (format_version < current_version) {

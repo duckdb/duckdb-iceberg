@@ -1367,7 +1367,7 @@ PhysicalOperator &IcebergCatalog::PlanInsert(ClientContext &context, PhysicalPla
 		plan = planner.ResolveDefaultsProjection(op, *plan);
 	}
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteEncryptionSupported();
+	table_entry.table_info.VerifyWriteSupported();
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
@@ -1427,8 +1427,8 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
-			if (version > MAX_ICEBERG_FORMAT_VERSION) {
-				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
+			if (version > MAX_ICEBERG_WRITE_VERSION) {
+				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_WRITE_VERSION);
 			}
 			metadata->iceberg_version = version;
 		} else if (!StringUtil::CIEquals(option.first, "location")) {

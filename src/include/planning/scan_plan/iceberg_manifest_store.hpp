@@ -8,6 +8,7 @@ namespace duckdb {
 
 struct IcebergManifestScanningState;
 struct IcebergDeleteManifestLoadState;
+struct IcebergDataFileScan;
 
 //! Client-side manifest storage and I/O shared by filtered scan views.
 //! The caller's planning lock protects publication; delete I/O runs outside it.
@@ -20,6 +21,7 @@ public:
 	~IcebergManifestStore();
 
 	void LoadManifestList() DUCKDB_REQUIRES(lock);
+	bool TryGetRootDataFileBatch(IcebergDataFileScan &scan) const DUCKDB_REQUIRES(lock);
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) DUCKDB_REQUIRES(lock);
 	void ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count);
 	vector<IcebergDeleteManifestHandle> GetDeleteIndexes(const vector<idx_t> &manifest_indexes) DUCKDB_REQUIRES(lock);
@@ -35,6 +37,13 @@ public:
 	annotated_mutex &lock;
 
 private:
+	void LoadRootManifest(const IcebergRootManifestRef &root) DUCKDB_REQUIRES(lock);
+	struct RootDataFile {
+		IcebergDataFile file;
+		int32_t spec_id;
+		sequence_number_t sequence_number;
+	};
+	vector<RootDataFile> root_data_files DUCKDB_GUARDED_BY(lock);
 	IcebergScanPlanContext context;
 	annotated_mutex delete_manifest_lock DUCKDB_ACQUIRED_AFTER(lock);
 	ManifestEntryReadState read_state;

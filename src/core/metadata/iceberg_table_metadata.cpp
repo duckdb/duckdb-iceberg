@@ -133,6 +133,14 @@ optional_ptr<const IcebergPartitionSpec> IcebergTableMetadata::FindPartitionSpec
 	return it->second;
 }
 
+optional_ptr<const IcebergPartitionSpec> IcebergTableMetadata::FindDataFilePartitionSpec(int32_t spec_id) const {
+	if (iceberg_version >= 4 && spec_id == IcebergPartitionSpec::NO_SPEC_ID) {
+		static const IcebergPartitionSpec unpartitioned(IcebergPartitionSpec::NO_SPEC_ID);
+		return unpartitioned;
+	}
+	return FindPartitionSpecById(spec_id);
+}
+
 optional_ptr<const IcebergSortOrder> IcebergTableMetadata::FindSortOrderById(int32_t sort_id) const {
 	auto it = sort_specs.find(sort_id);
 	if (it == sort_specs.end()) {
@@ -476,15 +484,22 @@ rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &
 IcebergTableMetadata::IcebergTableMetadata(IcebergTableMetadataSchemas schemas) : schemas(std::move(schemas)) {
 }
 
-IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata) {
+void IcebergTableMetadata::RequireWritableVersion() const {
+	if (iceberg_version > MAX_ICEBERG_WRITE_VERSION) {
+		throw NotImplementedException("Iceberg format-version %d tables are read-only", iceberg_version);
+	}
+}
+
+IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata,
+                                                             const string &fallback_location) {
 	if (table_metadata.format_version < 1) {
 		throw InvalidConfigurationException(
 		    "'format-version' %d in the metadata.json file is not a valid Iceberg format version",
 		    table_metadata.format_version);
 	}
-	if (table_metadata.format_version > MAX_ICEBERG_FORMAT_VERSION) {
+	if (table_metadata.format_version > MAX_ICEBERG_READ_VERSION) {
 		throw NotImplementedException("Iceberg format-version %d is not supported, the highest supported version is %d",
-		                              table_metadata.format_version, MAX_ICEBERG_FORMAT_VERSION);
+		                              table_metadata.format_version, MAX_ICEBERG_READ_VERSION);
 	}
 	// Check before loading snapshots: empty encrypted tables must not accept plaintext writes either.
 	if (table_metadata.properties && table_metadata.properties->count("encryption.key-id")) {
@@ -512,10 +527,13 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	IcebergTableMetadata res(IcebergTableMetadataSchemas(std::move(schemas)));
 
 	res.table_uuid = table_metadata.table_uuid;
-	if (!table_metadata.location) {
+	if (table_metadata.location) {
+		res.location = *table_metadata.location;
+	} else if (table_metadata.format_version >= 4 && !fallback_location.empty()) {
+		res.location = fallback_location;
+	} else {
 		throw InvalidConfigurationException("'location' field is missing from the metadata.json file");
 	}
-	res.location = *table_metadata.location;
 	res.iceberg_version = table_metadata.format_version;
 	if (!table_metadata.last_updated_ms) {
 		throw InvalidConfigurationException("'last-updated-ms' field is missing from the metadata.json file");

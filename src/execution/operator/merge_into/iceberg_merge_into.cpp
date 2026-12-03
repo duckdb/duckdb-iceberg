@@ -52,7 +52,7 @@ PhysicalOperator &IcebergCatalog::PlanCopyOnWriteMergeInto(ClientContext &contex
 
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                 LogicalMergeInto &op, PhysicalOperator &plan) {
-	op.table.Cast<IcebergTableSchemaVersion>().table_info.VerifyWriteEncryptionSupported();
+	op.table.Cast<IcebergTableSchemaVersion>().table_info.VerifyWriteSupported();
 	// Each delete-producing action participates in the shared collector, including actions that select no rows.
 	idx_t update_delete_count = 0;
 	for (auto &entry : op.actions) {

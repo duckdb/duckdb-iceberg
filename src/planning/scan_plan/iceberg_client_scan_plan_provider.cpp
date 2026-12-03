@@ -12,6 +12,12 @@ void ClientSideScanPlanProvider::LoadManifestList() {
 	store.LoadManifestList();
 }
 
+void ClientSideScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
+	if (!store.TryGetRootDataFileBatch(scan)) {
+		IcebergScanPlanProvider::GetDataFileBatch(scan);
+	}
+}
+
 void ClientSideScanPlanProvider::StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) {
 	store.StartDataManifestScan(matching_manifests, filter_count);
 }

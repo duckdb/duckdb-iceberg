@@ -16,6 +16,7 @@ IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(const IcebergT
 		auto state = transaction.GetLatestTableState(table_key);
 		auto &transaction_state = state ? *state : transaction.GetOrCreateTransactionTableState(table);
 		auto &updated_table = transaction_state.GetOrCreateTransactionInfo(transaction);
+		updated_table.GetMetadata().RequireWritableVersion();
 		it = updated_tables.emplace(table_key, updated_table).first;
 		transaction.VerifyAlterUpdateAtomicity(*this);
 	}

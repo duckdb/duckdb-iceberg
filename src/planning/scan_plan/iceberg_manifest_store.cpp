@@ -79,7 +79,9 @@ void IcebergManifestStore::LoadManifestList() {
 	}
 
 	auto &snapshot_info = context.snapshot;
-	if (snapshot_info.snapshot) {
+	if (snapshot_info.HasRootManifest()) {
+		LoadRootManifest(*snapshot_info.snapshot->root_manifest);
+	} else if (snapshot_info.snapshot) {
 		auto &iceberg_path = context.path;
 		auto &snapshot = *snapshot_info.snapshot;
 		auto &metadata = context.metadata;
