@@ -6,10 +6,12 @@
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 #include "http/httpfs_client.hpp"
+#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
 
 #include <type_traits>
 
@@ -274,6 +276,43 @@ TEST_CASE("Metadata downloads preserve shared open options and named credentials
 	CHECK(test.state->requests[0].type == RequestType::GET_REQUEST);
 	CHECK_FALSE(test.state->requests[0].headers.HasHeader("Range"));
 	CHECK(test.state->requests[0].bearer_token == "metadata-test-token");
+}
+
+TEST_CASE("Parquet manifest footer and data reads use the supplied file options", "[iceberg_parquet_manifest]") {
+	MetadataReadTest test;
+	auto fs = FileSystem::CreateLocal();
+	auto path =
+	    fs->JoinPath(FileSystem::GetWorkingDirectory(), UUID::ToString(UUID::GenerateRandomUUID()) + ".parquet");
+	test.Query("COPY (SELECT 0 AS kind, {'s':1} AS tracking, 'data.parquet' AS path, 'parquet' AS fmt, "
+	           "12::BIGINT AS bytes, 3::BIGINT AS rows) TO '" +
+	           path +
+	           "' (FORMAT PARQUET, FIELD_IDS {kind:134, tracking:{__duckdb_field_id:147,s:0}, "
+	           "path:100, fmt:101, bytes:104, rows:103}, KV_METADATA {'schema-id':'0','format-version':'4'})");
+	auto &bytes = test.state->files["/metadata/leaf.parquet"];
+	bytes = IcebergUtils::FileToString(path, *fs);
+	fs->RemoveFile(path);
+	test.Query("CREATE SECRET manifest_token (TYPE HTTP, BEARER_TOKEN 'table-token', "
+	           "SCOPE 'http://iceberg-metadata.invalid')");
+	test.Query("CREATE SECRET path_token (TYPE HTTP, BEARER_TOKEN 'path-token', "
+	           "SCOPE 'http://iceberg-metadata.invalid/metadata/')");
+	test.Query("SET GLOBAL enable_external_file_cache = false");
+
+	Connection connection(test.database);
+	connection.BeginTransaction();
+	OpenFileInfo file(string(ORIGIN) + "/metadata/leaf.parquet");
+	IcebergFileSecret("manifest_token").Apply(file);
+	file.extended_info->options["file_size"] = Value::UBIGINT(bytes.size());
+	file.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+	auto original = file.ToValue();
+	auto result = ParquetManifestReader::ReadLeaf(*connection.context, file);
+	connection.Commit();
+	REQUIRE(result.entries.size() == 1);
+	CHECK(result.entries[0].location == "data.parquet");
+	CHECK(file.ToValue() == original);
+	REQUIRE(test.state->Count(RequestType::GET_REQUEST) > 0);
+	for (auto &request : test.state->requests) {
+		CHECK(request.bearer_token == "table-token");
+	}
 }
 
 TEST_CASE("Metadata downloads respect explicit download choices and known file metadata", "[iceberg_metadata]") {
