@@ -75,8 +75,9 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! As for UPDATE, a V3 table refuses a copy-on-write mode below
-		if (table_metadata.iceberg_version == 2 && table_metadata.UsesCopyOnWrite(WRITE_MERGE_MODE)) {
+		//! On V3 the update action writes each updated row's _row_id, as a merge-on-read MERGE does, and the
+		//! rewrite carries the lineage of the rows it keeps (see IcebergCopyOnWrite)
+		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_MERGE_MODE)) {
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
 			return PlanCopyOnWriteMergeInto(context, planner, op, plan, updated_table_entry);
 		}

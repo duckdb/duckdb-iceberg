@@ -1,0 +1,379 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/table_properties/test_copy_on_write_merge_v3.test
+# description: A copy-on-write MERGE on a v3 table keeps the row lineage of the rows it rewrites, gives each updated row the sequence number of the MERGE, and new row IDs to inserted rows
+# group: [table_properties]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env METADATA_FILE_READ_SUPPORT
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+require core_functions
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_v3 (id INTEGER, v VARCHAR) WITH (
+    'format-version' = '3',
+    'write.merge.mode' = 'copy-on-write'
+);
+
+# two inserts, so two data files: row IDs 0-2 at sequence number 1, and 3-4 at sequence number 2
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3 VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3 VALUES (4, 'd'), (5, 'e');
+
+# an UPDATE action: the updated row keeps its row ID and takes the sequence number of the MERGE; the other rows of
+# the rewritten file keep both
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3 AS t USING (SELECT 2 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = 'B';
+----
+1
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3 ORDER BY id;
+----
+1	a	0	1
+2	B	1	3
+3	c	2	1
+4	d	3	2
+5	e	4	2
+
+# the file is replaced in an overwrite snapshot, and no deletion vector is written
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_merge_v3) ORDER BY sequence_number DESC LIMIT 1;
+----
+overwrite
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_merge_v3) WHERE content != 'DATA';
+----
+0
+
+# the rewritten file stores the lineage of the rows it keeps
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE cow_merge_v3_file = (SELECT filename FROM my_datalake.default.cow_merge_v3 WHERE id = 1);
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM read_parquet(getvariable('cow_merge_v3_file')) ORDER BY id;
+----
+1	0	1
+3	2	1
+
+statement ok
+COMMIT;
+
+# the new files still take fresh ranges of row IDs, so a later insert does not reuse an ID
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3 VALUES (6, 'f');
+
+query I
+SELECT count(*) = count(DISTINCT _row_id) FROM my_datalake.default.cow_merge_v3;
+----
+true
+
+query I
+SELECT _row_id >= 5 FROM my_datalake.default.cow_merge_v3 WHERE id = 6;
+----
+true
+
+# the previous snapshot still reads the rows as they were
+
+statement ok
+SET VARIABLE cow_merge_v3_previous = (
+    SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.cow_merge_v3) WHERE sequence_number = 2);
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number
+FROM my_datalake.default.cow_merge_v3 AT (VERSION => getvariable('cow_merge_v3_previous')) ORDER BY id;
+----
+1	a	0	1
+2	b	1	1
+3	c	2	1
+4	d	3	2
+5	e	4	2
+
+# a DELETE action: the other row of the rewritten file keeps its lineage
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3 AS t USING (SELECT 4 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+----
+1
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3 WHERE id IN (3, 5) ORDER BY id;
+----
+3	c	2	1
+5	e	4	2
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_merge_v3 WHERE id = 4;
+----
+0
+
+# an upsert: the updated row keeps its row ID, the inserted row gets a new one, and both take the sequence number
+# of the MERGE
+
+statement ok
+SET VARIABLE cow_merge_v3_sequence = (
+    SELECT max(sequence_number) + 1 FROM iceberg_snapshots(my_datalake.default.cow_merge_v3));
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3 AS t USING (VALUES (3, 'C'), (7, 'g')) AS s(id, v) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = s.v
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v);
+----
+2
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number = getvariable('cow_merge_v3_sequence')
+FROM my_datalake.default.cow_merge_v3 WHERE id = 3;
+----
+3	C	2	true
+
+query II
+SELECT _row_id NOT IN (0, 1, 2, 3, 4), _last_updated_sequence_number = getvariable('cow_merge_v3_sequence')
+FROM my_datalake.default.cow_merge_v3 WHERE id = 7;
+----
+true	true
+
+query I
+SELECT count(*) = count(DISTINCT _row_id) FROM my_datalake.default.cow_merge_v3;
+----
+true
+
+# the rows the MERGE did not touch keep their lineage
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3 WHERE id IN (1, 2, 5) ORDER BY id;
+----
+1	a	0	1
+2	B	1	3
+5	e	4	2
+
+# rows not matched by the source
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3 AS t USING (SELECT 1 AS id) AS s ON t.id = s.id
+WHEN NOT MATCHED BY SOURCE AND t.id = 5 THEN UPDATE SET v = 'E';
+----
+1
+
+query III
+SELECT id, v, _row_id FROM my_datalake.default.cow_merge_v3 WHERE id = 5;
+----
+5	E	4
+
+# a merge-on-read DELETE writes a deletion vector. A later copy-on-write MERGE of that file removes the deletion
+# vector with it, and the deleted row stays deleted
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_v3_dv;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_v3_dv (id INTEGER, v VARCHAR) WITH (
+    'format-version' = '3',
+    'write.merge.mode' = 'copy-on-write'
+);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_dv VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query I
+DELETE FROM my_datalake.default.cow_merge_v3_dv WHERE id = 3;
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_merge_v3_dv)
+WHERE content = 'POSITION_DELETES' AND status != 'DELETED';
+----
+1
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3_dv AS t USING (SELECT 2 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = 'B';
+----
+1
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3_dv ORDER BY id;
+----
+1	a	0	1
+2	B	1	3
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_merge_v3_dv)
+WHERE content = 'POSITION_DELETES' AND status != 'DELETED';
+----
+0
+
+# within a transaction: a row inserted in the transaction has no row ID until the commit assigns one, and can be
+# updated as long as no other uncommitted row has to be moved with it
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_v3_transaction;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_v3_transaction (id INTEGER, v VARCHAR) WITH (
+    'format-version' = '3',
+    'write.merge.mode' = 'copy-on-write'
+);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_transaction VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_transaction VALUES (4, 'd');
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3_transaction AS t USING (VALUES (2), (4)) AS s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = upper(t.v);
+----
+2
+
+query IIII
+SELECT id, v, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3_transaction ORDER BY id;
+----
+1	a	0	1
+2	B	1	NULL
+3	c	2	1
+4	D	NULL	NULL
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_merge_v3_transaction
+WHERE _row_id IS NULL OR _last_updated_sequence_number IS NULL;
+----
+0
+
+query I
+SELECT count(DISTINCT _row_id) FROM my_datalake.default.cow_merge_v3_transaction;
+----
+4
+
+query II
+SELECT id, _row_id FROM my_datalake.default.cow_merge_v3_transaction WHERE id IN (1, 2, 3) ORDER BY id;
+----
+1	0
+2	1
+3	2
+
+# an uncommitted row that the MERGE would only move cannot keep its lineage, so the MERGE is refused
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_transaction VALUES (5, 'e'), (6, 'f');
+
+statement error
+MERGE INTO my_datalake.default.cow_merge_v3_transaction AS t USING (SELECT 5 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+----
+Copy-on-write MERGE cannot preserve uncommitted row lineage
+
+statement ok
+ROLLBACK;
+
+# a rolled back MERGE leaves the rows and the row ID counter as they were
+
+statement ok
+SET VARIABLE cow_merge_v3_next_row_id = (
+    SELECT metadata."next-row-id"::BIGINT FROM iceberg_load_table_response('my_datalake.default.cow_merge_v3_transaction'));
+
+statement ok
+BEGIN;
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3_transaction AS t USING (SELECT 1 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = 'x';
+----
+1
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT id, v, _row_id FROM my_datalake.default.cow_merge_v3_transaction WHERE id = 1;
+----
+1	a	0
+
+query I
+SELECT metadata."next-row-id"::BIGINT = getvariable('cow_merge_v3_next_row_id')
+FROM iceberg_load_table_response('my_datalake.default.cow_merge_v3_transaction');
+----
+true
+
+# a partitioned table: an updated row moves to the partition of its new value and keeps its row ID
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_v3_partitioned;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_v3_partitioned (id INTEGER, part VARCHAR) PARTITIONED BY (part) WITH (
+    'format-version' = '3',
+    'write.merge.mode' = 'copy-on-write'
+);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_partitioned VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'y');
+
+statement ok
+SET VARIABLE cow_merge_v3_lineage = (
+    SELECT list({'id': id, 'row_id': _row_id, 'seq': _last_updated_sequence_number} ORDER BY id)
+    FROM my_datalake.default.cow_merge_v3_partitioned WHERE id != 1);
+
+query I
+MERGE INTO my_datalake.default.cow_merge_v3_partitioned AS t USING (SELECT 1 AS id) AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET part = 'y';
+----
+1
+
+query IIII
+SELECT id, part, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3_partitioned WHERE id = 1;
+----
+1	y	0	2
+
+query I
+SELECT list({'id': id, 'row_id': _row_id, 'seq': _last_updated_sequence_number} ORDER BY id)
+    = getvariable('cow_merge_v3_lineage')
+FROM my_datalake.default.cow_merge_v3_partitioned WHERE id != 1;
+----
+true
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_v3;
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_v3_dv;
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_v3_transaction;
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_v3_partitioned;
