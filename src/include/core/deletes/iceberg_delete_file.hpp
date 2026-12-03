@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/metadata/manifest/iceberg_manifest.hpp"
+#include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
 
@@ -24,6 +25,15 @@ struct IcebergDeleteFile {
 		       equality_ids == other.equality_ids && referenced_data_file == other.referenced_data_file &&
 		       single_referenced_data_file == other.single_referenced_data_file &&
 		       content_offset == other.content_offset && content_size_in_bytes == other.content_size_in_bytes;
+	}
+
+	//! A deletion vector is a blob of a Puffin file that names the data file it applies to. Unlike
+	//! IcebergDataFile::IsDeletionVector, which looks at the manifest entry fields, this also requires the content
+	//! type and the file format, because a delete file of any kind can be an entry here.
+	bool IsDeletionVector() const {
+		return content == IcebergManifestEntryContentType::POSITION_DELETES &&
+		       StringUtil::CIEquals(file_format, "puffin") && referenced_data_file && content_offset &&
+		       content_size_in_bytes;
 	}
 
 	string file_path;

@@ -61,6 +61,22 @@ optional<idx_t> IcebergScanStatistics::EstimateCardinality() const {
 	return cardinality;
 }
 
+optional<idx_t> IcebergScanStatistics::RowsAfterDeletionVector(const IcebergDataFileDescriptor &file,
+                                                               const vector<IcebergDeleteFile> &delete_files) {
+	if (file.record_count < 0 || delete_files.size() > 1) {
+		return nullopt;
+	}
+	if (delete_files.empty()) {
+		return NumericCast<idx_t>(file.record_count);
+	}
+	auto &deletion_vector = delete_files[0];
+	if (!deletion_vector.IsDeletionVector() || *deletion_vector.referenced_data_file != file.original_file_path ||
+	    deletion_vector.record_count < 0 || deletion_vector.record_count > file.record_count) {
+		return nullopt;
+	}
+	return NumericCast<idx_t>(file.record_count - deletion_vector.record_count);
+}
+
 optional<idx_t> IcebergScanStatistics::ExactRowCount() const {
 	for (auto matches : delete_manifest_matches) {
 		if (matches) {

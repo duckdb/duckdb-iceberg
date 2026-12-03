@@ -25,6 +25,7 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
+#include "planning/scan_plan/iceberg_scan_statistics.hpp"
 
 #include <future>
 #include <condition_variable>
@@ -648,6 +649,51 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	Store<uint32_t>(BSwap(static_cast<uint32_t>(blob.size() - 2 * sizeof(uint32_t))), blob.data());
 	REQUIRE_THROWS_WITH(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()),
 	                    Catch::Matchers::Contains("4 bytes after its bitmaps"));
+}
+
+TEST_CASE("Iceberg exact row counts accept only a single complete deletion vector", "[iceberg_planning]") {
+	IcebergDataFileDescriptor file;
+	file.original_file_path = "data.parquet";
+	file.record_count = 100;
+	auto make_vector = [](int64_t count) {
+		IcebergDeleteFile result;
+		result.content = IcebergManifestEntryContentType::POSITION_DELETES;
+		result.file_format = "puffin";
+		result.referenced_data_file = "data.parquet";
+		result.content_offset = 4;
+		result.content_size_in_bytes = 20;
+		result.record_count = count;
+		return result;
+	};
+
+	REQUIRE(IcebergScanStatistics::RowsAfterDeletionVector(file, {}) == 100);
+	REQUIRE(IcebergScanStatistics::RowsAfterDeletionVector(file, {make_vector(10)}) == 90);
+	REQUIRE(IcebergScanStatistics::RowsAfterDeletionVector(file, {make_vector(100)}) == 0);
+
+	//! Anything else is unknown
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {make_vector(101)}));
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {make_vector(-1)}));
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {make_vector(1), make_vector(2)}));
+	auto other_file = make_vector(10);
+	other_file.referenced_data_file = "other.parquet";
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {other_file}));
+	auto no_reference = make_vector(10);
+	no_reference.referenced_data_file = nullopt;
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {no_reference}));
+	auto no_offset = make_vector(10);
+	no_offset.content_offset = nullopt;
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {no_offset}));
+	auto no_size = make_vector(10);
+	no_size.content_size_in_bytes = nullopt;
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {no_size}));
+	auto parquet_positions = make_vector(10);
+	parquet_positions.file_format = "parquet";
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {parquet_positions}));
+	auto equality = make_vector(10);
+	equality.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {equality}));
+	file.record_count = -1;
+	REQUIRE(!IcebergScanStatistics::RowsAfterDeletionVector(file, {}));
 }
 
 TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conservative fallbacks",

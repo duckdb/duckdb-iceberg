@@ -387,15 +387,27 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles()) {
 		return;
 	}
-	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-	auto &transaction_data = shared_state->Configuration().scan_info->transaction_data;
-	// Manifest counts still include files invalidated by uncommitted rewrites.
-	if (transaction_data && !transaction_data->manifest_deletes.IsEmpty()) {
-		return;
+	optional<idx_t> count;
+	bool count_with_deletes = false;
+	{
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		auto &transaction_data = shared_state->Configuration().scan_info->transaction_data;
+		// Manifest counts still include files invalidated by uncommitted rewrites.
+		if (transaction_data && !transaction_data->manifest_deletes.IsEmpty()) {
+			return;
+		}
+		InitializeView(guard);
+		count = IcebergScanStatistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches)
+		            .ExactRowCount();
+		// Only format version 3 has deletion vectors, and changes of this transaction are not in the manifests.
+		// A filter prunes data and delete files, so a filtered count is left to the scan.
+		count_with_deletes = !count && has_matching_delete_manifests.load() && GetMetadata().iceberg_version >= 3 &&
+		                     !transaction_data && table_filters.FilterCount() == 0;
 	}
-	InitializeView(guard);
-	auto count = IcebergScanStatistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches)
-	                 .ExactRowCount();
+	if (count_with_deletes) {
+		// Reads manifests, which must run without the shared planning lock.
+		count = ExactRowCountWithDeletionVectors();
+	}
 	if (!count) {
 		return;
 	}
@@ -403,6 +415,52 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 	stats.count = *count;
 	stats.count_type = CountType::COUNT_EXACT;
 	result.push_back(stats);
+}
+
+optional<idx_t> IcebergScanPlanner::ExactRowCountWithDeletionVectors() const {
+	{
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		if (exact_row_count_computed) {
+			return exact_row_count_with_deletes;
+		}
+	}
+	// Reading the manifests is costly, and several optimizer passes ask for the statistics of one scan
+	auto result = ComputeExactRowCountWithDeletionVectors();
+	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+	exact_row_count_with_deletes = result;
+	exact_row_count_computed = true;
+	return result;
+}
+
+optional<idx_t> IcebergScanPlanner::ComputeExactRowCountWithDeletionVectors() const {
+	// One copy of the data files under the lock, so that the scan order cannot change under the loop
+	vector<BoundIcebergManifestEntry> entries;
+	vector<IcebergDataFileDescriptor> descriptors;
+	{
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		for (idx_t file_id = 0;; file_id++) {
+			GetDataFile(file_id, guard);
+			if (file_id >= data_manifest_entries.size()) {
+				break;
+			}
+		}
+		entries.reserve(data_manifest_entries.size());
+		descriptors.reserve(data_manifest_entries.size());
+		for (auto &entry : data_manifest_entries) {
+			entries.emplace_back(entry);
+			descriptors.push_back(CreateDataFileDescriptor(entry));
+		}
+	}
+	idx_t rows = 0;
+	for (idx_t i = 0; i < entries.size(); i++) {
+		auto remaining =
+		    IcebergScanStatistics::RowsAfterDeletionVector(descriptors[i], ResolveApplicableDeleteFiles(entries[i]));
+		if (!remaining) {
+			return nullopt;
+		}
+		rows += *remaining;
+	}
+	return rows;
 }
 
 IcebergPartition IcebergScanPlanner::GetPartitionForDataFile(const string &file_path) const {

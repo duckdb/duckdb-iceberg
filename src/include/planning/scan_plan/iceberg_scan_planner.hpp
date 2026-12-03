@@ -86,6 +86,10 @@ private:
 	void FinishScanTasks(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
 	void StartDataManifestScan(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
 	vector<IcebergDeleteFile> ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry &data_manifest_entry) const;
+	//! The exact row count when every delete file that applies is a deletion vector, which counts each row it removes
+	//! once. Reads the manifests of the data files and the delete files, but no data file or Puffin file.
+	optional<idx_t> ExactRowCountWithDeletionVectors() const;
+	optional<idx_t> ComputeExactRowCountWithDeletionVectors() const;
 
 private:
 	shared_ptr<IcebergScanPlanState> shared_state;
@@ -116,6 +120,9 @@ private:
 	//! Lifetime totals for this filtered planner view, emitted once on destruction.
 	//! Visits are added once per lookup; predicates count only cache initialization.
 	mutable idx_t scan_tasks DUCKDB_GUARDED_BY(shared_state->lock) = 0;
+	//! The result of ExactRowCountWithDeletionVectors, once it was computed. An empty value is 'unknown'.
+	mutable bool exact_row_count_computed DUCKDB_GUARDED_BY(shared_state->lock) = false;
+	mutable optional<idx_t> exact_row_count_with_deletes DUCKDB_GUARDED_BY(shared_state->lock);
 	mutable atomic<idx_t> delete_candidate_visits {0};
 	mutable atomic<idx_t> delete_predicate_evaluations {0};
 };
