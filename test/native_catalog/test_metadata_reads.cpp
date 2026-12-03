@@ -3,6 +3,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -10,9 +11,21 @@
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 #include "http/httpfs_client.hpp"
 
+#include <type_traits>
+
 using namespace duckdb;
 
 namespace {
+
+using RootEntry = decltype(IcebergRootManifest::entries)::value_type;
+static_assert(std::is_constructible_v<RootEntry, IcebergTrackedDataFile> &&
+                  std::is_constructible_v<RootEntry, IcebergDataManifestRef> &&
+                  std::is_constructible_v<RootEntry, IcebergDeleteManifestRef>,
+              "A root manifest can mix data files, data manifests and delete manifests");
+static_assert(std::is_same_v<decltype(IcebergLeafManifest::entries)::value_type, IcebergTrackedDataFile>,
+              "A leaf manifest can only contain data files");
+static_assert(!std::is_assignable_v<decltype(IcebergDeleteManifestRef::target) &, IcebergLeafManifestRef>,
+              "A Parquet leaf cannot be the target of a delete manifest reference");
 
 static constexpr const char *ORIGIN = "http://iceberg-metadata.invalid";
 
@@ -174,6 +187,66 @@ struct MetadataReadTest {
 };
 
 } // namespace
+
+TEST_CASE("A root can carry forward an Avro delete manifest in its original entry order", "[iceberg_metadata]") {
+	const auto content = IcebergManifestContentType::DELETE;
+	IcebergManifestEntry position_delete {};
+	position_delete.status = IcebergManifestEntryStatusType::DELETED;
+	position_delete.data_file.content = IcebergManifestEntryContentType::POSITION_DELETES;
+	IcebergManifestEntry equality_delete {};
+	equality_delete.status = IcebergManifestEntryStatusType::EXISTING;
+	equality_delete.data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	equality_delete.data_file.equality_ids = {7};
+	IcebergManifestListEntry source {IcebergManifestFile("deletes.avro", 128, 42, IcebergManifest(1, content, 5)),
+	                                 IcebergManifestMetadata(2, 1, 3, content),
+	                                 {position_delete, equality_delete}};
+
+	IcebergRootManifest root;
+	root.entries.emplace_back(IcebergDeleteManifestRef {});
+	auto &ref = std::get<IcebergDeleteManifestRef>(root.entries.back());
+	ref.location = source.GetFile().manifest_path;
+	CHECK(ref.GetManifestFormatVersion() == 0);
+	CHECK_FALSE(ref.target);
+	auto entries_owner = source.ShareManifestEntries();
+	REQUIRE_THROWS_AS(IcebergAvroDataManifest(*source.manifest_metadata, entries_owner), InternalException);
+	ref.target = make_shared_ptr<const IcebergAvroDeleteManifest>(*source.manifest_metadata, std::move(entries_owner));
+	CHECK(ref.target->metadata.format_version == 3);
+	REQUIRE(ref.target->entries.get() == &source.GetManifestEntries());
+
+	source.ResetManifestEntries();
+	const auto &entries = *ref.target->entries;
+	REQUIRE(entries.size() == 2);
+	CHECK(entries[0].status == IcebergManifestEntryStatusType::DELETED);
+	CHECK(entries[1].data_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES);
+	REQUIRE(entries[1].data_file.equality_ids.size() == 1);
+	CHECK(entries[1].data_file.equality_ids[0] == 7);
+}
+
+TEST_CASE("A data manifest reference identifies its encoding before loading the child", "[iceberg_metadata]") {
+	IcebergDataManifestRef ref;
+	SECTION("Carried-forward Avro data manifest") {
+		using AvroTarget = shared_ptr<const IcebergAvroDataManifest>;
+		CHECK(ref.GetManifestFormatVersion() == 0);
+		CHECK_FALSE(std::get<AvroTarget>(ref.target));
+		IcebergManifestEntry entry {};
+		entry.data_file.content = IcebergManifestEntryContentType::DATA;
+		auto entries = make_shared_ptr<vector<IcebergManifestEntry>>();
+		entries->push_back(std::move(entry));
+		ref.target = make_shared_ptr<const IcebergAvroDataManifest>(
+		    IcebergManifestMetadata(2, 1, 1, IcebergManifestContentType::DATA), std::move(entries));
+		CHECK(std::get<AvroTarget>(ref.target)->entries->front().data_file.content ==
+		      IcebergManifestEntryContentType::DATA);
+	}
+	SECTION("Parquet leaf with column files") {
+		auto &leaf = ref.target.emplace<IcebergLeafManifestRef>();
+		leaf.column_files.emplace().emplace_back().location = "columns.parquet";
+		CHECK(ref.GetManifestFormatVersion() == 4);
+		CHECK_FALSE(leaf.manifest);
+		leaf.manifest = make_shared_ptr<const IcebergLeafManifest>();
+		CHECK(leaf.manifest->entries.empty());
+		CHECK(leaf.column_files->front().location == "columns.parquet");
+	}
+}
 
 TEST_CASE("Metadata downloads preserve shared open options and named credentials", "[iceberg_metadata]") {
 	MetadataReadTest test;

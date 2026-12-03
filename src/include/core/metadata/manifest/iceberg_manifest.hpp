@@ -10,6 +10,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 
+#include "core/metadata/partition/iceberg_partition.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
@@ -50,27 +51,6 @@ struct IcebergExtendedPartitionInfo {
 	bool operator!=(const IcebergExtendedPartitionInfo &other) const {
 		return !(*this == other);
 	}
-};
-
-struct IcebergPartitionInfo {
-	//! The partition field_id
-	uint64_t field_id;
-	//! The actual partition value for this data file
-	Value value;
-
-	bool operator==(const IcebergPartitionInfo &other) const {
-		return field_id == other.field_id && value == other.value;
-	}
-	bool operator!=(const IcebergPartitionInfo &other) const {
-		return !(*this == other);
-	}
-};
-
-//! The partition a file belongs to: the per-field values, plus the spec they were produced with.
-//! Partition values are only meaningful together with their spec, so the two travel as a pair.
-struct IcebergPartition {
-	int32_t partition_spec_id = 0;
-	vector<IcebergPartitionInfo> fields;
 };
 
 struct IcebergDataFile {
