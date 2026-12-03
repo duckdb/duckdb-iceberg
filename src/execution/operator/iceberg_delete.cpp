@@ -1,7 +1,7 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
-#include "execution/operator/merge_into/iceberg_merge_delete_collector.hpp"
+#include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 #include "iceberg_logging.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -112,8 +112,7 @@ unique_ptr<GlobalSinkState> IcebergDelete::GetGlobalSinkState(ClientContext &con
 unique_ptr<LocalSinkState> IcebergDelete::GetLocalSinkState(ExecutionContext &context) const {
 	auto result = make_uniq<IcebergDeleteLocalState>();
 	if (copy_on_write_merge_rows) {
-		result->merge_rows = make_uniq<ColumnDataCollection>(context.client, copy_on_write_merge_rows->position_types);
-		result->merge_rows->InitializeAppend(result->merge_rows_append);
+		result->merge_rows = copy_on_write_merge_rows->InitializeLocal(context.client);
 	}
 	return std::move(result);
 }
@@ -143,31 +142,9 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
 	if (copy_on_write_merge_rows) {
-		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows. Store a file number per row, the
-		//! path once per file.
-		auto &merge_rows = *copy_on_write_merge_rows;
-		auto &file_names = chunk.data[row_id_indexes[0]];
-		DataChunk positions;
-		positions.Initialize(Allocator::Get(context.client), merge_rows.position_types, chunk.size());
-		auto file_numbers = FlatVector::GetDataMutable<int64_t>(positions.data[0]);
-		UnifiedVectorFormat file_name_data;
-		file_names.ToUnifiedFormat(file_name_data);
-		auto file_name_values = UnifiedVectorFormat::GetData<string_t>(file_name_data);
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			auto file_idx = file_name_data.sel->get_index(i);
-			if (!file_name_data.validity.RowIsValid(file_idx)) {
-				throw InternalException("Filename cannot be NULL!");
-			}
-			auto &file_name = file_name_values[file_idx];
-			if (local_state.last_merge_file_no == 0 || file_name != string_t(local_state.last_merge_file)) {
-				local_state.last_merge_file = file_name.GetString();
-				local_state.last_merge_file_no = merge_rows.FileNumber(local_state.last_merge_file);
-			}
-			file_numbers[i] = local_state.last_merge_file_no;
-		}
-		positions.data[1].Reference(chunk.data[row_id_indexes[1]]);
-		positions.SetCardinality(chunk.size());
-		local_state.merge_rows->Append(local_state.merge_rows_append, positions);
+		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows
+		copy_on_write_merge_rows->Append(context.client, *local_state.merge_rows, chunk, row_id_indexes[0],
+		                                 row_id_indexes[1]);
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 

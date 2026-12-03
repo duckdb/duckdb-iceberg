@@ -42,6 +42,7 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
 #include "core/deletes/iceberg_delete_data.hpp"
@@ -429,9 +430,23 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 }
 
 PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner,
-                                                LogicalMergeInto &op, PhysicalOperator &merge_plan,
-                                                IcebergTableSchemaVersion &table,
-                                                shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows) {
+                                                LogicalMergeInto &op, PhysicalOperator &plan,
+                                                PhysicalOperator &merge_plan,
+                                                const vector<reference<IcebergDelete>> &delete_actions,
+                                                IcebergTableSchemaVersion &table) {
+	op.table.Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
+	//! The join ends with the target's row id columns, filename and file_row_number first
+	auto &input_types = plan.GetTypes();
+	if (input_types.size() < op.row_id_start + 2) {
+		throw InternalException("Copy-on-write MERGE: the join has %llu columns, expected the row id columns from %llu",
+		                        input_types.size(), op.row_id_start);
+	}
+	auto merge_rows = make_shared_ptr<IcebergCopyOnWriteMergeRows>(context, input_types[op.row_id_start],
+	                                                               input_types[op.row_id_start + 1]);
+	//! The actions collect the rows they take instead of writing delete files
+	for (auto &delete_action : delete_actions) {
+		delete_action.get().copy_on_write_merge_rows = merge_rows;
+	}
 	vector<LogicalType> row_id_types {merge_rows->file_types[0], merge_rows->position_types[1]};
 	MergeRewrite merge {merge_plan, std::move(merge_rows)};
 	return PlanJoinRewrite(context, planner, table, op, {}, std::move(row_id_types), {}, merge);

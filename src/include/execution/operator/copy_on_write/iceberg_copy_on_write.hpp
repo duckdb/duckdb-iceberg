@@ -13,13 +13,12 @@
 
 namespace duckdb {
 
-struct IcebergCopyOnWriteMergeRows;
+class IcebergDelete;
 class IcebergTableSchemaVersion;
 class LogicalDelete;
 class LogicalMergeInto;
 class LogicalUpdate;
 class PhysicalPlanGenerator;
-class PhysicalTableScan;
 
 //! A DELETE on a table whose write.delete.mode is copy-on-write rewrites every data file that holds a matching row,
 //! instead of writing delete files. It is planned as
@@ -67,10 +66,12 @@ struct IcebergCopyOnWrite {
 	                                    IcebergTableSchemaVersion &table);
 	static PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                                    IcebergTableSchemaVersion &table);
-	//! A copy-on-write MERGE: merge_plan is the planned MERGE, whose UPDATE and DELETE actions collect merge_rows
+	//! A copy-on-write MERGE: merge_plan is the MERGE planned on plan (its join), and delete_actions the IcebergDelete
+	//! of each of its UPDATE and DELETE actions, which are made to collect the rows they take
 	static PhysicalOperator &PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
-	                                   PhysicalOperator &merge_plan, IcebergTableSchemaVersion &table,
-	                                   shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows);
+	                                   PhysicalOperator &plan, PhysicalOperator &merge_plan,
+	                                   const vector<reference<IcebergDelete>> &delete_actions,
+	                                   IcebergTableSchemaVersion &table);
 };
 
 } // namespace duckdb
