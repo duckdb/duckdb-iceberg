@@ -63,10 +63,77 @@ SELECT count(*) FROM my_datalake.default.rewrite_manifests_target_size WHERE cat
 ----
 4
 
+# target_manifest_size_bytes takes an integer number of bytes, as an integer or a string, or a size string
+# such as '1 MiB'. Values that are not a positive whole number of bytes are rejected before any work is done.
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => NULL);
+----
+'target_manifest_size_bytes' cannot be NULL
+
 statement error
 CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 0);
 ----
-must be > 0
+'target_manifest_size_bytes' must be > 0, got 0
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '0');
+----
+'target_manifest_size_bytes' must be > 0, got 0
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '0 B');
+----
+'target_manifest_size_bytes' must be > 0, got 0 B
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => -5);
+----
+'target_manifest_size_bytes' must be > 0, got -5
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '-5');
+----
+'target_manifest_size_bytes' must be > 0, got -5
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '4 apples');
+----
+invalid 'target_manifest_size_bytes'
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '1.5');
+----
+invalid 'target_manifest_size_bytes'
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '9223372036854775808');
+----
+'target_manifest_size_bytes' is out of range, got 9223372036854775808
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 9223372036854775808);
+----
+'target_manifest_size_bytes' is out of range, got 9223372036854775808
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => true);
+----
+'target_manifest_size_bytes' must be an integer number of bytes or a size string such as '8MB', got BOOLEAN true
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 1.6);
+----
+'target_manifest_size_bytes' must be an integer number of bytes or a size string such as '8MB', got DECIMAL(2,1) 1.6
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 0.4);
+----
+'target_manifest_size_bytes' must be an integer number of bytes or a size string such as '8MB', got DECIMAL(2,1) 0.4
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 1e6::DOUBLE);
+----
+'target_manifest_size_bytes' must be an integer number of bytes or a size string such as '8MB', got DOUBLE
 
 # A formatted size overrides the table property. Without the override, the single large
 # manifest splits, with one output per live file even though the target calls for more.
@@ -81,6 +148,28 @@ CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_siz
 
 query II
 CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size');
+----
+1	12
+
+# A plain integer string, the form of the table property, is a number of bytes.
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '8388608');
+----
+12	1
+
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => '1');
+----
+1	12
+
+# Any integer type is accepted.
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 8388608::UBIGINT);
+----
+12	1
+
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_target_size', target_manifest_size_bytes => 1::TINYINT);
 ----
 1	12
 

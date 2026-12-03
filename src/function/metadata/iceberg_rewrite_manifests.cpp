@@ -34,27 +34,66 @@ struct IcebergRewriteManifestsGlobalState : public GlobalTableFunctionState {
 	bool finished = false;
 };
 
+static bool IsPlainInteger(const string &text) {
+	idx_t start = !text.empty() && (text[0] == '-' || text[0] == '+') ? 1 : 0;
+	if (start == text.size()) {
+		return false;
+	}
+	for (idx_t i = start; i < text.size(); i++) {
+		if (!StringUtil::CharacterIsDigit(text[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static int64_t ValidateTargetManifestSizeBytes(const hugeint_t &size, const string &original) {
+	if (size <= 0) {
+		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' must be > 0, got %s",
+		                            original);
+	}
+	if (size > hugeint_t(NumericLimits<int64_t>::Maximum())) {
+		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' is out of range, got %s",
+		                            original);
+	}
+	return Hugeint::Cast<int64_t>(size);
+}
+
+static int64_t ValidateIntegerTargetManifestSizeBytes(const Value &value, const string &original) {
+	auto size = value.DefaultTryCastAs(LogicalType::HUGEINT, nullptr, true);
+	if (!size) {
+		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' is out of range, got %s",
+		                            original);
+	}
+	return ValidateTargetManifestSizeBytes(size->GetValue<hugeint_t>(), original);
+}
+
+//! Accepts an integer number of bytes, as integer or string (the form of 'commit.manifest.target-size-bytes'),
+//! or a formatted size string such as '8MB'.
 static int64_t ParseTargetManifestSizeBytes(const Value &value) {
 	if (value.IsNull()) {
 		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' cannot be NULL");
 	}
-	if (value.type().id() == LogicalTypeId::VARCHAR) {
+	auto &type = value.type();
+	if (type.id() == LogicalTypeId::VARCHAR) {
+		auto text = StringValue::Get(value);
+		StringUtil::Trim(text);
+		if (IsPlainInteger(text)) {
+			return ValidateIntegerTargetManifestSizeBytes(Value(text), text);
+		}
 		idx_t parsed_value;
-		auto error = StringUtil::TryParseFormattedBytes(StringValue::Get(value), parsed_value);
+		auto error = StringUtil::TryParseFormattedBytes(text, parsed_value);
 		if (!error.empty()) {
 			throw InvalidInputException("iceberg_rewrite_manifests: invalid 'target_manifest_size_bytes': %s", error);
 		}
-		if (parsed_value == 0 || parsed_value > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
-			throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' is out of range");
-		}
-		return static_cast<int64_t>(parsed_value);
+		return ValidateTargetManifestSizeBytes(Hugeint::Convert(parsed_value), text);
 	}
-	auto numeric_value = value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-	if (numeric_value <= 0) {
-		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' must be > 0, got %lld",
-		                            numeric_value);
+	if (!type.IsIntegral()) {
+		throw InvalidInputException("iceberg_rewrite_manifests: 'target_manifest_size_bytes' must be an integer "
+		                            "number of bytes or a size string such as '8MB', got %s %s",
+		                            type.ToString(), value.ToString());
 	}
-	return numeric_value;
+	return ValidateIntegerTargetManifestSizeBytes(value, value.ToString());
 }
 
 static unique_ptr<FunctionData> IcebergRewriteManifestsBind(ClientContext &context, TableFunctionBindInput &input,

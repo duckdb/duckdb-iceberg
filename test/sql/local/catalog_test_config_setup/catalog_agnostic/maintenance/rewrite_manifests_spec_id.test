@@ -43,6 +43,11 @@ SET VARIABLE current_spec_manifests = (
 );
 
 statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_spec_id', spec_id => NULL);
+----
+'spec_id' cannot be NULL
+
+statement error
 CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_spec_id', spec_id => 7);
 ----
 partition spec 7 does not exist

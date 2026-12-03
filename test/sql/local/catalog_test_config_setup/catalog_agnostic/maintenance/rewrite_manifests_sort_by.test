@@ -24,6 +24,16 @@ INSERT INTO my_datalake.default.rewrite_manifests_sort_by VALUES
 endloop
 
 statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_sort_by', sort_by => NULL);
+----
+'sort_by' cannot be NULL
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_sort_by', sort_by => ['kind', NULL]);
+----
+'sort_by' cannot contain NULL
+
+statement error
 CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_sort_by', sort_by => ['id']);
 ----
 'id' is not a partition field of partition spec 0

@@ -16,6 +16,30 @@ CREATE TABLE my_datalake.default.rewrite_manifests_basic (id INTEGER, category V
 PARTITIONED BY (category)
 WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false);
 
+# A table without snapshots has nothing to rewrite and gains no snapshot.
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_basic');
+----
+0	0
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_manifests_basic);
+----
+0
+
+statement error
+CALL iceberg_rewrite_manifests('my_datalake.default.does_not_exist');
+----
+does_not_exist
+
+statement ok
+CREATE TEMP TABLE regular_rewrite_table (id INTEGER);
+
+statement error
+CALL iceberg_rewrite_manifests('regular_rewrite_table');
+----
+Cannot call iceberg_rewrite_manifests on non-iceberg table
+
 # Six appends that each touch two partitions: six manifests, none clustered by partition.
 loop i 0 6
 

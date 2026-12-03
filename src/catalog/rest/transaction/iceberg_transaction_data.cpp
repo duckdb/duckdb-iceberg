@@ -309,13 +309,13 @@ RewriteManifestsResult IcebergTransactionData::AddRewriteManifests(const Rewrite
 	VerifyNoSnapshotExpiration(updates, "Manifest rewrite");
 	VerifyCanAddSnapshot();
 	if (has_manifest_rewrite) {
-		throw NotImplementedException(
+		throw InvalidInputException(
 		    "iceberg_rewrite_manifests: table '%s' already has a manifest rewrite in this transaction; commit it first",
 		    table_info.name);
 	}
 	//! The plan is made against the base manifest list; data changes staged earlier would not be part of it.
 	if (!alters.empty()) {
-		throw NotImplementedException(
+		throw InvalidInputException(
 		    "iceberg_rewrite_manifests: table '%s' already has data changes in this transaction; commit them first",
 		    table_info.name);
 	}
