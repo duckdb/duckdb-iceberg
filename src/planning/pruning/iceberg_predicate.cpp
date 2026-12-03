@@ -89,7 +89,19 @@ static bool MatchBoundsConstantTemplated(const Value &constant, ExpressionType c
 		}
 	}
 
-	auto constant_value = TRANSFORM::ApplyTransform(constant, transform);
+	//! Inclusive projection as in Java's ProjectionUtil.*Inclusive: c < T is c <= T - 1, c > T is c >= T + 1.
+	Value stepped_constant;
+	const Value *literal = &constant;
+	if (transform.Type() != IcebergTransformType::IDENTITY) {
+		if (comparison_type == ExpressionType::COMPARE_LESSTHAN && IcebergTryDecrement(constant, stepped_constant)) {
+			literal = &stepped_constant;
+		} else if (comparison_type == ExpressionType::COMPARE_GREATERTHAN &&
+		           IcebergTryIncrement(constant, stepped_constant)) {
+			literal = &stepped_constant;
+		}
+	}
+
+	auto constant_value = TRANSFORM::ApplyTransform(*literal, transform);
 	if (constant_value.IsNull()) {
 		//! Comparison with NULL is never true here
 		return false;
