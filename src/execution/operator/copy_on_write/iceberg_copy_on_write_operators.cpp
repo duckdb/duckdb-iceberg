@@ -124,14 +124,14 @@ OperatorFinalResultType IcebergCopyOnWriteRowCounter::OperatorFinalize(Pipeline 
 
 const unordered_set<string> &IcebergCopyOnWriteRowCounter::GetFiles() const {
 	if (!op_state) {
-		throw InternalException("Copy-on-write DELETE: the files were read before they were recorded");
+		throw InternalException("Copy-on-write: the files were read before they were recorded");
 	}
 	return op_state->Cast<RowCounterGlobalState>().files;
 }
 
 idx_t IcebergCopyOnWriteRowCounter::GetCount() const {
 	if (!op_state) {
-		throw InternalException("Copy-on-write DELETE: the rows were read before they were counted");
+		throw InternalException("Copy-on-write: the rows were read before they were counted");
 	}
 	return op_state->Cast<RowCounterGlobalState>().count.load();
 }
@@ -274,8 +274,7 @@ idx_t IcebergCopyOnWriteRewrite::GetDeletedCount(idx_t kept) const {
 	}
 	auto touched = touched_rows.GetCount();
 	if (kept > touched) {
-		throw InternalException("Copy-on-write DELETE: kept %llu rows of the %llu rows of the touched files", kept,
-		                        touched);
+		throw InternalException("Copy-on-write: kept %llu rows of the %llu rows of the touched files", kept, touched);
 	}
 	return touched - kept;
 }

@@ -251,7 +251,7 @@ unique_ptr<Expression> BindRowNumber(ClientContext &context) {
 	reference<LogicalOperator> op = *bound.plan;
 	while (op.get().type != LogicalOperatorType::LOGICAL_WINDOW) {
 		if (op.get().children.size() != 1) {
-			throw InternalException("Copy-on-write DELETE: row_number() did not bind as a window");
+			throw InternalException("Copy-on-write: row_number() did not bind as a window");
 		}
 		op = *op.get().children[0];
 	}
@@ -489,15 +489,17 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 			values[i] = BoundCastExpression::AddCastToType(context, std::move(values[i]), column_types[i]);
 		}
 	}
-	//! The CTE indexes have to be distinct from any CTE in the statement's plan: they share the physical planner
+	//! The CTE indexes have to be distinct from any CTE in the statement's plan: they share the physical planner.
+	//! A DELETE or UPDATE uses the CTEs raw and dict, a MERGE only merged, so merged takes raw's index.
 	idx_t max_index = 0;
 	MaxTableIndex(match_plan, max_index);
 	MaxTableIndex(*keep, max_index);
 	TableIndex raw_index(MaxValue(max_index + 1, binder->GenerateTableIndex().index));
 	TableIndex dict_index(raw_index.index + 1);
-	TableIndex merged_index(raw_index.index + 2);
+	TableIndex merged_index = raw_index;
 	vector<LogicalType> dict_types {LogicalType::VARCHAR, LogicalType::BIGINT};
 
+	//! For a DELETE or UPDATE: raw's body and columns, and dict's body
 	unique_ptr<LogicalOperator> matches;
 	unique_ptr<LogicalOperator> dict;
 	vector<LogicalType> raw_types;

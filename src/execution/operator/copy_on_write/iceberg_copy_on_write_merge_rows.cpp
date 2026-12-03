@@ -44,7 +44,7 @@ void IcebergCopyOnWriteMergeRows::Append(ClientContext &context, IcebergCopyOnWr
 		file_numbers_out[i] = local.last_file_no;
 	}
 	rows.data[1].Reference(chunk.data[position_column]);
-	rows.SetCardinality(chunk.size());
+	rows.SetChildCardinality(chunk.size());
 	local.positions->Append(local.append, rows);
 }
 
@@ -58,9 +58,9 @@ int64_t IcebergCopyOnWriteMergeRows::FileNumber(const string &file) {
 	file_numbers.emplace(file, file_no);
 	DataChunk chunk;
 	chunk.Initialize(Allocator::DefaultAllocator(), file_types, 1);
-	chunk.SetValue(0, 0, Value(file));
-	chunk.SetValue(1, 0, Value::BIGINT(file_no));
-	chunk.SetCardinality(1);
+	chunk.data[0].Append(Value(file));
+	chunk.data[1].Append(Value::BIGINT(file_no));
+	chunk.SetChildCardinality(1);
 	files->Append(files_append, chunk);
 	return file_no;
 }
