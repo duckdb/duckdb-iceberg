@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/table_properties/test_write_mode_properties_v3.test
-# description: Copy-on-write modes reject modifying MERGE actions on v3 tables while allowing appends (copy-on-write UPDATE: test_copy_on_write_update_v3.test)
+# description: Copy-on-write modes on v3 tables keep INSERT and insert-only MERGE appends, and merge-on-read modes write deletion vectors (copy-on-write UPDATE and MERGE: test_copy_on_write_update_v3.test, test_copy_on_write_merge_v3.test)
 # group: [table_properties]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -22,39 +22,6 @@ INSERT INTO my_datalake.default.write_modes_v3 VALUES (1, 'a'), (2, 'b'), (3, 'c
 statement ok
 CALL set_iceberg_table_properties(my_datalake.default.write_modes_v3,
     {'write.update.mode': 'copy-on-write', 'write.delete.mode': 'copy-on-write', 'write.merge.mode': 'copy-on-write'});
-
-statement error
-MERGE INTO my_datalake.default.write_modes_v3 AS t USING (SELECT 2 AS id) AS s ON t.id = s.id
-WHEN MATCHED THEN UPDATE SET v = 'z';
-----
-<REGEX>:.*Not implemented Error.*write.merge.mode.*copy-on-write.*
-
-statement error
-MERGE INTO my_datalake.default.write_modes_v3 AS t USING (SELECT 2 AS id) AS s ON t.id = s.id
-WHEN MATCHED THEN DELETE;
-----
-<REGEX>:.*Not implemented Error.*write.merge.mode.*copy-on-write.*
-
-# a refused upsert must not perform its insert action or publish a snapshot
-
-statement error
-MERGE INTO my_datalake.default.write_modes_v3 AS t USING (VALUES (2, 'z'), (5, 'e')) AS s(id, v) ON t.id = s.id
-WHEN MATCHED THEN UPDATE SET v = s.v
-WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v);
-----
-<REGEX>:.*Not implemented Error.*write.merge.mode.*copy-on-write.*
-
-query II
-SELECT id, v FROM my_datalake.default.write_modes_v3 ORDER BY id;
-----
-1	a
-2	b
-3	c
-
-query I
-SELECT count(*) FROM iceberg_snapshots(my_datalake.default.write_modes_v3);
-----
-1
 
 # INSERT remains an append even when all three write modes are copy-on-write
 
