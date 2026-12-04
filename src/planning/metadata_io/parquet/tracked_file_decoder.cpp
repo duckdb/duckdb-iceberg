@@ -1,5 +1,6 @@
 #include "tracked_file_decoder.hpp"
 
+#include "core/metadata/manifest/mumbling_bitmap.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 
 namespace duckdb {
@@ -95,6 +96,20 @@ struct Record {
 		CheckType(value, id, LogicalTypeId::BLOB);
 		auto &bytes = StringValue::Get(value);
 		return vector<data_t>(bytes.begin(), bytes.end());
+	}
+
+	optional<roaring::Roaring> Positions(int32_t id, int64_t record_count) const {
+		const auto &value = Get(id);
+		if (value.IsNull()) {
+			return nullopt;
+		}
+		CheckType(value, id, LogicalTypeId::BLOB);
+		auto bitmap = DecodeMumblingBitmap(StringValue::Get(value));
+		if (!bitmap.isEmpty() && bitmap.maximum() >= record_count) {
+			throw InvalidInputException("Position %u in manifest field %d exceeds the last entry (record_count %lld)",
+			                            bitmap.maximum(), id, record_count);
+		}
+		return bitmap;
 	}
 
 	const TrackedFileSchema &ChildSchema(int32_t id) const {
@@ -288,10 +303,22 @@ void ReadManifestRef(const Record &row, const Record &info, bool data_manifest, 
 	ReadFields(row, ref);
 	auto tracking = row.Struct(TRACKING);
 	static_cast<IcebergTracking &>(ref.tracking) = ReadTracking(tracking, true, data_manifest);
-	ref.tracking.deleted_positions = tracking.Bytes(6);
-	ref.tracking.replaced_positions = tracking.Bytes(7);
+	auto &deleted = ref.tracking.deleted_positions;
+	auto &replaced = ref.tracking.replaced_positions;
+	deleted = tracking.Positions(6, ref.record_count);
+	replaced = tracking.Positions(7, ref.record_count);
 	auto &out = ref.manifest_info;
-	out.dv = info.Bytes(522);
+	out.dv = info.Positions(522, ref.record_count);
+	if (deleted && replaced && deleted->intersect(*replaced)) {
+		throw InvalidInputException("Manifest deleted_positions and replaced_positions overlap in '%s'", ref.location);
+	}
+	auto covered_by_dv = [&](const optional<roaring::Roaring> &positions) {
+		return !positions || positions->isEmpty() || (out.dv && positions->isSubset(*out.dv));
+	};
+	if (!covered_by_dv(deleted) || !covered_by_dv(replaced)) {
+		throw InvalidInputException("Manifest changed positions must be present in manifest_info.dv for '%s'",
+		                            ref.location);
+	}
 	out.added_files_count = info.Count<int32_t>(504);
 	out.existing_files_count = info.Count<int32_t>(505);
 	out.modified_files_count = info.Count<int32_t>(525);
