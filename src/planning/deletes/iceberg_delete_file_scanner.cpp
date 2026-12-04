@@ -14,6 +14,9 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
 #include "function/iceberg_functions.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
@@ -126,8 +129,10 @@ static optional_ptr<IcebergPositionalDeleteData> TryGetOrCreatePositionDeletes(p
 	return reinterpret_cast<IcebergPositionalDeleteData &>(*it->second);
 }
 
+//! 'data_files', when set, are the only data files whose deletes are kept; rows for other data files are skipped.
 static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &context,
-                                     const IcebergDeleteScanEntry &scan_entry, DataChunk &result) {
+                                     const IcebergDeleteScanEntry &scan_entry, DataChunk &result,
+                                     optional_ptr<const unordered_set<string>> data_files) {
 	auto &data_file = scan_entry.file;
 	auto names = FlatVector::GetData<string_t>(result.data[0]);
 	auto row_ids = FlatVector::GetData<int64_t>(result.data[1]);
@@ -135,23 +140,25 @@ static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &contex
 		return;
 	}
 
-	reference<const string_t> current_file_path = names[0];
-	auto initial_key = current_file_path.get().GetString();
 	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, initial_key);
-	DUCKDB_LOG(context.context, IcebergLogType,
-	           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-	           data_file.file_path, initial_key);
+	auto get_deletes = [&](const string &key) -> optional_ptr<IcebergPositionalDeleteData> {
+		if (data_files && !data_files->count(key)) {
+			return nullptr;
+		}
+		DUCKDB_LOG(context.context, IcebergLogType,
+		           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
+		           data_file.file_path, key);
+		return TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key);
+	};
+	// Rows are sorted by file_path, so the data file is looked up once per run of rows.
+	reference<const string_t> current_file_path = names[0];
+	auto deletes = get_deletes(current_file_path.get().GetString());
 
 	for (idx_t i = 0; i < result.size(); i++) {
 		auto &name = names[i];
 		if (name != current_file_path.get()) {
 			current_file_path = name;
-			auto key = current_file_path.get().GetString();
-			DUCKDB_LOG(context.context, IcebergLogType,
-			           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-			           data_file.file_path, key);
-			deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key);
+			deletes = get_deletes(current_file_path.get().GetString());
 		}
 		if (deletes) {
 			deletes->AddRow(row_ids[i]);
@@ -377,7 +384,36 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 	for (idx_t i = 0; i < return_types.size(); i++) {
 		column_ids.push_back(i);
 	}
-	TableFunctionInitInput input(bind_data.get(), column_ids, vector<idx_t>(), nullptr);
+	// Delete files are sorted by file_path, so row group statistics skip the row groups of data files no task asks
+	// for. The filter only prunes row groups; other data files' rows in kept row groups are skipped while scanning.
+	vector<optional_ptr<const unordered_set<string>>> data_files_per_entry(scan_entries.size());
+	TableFilterSet delete_filters;
+	optional_ptr<TableFilterSet> delete_filters_ptr;
+	if (content == IcebergManifestEntryContentType::POSITION_DELETES && context.position_delete_data_files) {
+		unordered_set<string> union_of_data_files;
+		bool all_restricted = true;
+		for (idx_t i = 0; i < scan_entries.size(); i++) {
+			auto entry = context.position_delete_data_files->find(scan_entries[i].get().file.file_path);
+			if (entry == context.position_delete_data_files->end()) {
+				all_restricted = false;
+				continue;
+			}
+			data_files_per_entry[i] = entry->second;
+			union_of_data_files.insert(entry->second.begin(), entry->second.end());
+		}
+		if (all_restricted && !union_of_data_files.empty()) {
+			vector<Value> values;
+			for (auto &data_file : union_of_data_files) {
+				values.emplace_back(data_file);
+			}
+			auto column = make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, idx_t(0));
+			auto in_expr = ExpressionFilter::CreateInExpression(std::move(column), std::move(values));
+			auto prune_only = CreateOptionalFilterExpression(std::move(in_expr), LogicalType::VARCHAR);
+			delete_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(prune_only)));
+			delete_filters_ptr = delete_filters;
+		}
+	}
+	TableFunctionInitInput input(bind_data.get(), column_ids, vector<idx_t>(), delete_filters_ptr);
 	auto global_state = delete_scan_function.init_global(context.context, input);
 	auto local_state = delete_scan_function.init_local(execution_context, input, global_state.get());
 	auto &multi_file_local_state = local_state->Cast<MultiFileLocalState>();
@@ -414,7 +450,7 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		}
 		auto &scan_entry = scan_entries[file_idx].get();
 		if (content == IcebergManifestEntryContentType::POSITION_DELETES) {
-			ScanPositionalDeleteFile(context, scan_entry, result);
+			ScanPositionalDeleteFile(context, scan_entry, result, data_files_per_entry[file_idx]);
 		} else {
 			ScanEqualityDeleteFile(context, scan_entry, equality_delete_files[file_idx].get(), result,
 			                       *field_readers[file_idx]);
@@ -536,9 +572,29 @@ IcebergDeleteExecutionState::GetExistingPositionalDeleteData(const string &file_
 	return entry == positional_delete_data.end() ? nullptr : entry->second;
 }
 
-IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDeleteExecutionContext &context,
+void IcebergDeleteExecutionState::RestrictPositionDeletesTo(position_delete_data_files_t data_files) {
+	lock_guard<mutex> guard(lock);
+	if (position_delete_data_files_set) {
+		throw InternalException("The data files of an Iceberg delete execution state can only be set once");
+	}
+	if (!descriptor_loads.empty()) {
+		throw InternalException("The data files of an Iceberg delete execution state must be set before any read");
+	}
+	position_delete_data_files = std::move(data_files);
+	position_delete_data_files_set = true;
+}
+
+IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDeleteExecutionContext &context_p,
                                                               const string &data_file_path,
                                                               const vector<IcebergDeleteFile> &descriptors) {
+	// Read tasks reference this copy; they are all finished before this returns.
+	IcebergDeleteExecutionContext context = context_p;
+	{
+		lock_guard<mutex> guard(lock);
+		if (position_delete_data_files_set) {
+			context.position_delete_data_files = position_delete_data_files;
+		}
+	}
 	IcebergDeletePlan result;
 	vector<IcebergDeleteScanEntry> scan_entries;
 	vector<shared_ptr<IcebergDeleteFileLoadState>> required_loads;

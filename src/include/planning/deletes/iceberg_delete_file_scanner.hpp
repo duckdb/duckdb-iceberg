@@ -11,6 +11,8 @@
 namespace duckdb {
 
 using position_delete_map_t = unordered_map<string, shared_ptr<IcebergDeleteData>>;
+//! Positional delete file path -> the data files that can request its deletes
+using position_delete_data_files_t = unordered_map<string, unordered_set<string>>;
 
 struct IcebergDeletePlan {
 	//! Equality-delete values are materialized separately from positional deletes, which become a DeleteFilter.
@@ -26,6 +28,8 @@ struct IcebergDeleteExecutionContext {
 	const IcebergOptions &options;
 	const IcebergTableMetadata &metadata;
 	IcebergFileSecret file_secret;
+	//! When set, a positional delete file listed here keeps only the rows of its data files.
+	optional_ptr<const position_delete_data_files_t> position_delete_data_files = nullptr;
 };
 
 class TaskExecutor;
@@ -83,9 +87,14 @@ public:
 	IcebergDeletePlan ProcessDeletes(const IcebergDeleteExecutionContext &context, const string &data_file_path,
 	                                 const vector<IcebergDeleteFile> &descriptors);
 	shared_ptr<IcebergDeleteData> GetExistingPositionalDeleteData(const string &file_path) const;
+	//! Declares, per positional delete file, every data file this state will request its deletes for. Must be called
+	//! before any ProcessDeletes, since a delete file read under the restriction holds no rows for other data files.
+	void RestrictPositionDeletesTo(position_delete_data_files_t data_files);
 
 private:
 	mutable mutex lock;
+	bool position_delete_data_files_set = false;
+	position_delete_data_files_t position_delete_data_files;
 	//! Assembled task results retained for DELETE/UPDATE, never used to filter another task.
 	position_delete_map_t positional_delete_data;
 	//! File identities select buckets; complete descriptors retain scan semantics.

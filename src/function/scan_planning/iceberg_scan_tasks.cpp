@@ -100,6 +100,7 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 	Value snapshot_id;
 	shared_ptr<IcebergTaskExecutionContext> execution;
 	shared_ptr<IcebergTaskExecutor> active;
+	bool position_deletes_restricted = false;
 	//! Cache bound filters by SQL text for sequential execution; all tasks share the same schema.
 	unordered_map<string, unique_ptr<Expression>> row_filters;
 
@@ -156,6 +157,45 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 		return entry->second->Copy();
 	}
 
+	//! A positional delete file can hold rows for many data files. The tasks of this call are every data file the
+	//! shared delete state serves, so each delete file is read only for the data files whose tasks list it.
+	void RestrictPositionDeletes(const IcebergScanTasksBindData &bind, const vector<Value> &tasks) {
+		position_deletes_restricted = true;
+		//! Fields of TaskCodec::DeleteFileType()
+		constexpr idx_t DELETE_FILE_PATH = 0;
+		constexpr idx_t DELETE_FILE_FORMAT = 1;
+		constexpr idx_t DELETE_CONTENT = 2;
+		position_delete_data_files_t data_files;
+		for (auto &descriptor : tasks) {
+			// A NULL task, path or delete list is rejected with its own error when that task is decoded.
+			if (descriptor.IsNull()) {
+				continue;
+			}
+			auto path = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::FILE_PATH, true);
+			auto deletes = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::DELETE_FILES, true);
+			if (path.IsNull() || deletes.IsNull()) {
+				continue;
+			}
+			for (auto &delete_file : ListValue::GetChildren(deletes)) {
+				if (delete_file.IsNull()) {
+					continue;
+				}
+				auto &fields = StructValue::GetChildren(delete_file);
+				auto &delete_path = fields[DELETE_FILE_PATH];
+				auto &format = fields[DELETE_FILE_FORMAT];
+				auto &content = fields[DELETE_CONTENT];
+				if (delete_path.IsNull() || format.IsNull() || content.IsNull() ||
+				    IntegerValue::Get(content) !=
+				        static_cast<int32_t>(IcebergManifestEntryContentType::POSITION_DELETES) ||
+				    !StringUtil::CIEquals(StringValue::Get(format), "parquet")) {
+					continue;
+				}
+				data_files[StringValue::Get(delete_path)].insert(StringValue::Get(path));
+			}
+		}
+		execution->deletes.RestrictPositionDeletesTo(std::move(data_files));
+	}
+
 	// Called with lock held. Only global state advances the input and publishes executors.
 	shared_ptr<IcebergTaskExecutor> GetTask(ClientContext &context, const IcebergScanTasksBindData &bind) {
 		if (active || bind.tasks.IsNull()) {
@@ -195,6 +235,9 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 
 		auto &descriptor = tasks[next_task];
 		auto task = DecodeTask(context, bind, descriptor);
+		if (!position_deletes_restricted) {
+			RestrictPositionDeletes(bind, tasks);
+		}
 		auto sql = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::ROW_FILTER, true);
 		unique_ptr<Expression> filter;
 		if (!sql.IsNull()) {
