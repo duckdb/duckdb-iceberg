@@ -659,6 +659,13 @@ TEST_CASE("Iceberg deletion vectors keep exactly the rows they do not delete", "
 	for (uint32_t position : {0U, 2047U, 2048U, 4095U, 5000U, 0xFFFFFFFEU, 0xFFFFFFFFU}) {
 		low.add(position);
 	}
+	//! Chunks with more deleted positions than Filter reads at once: all of them, and every other one
+	const uint64_t dense_start = 10000;
+	const uint64_t alternating_start = 20000;
+	low.addRange(dense_start, dense_start + STANDARD_VECTOR_SIZE);
+	for (uint64_t row = alternating_start; row < alternating_start + STANDARD_VECTOR_SIZE; row += 2) {
+		low.add(static_cast<uint32_t>(row));
+	}
 	data->bitmaps.emplace(0, low);
 	data->bitmaps.emplace(2, roaring::Roaring {0, 1, 3});
 	auto deleted = [&](uint64_t row) {
@@ -691,6 +698,10 @@ TEST_CASE("Iceberg deletion vectors keep exactly the rows they do not delete", "
 	                                      {4096, 1},
 	                                      {5000, 1},
 	                                      {6000, STANDARD_VECTOR_SIZE},
+	                                      {dense_start, STANDARD_VECTOR_SIZE},
+	                                      {dense_start - 100, STANDARD_VECTOR_SIZE},
+	                                      {alternating_start, STANDARD_VECTOR_SIZE},
+	                                      {alternating_start + 1, STANDARD_VECTOR_SIZE},
 	                                      {key_size - 1000, STANDARD_VECTOR_SIZE},
 	                                      {key_size - 1, 2},
 	                                      {2 * key_size - 5, 10},
@@ -701,6 +712,8 @@ TEST_CASE("Iceberg deletion vectors keep exactly the rows they do not delete", "
 		INFO("rows " << range.first << " to " << range.first + range.second);
 		REQUIRE(filtered(*filter, range.first, range.second) == expected(range.first, range.second));
 	}
+	REQUIRE(filtered(*filter, dense_start, STANDARD_VECTOR_SIZE).empty());
+	REQUIRE(filtered(*filter, alternating_start, STANDARD_VECTOR_SIZE).size() == STANDARD_VECTOR_SIZE / 2);
 
 	//! Threads that share one filter, as the threads scanning one data file do, each get their own rows
 	vector<std::thread> threads;
