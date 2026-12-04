@@ -20,6 +20,7 @@
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "planning/iceberg_manifest_read_state.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
@@ -447,6 +448,24 @@ TEST_CASE("Iceberg concurrent nested filter lookups retain extracted and missing
 	REQUIRE_FALSE(y_filter->EvaluateWithConstant(context, Value(2)));
 	REQUIRE(parent->Equals(*original));
 	Query(connection, "COMMIT");
+}
+
+TEST_CASE("Iceberg cursors borrow the same manifest batch across appends", "[iceberg_planning]") {
+	ManifestEntryReadState state;
+	vector<IcebergManifestDataFile> files(1);
+	auto *original_file = &files.front().file;
+	state.PushBatch(ManifestReadBatch(std::move(files)));
+
+	IcebergDataViewCursor first;
+	REQUIRE(state.TryReadBatch(first));
+	for (idx_t i = 0; i < 1024; i++) {
+		state.PushBatch(ManifestReadBatch(i, 0, 1));
+	}
+	IcebergDataViewCursor replay;
+	REQUIRE(state.TryReadBatch(replay));
+	REQUIRE(replay.current_batch.get() == first.current_batch.get());
+	auto &batch_files = std::get<vector<IcebergManifestDataFile>>(replay.current_batch->source);
+	REQUIRE(&batch_files.front().file == original_file);
 }
 
 TEST_CASE("Iceberg data file batches preserve inheritance across batches and views", "[iceberg_planning]") {
@@ -1653,6 +1672,83 @@ TEST_CASE("Iceberg delete manifests are read by waiting threads and by async thr
 	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(single_data_file ? 6 : 12));
 	// Both read tasks ran at once: the second on the thread that waits for the load, or on an async thread.
 	REQUIRE(overlapping_opens == 2);
+}
+
+TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan views", "[iceberg_planning]") {
+	PlanningTest test;
+	auto &connection = test.connection;
+	Query(connection, "SET threads=3");
+	Query(connection, "SET async_threads=0");
+	Query(connection, "SET enable_external_file_cache=false");
+	const auto manifest_dir = FileSystem::CreateLocal()->JoinPath(FileSystem::GetWorkingDirectory(), "data",
+	                                                              "persistent", "leaf_planning_manifests");
+	connection.BeginTransaction();
+	auto schema = make_shared_ptr<IcebergTableSchema>();
+	schema->schema_id = 0;
+	auto metadata = make_shared_ptr<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
+	metadata->iceberg_version = 4;
+	metadata->location = manifest_dir;
+	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
+	IcebergSnapshot snapshot(0, 1);
+	snapshot.root_manifest = IcebergRootManifestRef {"root.parquet"};
+	auto scan_info =
+	    make_shared_ptr<IcebergScanInfo>(manifest_dir, metadata, IcebergSnapshotScanInfo {snapshot, 0}, *schema);
+	IcebergScanPlanner planner(*connection.context, std::move(scan_info), manifest_dir, {});
+	auto view = planner.CreateView({});
+	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
+	SECTION("Two distinct leaf files open concurrently") {
+		auto gate = make_uniq<OverlappingOpensFileSystem>(
+		    unordered_set<string> {manifest_dir + "/a.parquet", manifest_dir + "/b.parquet"});
+		auto &opens = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		auto replay = std::async(std::launch::async, [&] { return view->GetTotalFileCount(); });
+		REQUIRE(planner.GetTotalFileCount() == 4101);
+		REQUIRE(replay.get() == 4101);
+		REQUIRE(opens.MaxOverlappingOpens() == 2);
+		fs.UnregisterSubSystem("OverlappingOpensFileSystem");
+	}
+	SECTION("A blocked leaf leaves other batches available") {
+		auto gate = make_uniq<GatedManifestFileSystem>(manifest_dir + "/a.parquet", 0);
+		auto &held = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		// Returning the direct file starts both leaf workers. One stays inside OpenFile until released.
+		REQUIRE(planner.GetDataFileDescriptor(0)->first_row_id == 4100);
+		auto entered = held.WaitForReader();
+		auto other_leaf = std::async(std::launch::async, [&] { return view->GetDataFileDescriptor(2050); });
+		auto streamed = other_leaf.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+		held.Release();
+		auto last = other_leaf.get();
+		fs.UnregisterSubSystem("GatedManifestFileSystem");
+		REQUIRE(entered);
+		REQUIRE(streamed);
+		REQUIRE(last);
+		REQUIRE(last->first_row_id == 4099);
+		REQUIRE(planner.GetTotalFileCount() == 4101);
+	}
+	SECTION("Both views observe an interrupted leaf") {
+		auto gate = make_uniq<GatedManifestFileSystem>(manifest_dir + "/a.parquet", 2);
+		auto &held = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		REQUIRE(planner.GetDataFileDescriptor(0)->first_row_id == 4100);
+		auto entered = held.WaitForReader();
+		auto consume = [](IcebergScanPlanner &scan) {
+			try {
+				scan.GetTotalFileCount();
+			} catch (const std::exception &ex) {
+				return ErrorData(ex).Type();
+			}
+			return ExceptionType::INVALID;
+		};
+		auto first = std::async(std::launch::async, [&] { return consume(planner); });
+		auto second = std::async(std::launch::async, [&] { return consume(*view); });
+		held.Release();
+		auto first_error = first.get();
+		auto second_error = second.get();
+		fs.UnregisterSubSystem("GatedManifestFileSystem");
+		REQUIRE(entered);
+		REQUIRE(first_error == ExceptionType::INTERRUPT);
+		REQUIRE(second_error == first_error);
+	}
 }
 
 TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction", "[iceberg_planning]") {

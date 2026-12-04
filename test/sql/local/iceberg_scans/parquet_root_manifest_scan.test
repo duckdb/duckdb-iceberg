@@ -1,0 +1,105 @@
+# name: test/sql/local/iceberg_scans/parquet_root_manifest_scan.test
+# description: Check the missing table location fallback and unsupported root manifest entries
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE MACRO snapshot(root) AS {'snapshot-id':1,'sequence-number':1,'timestamp-ms':500,'schema-id':0,
+	'summary':{'operation':'append'},'root-manifest':root,'first-row-id':0,'added-rows':4101};
+
+statement ok
+CREATE MACRO metadata(snap) AS (SELECT json_merge_patch(content::JSON, json_object(
+	'location','{TEMP_DIR_ABSOLUTE}','current-snapshot-id',1,'last-sequence-number',1,'next-row-id',4101,
+	'snapshots',[snap], 'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
+
+# The table directory supplies the base for relative root, leaf and data paths when metadata omits location.
+foreach file root a b
+
+statement ok
+COPY (SELECT content FROM read_blob('data/persistent/leaf_planning_manifests/{file}.parquet'))
+	TO '{TEMP_DIR}/{file}.parquet' (FORMAT BLOB);
+
+endloop
+
+statement ok
+COPY (SELECT json_merge_patch(metadata(struct_insert(snapshot('root.parquet'), "root-size-in-bytes" := size)),
+	'{"location":null}') FROM read_blob('{TEMP_DIR}/root.parquet'))
+TO '{TEMP_DIR}/metadata' (FORMAT CSV, PER_THREAD_OUTPUT, FILENAME_PATTERN 'v{i}.metadata',
+	FILE_EXTENSION 'json', HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE suffix(file_path, '{TEMP_DIR}/direct.parquet'))
+FROM iceberg_scan_plan('{TEMP_DIR}', version = '0');
+----
+4101	1
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/metadata/v0.metadata.json');
+----
+4101
+
+# These roots carry metadata that DuckDB must reject before opening a data file.
+statement ok
+CREATE VIEW tracked AS SELECT 0 AS kind, path, 'parquet' AS fmt, 1::BIGINT AS bytes, 1::BIGINT AS rows,
+	{'state':1,'snap':1::BIGINT,'seq':1::BIGINT,'file_seq':1::BIGINT,'first_id':first_id::BIGINT} AS lineage
+	FROM (VALUES ('one.parquet',0), ('two.parquet',1)) t(path,first_id);
+
+statement ok
+SET VARIABLE ids = {kind:134,path:100,fmt:101,bytes:104,rows:103,
+	lineage:{__duckdb_field_id:147,state:0,snap:1,seq:3,file_seq:4,first_id:142}};
+
+# An unsupported overlay at the end of a root must be detected even for a limited or count-only scan.
+statement ok
+COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN {'loc':'unused.puffin','off':0::BIGINT,'len':2::BIGINT,
+	'card':1::BIGINT} END AS dv FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-dv.parquet'
+	(FIELD_IDS struct_insert(getvariable('ids'), dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}),
+	 KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata(snapshot('with-dv.parquet'))) TO '{TEMP_DIR}/dv.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT id FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json') LIMIT 1;
+----
+<REGEX>:.*with a deletion vector is not supported.*
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json');
+----
+<REGEX>:.*with a deletion vector is not supported.*
+
+# The Spark upgrade case covers an Avro data manifest. Exercise a carried-forward delete manifest here.
+statement ok
+COPY (SELECT * REPLACE (CASE WHEN path = 'two.parquet' THEN 4 ELSE kind END AS kind,
+	CASE WHEN path = 'two.parquet' THEN 'avro' ELSE fmt END AS fmt),
+	CASE WHEN path = 'two.parquet' THEN {'v':0,'a':1,'e':0,'m':0,'d':0,'r':0,'ar':1::BIGINT,
+	'er':0::BIGINT,'mr':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'seq':7::BIGINT} END AS child
+	FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-delete.parquet'
+	(FIELD_IDS struct_insert(getvariable('ids'), child := {__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,
+	ar:512,er:513,mr:526,dr:514,rr:524,seq:516}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata(snapshot('with-delete.parquet'))) TO '{TEMP_DIR}/delete.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT id FROM iceberg_scan('{TEMP_DIR}/delete.metadata.json') LIMIT 1;
+----
+<REGEX>:.*Scanning live Avro child manifests.*is not supported.*
+
+statement ok
+COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN [{'loc':'columns.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGINT}]
+	END AS cols FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-columns.parquet'
+	(FIELD_IDS struct_insert(getvariable('ids'), cols := {__duckdb_field_id:158,element:{__duckdb_field_id:159,
+	loc:160,ids:{__duckdb_field_id:161,element:162},fmt:163,bytes:164}}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata(snapshot('with-columns.parquet'))) TO '{TEMP_DIR}/columns.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/columns.metadata.json');
+----
+<REGEX>:.*with column files is not supported.*

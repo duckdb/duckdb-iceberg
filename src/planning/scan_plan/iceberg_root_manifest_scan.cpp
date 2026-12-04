@@ -2,9 +2,11 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/expression/iceberg_value.hpp"
+#include "core/metadata/manifest/mumbling_bitmap.hpp"
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
-#include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 
 namespace duckdb {
 namespace {
@@ -13,7 +15,18 @@ bool IsLive(IcebergTrackingStatus status) {
 	return status != IcebergTrackingStatus::DELETED && status != IcebergTrackingStatus::REPLACED;
 }
 
-void BindRootFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTableSchema &schema, IcebergDataFile &file) {
+OpenFileInfo ManifestFileInfo(const IcebergScanPlanContext &context, const string &location, optional<int64_t> size) {
+	OpenFileInfo file(IcebergUtils::ResolveTableRelativeLocation(context.path, location));
+	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	context.file_secret.Apply(file);
+	if (size) {
+		file.extended_info->options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(*size));
+	}
+	file.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+	return file;
+}
+
+void BindFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTableSchema &schema, IcebergDataFile &file) {
 	if (!entry.content_stats) {
 		return;
 	}
@@ -53,7 +66,7 @@ void BindRootFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTable
 	}
 }
 
-IcebergDataFile BindRootFile(IcebergTrackedDataFile &entry, const IcebergScanPlanContext &context) {
+IcebergManifestDataFile BindDataFile(const IcebergScanPlanContext &context, IcebergTrackedDataFile &entry) {
 	if (entry.deletion_vector) {
 		throw NotImplementedException("Scanning V4 data file '%s' with a deletion vector is not supported",
 		                              entry.location);
@@ -68,9 +81,12 @@ IcebergDataFile BindRootFile(IcebergTrackedDataFile &entry, const IcebergScanPla
 		throw NotImplementedException("Scanning V4 data file '%s' in format '%s' is not supported", entry.location,
 		                              entry.file_format);
 	}
+	if (!entry.tracking.sequence_number || !entry.tracking.file_sequence_number) {
+		throw InvalidInputException("Missing sequence number for V4 data file '%s'", entry.location);
+	}
 	IcebergDataFile file;
 	file.content = IcebergManifestEntryContentType::DATA;
-	file.file_path = IcebergUtils::ResolveV4Path(context.path, entry.location);
+	file.file_path = IcebergUtils::ResolveTableRelativeLocation(context.path, entry.location);
 	file.file_format = std::move(entry.file_format);
 	file.file_size_in_bytes = entry.file_size_in_bytes;
 	file.record_count = entry.record_count;
@@ -97,9 +113,93 @@ IcebergDataFile BindRootFile(IcebergTrackedDataFile &entry, const IcebergScanPla
 			}
 		}
 	}
-	BindRootFileMetrics(entry, context.schema, file);
-	return file;
+	BindFileMetrics(entry, context.schema, file);
+	return {std::move(file), entry.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID), *entry.tracking.sequence_number};
 }
+
+class LeafManifestReadTask : public ManifestReadTask {
+public:
+	LeafManifestReadTask(TaskExecutor &executor, ManifestEntryReadState &batches, const IcebergScanPlanContext &context,
+	                     const vector<IcebergDataManifestRef> &manifests, atomic<idx_t> &next_leaf)
+	    : ManifestReadTask(executor, batches), context(context), manifests(manifests), next_leaf(next_leaf) {
+	}
+
+	TaskExecutionResult ExecuteTaskStep() override {
+		if (executor.IsCancelled() || executor.HasError()) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		context.context.InterruptCheck();
+		if (!reader) {
+			auto index = next_leaf++;
+			if (index >= manifests.size()) {
+				return TaskExecutionResult::TASK_FINISHED;
+			}
+			manifest = &manifests[index];
+			auto file = ManifestFileInfo(context, manifest->location, manifest->file_size_in_bytes);
+			reader = make_uniq<ParquetManifestReader>(context.context, file);
+			(void)context.metadata.GetSchemaFromId(reader->header.schema_id);
+			next_row_id = *manifest->tracking.first_row_id;
+		}
+		vector<IcebergTrackedDataFile> entries;
+		auto first_position = reader->RowsRead();
+		auto has_entries = reader->ReadEntries(entries);
+		auto end = reader->RowsRead();
+		auto expected = NumericCast<idx_t>(manifest->record_count);
+		if (end > expected || (!has_entries && end != expected)) {
+			throw InvalidInputException("Leaf manifest '%s' contains %llu entries, expected %llu", manifest->location,
+			                            end, expected);
+		}
+		if (has_entries) {
+			PublishEntries(first_position, entries);
+		} else {
+			reader.reset();
+		}
+		return TaskExecutionResult::TASK_NOT_FINISHED;
+	}
+
+	string TaskType() const override {
+		return "IcebergLeafManifestReadTask";
+	}
+
+private:
+	void PublishEntries(idx_t position, vector<IcebergTrackedDataFile> &entries) {
+		vector<IcebergManifestDataFile> files;
+		for (auto &entry : entries) {
+			auto pos = position++;
+			auto &tracking = entry.tracking;
+			if (!IsLive(tracking.status)) {
+				continue;
+			}
+			// A file masked by a later snapshot still consumes its inherited row IDs.
+			if (!tracking.first_row_id) {
+				tracking.first_row_id = next_row_id;
+				if (!TryAddOperator::Operation(next_row_id, entry.record_count, next_row_id)) {
+					throw InvalidInputException("Inherited row ID overflows in leaf manifest '%s'", manifest->location);
+				}
+			}
+			auto &dv = manifest->manifest_info.dv;
+			if (dv && pos < MUMBLING_MAX_POSITIONS && dv->contains(NumericCast<uint32_t>(pos))) {
+				continue;
+			}
+			if (tracking.status == IcebergTrackingStatus::ADDED) {
+				tracking.sequence_number = tracking.sequence_number.value_or(*manifest->tracking.sequence_number);
+				tracking.file_sequence_number =
+				    tracking.file_sequence_number.value_or(*manifest->tracking.sequence_number);
+			}
+			files.push_back(BindDataFile(context, entry));
+		}
+		if (!files.empty()) {
+			batches->PushBatch(ManifestReadBatch(std::move(files)));
+		}
+	}
+
+	const IcebergScanPlanContext &context;
+	const vector<IcebergDataManifestRef> &manifests;
+	atomic<idx_t> &next_leaf;
+	optional_ptr<const IcebergDataManifestRef> manifest;
+	unique_ptr<ParquetManifestReader> reader;
+	int64_t next_row_id = 0;
+};
 
 } // namespace
 
@@ -107,48 +207,50 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 	if (ref.key_id) {
 		throw NotImplementedException("Encrypted Iceberg root manifests are not supported");
 	}
-	OpenFileInfo file(IcebergUtils::ResolveV4Path(context.path, ref.location));
-	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	context.file_secret.Apply(file);
-	if (ref.size_in_bytes) {
-		file.extended_info->options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(*ref.size_in_bytes));
-	}
-	file.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+	auto file = ManifestFileInfo(context, ref.location, ref.size_in_bytes);
 	auto root = ParquetManifestReader::ReadRoot(context.context, file);
 	(void)context.metadata.GetSchemaFromId(root.schema_id);
-	vector<RootDataFile> files;
+	vector<IcebergManifestDataFile> files;
+	vector<IcebergDataManifestRef> leaves;
 	for (auto &tracked : root.entries) {
 		auto &tracking =
 		    std::visit([](const auto &entry) -> const IcebergTracking & { return entry.tracking; }, tracked);
 		if (!IsLive(tracking.status)) {
 			continue;
 		}
-		auto entry = std::get_if<IcebergTrackedDataFile>(&tracked);
-		if (!entry) {
-			throw NotImplementedException("Scanning live child manifests in Iceberg V4 root '%s' is not supported",
+		if (auto entry = std::get_if<IcebergTrackedDataFile>(&tracked)) {
+			files.push_back(BindDataFile(context, *entry));
+			continue;
+		}
+		auto manifest = std::get_if<IcebergDataManifestRef>(&tracked);
+		auto leaf = manifest ? std::get_if<IcebergLeafManifestRef>(&manifest->target) : nullptr;
+		if (!leaf) {
+			throw NotImplementedException("Scanning live Avro child manifests in Iceberg V4 root '%s' is not supported",
 			                              file.path);
 		}
-		files.push_back({BindRootFile(*entry, context), entry->spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
-		                 *tracking.sequence_number});
+		if (manifest->key_metadata) {
+			throw NotImplementedException("Scanning encrypted V4 leaf manifest '%s' is not supported",
+			                              manifest->location);
+		}
+		if (leaf->column_files && !leaf->column_files->empty()) {
+			throw NotImplementedException("Scanning V4 leaf manifest '%s' with column files is not supported",
+			                              manifest->location);
+		}
+		leaves.push_back(std::move(*manifest));
 	}
 	// Validate the entire root before publishing: a later entry can carry deletes for an earlier file.
+	leaf_manifests = std::move(leaves);
 	root_data_files = std::move(files);
 }
 
-bool IcebergManifestStore::TryGetRootDataFileBatch(IcebergDataFileScan &scan) const {
-	if (scan.next_root_file == root_data_files.size()) {
-		return false;
+void IcebergManifestStore::ScheduleLeafManifests(TaskExecutor &executor) {
+	auto &scheduler = TaskScheduler::GetScheduler(context.context);
+	auto threads = MinValue<idx_t>(scheduler.NumberOfThreads(), leaf_manifests.size());
+	vector<unique_ptr<BaseExecutorTask>> tasks;
+	for (idx_t i = 0; i < threads; i++) {
+		tasks.push_back(make_uniq<LeafManifestReadTask>(executor, read_state, context, leaf_manifests, next_leaf));
 	}
-	scan.files.clear();
-	scan.next_file = 0;
-	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, root_data_files.size() - scan.next_root_file);
-	scan.files.reserve(count);
-	for (idx_t i = 0; i < count; i++) {
-		auto &entry = root_data_files[scan.next_root_file++];
-		scan.files.push_back({entry.file, entry.spec_id, entry.sequence_number, entry.file.GetFirstRowId(),
-		                      IcebergRowLineageMode::COMMITTED, true});
-	}
-	return true;
+	executor.ScheduleTasks(std::move(tasks));
 }
 
 } // namespace duckdb

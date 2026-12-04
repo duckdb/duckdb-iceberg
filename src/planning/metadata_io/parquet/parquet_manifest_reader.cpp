@@ -104,38 +104,77 @@ IcebergTrackedManifestHeader ReadHeader(ClientContext &context, const OpenFileIn
 	return {*schema_id, *version};
 }
 
-template <class MANIFEST>
-MANIFEST ReadManifest(ClientContext &context, const OpenFileInfo &file) {
-	MANIFEST result;
-	static_cast<IcebergTrackedManifestHeader &>(result) = ReadHeader(context, file);
-	named_argument_map_t options;
-	options["hive_partitioning"] = Value::BOOLEAN(false);
-	options["binary_as_string"] = Value::BOOLEAN(false);
-	ManifestScan scan(context, "parquet_scan", file, std::move(options));
-	auto &columns = scan.bind->Cast<MultiFileBindData>().initial_reader->GetColumns();
-	TrackedFileDecoder decoder(columns);
-	auto projection = decoder.column_ids;
-	projection.push_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
-	scan.Initialize(context, projection);
-	while (scan.Next(context)) {
-		try {
-			decoder.Decode(scan.chunk, result);
-		} catch (const InvalidInputException &error) {
-			throw InvalidInputException("Parquet manifest '%s', row %llu: %s", file.path, result.entries.size(),
-			                            ErrorData(error).RawMessage());
-		}
-	}
-	return result;
-}
-
 } // namespace
 
+struct ParquetManifestScan {
+	ParquetManifestScan(ClientContext &context, const OpenFileInfo &file)
+	    : context(context), path(file.path), scan(context, "parquet_scan", file, ScanOptions()),
+	      decoder(scan.bind->Cast<MultiFileBindData>().initial_reader->GetColumns()) {
+		auto projection = decoder.column_ids;
+		projection.push_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+		scan.Initialize(context, projection);
+	}
+
+	static named_argument_map_t ScanOptions() {
+		named_argument_map_t options;
+		options["hive_partitioning"] = Value::BOOLEAN(false);
+		options["binary_as_string"] = Value::BOOLEAN(false);
+		return options;
+	}
+
+	template <class ENTRY>
+	bool Read(vector<ENTRY> &entries) {
+		if (!scan.Next(context)) {
+			return false;
+		}
+		auto previous_size = entries.size();
+		try {
+			decoder.Decode(scan.chunk, position, entries);
+		} catch (const InvalidInputException &error) {
+			throw InvalidInputException("Parquet manifest '%s', row %llu: %s", path,
+			                            position + (entries.size() - previous_size), ErrorData(error).RawMessage());
+		}
+		position += scan.chunk.size();
+		return true;
+	}
+
+	ClientContext &context;
+	string path;
+	ManifestScan scan;
+	TrackedFileDecoder decoder;
+	idx_t position = 0;
+};
+
+ParquetManifestReader::ParquetManifestReader(ClientContext &context, const OpenFileInfo &file)
+    : header(ReadHeader(context, file)), scan(make_uniq<ParquetManifestScan>(context, file)) {
+}
+
+ParquetManifestReader::~ParquetManifestReader() = default;
+
+idx_t ParquetManifestReader::RowsRead() const {
+	return scan->position;
+}
+
+bool ParquetManifestReader::ReadEntries(vector<IcebergTrackedDataFile> &entries) {
+	return scan->Read(entries);
+}
+
 IcebergRootManifest ParquetManifestReader::ReadRoot(ClientContext &context, const OpenFileInfo &file) {
-	return ReadManifest<IcebergRootManifest>(context, file);
+	ParquetManifestReader reader(context, file);
+	IcebergRootManifest root;
+	static_cast<IcebergTrackedManifestHeader &>(root) = reader.header;
+	while (reader.scan->Read(root.entries)) {
+	}
+	return root;
 }
 
 IcebergLeafManifest ParquetManifestReader::ReadLeaf(ClientContext &context, const OpenFileInfo &file) {
-	return ReadManifest<IcebergLeafManifest>(context, file);
+	ParquetManifestReader reader(context, file);
+	IcebergLeafManifest leaf;
+	static_cast<IcebergTrackedManifestHeader &>(leaf) = reader.header;
+	while (reader.ReadEntries(leaf.entries)) {
+	}
+	return leaf;
 }
 
 } // namespace duckdb

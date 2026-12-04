@@ -1,0 +1,25 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_upgrade.test
+# description: Read the pre-upgrade snapshot and detect its carried-forward Avro manifest in the Spark-written V4 root
+# group: [reads]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+set ignore_error_messages
+
+statement ok
+SET VARIABLE before_upgrade = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.v4_fixture.reference_upgrade)
+	WHERE sequence_number = 1);
+
+query I
+SELECT id FROM my_datalake.v4_fixture.reference_upgrade AT (VERSION => getvariable('before_upgrade'));
+----
+11
+
+statement error
+SELECT id FROM my_datalake.v4_fixture.reference_upgrade LIMIT 1;
+----
+<REGEX>:.*Scanning live Avro child manifests.*is not supported.*

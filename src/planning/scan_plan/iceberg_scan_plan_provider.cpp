@@ -43,25 +43,37 @@ void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
 	scan.files.clear();
 	scan.next_file = 0;
 	auto &cursor = scan.manifest_cursor;
-	while (TryGetNextBatch(cursor)) {
-		auto &batch = cursor.current_batch;
-		if (!scan.matching_manifests[batch.manifest_list_entry_idx] || cursor.current_batch_offset == batch.end_index) {
-			cursor.has_current_batch = false;
+	while (cursor.current_batch || TryGetNextBatch(cursor)) {
+		auto &batch = *cursor.current_batch;
+		auto manifest_idx = std::get_if<idx_t>(&batch.source);
+		if (cursor.current_batch_offset == batch.end_index ||
+		    (manifest_idx && !scan.matching_manifests[*manifest_idx])) {
+			cursor.current_batch = nullptr;
 			continue;
 		}
-		auto &manifest = scan.manifests[batch.manifest_list_entry_idx];
-		auto &entries = manifest.entry.GetManifestEntries();
 		// Cached and server-planned batches may span a whole manifest. Bind a bounded range in file order.
 		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, batch.end_index - cursor.current_batch_offset);
 		scan.files.reserve(count);
-		for (idx_t i = 0; i < count; i++) {
-			scan.files.push_back(manifest.BindEntry(entries[cursor.current_batch_offset + i]));
+		if (manifest_idx) {
+			auto &manifest = scan.manifests[*manifest_idx];
+			auto &entries = manifest.entry.GetManifestEntries();
+			for (idx_t i = 0; i < count; i++) {
+				scan.files.push_back(manifest.BindEntry(entries[cursor.current_batch_offset + i]));
+			}
+		} else {
+			auto &files = std::get<vector<IcebergManifestDataFile>>(batch.source);
+			for (idx_t i = 0; i < count; i++) {
+				auto &entry = files[cursor.current_batch_offset + i];
+				scan.files.push_back({entry.file, entry.spec_id, entry.sequence_number, entry.file.GetFirstRowId(),
+				                      IcebergRowLineageMode::COMMITTED, true});
+			}
 		}
 		cursor.current_batch_offset += count;
-		cursor.has_current_batch = cursor.current_batch_offset < batch.end_index;
+		if (cursor.current_batch_offset == batch.end_index) {
+			cursor.current_batch = nullptr;
+		}
 		return;
 	}
-	FinishScanTasks();
 }
 
 unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanPlanState &shared_state,

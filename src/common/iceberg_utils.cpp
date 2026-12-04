@@ -396,7 +396,7 @@ string IcebergUtils::GetFullPath(const string &iceberg_path, const string &relat
 	                                    iceberg_path, relative_file_path);
 }
 
-string IcebergUtils::ResolveV4Path(const string &table_location, const string &location) {
+string IcebergUtils::ResolveTableRelativeLocation(const string &table_location, const string &location) {
 	if (location.empty()) {
 		throw InvalidConfigurationException("Empty file location in Iceberg V4 metadata");
 	}
