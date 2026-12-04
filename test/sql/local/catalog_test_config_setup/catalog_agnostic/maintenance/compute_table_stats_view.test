@@ -1,0 +1,33 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/compute_table_stats_view.test
+# description: iceberg_compute_table_stats refuses the name of a view
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env VIEW_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.compute_table_stats_view;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.compute_table_stats_view_source;
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_view_source (id INTEGER);
+
+statement ok
+CREATE VIEW my_datalake.default.compute_table_stats_view AS
+SELECT id FROM my_datalake.default.compute_table_stats_view_source;
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_view');
+----
+iceberg_compute_table_stats: 'my_datalake."default".compute_table_stats_view' is not a table
+
+statement ok
+DROP VIEW my_datalake.default.compute_table_stats_view;
+
+statement ok
+DROP TABLE my_datalake.default.compute_table_stats_view_source;

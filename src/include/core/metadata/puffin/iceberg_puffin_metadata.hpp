@@ -57,8 +57,14 @@ public:
 	//! The QueryContext attributes the written bytes to the query's I/O metrics ("Data Written").
 	IcebergPuffinWriter(FileSystem &fs, const string &path, QueryContext context = QueryContext());
 	idx_t WriteBlob(const vector<data_t> &blob, IcebergPuffinBlobMetadata metadata);
+	//! Add a property of the file as a whole, such as 'created-by'.
+	void AddFileProperty(const string &key, const string &value);
 	//! Write the footer, close the file, and return the shared file size.
 	idx_t Finish();
+	//! The size of the footer Finish wrote, from its opening magic to the end of the file.
+	idx_t GetFooterSize() const {
+		return footer_size;
+	}
 	const string &GetPath() const {
 		return writer.path;
 	}
@@ -66,6 +72,9 @@ public:
 private:
 	BufferedFileWriter writer;
 	vector<IcebergPuffinBlobMetadata> blobs;
+	//! File properties, in the order they were added
+	vector<pair<string, string>> properties;
+	idx_t footer_size = 0;
 };
 
 class IcebergPuffinReader {

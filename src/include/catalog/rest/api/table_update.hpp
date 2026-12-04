@@ -7,6 +7,7 @@
 
 #include "catalog/rest/api/iceberg_table_update.hpp"
 #include "catalog/rest/api/iceberg_table_requirement.hpp"
+#include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -196,6 +197,17 @@ struct RemoveSnapshots : public IcebergTableUpdate {
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 
 	vector<int64_t> snapshot_ids;
+};
+
+//! Register a statistics file for its snapshot through REST "set-statistics".
+//! The file replaces the one the snapshot had.
+struct SetStatistics : public IcebergTableUpdate {
+	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::SET_STATISTICS;
+
+	explicit SetStatistics(IcebergStatisticsFile statistics_file);
+	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
+
+	IcebergStatisticsFile statistics_file;
 };
 
 struct SetLocation : public IcebergTableUpdate {
