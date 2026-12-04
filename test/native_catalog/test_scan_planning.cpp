@@ -1569,6 +1569,103 @@ TEST_CASE("Iceberg delete manifests are read by waiting threads and by async thr
 	REQUIRE(overlapping_opens == 2);
 }
 
+TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan views", "[iceberg_planning]") {
+	PlanningTest test;
+	auto &connection = test.connection;
+	Query(connection, "SET threads=3");
+	Query(connection, "SET async_threads=0");
+	Query(connection, "SET enable_external_file_cache=false");
+	const string header = "KV_METADATA {'schema-id':'0','format-version':'4'}";
+	for (auto name : {"a", "b"}) {
+		Query(connection,
+		      StringUtil::Format(
+		          "COPY (SELECT 0 kind, '%s-' || i path, 'parquet' fmt, 1::BIGINT bytes, 1::BIGINT rows, {s:1} tr "
+		          "FROM range(2050) r(i) ORDER BY i) TO '%s/%s.parquet' (ROW_GROUP_SIZE 2048, "
+		          "FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,tr:{__duckdb_field_id:147,s:0}}, %s)",
+		          name, test.root, name, header));
+	}
+	Query(connection,
+	      StringUtil::Format(
+	          "COPY (SELECT 3 kind, IF(filename='%s/a.parquet','a.parquet','b.parquet') path, 'parquet' fmt, size "
+	          "bytes, 2050::BIGINT rows, "
+	          "{s:1,id:1::BIGINT,seq:1::BIGINT,fseq:1::BIGINT,first_id:IF(path='a.parquet',0,2050)::BIGINT} tr, "
+	          "{v:4,a:2050,e:0,m:0,d:0,r:0,ar:2050::BIGINT,er:0::BIGINT,mr:0::BIGINT,dr:0::BIGINT,rr:0::BIGINT,"
+	          "seq:1::BIGINT} info FROM read_blob('%s/?.parquet') "
+	          "UNION ALL SELECT 0,'direct','parquet',1,1,{s:1,id:1,seq:1,fseq:1,first_id:4100},NULL) "
+	          "TO '%s/root.parquet' (FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,"
+	          "tr:{__duckdb_field_id:147,s:0,id:1,seq:3,fseq:4,first_id:142},"
+	          "info:{__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,ar:512,er:513,mr:526,dr:514,rr:524,seq:"
+	          "516}}, %s)",
+	          test.root, test.root, test.root, header));
+	connection.BeginTransaction();
+	auto schema = make_shared_ptr<IcebergTableSchema>();
+	schema->schema_id = 0;
+	auto metadata = make_shared_ptr<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
+	metadata->iceberg_version = 4;
+	metadata->location = test.root;
+	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
+	IcebergSnapshot snapshot(0, 1);
+	snapshot.root_manifest = IcebergRootManifestRef {"root.parquet"};
+	auto scan_info =
+	    make_shared_ptr<IcebergScanInfo>(test.root, metadata, IcebergSnapshotScanInfo {snapshot, 0}, *schema);
+	IcebergScanPlanner planner(*connection.context, std::move(scan_info), test.root, {});
+	auto view = planner.CreateView({});
+	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
+	SECTION("Two distinct leaf files open concurrently") {
+		auto gate = make_uniq<OverlappingOpensFileSystem>(
+		    unordered_set<string> {test.root + "/a.parquet", test.root + "/b.parquet"});
+		auto &opens = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		auto replay = std::async(std::launch::async, [&] { return view->GetTotalFileCount(); });
+		REQUIRE(planner.GetTotalFileCount() == 4101);
+		REQUIRE(replay.get() == 4101);
+		REQUIRE(opens.MaxOverlappingOpens() == 2);
+		fs.UnregisterSubSystem("OverlappingOpensFileSystem");
+	}
+	SECTION("A blocked leaf leaves other batches available") {
+		auto gate = make_uniq<GatedManifestFileSystem>(test.root + "/a.parquet", 0);
+		auto &held = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		// Returning the direct file starts both leaf workers. One stays inside OpenFile until released.
+		REQUIRE(planner.GetDataFileDescriptor(0)->first_row_id == 4100);
+		auto entered = held.WaitForReader();
+		auto other_leaf = std::async(std::launch::async, [&] { return view->GetDataFileDescriptor(2050); });
+		auto streamed = other_leaf.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+		held.Release();
+		auto last = other_leaf.get();
+		fs.UnregisterSubSystem("GatedManifestFileSystem");
+		REQUIRE(entered);
+		REQUIRE(streamed);
+		REQUIRE(last);
+		REQUIRE(last->first_row_id == 4099);
+		REQUIRE(planner.GetTotalFileCount() == 4101);
+	}
+	SECTION("Both views observe an interrupted leaf") {
+		auto gate = make_uniq<GatedManifestFileSystem>(test.root + "/a.parquet", 2);
+		auto &held = *gate;
+		fs.RegisterSubSystem(std::move(gate));
+		REQUIRE(planner.GetDataFileDescriptor(0)->first_row_id == 4100);
+		auto entered = held.WaitForReader();
+		auto consume = [](IcebergScanPlanner &scan) {
+			try {
+				scan.GetTotalFileCount();
+			} catch (const std::exception &ex) {
+				return ErrorData(ex).Type();
+			}
+			return ExceptionType::INVALID;
+		};
+		auto first = std::async(std::launch::async, [&] { return consume(planner); });
+		auto second = std::async(std::launch::async, [&] { return consume(*view); });
+		held.Release();
+		auto first_error = first.get();
+		auto second_error = second.get();
+		fs.UnregisterSubSystem("GatedManifestFileSystem");
+		REQUIRE(entered);
+		REQUIRE(first_error == ExceptionType::INTERRUPT);
+		REQUIRE(second_error == first_error);
+	}
+}
+
 TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction", "[iceberg_planning]") {
 	PlanningTest test;
 	Query(test.connection, "SET iceberg_enable_manifest_cache=false");

@@ -153,7 +153,7 @@ static bool ManifestMayMatch(const IcebergFilePruner &pruner, const IcebergManif
 	return pruner.ManifestMatchesFilter(manifest);
 }
 
-void IcebergScanPlanner::InitializeView(annotated_lock_guard<annotated_mutex> &guard) const {
+void IcebergScanPlanner::InitializeView() const {
 	if (view_initialized) {
 		return;
 	}
@@ -190,17 +190,14 @@ void IcebergScanPlanner::InitializeView(annotated_lock_guard<annotated_mutex> &g
 	view_initialized = true;
 }
 
-optional_ptr<const IcebergResolvedDataFile>
-IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mutex> &guard) const {
-	InitializeView(guard);
-	auto &provider = GetScanPlanProvider();
-	provider.StartDataManifestScan(data_scan.matching_manifests, table_filters.FilterCount());
+bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanProvider &provider) const {
 	auto &transaction_data = shared_state->Configuration().scan_info->transaction_data;
-	while (file_id >= data_files.size()) {
+	// Applying a scan order needs every matching file. An unordered scan can stop at the requested file.
+	while (file_id >= data_files.size() || scan_order.IsPending()) {
 		if (data_scan.next_file == data_scan.files.size()) {
 			provider.GetDataFileBatch(data_scan);
 			if (data_scan.files.empty()) {
-				return nullptr;
+				return false;
 			}
 		}
 		auto &data = data_scan.files[data_scan.next_file++];
@@ -226,18 +223,34 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 			data_files.push_back(data);
 		}
 	}
-	return data_files[file_id];
+	return true;
 }
 
-void IcebergScanPlanner::EnsureScanOrderApplied(annotated_lock_guard<annotated_mutex> &guard) const {
-	if (!scan_order.IsPending()) {
-		return;
+optional<IcebergResolvedDataFile> IcebergScanPlanner::GetDataFile(idx_t file_id) const {
+	while (true) {
+		optional_ptr<IcebergScanPlanProvider> provider;
+		idx_t next_batch;
+		{
+			annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+			InitializeView();
+			provider = &GetScanPlanProvider();
+			provider->StartDataManifestScan(data_scan.matching_manifests, table_filters.FilterCount());
+			if (ConsumeDataFileBatches(file_id, *provider)) {
+				return data_files[file_id];
+			}
+			next_batch = data_scan.manifest_cursor.next_batch_idx;
+		}
+		// Help the readers or wait for their next batch without holding up another scan view.
+		if (!provider->WaitForDataFileBatch(next_batch)) {
+			annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+			provider->FinishScanTasks();
+			scan_order.Apply(context, GetSchema(), has_matching_delete_manifests.load(), data_files);
+			if (file_id >= data_files.size()) {
+				return nullopt;
+			}
+			return data_files[file_id];
+		}
 	}
-	idx_t materialized = 0;
-	while (GetDataFile(materialized, guard)) {
-		materialized++;
-	}
-	scan_order.Apply(context, GetSchema(), has_matching_delete_manifests.load(), data_files);
 }
 
 IcebergDataFileDescriptor IcebergScanPlanner::CreateDataFileDescriptor(const IcebergResolvedDataFile &entry) const {
@@ -258,26 +271,21 @@ IcebergDataFileDescriptor IcebergScanPlanner::CreateDataFileDescriptor(const Ice
 }
 
 optional<IcebergDataFileDescriptor> IcebergScanPlanner::GetDataFileDescriptor(idx_t file_id) const {
-	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-	GetDataFile(file_id, guard);
-	EnsureScanOrderApplied(guard);
-	if (file_id >= data_files.size()) {
+	auto entry = GetDataFile(file_id);
+	if (!entry) {
 		return nullopt;
 	}
-	return CreateDataFileDescriptor(data_files[file_id]);
+	return CreateDataFileDescriptor(*entry);
 }
 
 optional<IcebergFileScanTask> IcebergScanPlanner::GetScanTask(idx_t file_id) const {
-	optional<IcebergResolvedDataFile> entry;
+	auto entry = GetDataFile(file_id);
+	if (!entry) {
+		return nullopt;
+	}
 	IcebergFileScanTask task;
 	{
 		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-		GetDataFile(file_id, guard);
-		EnsureScanOrderApplied(guard);
-		if (file_id >= data_files.size()) {
-			return nullopt;
-		}
-		entry.emplace(data_files[file_id]);
 		task = IcebergFileScanTask(CreateDataFileDescriptor(*entry));
 		task.partition_constants = IcebergPartitionConstants::Resolve(
 		    context, task.partition_spec_id, entry->file.partition_info, GetMetadata(), GetSchema());
@@ -308,7 +316,7 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 		return nullptr;
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-	InitializeView(guard);
+	InitializeView();
 	auto cardinality = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
 	                                         delete_manifest_matches)
 	                       .EstimateCardinality();
@@ -363,7 +371,7 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 	if (transaction_data && !transaction_data->manifest_deletes.IsEmpty()) {
 		return;
 	}
-	InitializeView(guard);
+	InitializeView();
 	auto count = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
 	                                   delete_manifest_matches)
 	                 .ExactRowCount();
@@ -393,7 +401,7 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 	optional_ptr<IcebergScanPlanProvider> provider;
 	{
 		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-		InitializeView(guard);
+		InitializeView();
 		provider = &GetScanPlanProvider();
 	}
 	// Descriptors and view filters are frozen. Only cursor/data-file publication

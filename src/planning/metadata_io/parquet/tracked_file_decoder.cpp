@@ -337,10 +337,10 @@ void ReadManifestRef(const Record &row, const Record &info, bool data_manifest, 
 	out.min_sequence_number = info.Count<int64_t>(516);
 }
 
-void Append(const Record &row, IcebergRootManifest &root) {
+void Append(const Record &row, vector<IcebergTrackedFile> &root) {
 	auto content = row.Required<int32_t>(CONTENT_TYPE);
 	if (content == DATA) {
-		root.entries.emplace_back(ReadDataFile(row, true));
+		root.emplace_back(ReadDataFile(row, true));
 		return;
 	}
 	if (content != DATA_MANIFEST && content != DELETE_MANIFEST) {
@@ -367,36 +367,36 @@ void Append(const Record &row, IcebergRootManifest &root) {
 		if (parquet) {
 			ref.target = IcebergLeafManifestRef {ReadColumnFiles(row), nullptr};
 		}
-		root.entries.emplace_back(std::move(ref));
+		root.emplace_back(std::move(ref));
 	} else {
 		IcebergDeleteManifestRef ref;
 		ReadManifestRef(row, info, false, ref);
-		root.entries.emplace_back(std::move(ref));
+		root.emplace_back(std::move(ref));
 	}
 }
 
-void Append(const Record &row, IcebergLeafManifest &leaf) {
+void Append(const Record &row, vector<IcebergTrackedDataFile> &leaf) {
 	auto content = row.Required<int32_t>(CONTENT_TYPE);
 	if (content != DATA) {
 		throw InvalidInputException("Parquet leaf manifest requires DATA entries, found content_type %d", content);
 	}
-	leaf.entries.push_back(ReadDataFile(row, false));
+	leaf.push_back(ReadDataFile(row, false));
 }
 
-template <class MANIFEST>
-void DecodeRows(const TrackedFileSchema &schema, DataChunk &chunk, MANIFEST &manifest) {
+template <class ENTRY>
+void DecodeRows(const TrackedFileSchema &schema, DataChunk &chunk, idx_t first_position, vector<ENTRY> &entries) {
 	auto column_count = chunk.ColumnCount() - 1;
 	vector<Value> values(column_count);
 	for (idx_t row = 0; row < chunk.size(); row++) {
 		// Manifest deletion vectors address physical rows, including DELETED and REPLACED entries.
 		auto position = chunk.GetValue(column_count, row).GetValueUnsafe<int64_t>();
-		if (position != NumericCast<int64_t>(manifest.entries.size())) {
+		if (position != NumericCast<int64_t>(first_position + row)) {
 			throw InvalidInputException("Unexpected physical row %lld in Parquet manifest", position);
 		}
 		for (idx_t col = 0; col < column_count; col++) {
 			values[col] = chunk.GetValue(col, row);
 		}
-		Append({schema, values}, manifest);
+		Append({schema, values}, entries);
 	}
 }
 
@@ -449,12 +449,12 @@ TrackedFileDecoder::TrackedFileDecoder(const vector<MultiFileColumnDefinition> &
 	}
 }
 
-void TrackedFileDecoder::Decode(DataChunk &chunk, IcebergRootManifest &root) const {
-	DecodeRows(schema, chunk, root);
+void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedFile> &root) const {
+	DecodeRows(schema, chunk, first_position, root);
 }
 
-void TrackedFileDecoder::Decode(DataChunk &chunk, IcebergLeafManifest &leaf) const {
-	DecodeRows(schema, chunk, leaf);
+void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedDataFile> &leaf) const {
+	DecodeRows(schema, chunk, first_position, leaf);
 }
 
 } // namespace duckdb

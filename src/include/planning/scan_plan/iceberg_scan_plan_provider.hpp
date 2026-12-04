@@ -22,7 +22,6 @@ struct IcebergDataFileScan {
 	IcebergDataViewCursor manifest_cursor;
 	vector<IcebergResolvedDataFile> files;
 	idx_t next_file = 0;
-	idx_t next_root_file = 0;
 };
 
 class IcebergScanPlanProvider {
@@ -41,8 +40,12 @@ public:
 	//! manifest indexes carry inheritance; bucket entry indexes do not.
 	virtual vector<IcebergDeleteManifestHandle> GetDeleteIndexes(const vector<idx_t> &manifest_indexes) = 0;
 	//! Fill the view's next batch of files with resolved partition and lineage metadata.
-	//! An empty batch indicates the end of the scan.
-	virtual void GetDataFileBatch(IcebergDataFileScan &scan);
+	//! When empty, WaitForDataFileBatch reports whether another batch can be consumed.
+	void GetDataFileBatch(IcebergDataFileScan &scan);
+	virtual bool WaitForDataFileBatch(idx_t batch_idx) {
+		return false;
+	}
+	virtual void FinishScanTasks() = 0;
 	virtual bool DeleteFileAppliesToDataFile(const string &data_file_path,
 	                                         const IcebergFileIdentity &delete_file) const = 0;
 	virtual const vector<IcebergManifestListEntry> &DataManifests() = 0;
@@ -56,7 +59,6 @@ public:
 
 protected:
 	virtual bool TryGetNextBatch(IcebergDataViewCursor &cursor) = 0;
-	virtual void FinishScanTasks() = 0;
 };
 
 class ClientSideScanPlanProvider final : public IcebergScanPlanProvider {
@@ -64,7 +66,7 @@ public:
 	ClientSideScanPlanProvider(IcebergScanPlanState &shared_state, IcebergScanPlanContext context);
 
 	void LoadManifestList() override DUCKDB_REQUIRES(store.lock);
-	void GetDataFileBatch(IcebergDataFileScan &scan) override DUCKDB_REQUIRES(store.lock);
+	bool WaitForDataFileBatch(idx_t batch_idx) override;
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) override
 	    DUCKDB_REQUIRES(store.lock);
 	void ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count) override;

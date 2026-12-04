@@ -1,4 +1,4 @@
-# name: test/sql/local/iceberg_scans/v4_root_scan.test
+# name: test/sql/local/iceberg_scans/parquet_root_manifest_scan.test
 # description: Plan direct V4 root entries through iceberg_scan and iceberg_scan_tasks
 # group: [iceberg_scans]
 
@@ -161,22 +161,27 @@ SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json');
 ----
 <REGEX>:.*with a deletion vector is not supported.*
 
-# A live child at the end also blocks the scan before the first direct file is published.
+# A carried-forward Avro data or delete manifest blocks the scan before the first direct file is published.
+foreach kind 3 4
+
 statement ok
-COPY (SELECT * REPLACE (CASE WHEN path = 'two.parquet' THEN 3 ELSE kind END AS kind),
-	CASE WHEN path = 'two.parquet' THEN {'v':4,'a':1,'e':0,'m':0,'d':0,'r':0,'ar':1::BIGINT,
+COPY (SELECT * REPLACE (CASE WHEN path = 'two.parquet' THEN {kind} ELSE kind END AS kind,
+	CASE WHEN path = 'two.parquet' THEN 'avro' ELSE fmt END AS fmt),
+	CASE WHEN path = 'two.parquet' THEN {'v':0,'a':1,'e':0,'m':0,'d':0,'r':0,'ar':1::BIGINT,
 	'er':0::BIGINT,'mr':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'seq':7::BIGINT} END AS child
-	FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-child.parquet'
+	FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-child-{kind}.parquet'
 	(FIELD_IDS struct_insert(getvariable('ids'), child := {__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,
 	ar:512,er:513,mr:526,dr:514,rr:524,seq:516}), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT metadata(snapshot('with-child.parquet'))) TO '{TEMP_DIR}/child.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+COPY (SELECT metadata(snapshot('with-child-{kind}.parquet'))) TO '{TEMP_DIR}/child-{kind}.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 statement error
-SELECT id FROM iceberg_scan('{TEMP_DIR}/child.metadata.json') LIMIT 1;
+SELECT id FROM iceberg_scan('{TEMP_DIR}/child-{kind}.metadata.json') LIMIT 1;
 ----
-<REGEX>:.*Scanning live child manifests.*is not supported.*
+<REGEX>:.*Scanning live Avro child manifests.*is not supported.*
+
+endloop
 
 statement ok
 COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN [{'loc':'columns.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGINT}]
