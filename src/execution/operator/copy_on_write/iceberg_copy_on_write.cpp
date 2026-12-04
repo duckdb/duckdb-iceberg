@@ -441,13 +441,12 @@ PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, Physical
 		throw InternalException("Copy-on-write MERGE: the join has %llu columns, expected the row id columns from %llu",
 		                        input_types.size(), op.row_id_start);
 	}
-	auto merge_rows = make_shared_ptr<IcebergCopyOnWriteMergeRows>(context, input_types[op.row_id_start],
-	                                                               input_types[op.row_id_start + 1]);
+	vector<LogicalType> row_id_types {input_types[op.row_id_start], input_types[op.row_id_start + 1]};
+	auto merge_rows = make_shared_ptr<IcebergCopyOnWriteMergeRows>(context, row_id_types[0], row_id_types[1]);
 	//! The actions collect the rows they take instead of writing delete files
 	for (auto &delete_action : delete_actions) {
 		delete_action.get().copy_on_write_merge_rows = merge_rows;
 	}
-	vector<LogicalType> row_id_types {merge_rows->file_types[0], merge_rows->position_types[1]};
 	MergeRewrite merge {merge_plan, std::move(merge_rows)};
 	return PlanJoinRewrite(context, planner, table, op, {}, std::move(row_id_types), {}, merge);
 }
@@ -522,10 +521,10 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 			                                vector<LogicalType> {LogicalType::BIGINT}, vector<Identifier> {"count"});
 		};
 		deletee_index = binder->GenerateTableIndex();
-		deletee = make_uniq<LogicalCopyOnWriteMergeScan>(deletee_index, *merge->merge_rows->positions, merged_scan());
+		deletee = make_uniq<LogicalCopyOnWriteMergeScan>(deletee_index, merge->merge_rows->positions, merged_scan());
 		touched_index = binder->GenerateTableIndex();
-		touched = make_uniq<LogicalCopyOnWriteMergeScan>(touched_index, *merge->merge_rows->files, merged_scan());
-		dict_types = merge->merge_rows->file_types;
+		touched = make_uniq<LogicalCopyOnWriteMergeScan>(touched_index, merge->merge_rows->files, merged_scan());
+		dict_types = merge->merge_rows->files.Types();
 	} else {
 		matches = make_uniq<LogicalCopyOnWriteMatches>(binder->GenerateTableIndex(), match_plan,
 		                                               std::move(row_id_indexes), row_id_types, std::move(values));

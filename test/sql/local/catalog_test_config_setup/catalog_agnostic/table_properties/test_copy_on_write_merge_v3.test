@@ -6,8 +6,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 require-env FORMAT_V3_SUPPORT
 
-require-env METADATA_FILE_READ_SUPPORT
-
 require-env SNAPSHOT_HISTORY_SUPPORT
 
 require-env TIMETRAVEL_SUPPORT
@@ -341,7 +339,10 @@ CREATE TABLE my_datalake.default.cow_merge_v3_partitioned (id INTEGER, part VARC
 );
 
 statement ok
-INSERT INTO my_datalake.default.cow_merge_v3_partitioned VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'y');
+INSERT INTO my_datalake.default.cow_merge_v3_partitioned VALUES (2, 'x'), (1, 'x'), (3, 'y'), (4, 'y');
+
+statement ok
+SET VARIABLE cow_merge_v3_moved_id = (SELECT _row_id FROM my_datalake.default.cow_merge_v3_partitioned WHERE id = 1);
 
 statement ok
 SET VARIABLE cow_merge_v3_lineage = (
@@ -355,9 +356,10 @@ WHEN MATCHED THEN UPDATE SET part = 'y';
 1
 
 query IIII
-SELECT id, part, _row_id, _last_updated_sequence_number FROM my_datalake.default.cow_merge_v3_partitioned WHERE id = 1;
+SELECT id, part, _row_id = getvariable('cow_merge_v3_moved_id'), _last_updated_sequence_number
+FROM my_datalake.default.cow_merge_v3_partitioned WHERE id = 1;
 ----
-1	y	0	2
+1	y	true	2
 
 query I
 SELECT list({'id': id, 'row_id': _row_id, 'seq': _last_updated_sequence_number} ORDER BY id)

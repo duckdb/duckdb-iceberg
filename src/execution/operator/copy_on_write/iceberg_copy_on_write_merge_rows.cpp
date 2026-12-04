@@ -7,27 +7,23 @@ namespace duckdb {
 
 IcebergCopyOnWriteMergeRows::IcebergCopyOnWriteMergeRows(ClientContext &context, const LogicalType &file_type,
                                                          const LogicalType &position_type)
-    : position_types {LogicalType::BIGINT, position_type}, file_types {file_type, LogicalType::BIGINT},
-      positions(make_uniq<ColumnDataCollection>(context, position_types)),
-      files(make_uniq<ColumnDataCollection>(context, file_types)) {
-	files->InitializeAppend(files_append);
+    : positions(context, {LogicalType::BIGINT, position_type}), files(context, {file_type, LogicalType::BIGINT}) {
 }
 
-unique_ptr<IcebergCopyOnWriteMergeRowsLocalState>
-IcebergCopyOnWriteMergeRows::InitializeLocal(ClientContext &context) const {
-	auto result = make_uniq<IcebergCopyOnWriteMergeRowsLocalState>();
-	result->positions = make_uniq<ColumnDataCollection>(context, position_types);
-	result->positions->InitializeAppend(result->append);
-	return result;
+IcebergCopyOnWriteMergeRowsLocalState::IcebergCopyOnWriteMergeRowsLocalState(ClientContext &context,
+                                                                             const vector<LogicalType> &types)
+    : positions(context, types) {
+	positions.InitializeAppend(append);
+	rows.Initialize(context, types, {true, false});
 }
 
-void IcebergCopyOnWriteMergeRows::Append(ClientContext &context, IcebergCopyOnWriteMergeRowsLocalState &local,
-                                         DataChunk &chunk, idx_t filename_column, idx_t position_column) {
+void IcebergCopyOnWriteMergeRows::Append(IcebergCopyOnWriteMergeRowsLocalState &local, DataChunk &chunk,
+                                         idx_t filename_column, idx_t position_column) {
 	//! Store a file number per row, the path once per file
 	auto &file_names = chunk.data[filename_column];
-	DataChunk rows;
-	rows.Initialize(Allocator::Get(context), position_types, chunk.size());
-	auto file_numbers_out = FlatVector::GetDataMutable<int64_t>(rows.data[0]);
+	auto &rows = local.rows;
+	rows.Reset();
+	auto file_numbers_out = FlatVector::Writer<int64_t>(rows.data[0], chunk.size());
 	UnifiedVectorFormat file_name_data;
 	file_names.ToUnifiedFormat(file_name_data);
 	auto file_name_values = UnifiedVectorFormat::GetData<string_t>(file_name_data);
@@ -41,11 +37,10 @@ void IcebergCopyOnWriteMergeRows::Append(ClientContext &context, IcebergCopyOnWr
 			local.last_file = file_name.GetString();
 			local.last_file_no = FileNumber(local.last_file);
 		}
-		file_numbers_out[i] = local.last_file_no;
+		file_numbers_out.WriteValue(local.last_file_no);
 	}
 	rows.data[1].Reference(chunk.data[position_column]);
-	rows.SetChildCardinality(chunk.size());
-	local.positions->Append(local.append, rows);
+	local.positions.Append(local.append, rows);
 }
 
 int64_t IcebergCopyOnWriteMergeRows::FileNumber(const string &file) {
@@ -57,30 +52,21 @@ int64_t IcebergCopyOnWriteMergeRows::FileNumber(const string &file) {
 	auto file_no = NumericCast<int64_t>(file_numbers.size() + 1);
 	file_numbers.emplace(file, file_no);
 	DataChunk chunk;
-	chunk.Initialize(Allocator::DefaultAllocator(), file_types, 1);
+	chunk.Initialize(files.GetAllocator(), files.Types(), 1);
 	chunk.data[0].Append(Value(file));
 	chunk.data[1].Append(Value::BIGINT(file_no));
-	chunk.SetChildCardinality(1);
-	files->Append(files_append, chunk);
+	files.Append(chunk);
 	return file_no;
 }
 
 void IcebergCopyOnWriteMergeRows::Combine(IcebergCopyOnWriteMergeRowsLocalState &local) {
 	lock_guard<mutex> guard(lock);
-	positions->Combine(*local.positions);
-}
-
-idx_t IcebergCopyOnWriteMergeRows::Count() {
-	lock_guard<mutex> guard(lock);
-	return positions->Count();
+	positions.Combine(local.positions);
 }
 
 void IcebergCopyOnWriteMergeRows::Reset() {
-	lock_guard<mutex> guard(lock);
-	positions->Reset();
-	files_append.current_chunk_state.handles.clear();
-	files->Reset();
-	files->InitializeAppend(files_append);
+	positions.Reset();
+	files.Reset();
 	file_numbers.clear();
 }
 

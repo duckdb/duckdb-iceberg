@@ -110,11 +110,7 @@ unique_ptr<GlobalSinkState> IcebergDelete::GetGlobalSinkState(ClientContext &con
 }
 
 unique_ptr<LocalSinkState> IcebergDelete::GetLocalSinkState(ExecutionContext &context) const {
-	auto result = make_uniq<IcebergDeleteLocalState>();
-	if (copy_on_write_merge_rows) {
-		result->merge_rows = copy_on_write_merge_rows->InitializeLocal(context.client);
-	}
-	return std::move(result);
+	return make_uniq<IcebergDeleteLocalState>();
 }
 
 //===--------------------------------------------------------------------===//
@@ -143,8 +139,11 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
 	if (copy_on_write_merge_rows) {
 		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows
-		copy_on_write_merge_rows->Append(context.client, *local_state.merge_rows, chunk, row_id_indexes[0],
-		                                 row_id_indexes[1]);
+		if (!local_state.merge_rows) {
+			local_state.merge_rows = make_uniq<IcebergCopyOnWriteMergeRowsLocalState>(
+			    context.client, copy_on_write_merge_rows->positions.Types());
+		}
+		copy_on_write_merge_rows->Append(*local_state.merge_rows, chunk, row_id_indexes[0], row_id_indexes[1]);
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 
@@ -183,7 +182,7 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 SinkCombineResultType IcebergDelete::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &global_state = input.global_state.Cast<IcebergDeleteGlobalState>();
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
-	if (copy_on_write_merge_rows) {
+	if (local_state.merge_rows) {
 		copy_on_write_merge_rows->Combine(*local_state.merge_rows);
 		return SinkCombineResultType::FINISHED;
 	}

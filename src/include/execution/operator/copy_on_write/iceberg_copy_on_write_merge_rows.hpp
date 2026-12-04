@@ -16,8 +16,11 @@ namespace duckdb {
 
 //! One thread's share of IcebergCopyOnWriteMergeRows: its positions, and the last file it numbered
 struct IcebergCopyOnWriteMergeRowsLocalState {
-	unique_ptr<ColumnDataCollection> positions;
+	IcebergCopyOnWriteMergeRowsLocalState(ClientContext &context, const vector<LogicalType> &types);
+
+	ColumnDataCollection positions;
 	ColumnDataAppendState append;
+	DataChunk rows;
 	string last_file;
 	int64_t last_file_no = 0;
 };
@@ -33,18 +36,13 @@ class IcebergCopyOnWriteMergeRows {
 public:
 	IcebergCopyOnWriteMergeRows(ClientContext &context, const LogicalType &file_type, const LogicalType &position_type);
 
-	vector<LogicalType> position_types;
-	vector<LogicalType> file_types;
-	unique_ptr<ColumnDataCollection> positions;
-	unique_ptr<ColumnDataCollection> files;
+	ColumnDataCollection positions;
+	ColumnDataCollection files;
 
-	unique_ptr<IcebergCopyOnWriteMergeRowsLocalState> InitializeLocal(ClientContext &context) const;
 	//! Appends the rows of the chunk, given its filename and file_row_number columns
-	void Append(ClientContext &context, IcebergCopyOnWriteMergeRowsLocalState &local, DataChunk &chunk,
-	            idx_t filename_column, idx_t position_column);
+	void Append(IcebergCopyOnWriteMergeRowsLocalState &local, DataChunk &chunk, idx_t filename_column,
+	            idx_t position_column);
 	void Combine(IcebergCopyOnWriteMergeRowsLocalState &local);
-	//! The number of positions, with duplicates
-	idx_t Count();
 	//! Once the rewrite is done: frees the positions and files
 	void Reset();
 
@@ -53,7 +51,6 @@ private:
 	int64_t FileNumber(const string &file);
 
 	mutex lock;
-	ColumnDataAppendState files_append;
 	unordered_map<string, int64_t> file_numbers;
 };
 

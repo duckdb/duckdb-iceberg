@@ -239,7 +239,7 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	}
 	//! A MERGE writes its new rows itself, so this rewrite writes only the kept rows: touched - kept is the number
 	//! of distinct positions removed. More positions than that means its actions matched a row more than once.
-	if (merge_rows && merge_rows->Count() != GetDeletedCount(state.insert_count.load())) {
+	if (merge_rows && merge_rows->positions.Count() != GetDeletedCount(state.insert_count.load())) {
 		throw NotImplementedException(
 		    "The same row was updated multiple times - this is not (yet) supported in Iceberg. Eliminate "
 		    "duplicate matches prior to running the MERGE");
