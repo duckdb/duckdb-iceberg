@@ -4,6 +4,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
@@ -331,6 +332,22 @@ bool IcebergTaskExecutor::Read(ClientContext &context, LocalTableFunctionState &
 		output.ReferenceColumns(state.chunk, output_columns);
 		return true;
 	}
+}
+
+void IcebergTaskExecutor::GetMetrics(ClientContext &context, LocalTableFunctionState &local, OperatorMetrics &metrics) {
+	if (!function.get_metrics) {
+		return;
+	}
+	auto &state = local.Cast<IcebergTaskLocalState>();
+	OperatorMetrics scan_metrics;
+	TableFunctionGetMetricsInput input(context, bind.get(), state.scanner.get(), global.get(), scan_metrics);
+	function.get_metrics(input);
+	metrics.rows_scanned += scan_metrics.rows_scanned;
+	metrics.row_groups_scanned += scan_metrics.row_groups_scanned;
+	metrics.bytes_scanned += scan_metrics.bytes_scanned;
+	metrics.bytes_scanned_reported = metrics.bytes_scanned_reported || scan_metrics.bytes_scanned_reported;
+	metrics.total_row_groups_to_scan += scan_metrics.total_row_groups_to_scan - reported_row_groups_to_scan;
+	reported_row_groups_to_scan = scan_metrics.total_row_groups_to_scan;
 }
 
 } // namespace duckdb

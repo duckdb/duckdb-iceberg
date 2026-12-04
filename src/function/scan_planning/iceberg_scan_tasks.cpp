@@ -5,6 +5,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "function/scan_planning/iceberg_scan_task_codec.hpp"
 #include "execution/scan/iceberg_task_executor.hpp"
@@ -102,6 +103,11 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 	shared_ptr<IcebergTaskExecutor> active;
 	//! Cache bound filters by SQL text for sequential execution; all tasks share the same schema.
 	unordered_map<string, unique_ptr<Expression>> row_filters;
+	//! Metrics of the task scans
+	idx_t row_groups_scanned = 0;
+	idx_t bytes_scanned = 0;
+	idx_t total_row_groups_to_scan = 0;
+	bool bytes_scanned_reported = false;
 
 	idx_t MaxThreads() const override {
 		return MAX_THREADS;
@@ -207,9 +213,20 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 		next_task++;
 		return active;
 	}
+
+	idx_t CollectMetrics(ClientContext &context, IcebergTaskExecutor &executor, LocalTableFunctionState &scanner) {
+		OperatorMetrics metrics;
+		executor.GetMetrics(context, scanner, metrics);
+		row_groups_scanned += metrics.row_groups_scanned;
+		bytes_scanned += metrics.bytes_scanned;
+		total_row_groups_to_scan += metrics.total_row_groups_to_scan;
+		bytes_scanned_reported = bytes_scanned_reported || metrics.bytes_scanned_reported;
+		return metrics.rows_scanned;
+	}
 };
 
 struct IcebergScanTasksLocalState : public LocalTableFunctionState {
+	idx_t rows_scanned = 0;
 	// Release the worker's scanner before the shared task it references.
 	shared_ptr<IcebergTaskExecutor> active;
 	unique_ptr<LocalTableFunctionState> scanner;
@@ -373,6 +390,7 @@ static void IcebergScanTasksFunction(ClientContext &context, TableFunctionInput 
 		}
 		{
 			lock_guard<mutex> guard(global.lock);
+			local.rows_scanned += global.CollectMetrics(context, *local.active, *local.scanner);
 			// Other workers can still drain assigned row groups from this task. Their
 			// references keep it alive while global state advances to the next task.
 			if (global.active == local.active) {
@@ -382,6 +400,29 @@ static void IcebergScanTasksFunction(ClientContext &context, TableFunctionInput 
 		local.scanner.reset();
 		local.active.reset();
 	}
+}
+
+static void IcebergScanTasksGetMetrics(TableFunctionGetMetricsInput &input) {
+	if (!input.global_state) {
+		return;
+	}
+	auto &global = input.global_state->Cast<IcebergScanTasksGlobalState>();
+	auto &metrics = input.operator_metrics;
+	lock_guard<mutex> guard(global.lock);
+	if (input.local_state) {
+		auto &local = input.local_state->Cast<IcebergScanTasksLocalState>();
+		metrics.rows_scanned = local.rows_scanned;
+		//! A worker stopped early but still holds its current task
+		if (local.active && local.scanner) {
+			metrics.rows_scanned += global.CollectMetrics(input.context, *local.active, *local.scanner);
+		}
+	}
+	metrics.row_groups_scanned += global.row_groups_scanned;
+	global.row_groups_scanned = 0;
+	metrics.bytes_scanned += global.bytes_scanned;
+	global.bytes_scanned = 0;
+	metrics.total_row_groups_to_scan = global.total_row_groups_to_scan;
+	metrics.bytes_scanned_reported = global.bytes_scanned_reported;
 }
 
 //! For supported data files without deletes or row filters, trust the manifest record counts.
@@ -446,6 +487,7 @@ TableFunctionSet IcebergFunctions::GetIcebergScanTasksFunction() {
 	function.get_virtual_columns = IcebergScanTasksVirtualColumns;
 	function.cardinality = IcebergScanTasksCardinality;
 	function.get_partition_stats = IcebergScanTasksGetPartitionStats;
+	function.get_metrics = IcebergScanTasksGetMetrics;
 	function.init_global = [](ClientContext &context,
 	                          TableFunctionInitInput &input) -> unique_ptr<GlobalTableFunctionState> {
 		Value setting;
