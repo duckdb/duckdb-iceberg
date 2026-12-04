@@ -7,32 +7,36 @@
 
 namespace duckdb {
 
-void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_info, const string &phase) {
+void ValidateRewriteSnapshot(int64_t starting_snapshot_id, const IcebergTable &table_info, const string &phase,
+                             const char *function_name) {
 	auto snapshot = table_info.GetMetadata().GetLatestSnapshot();
-	if (plan.starting_snapshot_id < 0) {
+	if (starting_snapshot_id < 0) {
 		if (snapshot) {
-			throw CatalogException(
-			    "iceberg_rewrite_data_files: table snapshot changed after planning an empty rewrite during %s", phase);
+			throw CatalogException("%s: table snapshot changed after planning an empty rewrite during %s",
+			                       function_name, phase);
 		}
 		return;
 	}
-	if (!snapshot || snapshot->snapshot_id != plan.starting_snapshot_id) {
-		throw CatalogException("iceberg_rewrite_data_files: table snapshot changed between planning (%lld) and %s (%s)",
-		                       plan.starting_snapshot_id, phase,
-		                       snapshot ? std::to_string(snapshot->snapshot_id) : "none");
+	if (!snapshot || snapshot->snapshot_id != starting_snapshot_id) {
+		throw CatalogException("%s: table snapshot changed between planning (%lld) and %s (%s)", function_name,
+		                       starting_snapshot_id, phase, snapshot ? std::to_string(snapshot->snapshot_id) : "none");
 	}
 }
 
-void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data) {
+void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_info, const string &phase) {
+	ValidateRewriteSnapshot(plan.starting_snapshot_id, table_info, phase, "iceberg_rewrite_data_files");
+}
+
+void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data, const char *function_name,
+                                bool allow_format_upgrade) {
 	bool pending = !transaction_data.alters.empty();
 	for (auto &update : transaction_data.updates) {
-		//! A format upgrade is the one change maintenance already follows.
-		pending |= update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION;
+		//! A format upgrade is the one change a data file rewrite already follows.
+		pending |= !allow_format_upgrade || update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION;
 	}
 	if (pending) {
-		throw NotImplementedException(
-		    "iceberg_rewrite_data_files: table '%s' has uncommitted changes in this transaction; commit them first",
-		    transaction_data.table_info.name);
+		throw NotImplementedException("%s: table '%s' has uncommitted changes in this transaction; commit them first",
+		                              function_name, transaction_data.table_info.name);
 	}
 }
 

@@ -1,0 +1,64 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_errors.test
+# description: iceberg_rewrite_position_delete_files rejects missing tables and invalid table properties
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_errors;
+
+statement ok
+create table my_datalake.default.rewrite_pd_errors (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_errors values (1), (2), (3);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_errors where id = 1;
+
+statement ok
+set variable pd_errors_snapshots = (select count(*) from iceberg_snapshots(my_datalake.default.rewrite_pd_errors));
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.does_not_exist');
+----
+iceberg_rewrite_position_delete_files: table 'does_not_exist' not found in schema
+
+# The defaults derived from the 64 MB target conflict with a small explicit maximum.
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors', max_file_size_bytes => 1000);
+----
+resolved 'min_file_size_bytes' (50331648) must be <= 'max_file_size_bytes' (1000)
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors', target_file_size_bytes => 50);
+----
+resolved 'target_file_size_bytes' (50) must be >= 100 bytes
+
+statement ok
+call set_iceberg_table_properties(my_datalake.default.rewrite_pd_errors, {'write.delete.target-file-size-bytes': 'x'});
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors');
+----
+'write.delete.target-file-size-bytes' must be a positive integer number of bytes, got 'x'
+
+statement ok
+call set_iceberg_table_properties(my_datalake.default.rewrite_pd_errors,
+    {'write.delete.target-file-size-bytes': '67108864', 'write.delete.format.default': 'orc'});
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors');
+----
+Cannot write delete file with 'write.delete.format.default'='orc'
+
+# Nothing was committed by the failed calls.
+query I
+select count(*) = getvariable('pd_errors_snapshots') from iceberg_snapshots(my_datalake.default.rewrite_pd_errors);
+----
+true
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_errors;

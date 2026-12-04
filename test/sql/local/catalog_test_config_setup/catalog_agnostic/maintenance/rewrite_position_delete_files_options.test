@@ -1,0 +1,150 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_options.test
+# description: iceberg_rewrite_position_delete_files size thresholds, rewrite_all and max_file_group_size_bytes
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_options;
+
+statement ok
+create table my_datalake.default.rewrite_pd_options (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_options select i from range(1, 11) t(i);
+
+foreach k 1 2 3 4
+
+statement ok
+delete from my_datalake.default.rewrite_pd_options where id = {k};
+
+endloop
+
+# The four delete files have about the same size.
+statement ok
+set variable file_size = (
+    select max(file_size_in_bytes) from iceberg_files(my_datalake.default.rewrite_pd_options) where content = 1
+);
+
+query I
+select min(file_size_in_bytes) * 5 > max(file_size_in_bytes) * 4
+from iceberg_files(my_datalake.default.rewrite_pd_options) where content = 1;
+----
+true
+
+# No file is below 0 bytes or above 1 GB, so none is a candidate.
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options',
+    min_file_size_bytes => 0, max_file_size_bytes => '1GB');
+----
+0	0	0	0
+
+# A target of twice the file size: every file is below 75% of it, and the four together exceed it,
+# which is enough content without min_input_files.
+statement ok
+begin;
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options',
+    target_file_size_bytes => 2 * getvariable('file_size'));
+----
+4	1
+
+statement ok
+rollback;
+
+# Two files at a time fit in a group of 2.5 times the file size: two groups, each written with the newest data
+# sequence number of its own inputs.
+statement ok
+set variable input_seqs = (
+    select list(data_sequence_number order by data_sequence_number)
+    from iceberg_metadata('my_datalake.default.rewrite_pd_options')
+    where content = 'POSITION_DELETES' and status <> 'DELETED'
+);
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options', min_input_files => 2,
+    max_file_group_size_bytes => (getvariable('file_size') * 5) // 2);
+----
+4	2
+
+query IIII
+select count(*), count(distinct data_sequence_number), sum(record_count),
+       max(data_sequence_number) = list_max(getvariable('input_seqs'))
+from iceberg_metadata('my_datalake.default.rewrite_pd_options')
+where content = 'POSITION_DELETES' and status <> 'DELETED';
+----
+2	2	4	true
+
+query I
+select bool_and(list_contains(getvariable('input_seqs'), data_sequence_number))
+from iceberg_metadata('my_datalake.default.rewrite_pd_options')
+where content = 'POSITION_DELETES' and status <> 'DELETED';
+----
+true
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_options;
+----
+6	45
+
+# rewrite_all rewrites a lone file that has no dangling record.
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_options_single;
+
+statement ok
+create table my_datalake.default.rewrite_pd_options_single (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_options_single select i from range(1, 11) t(i);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_options_single where id in (3, 7);
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options_single');
+----
+0	0	0	0
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options_single', rewrite_all => true);
+----
+1	1
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_options_single;
+----
+8	45
+
+# The table property sets the default target, which the size thresholds follow.
+statement ok
+call set_iceberg_table_properties(my_datalake.default.rewrite_pd_options_single,
+    {'write.delete.target-file-size-bytes': '100'});
+
+statement ok
+delete from my_datalake.default.rewrite_pd_options_single where id = 5;
+
+# Target 100 makes both files oversized (max 180), and two files exceed the target.
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options_single');
+----
+2	1
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_options_single;
+----
+7	40
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_options;
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_options_single;
