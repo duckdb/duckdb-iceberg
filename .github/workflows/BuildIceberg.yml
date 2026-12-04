@@ -205,6 +205,27 @@ jobs:
     with:
       artifact-name: duckdb-iceberg
 
+  test-azure-mock:
+    name: Test against Azure mock token endpoint and catalog
+    needs: test-fixture
+    uses: ./.github/workflows/test-azure-mock-catalog.yml
+    with:
+      artifact-name: duckdb-iceberg
+
+  test-onelake-azure:
+    name: Test AUTHORIZATION_TYPE 'azure' against OneLake
+    needs: test-fixture
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/test-onelake-azure.yml
+    with:
+      artifact-name: duckdb-iceberg
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
+
   test-gravitino:
     name: Test against Gravitino Catalog
     needs: test-fixture
