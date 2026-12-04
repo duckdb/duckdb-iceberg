@@ -1,0 +1,258 @@
+# name: test/sql/local/native_catalog/compute_table_stats_columns.test
+# description: The columns iceberg_compute_table_stats analyses by default, the 'columns' argument, and the columns it refuses
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_columns (
+	b BOOLEAN, i INTEGER, l BIGINT, f FLOAT, d DOUBLE,
+	dec_small DECIMAL(4, 1), dec_int DECIMAL(9, 2), dec_long DECIMAL(18, 3), dec_huge DECIMAL(38, 4),
+	dt DATE, tm TIME, ts TIMESTAMP, tstz TIMESTAMPTZ, tsns TIMESTAMP_NS, tstzns TIMESTAMPTZ_NS,
+	s VARCHAR, u UUID, bin BLOB, fx ICEBERG_FIXED(3),
+	st STRUCT(a INTEGER), li INTEGER[], mp MAP(VARCHAR, INTEGER), v VARIANT, g GEOMETRY('OGC:CRS84'), n "NULL"
+) WITH ('format-version' = '3');
+
+# Three distinct rows, one of them twice, and a row of NULLs. The third row has an empty string and an empty binary.
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_columns VALUES
+	(true, 1, 10, 1.5, 2.5, 1.5, 12.34, 1.001, 123456789012345678901234.5678,
+	 DATE '2024-01-01', TIME '01:02:03', TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-01-01 00:00:00+00',
+	 TIMESTAMP_NS '2024-01-01 00:00:00.000000001', TIMESTAMPTZ_NS '2024-01-01 00:00:00.000000001+00', 'a', '11111111-1111-1111-1111-111111111111', '\x01', 'abc',
+	 {'a': 1}, [1], MAP {'k': 1}, 1::VARIANT, 'POINT (1 2)', NULL),
+	(true, 1, 10, 1.5, 2.5, 1.5, 12.34, 1.001, 123456789012345678901234.5678,
+	 DATE '2024-01-01', TIME '01:02:03', TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-01-01 00:00:00+00',
+	 TIMESTAMP_NS '2024-01-01 00:00:00.000000001', TIMESTAMPTZ_NS '2024-01-01 00:00:00.000000001+00', 'a', '11111111-1111-1111-1111-111111111111', '\x01', 'abc',
+	 {'a': 1}, [1], MAP {'k': 1}, 1::VARIANT, 'POINT (1 2)', NULL),
+	(false, -1, -10, -1.5, -2.5, -1.5, -12.34, -1.001, -123456789012345678901234.5678,
+	 DATE '1969-12-31', TIME '23:59:59.999999', TIMESTAMP '1969-12-31 23:59:59', TIMESTAMPTZ '1969-12-31 23:59:59+00',
+	 TIMESTAMP_NS '1969-12-31 23:59:59.999999999', TIMESTAMPTZ_NS '1969-12-31 23:59:59.999999999+00', '', '22222222-2222-2222-2222-222222222222', '', 'abd',
+	 {'a': 2}, [2], MAP {'k': 2}, 2::VARIANT, 'POINT (3 4)', NULL),
+	(true, 128, 4294967296, 0.25, 1e300, 12.8, 0.00, 0.000, 0.0000,
+	 DATE '2024-02-29', TIME '00:00:00', TIMESTAMP '2024-02-29 12:00:00', TIMESTAMPTZ '2024-02-29 12:00:00+00',
+	 TIMESTAMP_NS '2024-02-29 12:00:00.5', TIMESTAMPTZ_NS '2024-02-29 12:00:00.5+00', 'b', '33333333-3333-3333-3333-333333333333', '\x02\x03', 'xyz',
+	 {'a': 3}, [3], MAP {'k': 3}, 3::VARIANT, 'POINT (5 6)', NULL),
+	(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	 NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+# The distinct values of each column, counted by the engine. A zero-length string or binary is a value here, but the
+# sketch does not count it (below).
+query IIIIIIIIIIIIIIIIIII
+SELECT count(DISTINCT b), count(DISTINCT i), count(DISTINCT l), count(DISTINCT f), count(DISTINCT d),
+	count(DISTINCT dec_small), count(DISTINCT dec_int), count(DISTINCT dec_long), count(DISTINCT dec_huge),
+	count(DISTINCT dt), count(DISTINCT tm), count(DISTINCT ts), count(DISTINCT tstz), count(DISTINCT tsns),
+	count(DISTINCT tstzns),
+	count(DISTINCT s) FILTER (s != ''), count(DISTINCT u), count(DISTINCT bin) FILTER (octet_length(bin) > 0),
+	count(DISTINCT fx)
+FROM my_datalake.default.compute_table_stats_columns;
+----
+2	3	3	3	3	3	3	3	3	3	3	3	3	3	3	2	3	2	3
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns');
+
+# source: ComputeTableStatsSparkAction.columns(): every top-level primitive column of the snapshot's schema, in schema
+# order; the struct, list, map, variant, geometry and unknown columns are left out without a message.
+# source: DataSketches UpdateSketch.update(ByteBuffer) rejects an empty buffer, so the empty string and the empty
+# binary are not counted.
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_columns);
+----
+b	2
+i	3
+l	3
+f	3
+d	3
+dec_small	3
+dec_int	3
+dec_long	3
+dec_huge	3
+dt	3
+tm	3
+ts	3
+tstz	3
+tsns	3
+tstzns	3
+s	2
+u	3
+bin	2
+fx	3
+
+# source: ComputeTableStatsSparkAction.columns(String...): the given columns, once each, in the given order
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['s', 'i', 's']);
+
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_columns);
+----
+s	2
+i	3
+
+# Column names are identifiers: their case does not matter
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['DEC_HUGE', 'S', 's']);
+
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_columns);
+----
+dec_huge	3
+s	2
+
+# A NULL list is an error, not the default columns
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => NULL);
+----
+iceberg_compute_table_stats: 'columns' cannot be NULL
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns');
+
+query I
+SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_columns);
+----
+19
+
+# source: ComputeTableStatsSparkAction.columns(String...): "Columns cannot be null/empty"
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => []);
+----
+Columns cannot be null/empty
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['i', NULL]);
+----
+Columns cannot be null/empty
+
+# source: ComputeTableStatsSparkAction.validateColumns(): "Can't find column %s in %s"
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['i', 'nope']);
+----
+Can't find column nope
+
+# source: ComputeTableStatsSparkAction.validateColumns(): "Can't compute stats on non-primitive type column: %s (%s)"
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['st']);
+----
+Can't compute stats on non-primitive type column: st
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['li']);
+----
+Can't compute stats on non-primitive type column: li
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['mp']);
+----
+Can't compute stats on non-primitive type column: mp
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['v']);
+----
+Can't compute stats on non-primitive type column: v
+
+# Only top-level columns can be named
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['st.a']);
+----
+Can't find column st.a
+
+# Geometry and unknown are primitive types whose values cannot be fed to a sketch
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['g']);
+----
+Can't compute stats on column g
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_columns', columns => ['n']);
+----
+Can't compute stats on column n
+
+# A refused call leaves the statistics as they were
+query I
+SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_columns);
+----
+19
+
+# source: TestComputeTableStatsAction.testComputeTableStatsWithNoComputableColumns
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_no_columns (st STRUCT(a INTEGER), li INTEGER[]);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_no_columns VALUES ({'a': 1}, [1]);
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_columns');
+----
+No columns found to compute stats
+
+# DuckDB can't create geography fields, so write the table with geometry and, through REST, switch the field to
+# geography (as geography_column.test does) and add a snapshot of the same files that uses the new schema
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_geography (id BIGINT, g GEOMETRY('OGC:CRS84'))
+WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_geography VALUES (1, 'POINT (1 2)'), (2, 'POINT (3 4)');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/compute_table_stats_geography', NULL));
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_geography));
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/compute_table_stats_geography',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1},
+		{"action":"add-snapshot","snapshot":' ||
+			replace(replace(replace(replace(replace(
+				json_extract(getvariable('table_metadata'), '$.metadata.snapshots[0]')::VARCHAR,
+				'"schema-id":0', '"schema-id":1'),
+				'"snapshot-id":' || getvariable('first_snapshot'),
+				'"parent-snapshot-id":' || getvariable('first_snapshot') || ',"snapshot-id":4242'),
+				'"sequence-number":1', '"sequence-number":2'),
+				'"first-row-id":0', '"first-row-id":2'),
+				'"added-rows":2', '"added-rows":0') || '},
+		{"action":"set-snapshot-ref","ref-name":"main","type":"branch","snapshot-id":4242}]}');
+----
+200
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.compute_table_stats_geography);
+----
+id	BIGINT
+g	geography(OGC:CRS84, spherical)
+
+# The geography column is left out of the default columns, and refused when it is named
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_geography');
+
+query III
+SELECT statistics_snapshot_id, field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_geography);
+----
+4242	id	2
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_geography', columns => ['g']);
+----
+Can't compute stats on column g
+
+# The table argument is a table of an attached Iceberg catalog
+statement error
+SELECT * FROM iceberg_compute_table_stats(NULL);
+----
+the table name cannot be NULL
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_missing');
+----
+compute_table_stats_missing

@@ -1,0 +1,236 @@
+# name: test/sql/local/native_catalog/compute_table_stats_snapshot.test
+# description: iceberg_compute_table_stats on a table without a snapshot, on an older snapshot and on an unknown snapshot
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_snapshot (id INTEGER, data VARCHAR);
+
+statement ok
+SET VARIABLE statistics_glob = (
+	SELECT json_extract_string(body, '$.metadata.location') || '/metadata/*.stats'
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/compute_table_stats_snapshot', NULL));
+
+statement ok
+SET VARIABLE metadata_location = (
+	SELECT json_extract_string(body, '$."metadata-location"')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/compute_table_stats_snapshot', NULL));
+
+# source: TestComputeTableStatsProcedure.testProcedureOnEmptyTable: without a snapshot the result is empty
+query I
+SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_snapshot');
+----
+
+# ... and nothing is written, registered or committed: a commit makes the catalog write a new metadata file
+query III
+SELECT (SELECT count(*) FROM glob(getvariable('statistics_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_snapshot)),
+	(SELECT json_extract_string(body, '$."metadata-location"') = getvariable('metadata_location')
+	 FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/compute_table_stats_snapshot', NULL));
+----
+0	0	true
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_snapshot VALUES (1, 'a'), (2, 'b');
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_snapshot));
+
+statement ok
+SET VARIABLE id_field = (SELECT DISTINCT field_id FROM iceberg_schemas(my_datalake.default.compute_table_stats_snapshot) WHERE name = 'id');
+
+statement ok
+SET VARIABLE data_field = (SELECT DISTINCT field_id FROM iceberg_schemas(my_datalake.default.compute_table_stats_snapshot) WHERE name = 'data');
+
+statement ok
+ALTER TABLE my_datalake.default.compute_table_stats_snapshot DROP COLUMN data;
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_snapshot VALUES (3), (4), (5);
+
+statement ok
+SET VARIABLE second_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_snapshot)
+	WHERE snapshot_id != getvariable('first_snapshot'));
+
+# source: TestComputeTableStatsProcedure.testProcedureWithInvalidSnapshot
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_snapshot', snapshot_id => 42);
+----
+Snapshot not found: 42
+
+# The first snapshot, read with the schema it was written with
+query II
+SELECT count(DISTINCT id), count(DISTINCT data)
+FROM my_datalake.default.compute_table_stats_snapshot AT (VERSION => getvariable('first_snapshot'));
+----
+2	2
+
+statement ok
+SET VARIABLE first_file = (
+	SELECT statistics_file
+	FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_snapshot',
+	                                 snapshot_id => getvariable('first_snapshot')));
+
+# source: TestComputeTableStatsAction.testComputeTableStatsWithSnapshotHavingDifferentSchemas: an older snapshot is
+# analysed with its own schema, which still has the dropped column
+query IIIII
+SELECT statistics_snapshot_id = getvariable('first_snapshot'), statistics_path = getvariable('first_file'),
+	blob_snapshot_id = getvariable('first_snapshot'),
+	CASE field_ids[1] WHEN getvariable('id_field') THEN 'id' WHEN getvariable('data_field') THEN 'data' END, ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_snapshot);
+----
+true	true	true	id	2
+true	true	true	data	2
+
+query I
+SELECT regexp_full_match(parse_filename(getvariable('first_file')), getvariable('first_snapshot')::VARCHAR || '-.*\.stats');
+----
+true
+
+# The file belongs to the first snapshot only: a scan of that snapshot has the distinct count, the current one has none
+query I
+SELECT s.approx_unique::BIGINT
+FROM (SELECT stats(id) s FROM my_datalake.default.compute_table_stats_snapshot AT (VERSION => getvariable('first_snapshot')) LIMIT 1);
+----
+2
+
+query I
+SELECT stats(id)::VARCHAR NOT LIKE '%approx_unique%' FROM my_datalake.default.compute_table_stats_snapshot LIMIT 1;
+----
+true
+
+# A NULL snapshot_id is an error: a variable that does not exist must not turn into the current snapshot
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_snapshot', snapshot_id => getvariable('no_such_variable'));
+----
+iceberg_compute_table_stats: 'snapshot_id' cannot be NULL
+
+# Without snapshot_id the current snapshot is analysed
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_snapshot');
+
+query I
+SELECT count(DISTINCT id) FROM my_datalake.default.compute_table_stats_snapshot;
+----
+5
+
+query III
+SELECT statistics_snapshot_id = getvariable('second_snapshot'), field_names, ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_snapshot)
+WHERE statistics_snapshot_id != getvariable('first_snapshot');
+----
+true	[id]	5
+
+# Both snapshots keep their own file
+query I
+SELECT count(DISTINCT statistics_path) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_snapshot);
+----
+2
+
+query I
+SELECT count(*) FROM glob(getvariable('statistics_glob'));
+----
+2
+
+# A snapshot does not have to record its schema-id. The current snapshot is then analysed with the table's current
+# schema, as a scan of the table reads it; the schema of an earlier snapshot is unknown.
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_no_schema_id (id INTEGER, data VARCHAR)
+WITH ('format-version' = 2, 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_no_schema_id VALUES (1, 'a'), (2, 'b');
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_no_schema_id VALUES (3, 'c');
+
+statement ok
+SET VARIABLE no_schema_id_snapshots = (
+	SELECT list(snapshot_id ORDER BY sequence_number) FROM iceberg_snapshots(my_datalake.default.compute_table_stats_no_schema_id));
+
+# The catalog's answer for the table, without the schema-id of its snapshots
+statement ok
+SET VARIABLE no_schema_id_table = (
+	SELECT json_merge_patch(body::JSON, json_object('metadata', json_object('snapshots',
+		replace((body::JSON->'metadata'->'snapshots')::VARCHAR, '"schema-id":0,', '')::JSON)))
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/compute_table_stats_no_schema_id', NULL));
+
+query II
+SELECT json_array_length(getvariable('no_schema_id_table')::JSON->'metadata'->'snapshots'),
+	contains((getvariable('no_schema_id_table')::JSON->'metadata'->'snapshots')::VARCHAR, 'schema-id');
+----
+2	false
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json_object(
+	'method', 'GET', 'path', '/v1/namespaces/default/tables/compute_table_stats_no_schema_id', 'status', 200,
+	'body', getvariable('no_schema_id_table')));
+----
+204
+
+query II
+SELECT count(*), count(DISTINCT id) FROM my_datalake.default.compute_table_stats_no_schema_id;
+----
+3	3
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_schema_id');
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_schema_id', snapshot_id => getvariable('no_schema_id_snapshots')[1]);
+----
+doesn't record its 'schema-id'
+
+# Such a snapshot is read as a scan without a version reads the table. As the first call of a transaction that scan
+# reads the snapshot alone, also next to a change of the table in the same statement.
+statement ok con1
+BEGIN;
+
+statement ok con1
+WITH d AS (DELETE FROM my_datalake.default.compute_table_stats_no_schema_id WHERE id <= 2)
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_schema_id');
+
+query II con1
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_no_schema_id) ORDER BY field_ids[1];
+----
+id	3
+data	3
+
+statement ok con1
+ROLLBACK;
+
+# Once the transaction has staged something for the table, a scan without a version reads that too and is not a scan
+# of the snapshot any more, so a second call in the transaction is refused
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_schema_id');
+
+statement error con1
+WITH d AS (DELETE FROM my_datalake.default.compute_table_stats_no_schema_id WHERE id <= 2)
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_no_schema_id');
+----
+such a snapshot can be analysed once in a transaction
+
+statement ok con1
+ROLLBACK;
+
+# The catalog answers for itself again: the statistics are registered for the current snapshot
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+query III
+SELECT statistics_snapshot_id = getvariable('no_schema_id_snapshots')[2], field_names[1], ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_no_schema_id) ORDER BY field_ids[1];
+----
+true	id	3
+true	data	3
