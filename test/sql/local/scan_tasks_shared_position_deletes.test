@@ -1,0 +1,396 @@
+# name: test/sql/local/scan_tasks_shared_position_deletes.test
+# description: A positional delete file shared by several data files is read only for the data files of the iceberg_scan_tasks call
+# group: [local]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET enable_external_file_cache=false;
+
+# 4 data files of 20480 rows; the row at position pos of file k has id k * 100000 + pos
+loop k 0 4
+
+statement ok
+COPY (SELECT ({k} * 100000 + pos)::BIGINT AS id, 'a' AS p FROM range(20480) r(pos) ORDER BY pos)
+TO '{TEST_DIR}/sspd_data_{k}.parquet' (FORMAT PARQUET, FIELD_IDS {id: 1, p: 2});
+
+endloop
+
+# One delete file with positions for all 4 data files: in file k it deletes the positions with pos % 10 = k.
+# Sorted by file_path, with one row group per data file.
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/sspd_data_' || k || '.parquet' AS file_path, pos::BIGINT AS pos
+	FROM range(4) t(k), range(20480) r(pos) WHERE pos % 10 = k ORDER BY file_path, pos
+) TO '{TEST_DIR}/sspd_deletes.parquet'
+(FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+query II
+SELECT count(*), count(*) FILTER (WHERE stats_min = stats_max)
+FROM parquet_metadata('{TEST_DIR}/sspd_deletes.parquet') WHERE path_in_schema = 'file_path';
+----
+4	4
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 1::BIGINT AS snapshot_id, 1::BIGINT AS sequence_number, 1::BIGINT AS file_sequence_number,
+		{content: 0::INTEGER, file_path: filename, file_format: 'PARQUET', partition: {p: 'a'},
+		 record_count: 20480::BIGINT, file_size_in_bytes: size::BIGINT} AS data_file
+	FROM read_blob('{TEST_DIR}/sspd_data_*.parquet') ORDER BY filename
+) TO '{TEST_DIR}/sspd_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+		{content: 1::INTEGER, file_path: filename, file_format: 'PARQUET', partition: {p: 'a'},
+		 record_count: 8192::BIGINT, file_size_in_bytes: size::BIGINT} AS data_file
+	FROM read_blob('{TEST_DIR}/sspd_deletes.parquet')
+) TO '{TEST_DIR}/sspd_deletes.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}}
+);
+
+statement ok
+COPY (
+	SELECT filename AS manifest_path, size::BIGINT AS manifest_length, 0::INTEGER AS partition_spec_id,
+		(CASE WHEN filename LIKE '%deletes.avro' THEN 1 ELSE 0 END)::INTEGER AS content,
+		(CASE WHEN filename LIKE '%deletes.avro' THEN 2 ELSE 1 END)::BIGINT AS sequence_number,
+		0::BIGINT AS min_sequence_number, 2::BIGINT AS added_snapshot_id,
+		(CASE WHEN filename LIKE '%deletes.avro' THEN 1 ELSE 4 END)::INTEGER AS added_files_count,
+		0::INTEGER AS existing_files_count, 0::INTEGER AS deleted_files_count,
+		(CASE WHEN filename LIKE '%deletes.avro' THEN 8192 ELSE 81920 END)::BIGINT AS added_rows_count,
+		0::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count
+	FROM read_blob(['{TEST_DIR}/sspd_data.avro', '{TEST_DIR}/sspd_deletes.avro']) ORDER BY filename
+) TO '{TEST_DIR}/sspd_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517, sequence_number: 515,
+		min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504, existing_files_count: 505,
+		deleted_files_count: 506, added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514}
+);
+
+statement ok
+COPY (
+	SELECT 2 AS "format-version", '00000000-0000-0000-0000-000000000007' AS "table-uuid", '{TEST_DIR}' AS location,
+		2 AS "last-sequence-number", 0 AS "last-updated-ms", 2 AS "last-column-id", 0 AS "current-schema-id",
+		[{'type': 'struct', 'schema-id': 0, 'fields': [
+			{'id': 1, 'name': 'id', 'required': false, 'type': 'long'},
+			{'id': 2, 'name': 'p', 'required': false, 'type': 'string'}]}] AS schemas,
+		0 AS "default-spec-id",
+		[{'spec-id': 0, 'fields': [{'name': 'p', 'transform': 'identity', 'source-id': 2, 'field-id': 1000}]}] AS "partition-specs",
+		1000 AS "last-partition-id", 0 AS "default-sort-order-id",
+		[{'order-id': 0, 'fields': []::INTEGER[]}] AS "sort-orders",
+		2 AS "current-snapshot-id",
+		[{'snapshot-id': 2, 'sequence-number': 2, 'timestamp-ms': 0, 'schema-id': 0,
+		  'manifest-list': '{TEST_DIR}/sspd_list.avro', 'summary': {'operation': 'overwrite'}}] AS snapshots
+) TO '{TEST_DIR}/sspd_v1.metadata.json' (FORMAT JSON);
+
+# Each task carries the shared delete file, with no referenced_data_file.
+statement ok
+CREATE TABLE sspd_tasks AS SELECT * FROM iceberg_scan_plan('{TEST_DIR}/sspd_v1.metadata.json');
+
+query III
+SELECT count(*), max(len(delete_files)), count(*) FILTER (WHERE delete_files[1].referenced_data_file IS NULL)
+FROM sspd_tasks;
+----
+4	1	4
+
+statement ok
+CREATE TABLE sspd_expected AS
+SELECT (k * 100000 + pos)::BIGINT AS id FROM range(4) t(k), range(20480) r(pos) WHERE pos % 10 <> k;
+
+statement ok
+SET VARIABLE sspd_all = (SELECT list(t ORDER BY t.file_path) FROM sspd_tasks t);
+
+statement ok
+SET VARIABLE sspd_two = (
+	SELECT list(t ORDER BY t.file_path) FROM sspd_tasks t
+	WHERE t.file_path LIKE '%sspd_data_1.parquet' OR t.file_path LIKE '%sspd_data_3.parquet'
+);
+
+statement ok
+CREATE MACRO sspd_referenced_data_files() AS (
+	SELECT count(DISTINCT regexp_extract(message, '''data_file'': ''([^'']*)''', 1))
+	FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE 'Iceberg Delete Scan, read%'
+);
+
+statement ok
+CALL enable_logging('Iceberg');
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+# All tasks in one call: the delete file is read once, for every data file.
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT count(*), sum(id), bit_xor(hash(id)) = (SELECT bit_xor(hash(id)) FROM sspd_expected)
+FROM iceberg_scan_tasks(getvariable('sspd_all'));
+----
+73728	11814162432	true
+
+query I
+SELECT sspd_referenced_data_files();
+----
+4
+
+# One task per call, as a distributed engine runs them: each call reads only its own data file's delete rows.
+loop k 0 4
+
+statement ok
+SET VARIABLE sspd_one = (SELECT list(t) FROM sspd_tasks t WHERE t.file_path LIKE '%sspd_data_{k}.parquet');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id NOT IN (SELECT id FROM sspd_expected))
+FROM iceberg_scan_tasks(getvariable('sspd_one'));
+----
+18432	0
+
+query I
+SELECT sspd_referenced_data_files();
+----
+1
+
+endloop
+
+# Two of the four data files in one call.
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id NOT IN (SELECT id FROM sspd_expected))
+FROM iceberg_scan_tasks(getvariable('sspd_two'));
+----
+36864	0
+
+query I
+SELECT sspd_referenced_data_files();
+----
+2
+
+endloop
+
+statement ok
+RESET threads;
+
+statement ok
+SET VARIABLE sspd_first = (SELECT t FROM sspd_tasks t WHERE t.file_path LIKE '%sspd_data_0.parquet');
+
+# Many tasks of one data file in one call
+statement ok
+SET VARIABLE sspd_1025 = (SELECT list(getvariable('sspd_first')) FROM range(1025));
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('sspd_1025'));
+----
+18892800
+
+query I
+SELECT sspd_referenced_data_files();
+----
+1
+
+# 64 more data files of 10 rows that list the shared delete file and have no rows in it
+loop e 0 64
+
+statement ok
+COPY (SELECT (1000000 + {e} * 100 + pos)::BIGINT AS id, 'a' AS p FROM range(10) r(pos))
+TO '{TEST_DIR}/sspd_extra_{e}.parquet' (FORMAT PARQUET, FIELD_IDS {id: 1, p: 2});
+
+endloop
+
+statement ok
+CREATE TABLE sspd_extra_tasks AS
+SELECT e, struct_update(getvariable('sspd_first'), file_path := b.filename, file_size_in_bytes := b.size::BIGINT,
+	record_count := 10::BIGINT) AS t
+FROM range(64) r(e)
+JOIN read_blob('{TEST_DIR}/sspd_extra_*.parquet') b ON b.filename = '{TEST_DIR}/sspd_extra_' || e || '.parquet';
+
+# There is no limit on the data files that list a delete file: with 65 of them, it is still read only for theirs.
+statement ok
+SET VARIABLE sspd_65 = (SELECT list_prepend(getvariable('sspd_first'), list(t ORDER BY e)) FROM sspd_extra_tasks);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('sspd_65'));
+----
+19072
+
+query I
+SELECT sspd_referenced_data_files();
+----
+1
+
+# A row group that holds rows for several data files is read, and the rows of the data files no task asks for
+# are skipped after the read.
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/sspd_data_' || k || '.parquet' AS file_path, pos::BIGINT AS pos
+	FROM range(4) t(k), range(20480) r(pos) WHERE pos % 10 = k ORDER BY file_path, pos
+) TO '{TEST_DIR}/sspd_one_row_group.parquet' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+query I
+SELECT count(*) FROM parquet_metadata('{TEST_DIR}/sspd_one_row_group.parquet') WHERE path_in_schema = 'file_path';
+----
+1
+
+statement ok
+SET VARIABLE sspd_one_row_group = (
+	SELECT [struct_update(t, delete_files := [struct_update(t.delete_files[1],
+		file_path := '{TEST_DIR}/sspd_one_row_group.parquet',
+		file_size_in_bytes := (SELECT size::BIGINT FROM read_blob('{TEST_DIR}/sspd_one_row_group.parquet')))])]
+	FROM sspd_tasks t WHERE t.file_path LIKE '%sspd_data_1.parquet'
+);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id NOT IN (SELECT id FROM sspd_expected))
+FROM iceberg_scan_tasks(getvariable('sspd_one_row_group'));
+----
+18432	0
+
+query I
+SELECT sspd_referenced_data_files();
+----
+1
+
+statement ok
+CALL disable_logging();
+
+# Delete files read together keep their own data files: data file 1 also lists a second delete file with one row
+# group each for data files 0, 1 and 2, and data file 0's row group of it is not read. Data file 2's large last row
+# group keeps the footer bytes DuckDB fetches clear of the other two.
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/sspd_data_' || k || '.parquet' AS file_path, pos::BIGINT AS pos
+	FROM range(3) t(k), range(20480) r(pos) WHERE (k <> 1 AND pos % 2 = 1) OR (k = 1 AND pos % 10 = 5)
+	ORDER BY file_path, pos
+) TO '{TEST_DIR}/sspd_second.parquet'
+(FORMAT PARQUET, ROW_GROUP_SIZE 10240, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+statement ok
+SET VARIABLE sspd_task_1 = (SELECT t FROM sspd_tasks t WHERE t.file_path LIKE '%sspd_data_1.parquet');
+
+statement ok
+SET VARIABLE sspd_second_delete = (
+	SELECT struct_update(getvariable('sspd_task_1').delete_files[1], file_path := '{TEST_DIR}/sspd_second.parquet',
+		file_size_in_bytes := (SELECT size::BIGINT FROM read_blob('{TEST_DIR}/sspd_second.parquet')),
+		record_count := 22528::BIGINT)
+);
+
+statement ok
+SET VARIABLE sspd_task_1_two_deletes = (
+	SELECT struct_update(getvariable('sspd_task_1'),
+		delete_files := list_append(getvariable('sspd_task_1').delete_files, getvariable('sspd_second_delete')))
+);
+
+statement ok
+SET VARIABLE sspd_65_second = (
+	SELECT list_prepend(getvariable('sspd_task_1_two_deletes'), list(t ORDER BY e)) FROM sspd_extra_tasks
+);
+
+statement ok
+CREATE TABLE sspd_second_ranges AS
+SELECT row_group_id, coalesce(dictionary_page_offset, data_page_offset) AS start_offset,
+	coalesce(dictionary_page_offset, data_page_offset) + total_compressed_size AS end_offset
+FROM parquet_metadata('{TEST_DIR}/sspd_second.parquet') WHERE path_in_schema = 'pos';
+
+statement ok
+CALL enable_logging('FileSystem');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('sspd_65_second'));
+----
+17024
+
+query II
+SELECT count(*) FILTER (WHERE r.row_group_id = 1 AND chunk_start_reads > 0),
+	count(*) FILTER (WHERE r.row_group_id = 0 AND reads > 0)
+FROM (
+	SELECT r.row_group_id, count(l.pos) AS reads,
+		count(l.pos) FILTER (WHERE l.pos <= r.start_offset) AS chunk_start_reads
+	FROM sspd_second_ranges r LEFT JOIN duckdb_logs_parsed('FileSystem') l
+	ON l.op = 'READ' AND l.path = '{TEST_DIR}/sspd_second.parquet'
+		AND l.pos < r.end_offset AND l.pos + l.bytes > r.start_offset
+	GROUP BY ALL
+) r;
+----
+1	0
+
+statement ok
+CALL disable_logging();
+
+# Check physical reads, not only the rows kept: a call for data file 1 reads the pos chunk of its row group in the
+# delete file and nothing of data file 0's row group, which sits at the start of the file, clear of footer reads.
+statement ok
+CREATE TABLE sspd_chunk_ranges AS
+SELECT row_group_id, path_in_schema AS column_name,
+	coalesce(dictionary_page_offset, data_page_offset) AS start_offset,
+	coalesce(dictionary_page_offset, data_page_offset) + total_compressed_size AS end_offset
+FROM parquet_metadata('{TEST_DIR}/sspd_deletes.parquet') WHERE row_group_id IN (0, 1);
+
+statement ok
+SET VARIABLE sspd_one = (SELECT list(t) FROM sspd_tasks t WHERE t.file_path LIKE '%sspd_data_1.parquet');
+
+statement ok
+CALL enable_logging('FileSystem');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('sspd_one'));
+----
+18432
+
+query II
+SELECT count(*) FILTER (WHERE r.row_group_id = 1 AND r.column_name = 'pos' AND chunk_start_reads > 0),
+	count(*) FILTER (WHERE r.row_group_id = 0 AND reads > 0)
+FROM (
+	SELECT r.row_group_id, r.column_name, count(l.pos) AS reads,
+		count(l.pos) FILTER (WHERE l.pos <= r.start_offset) AS chunk_start_reads
+	FROM sspd_chunk_ranges r LEFT JOIN duckdb_logs_parsed('FileSystem') l
+	ON l.op = 'READ' AND l.path = '{TEST_DIR}/sspd_deletes.parquet'
+		AND l.pos < r.end_offset AND l.pos + l.bytes > r.start_offset
+	GROUP BY ALL
+) r;
+----
+1	0
+
+statement ok
+CALL disable_logging();
+
+# A NULL task anywhere in the list is still rejected when it is reached.
+statement ok
+SET VARIABLE sspd_with_null = (SELECT [getvariable('sspd_first'), NULL]);
+
+statement error
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('sspd_with_null'));
+----
+iceberg_scan_tasks requires non-NULL task structs
