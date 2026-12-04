@@ -26,6 +26,9 @@ const string WRITE_DELETE_FORMAT_DEFAULT = "write.delete.format.default";
 const string WRITE_PARQUET_COMPRESSION_CODEC = "write.parquet.compression-codec";
 const string WRITE_DELETE_PARQUET_COMPRESSION_CODEC = "write.delete.parquet.compression-codec";
 
+//! How many data files one v2 position delete file may hold deletes for, from `write.delete.granularity`.
+enum class IcebergDeleteGranularity : uint8_t { FILE, PARTITION };
+
 struct IcebergMetadataLogItem {
 public:
 	IcebergMetadataLogItem(const string &path, timestamp_ms_t timestamp_ms)
@@ -153,6 +156,10 @@ public:
 	bool UsesCopyOnWrite(const string &write_mode_property) const;
 	static void VerifyNotReservedProperty(const string &key, const string &operation);
 	string GetDeleteCompressionCodec() const;
+	//! 'write.delete.target-file-size-bytes': a positive integer, 64 MB when unset
+	idx_t GetDeleteTargetFileSize() const;
+	//! 'write.delete.granularity': 'file' when unset, else 'file' or 'partition'
+	IcebergDeleteGranularity GetDeleteGranularity() const;
 	//! Whether the given write mode property (write.delete.mode, write.update.mode or write.merge.mode) allows
 	//! writing merge-on-read delete files
 	bool AllowsMergeOnRead(const string &write_mode_property) const;

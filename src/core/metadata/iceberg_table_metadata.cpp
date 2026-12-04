@@ -772,6 +772,35 @@ string IcebergTableMetadata::GetDeleteCompressionCodec() const {
 	return codec;
 }
 
+idx_t IcebergTableMetadata::GetDeleteTargetFileSize() const {
+	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return 64ULL * 1024 * 1024;
+	}
+	int64_t size;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
+		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
+		                            entry->second);
+	}
+	return static_cast<idx_t>(size);
+}
+
+IcebergDeleteGranularity IcebergTableMetadata::GetDeleteGranularity() const {
+	constexpr const char *PROPERTY = "write.delete.granularity";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "file")) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "partition")) {
+		return IcebergDeleteGranularity::PARTITION;
+	}
+	throw InvalidInputException("Iceberg: '%s' must be 'file' or 'partition', got '%s'", PROPERTY, entry->second);
+}
+
 bool IcebergTableMetadata::AllowsMergeOnRead(const string &write_mode_property) const {
 	auto mode = GetTableProperty(write_mode_property);
 	// if unset or merge-on-read, it supports positional deletes
