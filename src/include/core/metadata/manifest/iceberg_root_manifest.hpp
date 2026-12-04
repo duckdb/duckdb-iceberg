@@ -9,6 +9,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 
+#include <roaring/roaring.hh>
 #include <variant>
 
 namespace duckdb {
@@ -26,9 +27,9 @@ struct IcebergTracking {
 };
 
 struct IcebergManifestTracking : public IcebergTracking {
-	//! Encoded leaf entry positions changed in modified_snapshot_id.
-	optional<vector<data_t>> deleted_positions;
-	optional<vector<data_t>> replaced_positions;
+	//! Physical leaf entry positions changed in modified_snapshot_id.
+	optional<roaring::Roaring> deleted_positions;
+	optional<roaring::Roaring> replaced_positions;
 };
 
 struct IcebergFieldStats {
@@ -83,8 +84,8 @@ struct IcebergTrackedDataFile : public IcebergTrackedFileFields {
 
 //! Manifest statistics on the root entry. Its target determines manifest_info.format_version.
 struct IcebergManifestInfo {
-	//! Encoded positions of all non-live entries in the referenced manifest.
-	optional<vector<data_t>> dv;
+	//! Physical positions of all non-live entries in the referenced manifest.
+	optional<roaring::Roaring> dv;
 	int32_t added_files_count = 0;
 	int32_t existing_files_count = 0;
 	int32_t modified_files_count = 0;

@@ -11,6 +11,7 @@ namespace duckdb {
 vector<TableFunctionSet> IcebergFunctions::GetTableFunctions(ExtensionLoader &loader) {
 	vector<TableFunctionSet> functions;
 
+	functions.push_back(GetReadMumblingFunction());
 	functions.push_back(GetIcebergSnapshotsFunction());
 	functions.push_back(GetIcebergHistoryFunction());
 	functions.push_back(GetIcebergRefsFunction());

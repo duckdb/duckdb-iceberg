@@ -225,6 +225,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	// Iceberg COPY Function
 	loader.RegisterFunction(IcebergCopyFunction::Create());
+	loader.RegisterFunction(IcebergFunctions::GetMumblingCopyFunction());
 
 	SecretType secret_type;
 	secret_type.name = "iceberg";

@@ -82,6 +82,22 @@ a survivor's row ID or last update sequence, commit the earlier changes before
 running the DELETE. Removing a whole file or rewriting only rows with assigned
 lineage is supported in the same transaction.
 
+## Reading and writing manifest bitmaps
+
+`COPY ... (FORMAT mumbling)` writes one Mumbling v1 bitmap from a single integer column of
+manifest-entry positions. Positions can arrive in any order and duplicates set the same bit.
+Valid positions range from 0 through 2,097,151. COPY rejects NULL positions and an empty input
+produces an empty bitmap.
+
+```sql
+COPY (VALUES (522), (5), (522)) TO 'positions.mumbling' (FORMAT mumbling);
+SELECT position FROM read_mumbling('positions.mumbling') ORDER BY position;
+-- 5, 522
+```
+
+`read_mumbling` also accepts a `BLOB`, such as the `deleted_positions` or `replaced_positions`
+value from a V4 manifest. Both forms return one `UINTEGER` row per set position.
+
 ## Development setup
 
 Clone the repository with its DuckDB and extension tooling submodules:

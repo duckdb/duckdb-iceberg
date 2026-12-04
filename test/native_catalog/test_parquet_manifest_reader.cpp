@@ -78,13 +78,17 @@ TEST_CASE("Parquet leaf entries retain their physical positions and inheritable 
 TEST_CASE("Parquet root entries distinguish direct data and Parquet and carried-forward Avro manifests",
           "[iceberg_parquet_manifest]") {
 	ManifestTest test;
-	string select = R"(SELECT kind, path, fmt, 50::BIGINT AS bytes, 1::BIGINT AS rows,
-	    {'status': 1, 'snap': 77::BIGINT, 'seq': 8::BIGINT, 'file_seq': 7::BIGINT,
+	// Java Mumbling fixtures encode deleted {0, 34, 255} and replaced {5, 522}.
+	// Position 77 was already non-live before this snapshot.
+	string select =
+	    R"(SELECT kind, path, fmt, 50::BIGINT AS bytes, (CASE WHEN kind = 0 THEN 1 ELSE 523 END)::BIGINT AS rows,
+	    {'status': 4, 'snap': 77::BIGINT, 'seq': 8::BIGINT, 'file_seq': 7::BIGINT,
 	     'first_id': CASE WHEN kind <> 4 THEN 0::BIGINT END,
-	     'modified': 99::BIGINT, 'deleted': CASE WHEN kind <> 0 THEN '\x00\xff'::BLOB END,
-	     'replaced': CASE WHEN kind <> 0 THEN ''::BLOB END} AS track,
-	    CASE WHEN kind <> 0 THEN {'version': version, 'dv': '\xa1\x00'::BLOB,
-	        'added': 1, 'existing': 0, 'modified': 0, 'deleted': 0, 'replaced': 0,
+	     'modified': 99::BIGINT, 'deleted': CASE WHEN kind = 3 THEN '\x01\x03\x00\x00\x01\x00\x00\x00\x03\x00\x22\xff'::BLOB END,
+	     'replaced': CASE WHEN kind = 3 THEN '\x01\x02\x00\x00\x03\x00\x01\x00\x00\xa0\x05\x0a'::BLOB
+	                      WHEN kind = 4 THEN '\x01\x00\x00\x00\x00\x00'::BLOB END} AS track,
+	    CASE WHEN kind <> 0 THEN {'version': version, 'dv': '\x01\x06\x00\x00\x03\x00\x08\x00\x00\x05\x00\x01\x00\x05\x22\x4d\xff\x0a'::BLOB,
+	        'added': 1, 'existing': 516, 'modified': 0, 'deleted': 4, 'replaced': 2,
 	        'added_rows': 91::BIGINT, 'existing_rows': 0::BIGINT, 'modified_rows': 0::BIGINT,
 	        'deleted_rows': 0::BIGINT, 'replaced_rows': 0::BIGINT, 'min_seq': 3::BIGINT} END AS info,
 	    CASE WHEN fmt = 'parquet' THEN
@@ -109,6 +113,22 @@ TEST_CASE("Parquet root entries distinguish direct data and Parquet and carried-
 	SECTION("The manifest entry counts must add up") {
 		select = StringUtil::Replace(select, "'added': 1", "'added': 2");
 		expected_error = "file counts do not sum to record_count";
+	}
+	SECTION("An encoded position must be below record_count") {
+		select = StringUtil::Replace(select, R"(\xa0\x05\x0a)", R"(\xa0\x05\x0b)");
+		expected_error = "record_count 523";
+	}
+	SECTION("Deleted and replaced entries are disjoint") {
+		select = StringUtil::Replace(select, R"(\xa0\x05\x0a)", R"(\xa0\x22\x0a)");
+		expected_error = "deleted_positions and replaced_positions overlap";
+	}
+	SECTION("Snapshot changes are included in the cumulative manifest DV") {
+		select = StringUtil::Replace(select, R"(\xa0\x05\x0a)", R"(\xa0\x05\x09)");
+		expected_error = "must be present in manifest_info.dv";
+	}
+	SECTION("An empty blob is not a serialized empty bitmap") {
+		select = StringUtil::Replace(select, R"('\x01\x00\x00\x00\x00\x00'::BLOB)", "''::BLOB");
+		expected_error = "Truncated Mumbling bitmap";
 	}
 	SECTION("All supported reference types decode") {
 	}
@@ -139,9 +159,12 @@ TEST_CASE("Parquet root entries distinguish direct data and Parquet and carried-
 	CHECK_FALSE(target.manifest);
 	REQUIRE(target.column_files);
 	CHECK(target.column_files->front().location == "columns.parquet");
-	CHECK(leaf.tracking.deleted_positions == vector<data_t> {0, 255});
-	CHECK(leaf.tracking.replaced_positions == vector<data_t> {});
-	CHECK(leaf.manifest_info.dv == vector<data_t> {161, 0});
+	REQUIRE(leaf.tracking.deleted_positions);
+	CHECK(*leaf.tracking.deleted_positions == roaring::Roaring {0, 34, 255});
+	REQUIRE(leaf.tracking.replaced_positions);
+	CHECK(*leaf.tracking.replaced_positions == roaring::Roaring {5, 522});
+	REQUIRE(leaf.manifest_info.dv);
+	CHECK(*leaf.manifest_info.dv == roaring::Roaring {0, 5, 34, 77, 255, 522});
 	CHECK(leaf.manifest_info.added_rows_count == 91);
 	CHECK(leaf.manifest_info.min_sequence_number == 3);
 	auto &avro = std::get<IcebergDataManifestRef>(root.entries[2]);
@@ -149,6 +172,9 @@ TEST_CASE("Parquet root entries distinguish direct data and Parquet and carried-
 	CHECK_FALSE(std::get<shared_ptr<const IcebergAvroDataManifest>>(avro.target));
 	auto &deletes = std::get<IcebergDeleteManifestRef>(root.entries[3]);
 	CHECK(deletes.location == "deletes.avro");
+	CHECK_FALSE(deletes.tracking.deleted_positions);
+	REQUIRE(deletes.tracking.replaced_positions);
+	CHECK(deletes.tracking.replaced_positions->isEmpty());
 	CHECK_FALSE(deletes.tracking.first_row_id);
 	CHECK_FALSE(deletes.target);
 	CHECK_THROWS_WITH(test.Leaf(), Catch::Contains("leaf manifest requires DATA"));
