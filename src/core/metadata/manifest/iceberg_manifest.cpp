@@ -449,13 +449,16 @@ optional<sequence_number_t> IcebergManifestEntry::TryGetFileSequenceNumber(const
 	return InheritSequenceNumber(file_sequence_number, status, manifest_file);
 }
 
-sequence_number_t IcebergManifestEntry::GetSequenceNumber(const IcebergManifest &manifest_file) const {
-	auto result = TryGetSequenceNumber(manifest_file);
-	if (!result) {
+sequence_number_t RequireDataSequenceNumber(optional<sequence_number_t> sequence_number) {
+	if (!sequence_number) {
 		throw InvalidConfigurationException(
 		    "'manifest_entry.sequence_number' is only allowed to be NULL for ADDED entries");
 	}
-	return *result;
+	return *sequence_number;
+}
+
+sequence_number_t IcebergManifestEntry::GetSequenceNumber(const IcebergManifest &manifest_file) const {
+	return RequireDataSequenceNumber(TryGetSequenceNumber(manifest_file));
 }
 
 sequence_number_t IcebergManifestEntry::GetFileSequenceNumber(const IcebergManifest &manifest_file) const {

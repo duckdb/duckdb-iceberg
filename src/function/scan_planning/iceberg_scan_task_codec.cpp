@@ -321,8 +321,10 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 	if (BigIntValue::Get(count) < 0) {
 		throw InvalidInputException("iceberg_scan_tasks record_count cannot be negative");
 	}
-	auto spec = ReadValue(input, bind, PARTITION_SPEC_ID);
-	if (!metadata.partition_specs.count(IntegerValue::Get(spec))) {
+	auto spec = ReadValue(input, bind, PARTITION_SPEC_ID, metadata.iceberg_version >= 4);
+	result.partition_spec_id = spec.IsNull() ? IcebergPartitionSpec::NO_SPEC_ID : IntegerValue::Get(spec);
+	auto partition_spec = metadata.FindDataFilePartitionSpec(result.partition_spec_id);
+	if (!partition_spec || (!spec.IsNull() && result.partition_spec_id < 0)) {
 		throw InvalidInputException("iceberg_scan_tasks partition_spec_id is absent from the metadata");
 	}
 	auto first_row = ReadValue(input, bind, FIRST_ROW_ID, true);
@@ -332,14 +334,13 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 	result.file_format = StringValue::Get(format);
 	result.file_size_in_bytes = BigIntValue::Get(size);
 	result.record_count = BigIntValue::Get(count);
-	result.partition_spec_id = IntegerValue::Get(spec);
 	result.first_row_id = first_row.IsNull() ? nullopt : optional<int64_t>(BigIntValue::Get(first_row));
 	result.sequence_number = sequence.IsNull() ? nullopt : optional<int64_t>(BigIntValue::Get(sequence));
 
 	auto constants = ReadValue(input, bind, PARTITION_CONSTANTS);
 	auto &values = StructValue::GetChildren(constants);
 	unordered_set<int32_t> identity_sources;
-	for (auto &field : metadata.partition_specs.at(result.partition_spec_id).fields) {
+	for (auto &field : partition_spec->fields) {
 		if (field.transform == IcebergTransformType::IDENTITY) {
 			identity_sources.insert(field.source_id);
 		}
@@ -363,7 +364,7 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 	auto partition_values = ReadValue(input, bind, PARTITION_VALUES, true);
 	if (!partition_values.IsNull()) {
 		auto &value_children = StructValue::GetChildren(partition_values);
-		for (auto &field : metadata.partition_specs.at(result.partition_spec_id).fields) {
+		for (auto &field : partition_spec->fields) {
 			auto index = bind.partition_value_indexes.find(static_cast<int32_t>(field.partition_field_id));
 			if (index == bind.partition_value_indexes.end()) {
 				continue;
@@ -458,7 +459,9 @@ void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileSc
 	                                                                : Value(LogicalType::BIGINT));
 	output.data[FIRST_ROW_ID].SetValue(row, task.first_row_id ? Value::BIGINT(*task.first_row_id)
 	                                                          : Value(LogicalType::BIGINT));
-	output.data[PARTITION_SPEC_ID].SetValue(row, Value::INTEGER(task.partition_spec_id));
+	output.data[PARTITION_SPEC_ID].SetValue(row, task.partition_spec_id == IcebergPartitionSpec::NO_SPEC_ID
+	                                                 ? Value(LogicalType::INTEGER)
+	                                                 : Value::INTEGER(task.partition_spec_id));
 	auto &partition_type = output.data[PARTITION_CONSTANTS].GetType();
 	vector<Value> constants;
 	for (auto &field : StructType::GetChildTypes(partition_type)) {

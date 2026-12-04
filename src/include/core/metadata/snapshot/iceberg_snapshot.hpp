@@ -11,6 +11,13 @@ struct IcebergTable;
 
 enum class IcebergSnapshotOperationType : uint8_t { APPEND, REPLACE, OVERWRITE, DELETE };
 
+//! Root manifest reference stored in a snapshot. Early writers omitted root-size-in-bytes.
+struct IcebergRootManifestRef {
+	string location;
+	optional<int64_t> size_in_bytes;
+	optional<string> key_id;
+};
+
 //! An Iceberg snapshot https://iceberg.apache.org/spec/#snapshots
 class IcebergSnapshot {
 public:
@@ -44,6 +51,7 @@ public:
 	string manifest_list;
 	//! V1 snapshots may embed manifest file paths instead of referencing a manifest list.
 	vector<string> manifests;
+	optional<IcebergRootManifestRef> root_manifest;
 	IcebergSnapshotMetrics metrics;
 	//! The snapshot summary as read from the metadata, without 'operation'
 	case_insensitive_map_t<string> summary;

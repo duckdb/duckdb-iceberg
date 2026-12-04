@@ -10,18 +10,25 @@ include test/sql/init_requires
 
 set ignore_error_messages
 
-# The fixture's REST /plan endpoint cannot open Parquet root manifests.
-statement ok
-SET iceberg_use_server_side_scan_planning = false;
-
 query T
 SELECT table_name FROM information_schema.tables
 WHERE table_catalog = 'my_datalake' AND table_schema = 'v4_fixture' AND table_name = 'reference_append';
 ----
 reference_append
 
-# The reference writer verified that this snapshot contains rows 11 and 42.
-statement error
+# The fixture enables server planning. A Parquet root selects the client reader automatically.
+query I
 SELECT id FROM my_datalake.v4_fixture.reference_append ORDER BY id;
 ----
-Iceberg format-version 4 is not supported, the highest supported version is 3
+11
+42
+
+statement error
+EXPLAIN INSERT INTO my_datalake.v4_fixture.reference_append VALUES (99);
+----
+<REGEX>:.*Iceberg format-version 4 tables are read-only.*
+
+statement error
+SELECT * FROM iceberg_remove_orphan_files('my_datalake.v4_fixture.reference_append', dry_run => true);
+----
+<REGEX>:.*Iceberg format-version 4 tables are read-only.*

@@ -43,6 +43,8 @@ private:
 
 struct IcebergPartitionSpec {
 public:
+	//! A V4 data file can explicitly have no partition spec.
+	static constexpr int32_t NO_SPEC_ID = -1;
 	IcebergPartitionSpec(int32_t spec_id) : spec_id(spec_id) {
 	}
 

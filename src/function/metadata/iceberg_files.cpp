@@ -7,7 +7,6 @@
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "planning/metadata_io/manifest/bound_iceberg_manifest_entry.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
 
 namespace duckdb {
@@ -277,7 +276,7 @@ static void IcebergFilesFunction(ClientContext &context, TableFunctionInput &dat
 			continue;
 		}
 		if (global_state.entry_idx == 0) {
-			global_state.bound_manifest.emplace(global_state.manifest_idx, manifest);
+			global_state.bound_manifest.emplace(manifest);
 		}
 		auto &entry = entries[global_state.entry_idx++];
 		//! Only files that are live in this snapshot
@@ -289,7 +288,7 @@ static void IcebergFilesFunction(ClientContext &context, TableFunctionInput &dat
 		//! A file without a first row id inherits the next one of its manifest
 		auto bound_entry = global_state.bound_manifest->BindEntry(entry);
 		auto first_row_id =
-		    bound_entry.HasFirstRowId() ? Value::BIGINT(bound_entry.GetFirstRowId()) : Value(LogicalType::BIGINT);
+		    bound_entry.first_row_id ? Value::BIGINT(*bound_entry.first_row_id) : Value(LogicalType::BIGINT);
 
 		idx_t col = 0;
 		output.data[col++].SetValue(out, Value::INTEGER(static_cast<int32_t>(data_file.content)));

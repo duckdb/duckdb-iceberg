@@ -74,8 +74,8 @@ public:
 	const string &BaseFilePath() const;
 	//! Verify if the catalog asks for unsupported read side encryption
 	void VerifyReadEncryptionSupported() const;
-	//! Verify if the catalog asks for unsupported write side encryption
-	void VerifyWriteEncryptionSupported() const;
+	//! Check the table format and catalog encryption requirements before writing files.
+	void VerifyWriteSupported() const;
 	bool IsRenamed() const;
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);

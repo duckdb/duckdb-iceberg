@@ -8,6 +8,8 @@
 
 namespace duckdb {
 
+struct IcebergResolvedDataFile;
+
 //! Delete-side bounds shared by all data files in one scan. An empty initialized
 //! entry also caches the absence of usable statistics.
 struct IcebergEqualityDeleteBounds {
@@ -34,15 +36,13 @@ public:
 
 	bool ManifestMatchesFilter(const IcebergManifestListEntry &entry) const;
 	//! Scans only need the inclusive answer; ROWS_MUST_MATCH is only returned when `evaluate_strict`.
-	IcebergMetricsMatch FileMatchesFilter(const IcebergManifest &manifest_file,
-	                                      const IcebergManifestEntry &manifest_entry,
+	IcebergMetricsMatch FileMatchesFilter(int32_t spec_id, const IcebergDataFile &data_file,
 	                                      bool evaluate_strict = false) const;
-	bool DeleteManifestMatchesDataFile(const IcebergManifest &delete_manifest, const IcebergManifest &data_manifest,
-	                                   const IcebergManifestEntry &data_manifest_entry) const;
+	bool DeleteManifestMatchesDataFile(const IcebergManifest &delete_manifest,
+	                                   const IcebergResolvedDataFile &data) const;
 	bool DeleteFileMatchesDataFile(const IcebergManifest &delete_manifest,
-	                               const IcebergManifestEntry &delete_manifest_entry,
-	                               const IcebergManifest &data_manifest,
-	                               const IcebergManifestEntry &data_manifest_entry,
+	                               const IcebergManifestEntry &delete_manifest_entry, const IcebergDataFile &data_file,
+	                               int32_t data_spec_id, optional<sequence_number_t> data_sequence_number,
 	                               const partition_value_map_t &data_partition_values,
 	                               optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const;
 	//! Built once per data file: every delete file considered for it is matched against the same values.
@@ -57,8 +57,6 @@ public:
 	                            const string &file_path) const;
 
 private:
-	bool FilePartitionMatchesFilter(const IcebergDataFile &data_file, const IcebergManifest &manifest_file,
-	                                bool evaluate_strict, vector<ColumnIndex> &covered_columns) const;
 	bool PartitionValuesMatchFilter(int32_t spec_id, const vector<IcebergPartitionInfo> &partition_info,
 	                                const unordered_map<int32_t, int64_t> &nan_value_counts, const string &file_path,
 	                                bool evaluate_strict, vector<ColumnIndex> &covered_columns) const;

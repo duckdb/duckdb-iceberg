@@ -885,6 +885,9 @@ void IcebergManifestList::LoadManifestFiles(const IcebergSnapshotScanInfo &snaps
                                             const IcebergTableMetadata &metadata, ClientContext &context,
                                             vector<IcebergManifestListEntry> &result, IcebergFileSecret file_secret) {
 	auto &snapshot = *snapshot_info.snapshot;
+	if (snapshot.root_manifest) {
+		throw NotImplementedException("Avro manifest-list inspection is not supported for a Parquet root manifest");
+	}
 	if (!snapshot.manifests.empty()) {
 		result.reserve(result.size() + snapshot.manifests.size());
 		for (auto &manifest_path : snapshot.manifests) {
@@ -912,6 +915,9 @@ unique_ptr<IcebergManifestList> IcebergManifestList::Load(const string &iceberg_
                                                           ClientContext &context, const IcebergOptions &options,
                                                           IcebergFileSecret file_secret) {
 	auto &snapshot = *snapshot_info.snapshot;
+	if (snapshot.root_manifest) {
+		throw NotImplementedException("Avro manifest-list inspection is not supported for a Parquet root manifest");
+	}
 	if (!snapshot.sequence_number) {
 		throw InvalidConfigurationException("snapshot.sequence_number is not set");
 	}

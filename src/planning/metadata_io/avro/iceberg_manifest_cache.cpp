@@ -122,10 +122,17 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	return key;
 }
 
-IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &manifest,
+IcebergAvroDeleteManifest::IcebergAvroDeleteManifest(IcebergManifestMetadata metadata_p,
+                                                     shared_ptr<const vector<IcebergManifestEntry>> entries_p,
+                                                     ClientContext &context, const IcebergPartitionSpec &spec)
+    : IcebergAvroManifest(std::move(metadata_p), std::move(entries_p)),
+      delete_index(make_shared_ptr<IcebergDeleteCandidateIndex>(context, entries, spec)) {
+}
+
+IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &source,
                                              const IcebergTableMetadata &metadata, idx_t key_size)
-    : entries(manifest.ShareManifestEntries()), header(manifest.manifest_header),
-      estimated_memory(sizeof(*this) + 2 * key_size + 128) {
+    : header(source.manifest_header), estimated_memory(sizeof(*this) + 2 * key_size + 128) {
+	auto entries = source.ShareManifestEntries();
 	estimated_memory += EstimateManifestEntries(*entries);
 	// The ordered map has both a vector and a hash directory, with private capacities.
 	// Conservatively allow 2x growth in both containers and two copies of each key.
@@ -133,16 +140,22 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 	for (auto &field : header) {
 		estimated_memory += 2 * (field.first.capacity() + 1) + ValueMemory(field.second);
 	}
-	if (manifest.manifest_metadata->content == IcebergManifestContentType::DELETE) {
-		auto spec_id = manifest.manifest_metadata->partition_spec_id;
+	auto &manifest_metadata = *source.manifest_metadata;
+	if (manifest_metadata.content == IcebergManifestContentType::DELETE) {
+		auto spec_id = manifest_metadata.partition_spec_id;
 		auto spec = metadata.FindPartitionSpecById(spec_id);
 		if (!spec) {
 			throw InvalidConfigurationException("Manifest file '%s' key-value metadata references partition-spec-id: "
 			                                    "%d, but no spec with that ID exists in the metadata",
-			                                    manifest.GetFile().manifest_path, spec_id);
+			                                    source.GetFile().manifest_path, spec_id);
 		}
-		delete_index = make_shared_ptr<IcebergDeleteCandidateIndex>(context, entries, *spec);
-		estimated_memory += delete_index->EstimatedIndexMemory();
+		auto deletes =
+		    make_shared_ptr<const IcebergAvroDeleteManifest>(manifest_metadata, std::move(entries), context, *spec);
+		estimated_memory += sizeof(IcebergAvroDeleteManifest) + deletes->delete_index->EstimatedIndexMemory();
+		contents = std::move(deletes);
+	} else {
+		contents = make_shared_ptr<const IcebergAvroDataManifest>(manifest_metadata, std::move(entries));
+		estimated_memory += sizeof(IcebergAvroDataManifest);
 	}
 }
 
@@ -170,7 +183,7 @@ IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFil
 	if (scan.read_state && file.counts && file.counts->FilesComplete()) {
 		auto count =
 		    *file.counts->added_files_count + *file.counts->existing_files_count + *file.counts->deleted_files_count;
-		if (entries->size() > count) {
+		if (Entries().size() > count) {
 			throw InvalidConfigurationException("Manifest '%s' contains more entries than its manifest-list counts",
 			                                    file.manifest_path);
 		}

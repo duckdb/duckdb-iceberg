@@ -90,6 +90,7 @@ ExpireSnapshotsPlan ExecuteSnapshotExpiration(ClientContext &context, const Expi
 	unique_lock<mutex> guard(transaction.table_update_lock);
 	//! Planning and staging must use the same transaction-visible table state.
 	auto &visible_table = LoadTransactionVisibleTable(context, input.table_name, catalog, transaction);
+	visible_table.GetMetadata().RequireWritableVersion();
 	if (visible_table.transaction_data) {
 		visible_table.transaction_data->VerifySnapshotExpirationAllowed();
 	}

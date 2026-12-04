@@ -39,6 +39,31 @@ static ScanPlanningMode GetScanPlanningMode(optional_ptr<IcebergTableSchemaVersi
 
 } // namespace
 
+void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
+	scan.files.clear();
+	scan.next_file = 0;
+	auto &cursor = scan.manifest_cursor;
+	while (TryGetNextBatch(cursor)) {
+		auto &batch = cursor.current_batch;
+		if (!scan.matching_manifests[batch.manifest_list_entry_idx] || cursor.current_batch_offset == batch.end_index) {
+			cursor.has_current_batch = false;
+			continue;
+		}
+		auto &manifest = scan.manifests[batch.manifest_list_entry_idx];
+		auto &entries = manifest.entry.GetManifestEntries();
+		// Cached and server-planned batches may span a whole manifest. Bind a bounded range in file order.
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, batch.end_index - cursor.current_batch_offset);
+		scan.files.reserve(count);
+		for (idx_t i = 0; i < count; i++) {
+			scan.files.push_back(manifest.BindEntry(entries[cursor.current_batch_offset + i]));
+		}
+		cursor.current_batch_offset += count;
+		cursor.has_current_batch = cursor.current_batch_offset < batch.end_index;
+		return;
+	}
+	FinishScanTasks();
+}
+
 unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanPlanState &shared_state,
                                                                     IcebergScanPlanContext context,
                                                                     optional_ptr<IcebergTableSchemaVersion> table_entry,
@@ -57,8 +82,8 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 			scan_planning_mode = ScanPlanningMode::CLIENT_SIDE_ONLY;
 		}
 	}
-	if (!table_entry || context.transaction_data || table_entry->table_info.IsRenamed() ||
-	    scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
+	if (!table_entry || context.transaction_data || context.snapshot.HasRootManifest() ||
+	    table_entry->table_info.IsRenamed() || scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
 		server_side_planning_enabled = false;
 	}
 

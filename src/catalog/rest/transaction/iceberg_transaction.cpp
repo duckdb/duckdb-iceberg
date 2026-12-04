@@ -344,6 +344,7 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	table_change.identifier->name = table_info.name;
 
 	auto &metadata = commit_state.table_info.GetMetadata();
+	metadata.RequireWritableVersion();
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
@@ -1255,6 +1256,7 @@ IcebergTable &IcebergTransaction::DeleteTable(IcebergTable &table) {
 		state = GetOrCreateTransactionTableState(table);
 	}
 	auto &deleted_table = state->GetOrCreateTransactionInfo(*this);
+	deleted_table.GetMetadata().RequireWritableVersion();
 	state->SetStatus(IcebergTableStatus::DROPPED);
 	transaction_update.emplace<IcebergTransactionDeleteUpdate>(*this, deleted_table);
 	return state->GetInfo();
@@ -1268,8 +1270,9 @@ IcebergTable &IcebergTransaction::RenameTable(IcebergTable &table, const string 
 	if (!state) {
 		state = GetOrCreateTransactionTableState(table);
 	}
-	state->SetStatus(IcebergTableStatus::RENAMED);
 	auto &source_table = state->GetInfo();
+	source_table.GetMetadata().RequireWritableVersion();
+	state->SetStatus(IcebergTableStatus::RENAMED);
 	auto new_table = source_table.Copy();
 	new_table.name = new_name;
 	auto new_table_key = new_table.GetTableKey();

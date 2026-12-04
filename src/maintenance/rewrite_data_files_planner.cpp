@@ -280,8 +280,10 @@ public:
 			    candidate.manifest.partition_spec_id != data_manifest.partition_spec_id) {
 				return;
 			}
-			if (!pruner.DeleteFileMatchesDataFile(candidate.manifest, candidate.entry, data_manifest, data_entry,
-			                                      partition_values, candidate.equality_bounds.get())) {
+			if (!pruner.DeleteFileMatchesDataFile(candidate.manifest, candidate.entry, data_file,
+			                                      data_manifest.partition_spec_id,
+			                                      data_entry.TryGetSequenceNumber(data_manifest), partition_values,
+			                                      candidate.equality_bounds.get())) {
 				return;
 			}
 			matched.push_back(index);
@@ -635,8 +637,9 @@ void BoundRewrittenRows(ClientContext &context, RewritePlan &plan, const Iceberg
 			IcebergEqualityDeleteBounds delete_bounds;
 			for (auto &data : selected) {
 				auto &data_manifest = *live_data.at(data.first->data_file.file_path).first;
-				if (pruner.DeleteFileMatchesDataFile(manifest, entry, data_manifest, *data.first, data.second,
-				                                     &delete_bounds)) {
+				if (pruner.DeleteFileMatchesDataFile(
+				        manifest, entry, data.first->data_file, data_manifest.partition_spec_id,
+				        data.first->TryGetSequenceNumber(data_manifest), data.second, &delete_bounds)) {
 					applies = true;
 					break;
 				}
@@ -712,7 +715,7 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		                            plan.target_file_size_bytes, input.max_file_size_bytes.value());
 	}
 	plan.table_info = std::move(table_info_ptr);
-	table_info.VerifyWriteEncryptionSupported();
+	table_info.VerifyWriteSupported();
 
 	//! Reject an unknown or historical output spec before reading manifests.
 	auto output_spec_id = ResolveOutputSpecId(input, table_metadata);

@@ -64,6 +64,8 @@ vector<string> Sorted(const unordered_set<string> &paths) {
 ExpiredSnapshotFiles PlanExpiredSnapshotFiles(ClientContext &context, const IcebergTableMetadata &before,
                                               const vector<IcebergSnapshot> &expired_snapshots,
                                               const IcebergTableMetadata &after) {
+	before.RequireWritableVersion();
+	after.RequireWritableVersion();
 	ExpiredSnapshotFiles result;
 	unordered_set<int64_t> expired_ids;
 	unordered_set<string> manifest_lists;

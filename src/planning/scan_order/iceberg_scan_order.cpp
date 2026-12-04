@@ -50,7 +50,7 @@ bool IcebergScanOrder::IsPending() const {
 }
 
 void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &schema,
-                             bool has_matching_delete_manifests, vector<BoundIcebergManifestEntry> &manifest_entries) {
+                             bool has_matching_delete_manifests, vector<IcebergResolvedDataFile> &files) {
 	if (!options || applied) {
 		return;
 	}
@@ -60,7 +60,7 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 	if (opts.column_type != OrderByColumnType::NUMERIC || opts.column_idx.HasChildren()) {
 		return;
 	}
-	if (manifest_entries.size() <= 1) {
+	if (files.size() <= 1) {
 		return;
 	}
 
@@ -74,9 +74,9 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 
 	bool can_prune = opts.row_limit.IsValid();
 	vector<IcebergOrderEntry> order_entries;
-	order_entries.reserve(manifest_entries.size());
-	for (idx_t i = 0; i < manifest_entries.size(); i++) {
-		auto &data_file = manifest_entries[i].entry.data_file;
+	order_entries.reserve(files.size());
+	for (idx_t i = 0; i < files.size(); i++) {
+		auto &data_file = files[i].file;
 		auto lower_it = data_file.lower_bounds.find(field_id);
 		auto upper_it = data_file.upper_bounds.find(field_id);
 		if (lower_it == data_file.lower_bounds.end() || upper_it == data_file.upper_bounds.end()) {
@@ -150,12 +150,12 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 		           order_entries.size(), opts.row_limit.GetIndex());
 	}
 
-	vector<BoundIcebergManifestEntry> reordered;
+	vector<IcebergResolvedDataFile> reordered;
 	reordered.reserve(keep);
 	for (idx_t i = 0; i < keep; i++) {
-		reordered.push_back(manifest_entries[order_entries[i].entry_idx]);
+		reordered.push_back(files[order_entries[i].entry_idx]);
 	}
-	manifest_entries = std::move(reordered);
+	files = std::move(reordered);
 }
 
 } // namespace duckdb

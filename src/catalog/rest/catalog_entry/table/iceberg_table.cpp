@@ -56,7 +56,8 @@ void IcebergTable::VerifyReadEncryptionSupported() const {
 	}
 }
 
-void IcebergTable::VerifyWriteEncryptionSupported() const {
+void IcebergTable::VerifyWriteSupported() const {
+	GetMetadata().RequireWritableVersion();
 	for (auto &sse_type : GetS3EncryptionTypes()) {
 		if (!StringUtil::CIEquals(sse_type, "none")) {
 			throw NotImplementedException("Cannot write to Iceberg table '%s': the catalog requests S3 server-side "
@@ -997,7 +998,7 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 	    IcebergFileCredentialsCallback::GetFileInfo(context, *this, log[log_item_index.GetIndex()].metadata_file);
 	auto parsed_metadata = IcebergTableMetadata::Parse(metadata_file, *fs, "");
 
-	return IcebergTableMetadata::FromTableMetadata(parsed_metadata);
+	return IcebergTableMetadata::FromTableMetadata(parsed_metadata, GetMetadata().GetLocation());
 }
 
 IcebergTable IcebergTable::Copy(IcebergTransaction &iceberg_transaction) const {
@@ -1138,8 +1139,8 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 			handle_file_error(ex);
 		}
 	}
-	auto parsed = make_shared_ptr<const IcebergTableMetadata>(
-	    IcebergTableMetadata::FromTableMetadata(file_metadata ? *file_metadata : result.metadata));
+	auto parsed = make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(
+	    file_metadata ? *file_metadata : result.metadata, result.metadata.location.value_or("")));
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg metadata phase=table_metadata_conversion scope=catalog_initialization "
 	           "table_metadata_conversions=1 snapshots_converted=%llu",

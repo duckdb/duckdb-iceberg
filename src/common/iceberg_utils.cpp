@@ -346,17 +346,17 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 	auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
 	auto table_metadata = IcebergTableMetadata::Parse(metadata_path, *caching_fs, options.metadata_compression_codec);
-	auto metadata =
-	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
 	if (table_location == metadata_path) {
-		table_location = metadata->GetLocation();
-		if (options.allow_moved_paths) {
+		table_location = table_metadata.location.value_or("");
+		if (options.allow_moved_paths || (table_metadata.format_version >= 4 && !table_metadata.location)) {
 			auto parent = Path::FromString(metadata_path).Parent();
 			if (fs.ExtractName(parent.ToString()) == "metadata") {
 				table_location = parent.Parent().ToString();
 			}
 		}
 	}
+	auto metadata = make_shared_ptr<const IcebergTableMetadata>(
+	    IcebergTableMetadata::FromTableMetadata(table_metadata, table_location));
 	return IcebergResolvedMetadata(std::move(table_location), std::move(metadata));
 }
 
@@ -394,6 +394,20 @@ string IcebergUtils::GetFullPath(const string &iceberg_path, const string &relat
 
 	throw InvalidConfigurationException("Could not create full path from Iceberg Path (%s) and the relative path (%s)",
 	                                    iceberg_path, relative_file_path);
+}
+
+string IcebergUtils::ResolveV4Path(const string &table_location, const string &location) {
+	if (location.empty()) {
+		throw InvalidConfigurationException("Empty file location in Iceberg V4 metadata");
+	}
+	if (StringUtil::CharacterIsAlpha(location.front())) {
+		auto end = location.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-.");
+		if (end != string::npos && location[end] == ':') {
+			return location;
+		}
+	}
+	// Iceberg specifies a literal URI separator, including when either side already contains one.
+	return table_location + "/" + location;
 }
 
 } // namespace duckdb

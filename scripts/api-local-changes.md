@@ -25,6 +25,9 @@ Add it as the first variant of `PrimitiveTypeValue.oneOf`:
 Keep the deprecated `TableMetadata.schema`, `TableMetadata.partition-spec`,
 and `Snapshot.manifests` fields. Make `Snapshot.manifest-list` optional.
 
+Keep `Snapshot.root-manifest`, `Snapshot.root-size-in-bytes`, and `Snapshot.key-id`
+when the upstream schema lacks the V4 snapshot fields.
+
 ## Regeneration
 
 ```shell

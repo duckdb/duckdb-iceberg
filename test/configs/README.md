@@ -85,13 +85,12 @@ declare the particular feature as well as format support where applicable.
 `fixture-latest` can host a populated V4 table. The generator creates
 `v4_fixture.reference_append`, inserts `11` and `42`, reloads the table, checks
 its current snapshot for a Parquet `root-manifest`, and reads both rows with
-Spark. The catalog SQL test exercises DuckDB's current V3 ceiling on that table.
+Spark. The catalog SQL test checks that DuckDB reads the same rows from the root.
 
 `fixture-latest.json` enables server-side scan planning. On the verified image,
 `POST .../reference_append/plan` returned HTTP 406 with
-`Cannot read using unregistered internal data format: PARQUET`. The V4 test
-sets `iceberg_use_server_side_scan_planning = false` for its connection so
-future DuckDB read assertions exercise the client-side manifest reader.
+`Cannot read using unregistered internal data format: PARQUET`. DuckDB selects
+client-side planning for snapshots with a Parquet root.
 
 ```sh
 docker pull apache/iceberg-rest-fixture:latest

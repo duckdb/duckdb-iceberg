@@ -10,6 +10,10 @@
 
 namespace duckdb {
 
+bool IcebergSnapshotScanInfo::HasRootManifest() const {
+	return snapshot && snapshot->root_manifest.has_value();
+}
+
 int64_t IcebergSnapshot::NewSnapshotId() {
 	auto random_number = UUID::GenerateRandomUUID().upper;
 	if (random_number < 0) {
@@ -47,12 +51,16 @@ rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject() const {
 
 	res.snapshot_id = snapshot_id;
 	res.timestamp_ms = timestamp_ms.value;
-	if (!manifest_list.empty()) {
+	if (root_manifest) {
+		res.root_manifest = root_manifest->location;
+		res.root_size_in_bytes = root_manifest->size_in_bytes;
+		res.key_id = root_manifest->key_id;
+	} else if (!manifest_list.empty()) {
 		res.manifest_list = manifest_list;
 	} else if (!manifests.empty()) {
 		res.manifests = manifests;
 	} else {
-		throw InvalidConfigurationException("Snapshot must contain either 'manifest-list' or 'manifests'");
+		throw InvalidConfigurationException("Snapshot must contain 'root-manifest', 'manifest-list' or 'manifests'");
 	}
 
 	res.summary.operation = OperationTypeToString(operation);
@@ -97,12 +105,25 @@ IcebergSnapshot IcebergSnapshot::ParseSnapshot(const rest_api_objects::Snapshot 
 	}
 
 	ret.timestamp_ms = timestamp_ms_t(snapshot.timestamp_ms);
-	if (snapshot.manifest_list) {
+	if (snapshot.root_manifest) {
+		if (metadata.iceberg_version < 4 || snapshot.manifests || snapshot.manifest_list ||
+		    snapshot.root_manifest->empty() || snapshot.root_size_in_bytes.value_or(0) < 0) {
+			throw InvalidConfigurationException("Invalid root-manifest reference in snapshot %lld",
+			                                    snapshot.snapshot_id);
+		}
+		ret.root_manifest =
+		    IcebergRootManifestRef {*snapshot.root_manifest, snapshot.root_size_in_bytes, snapshot.key_id};
+	} else if (snapshot.root_size_in_bytes) {
+		throw InvalidConfigurationException("Snapshot %lld has root-size-in-bytes without root-manifest",
+		                                    snapshot.snapshot_id);
+	} else if (snapshot.manifest_list) {
 		ret.manifest_list = *snapshot.manifest_list;
 	} else if (snapshot.manifests) {
 		ret.manifests = *snapshot.manifests;
-	} else {
+	} else if (metadata.iceberg_version < 4) {
 		throw InvalidConfigurationException("Snapshot must contain either 'manifest-list' or 'manifests'");
+	} else {
+		throw InvalidConfigurationException("Snapshot must contain 'root-manifest', 'manifest-list' or 'manifests'");
 	}
 	ret.metrics = IcebergSnapshotMetrics(snapshot.summary.additional_properties);
 	ret.summary = snapshot.summary.additional_properties;
