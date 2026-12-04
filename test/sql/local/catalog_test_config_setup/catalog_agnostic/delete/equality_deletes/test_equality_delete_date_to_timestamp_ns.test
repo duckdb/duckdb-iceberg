@@ -1,0 +1,75 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_equality_delete_date_to_timestamp_ns.test
+# description: A deleted DATE outside the TIMESTAMP_NS range stays deleted after promotion
+# group: [equality_deletes]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env TIMESTAMP_NS_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+require-env EQUALITY_DELETE_WRITES_ENABLED 1
+
+include test/sql/init_requires
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes=true;
+
+statement ok
+SET iceberg_use_server_side_scan_planning=false;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.date_ns_keys;
+
+statement ok
+CREATE TABLE my_datalake.default.date_ns_keys (id INT, d DATE) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.date_ns_keys VALUES (1, DATE '1500-01-01'), (2, DATE '2000-01-01'), (3, NULL);
+
+statement ok
+DELETE FROM my_datalake.default.date_ns_keys WHERE d = DATE '1500-01-01';
+
+# Verify the historical date is stored as an equality key in a live delete file.
+query I
+SELECT sum(record_count) FROM iceberg_metadata(my_datalake.default.date_ns_keys)
+WHERE content = 'EQUALITY_DELETES' AND status != 'DELETED';
+----
+1
+
+statement ok
+SET VARIABLE old_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.date_ns_keys) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+ALTER TABLE my_datalake.default.date_ns_keys ALTER COLUMN d TYPE TIMESTAMP_NS;
+
+foreach fast_filter true false
+
+statement ok
+SET iceberg_equality_delete_fast_filter = {fast_filter};
+
+query II
+SELECT id, d FROM my_datalake.default.date_ns_keys AT (VERSION => getvariable('old_snap')) ORDER BY id;
+----
+2	2000-01-01
+3	NULL
+
+query I
+SELECT id FROM my_datalake.default.date_ns_keys ORDER BY id;
+----
+2
+3
+
+# Projecting the promoted column must cast only the surviving rows.
+query II
+SELECT id, d FROM my_datalake.default.date_ns_keys ORDER BY id;
+----
+2	2000-01-01 00:00:00
+3	NULL
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.date_ns_keys;
