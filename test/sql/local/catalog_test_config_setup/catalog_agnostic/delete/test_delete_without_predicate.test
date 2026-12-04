@@ -1,0 +1,200 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_delete_without_predicate.test
+# description: A DELETE without a predicate drops every data file and its delete files without reading them again, in both write modes
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+foreach version 2 3
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_delete_all;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_all (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'b' || i FROM range(100, 200) r(i);
+
+# Position delete files (V2) or deletion vectors (V3) on both data files
+query I
+DELETE FROM my_datalake.default.cow_delete_all WHERE id % 10 = 0;
+----
+20
+
+statement ok
+ALTER TABLE my_datalake.default.cow_delete_all SET ('write.delete.mode' = '{mode}');
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE content != 'DATA' AND status != 'DELETED';
+----
+2
+
+# Only the DELETE's own scan runs: no join with the table, no anti join, and with merge-on-read no delete file
+query II
+EXPLAIN DELETE FROM my_datalake.default.cow_delete_all;
+----
+physical_plan	<!REGEX>:.*ANTI.*
+
+# The count excludes the rows the delete files already removed
+query I
+DELETE FROM my_datalake.default.cow_delete_all;
+----
+180
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_all;
+----
+0
+
+# The data files and their delete files are all removed, and nothing is written
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE status != 'DELETED';
+----
+0
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_delete_all) ORDER BY sequence_number DESC LIMIT 1;
+----
+delete
+
+# Files inserted earlier in the same transaction. Nothing is kept, so on V3 no uncommitted lineage has to be carried.
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'c' || i FROM range(50) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'd' || i FROM range(50, 80) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_all;
+----
+80
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_all;
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_all;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE status != 'DELETED';
+----
+0
+
+# An empty table: nothing to delete
+query I
+DELETE FROM my_datalake.default.cow_delete_all;
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_all;
+
+endloop
+
+endloop
+
+# Rows removed by an earlier copy-on-write DELETE of the same transaction, from a file inserted in it. On V3 that earlier
+# DELETE is refused: it would have to carry the inserted rows' uncommitted lineage.
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_all (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'c' || i FROM range(50) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'd' || i FROM range(50, 80) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_all WHERE id < 5 OR id >= 75;
+----
+10
+
+query I
+DELETE FROM my_datalake.default.cow_delete_all;
+----
+70
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_all;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE status != 'DELETED';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_all;
+
+# Merge-on-read: delete files written earlier in the same transaction, for files inserted in it and before it. They
+# are removed with their data files.
+foreach version 2 3
+
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_all (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'c' || i FROM range(50) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_all SELECT i, 'd' || i FROM range(50, 80) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_all WHERE id < 5 OR id >= 75;
+----
+10
+
+query I
+DELETE FROM my_datalake.default.cow_delete_all;
+----
+70
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_all;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE status != 'DELETED';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_all;
+
+endloop

@@ -89,7 +89,11 @@ public:
 	                          shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows,
 	                          const IcebergMultiFileList &target_files, unique_ptr<LogicalOperator> logical_plan);
 
+	//! Instead of PlanCopy, for a rewrite that writes nothing: runs `rows`, the counted matched rows, and drops them
+	void PlanDroppedRows(PhysicalOperator &rows);
+
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override;
 
@@ -115,10 +119,13 @@ private:
 	shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows;
 	//! The file list of the keep scan, which reads every touched file. It has loaded their delete files, which are
 	//! removed together with them. Not the DELETE's own scan: in a DELETE ... USING, the scan that a matched row's
-	//! filename comes from can be the source's.
+	//! filename comes from can be the source's. A DELETE without a predicate has no keep scan (PlanDroppedRows); its
+	//! own scan is then the target's alone and reads every touched file.
 	const IcebergMultiFileList &target_files;
 	//! Owns the logical plan the rewritten rows were planned from
 	unique_ptr<LogicalOperator> logical_plan;
+	//! Whether the child is the matched rows (PlanDroppedRows) rather than the COPY of the written ones
+	bool drops_rows = false;
 };
 
 } // namespace duckdb
