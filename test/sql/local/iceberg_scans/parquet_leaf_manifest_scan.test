@@ -1,231 +1,113 @@
 # name: test/sql/local/iceberg_scans/parquet_leaf_manifest_scan.test
-# description: Scan V4 Parquet leaf manifests with snapshot-specific visibility and inherited row IDs
+# description: Reject malformed leaf manifests, unreadable children, and unsupported overlays
 # group: [iceberg_scans]
 
 include test/sql/init_requires
 
 require json
 
-foreach id 1 20 40 99
-
-statement ok
-COPY (SELECT {id} AS id) TO '{TEMP_DIR}/data-{id}.parquet' (FIELD_IDS {id:1});
-
-endloop
-
-statement ok
-COPY (SELECT * FROM (VALUES (10), (11)) t(id)) TO '{TEMP_DIR}/data-10.parquet' (FIELD_IDS {id:1});
-
-statement ok
-CREATE MACRO tracking(state, snap, seq, file_seq, first_id) AS
-	{'status':state::INT,'snap':snap::BIGINT,'seq':seq::BIGINT,'file_seq':file_seq::BIGINT,'first_id':first_id::BIGINT};
-
+# Successful leaf scans use the Spark/JVM fixture in test_v4_reference_leaf.test.
+# Inject faults here that the reference writer cannot produce.
 statement ok
 SET VARIABLE ids = {kind:134,path:100,fmt:101,bytes:104,rows:103,
 	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,file_seq:4,first_id:142}};
 
-# Positions 1 and 3 are tombstones in the leaf. Position 4 has a row-level DV, but is masked in both snapshots.
 statement ok
-CREATE VIEW leaf_entries AS SELECT pos, 0 AS kind, path, 'parquet' AS fmt, coalesce(size, 1)::BIGINT AS bytes,
-	n::BIGINT AS rows, tracking(state, CASE WHEN state <> 1 THEN 20 END, seq, file_seq, first_id) AS tracking,
-	CASE WHEN pos = 5 THEN 0 END AS spec, {'id':{'lo':lo,'hi':lo+n-1}} AS metrics,
-	CASE WHEN pos = 4 THEN {'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} END AS dv
-FROM (VALUES
-	(0,'data-10.parquet',  2,1,NULL,NULL,NULL,10),
-	(1,'deleted.parquet',  1,2,   2,   2,   1,12),
-	(2,'data-20.parquet',  1,1,   4,NULL,  10,20),
-	(3,'replaced.parquet', 1,3,   2,   2,   3,21),
-	(4,'masked.parquet',   1,1,NULL,NULL,NULL,30),
-	(5,'data-40.parquet',  1,0,   3,   3,NULL,40)
-) t(pos,path,n,state,seq,file_seq,first_id,lo)
-LEFT JOIN read_blob('{TEMP_DIR}/data-*.parquet') f ON parse_filename(f.filename) = path;
+CREATE MACRO tracking(state, snap, seq, first_id) AS
+	{'status':state::INT,'snap':snap::BIGINT,'seq':seq::BIGINT,'file_seq':seq::BIGINT,'first_id':first_id::BIGINT};
 
 statement ok
-SET VARIABLE leaf_ids = struct_insert(getvariable('ids'), spec := 141,
-	metrics := {__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202}},
-	dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156});
+CREATE MACRO entries(n) AS TABLE SELECT 0 AS kind, 'data-' || i || '.parquet' AS path, 'parquet' AS fmt,
+	1::BIGINT AS bytes, 1::BIGINT AS rows, tracking(1,NULL,NULL,NULL) AS tracking FROM range(n) r(i);
 
 statement ok
-COPY (SELECT * EXCLUDE (pos) FROM leaf_entries ORDER BY pos) TO '{TEMP_DIR}/shared.parquet'
-	(FIELD_IDS getvariable('leaf_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+COPY (FROM entries(2050)) TO '{TEMP_DIR}/leaf.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT * EXCLUDE (pos) FROM leaf_entries WHERE false) TO '{TEMP_DIR}/empty.parquet'
-	(FIELD_IDS getvariable('leaf_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+COPY (FROM entries(0)) TO '{TEMP_DIR}/empty.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (VALUES (4)) TO '{TEMP_DIR}/old.mask' (FORMAT mumbling);
+COPY (SELECT * REPLACE (tracking(CASE path WHEN 'data-0.parquet' THEN 1 WHEN 'data-1.parquet' THEN 2 ELSE 3 END,22,7,100) AS tracking),
+	{'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} AS dv
+	FROM entries(3) ORDER BY path)
+	TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS struct_insert(getvariable('ids'),
+	dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (VALUES (0), (4)) TO '{TEMP_DIR}/current.mask' (FORMAT mumbling);
+COPY (SELECT * REPLACE (tracking(0,20,NULL,0) AS tracking) FROM entries(1)) TO '{TEMP_DIR}/missing-seq.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (VALUES (0)) TO '{TEMP_DIR}/newly-deleted.mask' (FORMAT mumbling);
+SET VARIABLE root_ids = struct_insert(getvariable('ids'), info := {__duckdb_field_id:150,v:521,a:504,e:505,d:506,r:523,
+	m:525,ar:512,er:513,dr:514,rr:524,mr:526,seq:516});
 
-statement ok
-CREATE MACRO info(a, e, d, r, ar, dr, mask) AS {'v':4,'a':a::INT,'e':e::INT,'d':d::INT,'r':r::INT,'m':0,
-	'ar':ar::BIGINT,'er':e::BIGINT,'dr':dr::BIGINT,'rr':r::BIGINT,'mr':0::BIGINT,'seq':2::BIGINT,'mask':mask::BLOB};
-
-statement ok
-SET VARIABLE root_ids = struct_update(struct_insert(getvariable('ids'),
-	info := {__duckdb_field_id:150,v:521,a:504,e:505,d:506,r:523,m:525,ar:512,er:513,dr:514,rr:524,mr:526,seq:516,mask:522}),
-	tracking := struct_insert(getvariable('ids').tracking, modified := 5, deleted := 6));
-
-statement ok
-CREATE MACRO root_entries(sid) AS TABLE SELECT pos, kind, path, 'parquet' AS fmt, coalesce(size, 1)::BIGINT AS bytes,
-	n::BIGINT AS rows, struct_insert(tracking(state, 20, 7, 7, first_id),
-	modified := CASE WHEN pos = 3 THEN sid::BIGINT END,
-	deleted := CASE WHEN pos = 3 AND sid = 22 THEN (SELECT content FROM read_blob('{TEMP_DIR}/newly-deleted.mask')) END) AS tracking,
-	CASE WHEN pos = 3 AND sid = 21 THEN info(2,1,1,2,3,1,(SELECT content FROM read_blob('{TEMP_DIR}/old.mask')))
-	     WHEN pos = 3 THEN info(1,1,2,2,1,3,(SELECT content FROM read_blob('{TEMP_DIR}/current.mask')))
-	     WHEN kind = 3 THEN info(0,0,0,0,0,0,NULL) END AS info
-FROM (VALUES
-	(0,0,'data-1.parquet', 0,  1,1),
-	(1,3,'missing.parquet',2, 50,0),
-	(2,3,'empty.parquet',  0, 60,0),
-	(3,3,'shared.parquet', 4,100,6),
-	(4,0,'data-99.parquet',0, 99,1)
-) t(pos,kind,path,state,first_id,n)
-LEFT JOIN read_blob(['{TEMP_DIR}/data-*.parquet','{TEMP_DIR}/empty.parquet','{TEMP_DIR}/shared.parquet']) f
-	ON parse_filename(f.filename) = path;
-
-foreach sid 21 22
-
-statement ok
-COPY (SELECT * EXCLUDE (pos) FROM root_entries({sid}) ORDER BY pos) TO '{TEMP_DIR}/root-{sid}.parquet'
-	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
-
-endloop
-
-statement ok
-CREATE MACRO snapshot(sid, root) AS {'snapshot-id':sid,'sequence-number':sid,'timestamp-ms':sid*100,'schema-id':0,
-	'summary':{'operation':'overwrite'},'root-manifest':root,'first-row-id':100,'added-rows':0};
-
-statement ok
-CREATE MACRO metadata(snaps) AS (SELECT json_merge_patch(content::JSON, json_object(
-	'location','{TEMP_DIR_ABSOLUTE}','current-snapshot-id',22,'last-sequence-number',22,'snapshots',snaps,
-	'next-row-id',110,'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
-	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
-
-statement ok
-COPY (SELECT metadata([snapshot(21, 'root-21.parquet'), snapshot(22, 'root-22.parquet')]))
-	TO '{TEMP_DIR}/table.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
-
-# The parent sequence is 7 in both snapshots. An ADDED file can carry an explicit, older data sequence.
-query III
-SELECT id, _row_id, _last_updated_sequence_number FROM iceberg_scan('{TEMP_DIR}/table.metadata.json', snapshot_from_id=21) ORDER BY id;
-----
-1	1	7
-10	100	7
-11	101	7
-20	10	4
-40	103	3
-99	99	7
-
-query III
-SELECT id, _row_id, _last_updated_sequence_number FROM iceberg_scan('{TEMP_DIR}/table.metadata.json') ORDER BY id;
-----
-1	1	7
-20	10	4
-40	103	3
-99	99	7
-
-query TIII
-SELECT parse_filename(file_path), first_row_id, sequence_number, partition_spec_id
-FROM iceberg_scan_plan('{TEMP_DIR}/table.metadata.json', produce_sequence_number=true) ORDER BY file_path;
-----
-data-1.parquet	1	7	NULL
-data-20.parquet	10	4	NULL
-data-40.parquet	103	3	0
-data-99.parquet	99	7	NULL
-
-# Pruning the first two-row file from the older snapshot must also leave file 40's row ID intact.
-query I
-SELECT first_row_id FROM iceberg_scan_plan('{TEMP_DIR}/table.metadata.json', snapshot_from_id=21, row_filter='id = 40')
-WHERE partition_spec_id = 0;
-----
-103
-
-statement ok
-SET VARIABLE tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/table.metadata.json',
-	produce_sequence_number=true, row_filter='id = 40') t);
-
-query I
-SELECT id FROM iceberg_scan_tasks(getvariable('tasks'));
-----
-40
-
-# Bind a different single-leaf root to the same table for the remaining cases.
 statement ok
 CREATE MACRO single_leaf(path_arg, n, first_id) AS TABLE
 SELECT 3 AS kind, path_arg AS path, 'parquet' AS fmt, size::BIGINT AS bytes, n::BIGINT AS rows,
-	struct_insert(tracking(1,22,7,7,first_id), modified := NULL::BIGINT, deleted := NULL::BLOB) AS tracking,
-	info(n,0,0,0,n,0,NULL) AS info FROM read_blob('{TEMP_DIR}/' || path_arg);
+	tracking(1,22,7,first_id) AS tracking, {'v':4,'a':n::INT,'e':0,'d':0,'r':0,'m':0,'ar':n::BIGINT,
+	'er':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'mr':0::BIGINT,'seq':7::BIGINT} AS info FROM read_blob('{TEMP_DIR}/' || path_arg);
 
 statement ok
-COPY (SELECT * EXCLUDE (pos) REPLACE ('file-' || i AS path, 1::BIGINT AS rows)
-	FROM leaf_entries, range(2050) r(i) WHERE pos = 0 ORDER BY i) TO '{TEMP_DIR}/many.parquet'
-	(FIELD_IDS getvariable('leaf_ids'), ROW_GROUP_SIZE 2048, KV_METADATA {'schema-id':'0','format-version':'4'});
+COPY (SELECT * REPLACE (struct_update(info, a:=1, d:=1, r:=1, ar:=1::BIGINT, dr:=1::BIGINT, rr:=1::BIGINT) AS info)
+	FROM single_leaf('with-dv.parquet',3,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+# The unreadable row-level overlays are harmless once all three entries are non-live.
+statement ok
+COPY (VALUES (0)) TO '{TEMP_DIR}/deleted.mask' (FORMAT mumbling);
 
 statement ok
-COPY (VALUES (2048)) TO '{TEMP_DIR}/boundary.mask' (FORMAT mumbling);
+COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4), modified:=22::BIGINT, deleted:=content) AS tracking,
+	struct_insert(struct_update(info, a:=0, d:=2, r:=1, ar:=0::BIGINT, dr:=2::BIGINT, rr:=1::BIGINT), mask:=content) AS info)
+	FROM single_leaf('with-dv.parquet',3,100) l, read_blob('{TEMP_DIR}/deleted.mask'))
+	TO '{TEMP_DIR}/masked-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
+	tracking:=struct_insert(getvariable('root_ids').tracking, modified:=5, deleted:=6),
+	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT l.* REPLACE (struct_update(tracking, status := 4, modified := 22::BIGINT, deleted := content) AS tracking,
-	info(2049,0,1,0,2049,1,content) AS info) FROM single_leaf('many.parquet',2050,100) l, read_blob('{TEMP_DIR}/boundary.mask'))
-	TO '{TEMP_DIR}/many-root.parquet'
+COPY (FROM single_leaf('leaf.parquet',2049,100)) TO '{TEMP_DIR}/wrong-count-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT metadata([snapshot(22, 'many-root.parquet')])) TO '{TEMP_DIR}/many.metadata.json'
-	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
-
-query IIII
-SELECT count(*), count(DISTINCT first_row_id), count(*) FILTER (WHERE first_row_id=2148), max(first_row_id)
-FROM iceberg_scan_plan('{TEMP_DIR}/many.metadata.json');
-----
-2049	2049	0	2149
-
-statement ok
-COPY (FROM single_leaf('shared.parquet',6,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
+COPY (FROM single_leaf('empty.parquet',1,100)) TO '{TEMP_DIR}/truncated-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (FROM single_leaf('shared.parquet',5,100)) TO '{TEMP_DIR}/wrong-count-root.parquet'
-	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
-
-statement ok
-COPY (FROM single_leaf('shared.parquet',6,9223372036854775807)) TO '{TEMP_DIR}/overflow-root.parquet'
+COPY (FROM single_leaf('leaf.parquet',2050,9223372036854775807)) TO '{TEMP_DIR}/overflow-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (SELECT l.* REPLACE (CASE WHEN i=0 THEN path ELSE 'unread-leaf.parquet' END AS path)
-	FROM single_leaf('many.parquet',2050,100) l, range(2) r(i) ORDER BY i) TO '{TEMP_DIR}/lazy-root.parquet'
+	FROM single_leaf('leaf.parquet',2050,100) l, range(2) r(i) ORDER BY i) TO '{TEMP_DIR}/lazy-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT *, 'key'::BLOB AS key FROM single_leaf('empty.parquet',0,100)) TO '{TEMP_DIR}/encrypted-root.parquet'
+COPY (SELECT *, 'key'::BLOB AS key FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/encrypted-root.parquet'
 	(FIELD_IDS struct_insert(getvariable('root_ids'), key := 131), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (SELECT *, [{'loc':'cols.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGINT}] AS cols
-	FROM single_leaf('empty.parquet',0,100)) TO '{TEMP_DIR}/columns-root.parquet'
+	FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/columns-root.parquet'
 	(FIELD_IDS struct_insert(getvariable('root_ids'), cols := {__duckdb_field_id:158,element:{__duckdb_field_id:159,
 	loc:160,ids:{__duckdb_field_id:161,element:162},fmt:163,bytes:164}}), KV_METADATA {'schema-id':'0','format-version':'4'});
-
-statement ok
-COPY (SELECT * EXCLUDE (pos) REPLACE (struct_update(tracking, seq := NULL::BIGINT) AS tracking)
-	FROM leaf_entries WHERE pos = 5) TO '{TEMP_DIR}/missing-seq.parquet'
-	(FIELD_IDS getvariable('leaf_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (FROM single_leaf('missing-seq.parquet',1,100)) TO '{TEMP_DIR}/missing-seq-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
-foreach scenario unmasked wrong-count overflow lazy encrypted columns missing-seq
+statement ok
+CREATE MACRO metadata(root) AS (SELECT json_merge_patch(content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}',
+	'current-snapshot-id',22,'last-sequence-number',7,'snapshots',[{'snapshot-id':22,'sequence-number':7,
+	'timestamp-ms':2200,'schema-id':0,'summary':{'operation':'append'},'root-manifest':root,'first-row-id':100,'added-rows':0}],
+	'next-row-id',2150,'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
+
+foreach scenario unmasked masked wrong-count truncated overflow lazy encrypted columns missing-seq
 
 statement ok
-COPY (SELECT metadata([snapshot(22, '{scenario}-root.parquet')])) TO '{TEMP_DIR}/{scenario}.metadata.json'
+COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
 	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 endloop
@@ -252,10 +134,20 @@ SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/unmasked.metadata.json');
 ----
 with a deletion vector is not supported
 
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
+----
+0
+
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/wrong-count.metadata.json');
 ----
-contains 6 entries, expected 5
+contains 2050 entries, expected 2049
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/truncated.metadata.json');
+----
+contains 0 entries, expected 1
 
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/overflow.metadata.json');

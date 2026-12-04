@@ -1594,45 +1594,25 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 	Query(connection, "SET threads=3");
 	Query(connection, "SET async_threads=0");
 	Query(connection, "SET enable_external_file_cache=false");
-	const string header = "KV_METADATA {'schema-id':'0','format-version':'4'}";
-	for (auto name : {"a", "b"}) {
-		Query(connection,
-		      StringUtil::Format(
-		          "COPY (SELECT 0 kind, '%s-' || i path, 'parquet' fmt, 1::BIGINT bytes, 1::BIGINT rows, {s:1} tr "
-		          "FROM range(2050) r(i) ORDER BY i) TO '%s/%s.parquet' (ROW_GROUP_SIZE 2048, "
-		          "FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,tr:{__duckdb_field_id:147,s:0}}, %s)",
-		          name, test.root, name, header));
-	}
-	Query(connection,
-	      StringUtil::Format(
-	          "COPY (SELECT 3 kind, IF(filename='%s/a.parquet','a.parquet','b.parquet') path, 'parquet' fmt, size "
-	          "bytes, 2050::BIGINT rows, "
-	          "{s:1,id:1::BIGINT,seq:1::BIGINT,fseq:1::BIGINT,first_id:IF(path='a.parquet',0,2050)::BIGINT} tr, "
-	          "{v:4,a:2050,e:0,m:0,d:0,r:0,ar:2050::BIGINT,er:0::BIGINT,mr:0::BIGINT,dr:0::BIGINT,rr:0::BIGINT,"
-	          "seq:1::BIGINT} info FROM read_blob('%s/?.parquet') "
-	          "UNION ALL SELECT 0,'direct','parquet',1,1,{s:1,id:1,seq:1,fseq:1,first_id:4100},NULL) "
-	          "TO '%s/root.parquet' (FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,"
-	          "tr:{__duckdb_field_id:147,s:0,id:1,seq:3,fseq:4,first_id:142},"
-	          "info:{__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,ar:512,er:513,mr:526,dr:514,rr:524,seq:"
-	          "516}}, %s)",
-	          test.root, test.root, test.root, header));
+	const auto manifest_dir = FileSystem::CreateLocal()->JoinPath(FileSystem::GetWorkingDirectory(), "data",
+	                                                              "persistent", "leaf_planning_manifests");
 	connection.BeginTransaction();
 	auto schema = make_shared_ptr<IcebergTableSchema>();
 	schema->schema_id = 0;
 	auto metadata = make_shared_ptr<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
 	metadata->iceberg_version = 4;
-	metadata->location = test.root;
+	metadata->location = manifest_dir;
 	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
 	IcebergSnapshot snapshot(0, 1);
 	snapshot.root_manifest = IcebergRootManifestRef {"root.parquet"};
 	auto scan_info =
-	    make_shared_ptr<IcebergScanInfo>(test.root, metadata, IcebergSnapshotScanInfo {snapshot, 0}, *schema);
-	IcebergScanPlanner planner(*connection.context, std::move(scan_info), test.root, {});
+	    make_shared_ptr<IcebergScanInfo>(manifest_dir, metadata, IcebergSnapshotScanInfo {snapshot, 0}, *schema);
+	IcebergScanPlanner planner(*connection.context, std::move(scan_info), manifest_dir, {});
 	auto view = planner.CreateView({});
 	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
 	SECTION("Two distinct leaf files open concurrently") {
 		auto gate = make_uniq<OverlappingOpensFileSystem>(
-		    unordered_set<string> {test.root + "/a.parquet", test.root + "/b.parquet"});
+		    unordered_set<string> {manifest_dir + "/a.parquet", manifest_dir + "/b.parquet"});
 		auto &opens = *gate;
 		fs.RegisterSubSystem(std::move(gate));
 		auto replay = std::async(std::launch::async, [&] { return view->GetTotalFileCount(); });
@@ -1642,7 +1622,7 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		fs.UnregisterSubSystem("OverlappingOpensFileSystem");
 	}
 	SECTION("A blocked leaf leaves other batches available") {
-		auto gate = make_uniq<GatedManifestFileSystem>(test.root + "/a.parquet", 0);
+		auto gate = make_uniq<GatedManifestFileSystem>(manifest_dir + "/a.parquet", 0);
 		auto &held = *gate;
 		fs.RegisterSubSystem(std::move(gate));
 		// Returning the direct file starts both leaf workers. One stays inside OpenFile until released.
@@ -1660,7 +1640,7 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		REQUIRE(planner.GetTotalFileCount() == 4101);
 	}
 	SECTION("Both views observe an interrupted leaf") {
-		auto gate = make_uniq<GatedManifestFileSystem>(test.root + "/a.parquet", 2);
+		auto gate = make_uniq<GatedManifestFileSystem>(manifest_dir + "/a.parquet", 2);
 		auto &held = *gate;
 		fs.RegisterSubSystem(std::move(gate));
 		REQUIRE(planner.GetDataFileDescriptor(0)->first_row_id == 4100);
