@@ -163,47 +163,44 @@ idx_t IcebergDeletionVector::Filter(row_t start_row_index, idx_t count, Selectio
 	if (count == 0) {
 		return 0;
 	}
-	result_sel.Initialize(STANDARD_VECTOR_SIZE);
+	result_sel.Initialize(count);
 	idx_t selection_idx = 0;
-
-	auto &bitmaps = data->bitmaps;
+	//! The next row, relative to start_row_index, that is not yet known to be kept or deleted
 	idx_t offset = 0;
+
+	//! Visit only the deleted positions in the range, like Iceberg Java's RoaringPositionBitmap.forEachInRange.
+	//! Filters can be called out of order and concurrently for one data file, so all state is local and the shared
+	//! bitmaps are only read.
+	const auto start = static_cast<uint64_t>(start_row_index);
+	const auto end = start + count;
+	const auto first_key = start >> 32;
+	const auto last_key = (end - 1) >> 32;
+	constexpr idx_t BATCH_SIZE = 256;
+	uint32_t positions[BATCH_SIZE];
+	for (auto key = first_key; key <= last_key; key++) {
+		auto entry = data->bitmaps.find(static_cast<int32_t>(key));
+		if (entry == data->bitmaps.end()) {
+			continue;
+		}
+		const auto key_start = key << 32;
+		const auto low_end = MinValue<uint64_t>(end - key_start, uint64_t(1) << 32);
+		roaring::api::roaring_uint32_iterator_t deleted;
+		roaring::api::roaring_iterator_init(&entry->second.roaring, &deleted);
+		roaring::api::roaring_uint32_iterator_move_equalorlarger(
+		    &deleted, key == first_key ? static_cast<uint32_t>(start - key_start) : 0);
+		while (deleted.has_value && deleted.current_value < low_end) {
+			const auto read = roaring::api::roaring_uint32_iterator_read(&deleted, positions, BATCH_SIZE);
+			for (idx_t i = 0; i < read && positions[i] < low_end; i++) {
+				const auto deleted_offset = key_start + positions[i] - start;
+				while (offset < deleted_offset) {
+					result_sel.set_index(selection_idx++, offset++);
+				}
+				offset = deleted_offset + 1;
+			}
+		}
+	}
 	while (offset < count) {
-		const row_t current_row = start_row_index + offset;
-		const int32_t high = static_cast<int32_t>(current_row >> 32);
-
-		const row_t next_high_boundary = ((static_cast<row_t>(high) + 1) << 32);
-		//! FIXME: How do we test this? These offsets are **huge**
-		const idx_t next_offset = MinValue<idx_t>(start_row_index + count, next_high_boundary) - start_row_index;
-
-		lock_guard<mutex> guard(lock);
-		//! Update the state
-		if (!current_high || *current_high != high) {
-			auto it = bitmaps.find(high);
-			if (it == bitmaps.end()) {
-				current_bitmap = nullptr;
-			} else {
-				current_bitmap = it->second;
-				bulk_context = roaring::BulkContext();
-			}
-			current_high = high;
-		}
-
-		if (!current_bitmap) {
-			for (idx_t i = offset; i < next_offset; ++i) {
-				result_sel.set_index(selection_idx++, i);
-			}
-		} else {
-			const roaring::Roaring &bitmap = *current_bitmap;
-			for (idx_t i = offset; i < next_offset; ++i) {
-				uint32_t low_bits = static_cast<uint32_t>((start_row_index + i) & 0xFFFFFFFF);
-				const bool is_deleted = bitmap.containsBulk(bulk_context, low_bits);
-				result_sel.set_index(selection_idx, i);
-				selection_idx += !is_deleted;
-			}
-		}
-
-		offset = next_offset;
+		result_sel.set_index(selection_idx++, offset++);
 	}
 	return selection_idx;
 }
