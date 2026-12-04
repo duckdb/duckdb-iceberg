@@ -31,6 +31,8 @@ public:
 public:
 	idx_t start_index = 0;
 	idx_t end_index;
+	//! For Avro, the index selects a manifest-list entry and the batch range selects entries in that manifest.
+	//! For a Parquet root or leaf manifest, the range selects data files in the vector owned by this batch.
 	std::variant<idx_t, vector<IcebergManifestDataFile>> source;
 };
 
