@@ -47,6 +47,7 @@ TEST_CASE("Mumbling bitmaps address the entire v1 position range", "[iceberg_mum
 		bytes += string(31 * 3, '\0'); // 31 chunks of empty containers
 		bytes += Bytes({0x10, 1, 0, 255, 0x80, 255});
 		CHECK(DecodeMumblingBitmap(bytes) == roaring::Roaring {2097151});
+		CHECK(EncodeMumblingBitmap(roaring::Roaring {2097151}) == bytes);
 	}
 	SECTION("All bits are set") {
 		auto bytes = Bytes({1, 0, 0, 32, 0, 32});
@@ -57,6 +58,9 @@ TEST_CASE("Mumbling bitmaps address the entire v1 position range", "[iceberg_mum
 		roaring::Roaring expected;
 		expected.addRange(0, 2097152);
 		CHECK(DecodeMumblingBitmap(bytes) == expected);
+	}
+	SECTION("A position beyond the v1 range cannot be serialized") {
+		CHECK_THROWS_AS(EncodeMumblingBitmap(roaring::Roaring {2097152}), InvalidInputException);
 	}
 }
 
