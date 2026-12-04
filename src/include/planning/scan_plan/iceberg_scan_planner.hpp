@@ -50,6 +50,7 @@ public:
 	ClientContext &GetContext() const;
 	const string &GetPath() const;
 	const IcebergOptions &GetOptions() const;
+	bool ShouldRelocateFiles() const;
 	bool HasScanInfo() const;
 	bool HasTransactionData() const;
 	const IcebergSnapshotScanInfo &GetSnapshot() const;
@@ -70,8 +71,9 @@ private:
 	IcebergScanPlanProvider &GetScanPlanProvider() const DUCKDB_REQUIRES(shared_state->lock);
 	//! View manifest descriptors are frozen by InitializeView before use outside the lock.
 	IcebergDeletePlanningContext GetDeletePlanningContext(IcebergScanPlanProvider &provider) const;
-	bool DeleteEntryMatchesFilters(const IcebergDeletePlanningContext &delete_context, idx_t manifest_idx,
-	                               idx_t entry_idx, const IcebergManifestEntry &entry) const;
+	bool DeleteEntryMatchesFilters(const IcebergDeletePlanningContext &delete_context,
+	                               const IcebergDeleteManifestHandle &handle, idx_t entry_idx,
+	                               const IcebergManifestEntry &entry) const;
 	//! Whether an earlier statement of this transaction replaced files that the committed manifests still list
 	bool HasInvalidatedFiles() const;
 

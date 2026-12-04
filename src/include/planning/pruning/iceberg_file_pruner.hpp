@@ -38,10 +38,10 @@ public:
 	//! Scans only need the inclusive answer; ROWS_MUST_MATCH is only returned when `evaluate_strict`.
 	IcebergMetricsMatch FileMatchesFilter(int32_t spec_id, const IcebergDataFile &data_file,
 	                                      bool evaluate_strict = false) const;
-	bool DeleteManifestMatchesDataFile(const IcebergManifest &delete_manifest,
+	bool DeleteManifestMatchesDataFile(const IcebergManifestListEntry &entry,
 	                                   const IcebergResolvedDataFile &data) const;
-	bool DeleteFileMatchesDataFile(const IcebergManifest &delete_manifest,
-	                               const IcebergManifestEntry &delete_manifest_entry, const IcebergDataFile &data_file,
+	bool DeleteFileMatchesDataFile(const IcebergDataFile &delete_file, int32_t delete_spec_id,
+	                               optional<sequence_number_t> delete_sequence_number, const IcebergDataFile &data_file,
 	                               int32_t data_spec_id, optional<sequence_number_t> data_sequence_number,
 	                               const partition_value_map_t &data_partition_values,
 	                               optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const;

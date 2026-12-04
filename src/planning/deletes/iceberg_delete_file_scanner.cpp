@@ -62,7 +62,7 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	}
 
 	auto puffin_path = data_file.file_path;
-	if (context.options.allow_moved_paths) {
+	if (context.allow_moved_paths) {
 		puffin_path = IcebergUtils::GetFullPath(context.table_path, puffin_path, context.fs);
 	}
 
@@ -279,7 +279,7 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		auto &data_file = scan_entry_ref.get().file;
 		D_ASSERT(data_file.content == content);
 		auto delete_file_path = data_file.file_path;
-		if (context.options.allow_moved_paths) {
+		if (context.allow_moved_paths) {
 			delete_file_path = IcebergUtils::GetFullPath(context.table_path, delete_file_path, context.fs);
 		}
 		delete_file_paths.emplace_back(delete_file_path);

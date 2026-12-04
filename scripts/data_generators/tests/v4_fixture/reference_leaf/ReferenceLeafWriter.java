@@ -6,8 +6,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.data.parquet.GenericParquetWriter;
+import org.apache.iceberg.deletes.EqualityDeleteWriter;
 import org.apache.iceberg.encryption.EncryptedOutputFile;
 import org.apache.iceberg.mumbling.MumblingBitmaps;
+import org.apache.iceberg.parquet.Parquet;
 import org.apache.iceberg.types.Types;
 
 // Spark's append writer emits direct root entries. Use Iceberg's own Parquet
@@ -78,6 +83,64 @@ public class ReferenceLeafWriter {
         }
         commit(root, snapshotId, DataOperations.DELETE,
                 Map.of("deleted-data-files", "1", "deleted-records", "1", "total-data-files", "2", "total-records", "2"));
+    }
+
+    public ManifestFile addEqualityDeletes(Table table) throws IOException {
+        Schema keys = table.schema().select("id");
+        RowDelta delta = table.newRowDelta();
+        for (int id : List.of(2, 12)) {
+            GenericRecord row = GenericRecord.create(keys);
+            row.setField("id", id);
+            String path = table.locationProvider().newDataLocation(UUID.randomUUID() + "-" + id + ".parquet");
+            EqualityDeleteWriter<Record> writer = Parquet.writeDeletes(ops.io().newOutputFile(path)).forTable(table)
+                    .rowSchema(keys).equalityFieldIds(keys.findField("id").fieldId())
+                    .createWriterFunc(GenericParquetWriter::create).buildEqualityWriter();
+            try (writer) {
+                writer.write(row);
+            }
+            delta.addDeletes(writer.toDeleteFile());
+        }
+        delta.commit();
+        Snapshot snapshot = table.currentSnapshot();
+        return snapshot.deleteManifests(ops.io()).stream().filter(m -> m.snapshotId() == snapshot.snapshotId())
+                .findFirst().orElseThrow();
+    }
+
+    private int equalityDeletePosition(ManifestFile manifest, int id) throws IOException {
+        try (ManifestReader<DeleteFile> reader = ManifestFiles.readDeleteManifest(manifest, ops.io(), ops.current().specsById())) {
+            for (DeleteFile file : reader) {
+                if (file.location().endsWith("-" + id + ".parquet")) {
+                    return file.pos().intValue();
+                }
+            }
+        }
+        throw new IllegalStateException("Missing equality delete for id=" + id);
+    }
+
+    public void maskEqualityDelete(ManifestFile manifest) throws Exception {
+        int position = equalityDeletePosition(manifest, 2);
+        Snapshot parent = ops.current().currentSnapshot();
+        List<TrackedFile> entries = readRoot(parent);
+        long snapshotId = ops.newSnapshotId();
+        V4ManifestWriter root = newRoot(snapshotId);
+        boolean masked = false;
+        try (root) {
+            for (TrackedFile entry : entries) {
+                if (entry.contentType() == FileContent.DELETE_MANIFEST && entry.location().equals(manifest.path())) {
+                    if (entry.recordCount() != 2 || entry.manifestInfo().formatVersion() != 0) {
+                        throw new IllegalStateException("Expected the original two-entry Avro delete manifest");
+                    }
+                    maskFiles(root, entry, snapshotId, 1, position);
+                    masked = true;
+                } else {
+                    root.existing(entry);
+                }
+            }
+        }
+        if (!masked) {
+            throw new IllegalStateException("The upgraded root did not carry forward " + manifest.path());
+        }
+        commit(root, snapshotId, DataOperations.OVERWRITE, Map.of("removed-equality-delete-files", "1"));
     }
 
     private List<TrackedFile> readRoot(Snapshot snapshot) throws IOException {

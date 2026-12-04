@@ -349,10 +349,15 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const 
 	return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
 }
 
-bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifest &delete_manifest,
+bool IcebergFilePruner::DeleteManifestMatchesDataFile(const IcebergManifestListEntry &entry,
                                                       const IcebergResolvedDataFile &data) const {
+	auto &delete_manifest = entry.GetManifest();
 	if (delete_manifest.sequence_number < RequireDataSequenceNumber(data.sequence_number)) {
 		return false;
+	}
+	// A root may omit the spec ID. Defer partition matching until the Avro header supplies it.
+	if (entry.GetRootReference() && delete_manifest.partition_spec_id == IcebergPartitionSpec::NO_SPEC_ID) {
+		return true;
 	}
 
 	auto partition_spec_it = metadata.partition_specs.find(delete_manifest.partition_spec_id);
@@ -576,19 +581,18 @@ partition_value_map_t IcebergFilePruner::PartitionValueMap(const IcebergDataFile
 	return result;
 }
 
-bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergManifest &delete_manifest,
-                                                  const IcebergManifestEntry &delete_manifest_entry,
+bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_file, int32_t delete_spec_id,
+                                                  optional<sequence_number_t> delete_sequence,
                                                   const IcebergDataFile &data_file, int32_t data_spec_id,
                                                   optional<sequence_number_t> sequence_number,
                                                   const partition_value_map_t &data_partition_values,
                                                   optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const {
-	auto &delete_file = delete_manifest_entry.data_file;
 	auto referenced_data_file = delete_file.SingleReferencedDataFile();
 	if (referenced_data_file && *referenced_data_file != data_file.file_path) {
 		return false;
 	}
 
-	auto delete_sequence_number = delete_manifest_entry.GetSequenceNumber(delete_manifest);
+	auto delete_sequence_number = RequireDataSequenceNumber(delete_sequence);
 	auto data_sequence_number = RequireDataSequenceNumber(sequence_number);
 
 	switch (delete_file.content) {
@@ -609,13 +613,13 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergManifest &delete_
 		                                    static_cast<uint8_t>(delete_file.content));
 	}
 
-	auto partition_spec_it = metadata.partition_specs.find(delete_manifest.partition_spec_id);
+	auto partition_spec_it = metadata.partition_specs.find(delete_spec_id);
 	if (partition_spec_it == metadata.partition_specs.end()) {
 		throw InvalidInputException("Delete manifest references partition_spec_id %d which doesn't exist",
-		                            delete_manifest.partition_spec_id);
+		                            delete_spec_id);
 	}
 	if (!partition_spec_it->second.IsUnpartitioned()) {
-		if (delete_manifest.partition_spec_id != data_spec_id) {
+		if (delete_spec_id != data_spec_id) {
 			return false;
 		}
 

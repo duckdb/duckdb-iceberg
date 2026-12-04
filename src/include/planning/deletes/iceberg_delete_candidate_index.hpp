@@ -22,6 +22,9 @@ public:
 	const vector<IcebergManifestEntry> &Entries() const {
 		return *entries;
 	}
+	int32_t PartitionSpecId() const {
+		return spec_id;
+	}
 	//! Frozen index allocations only; the payload accounts for the shared entries.
 	idx_t EstimatedIndexMemory() const;
 

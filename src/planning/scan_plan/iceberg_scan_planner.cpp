@@ -4,6 +4,7 @@
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "core/metadata/partition/iceberg_partition_constants.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
@@ -57,6 +58,10 @@ const string &IcebergScanPlanner::GetPath() const {
 
 const IcebergOptions &IcebergScanPlanner::GetOptions() const {
 	return shared_state->Configuration().options;
+}
+
+bool IcebergScanPlanner::ShouldRelocateFiles() const {
+	return GetOptions().allow_moved_paths && !GetSnapshot().HasRootManifest();
 }
 
 const IcebergFileSecret &IcebergScanPlanner::GetFileSecret() const {
@@ -146,6 +151,9 @@ IcebergDeletePlanningContext IcebergScanPlanner::GetDeletePlanningContext(Iceber
 //! tombstone the replaced file) can't contribute files to the scan, so it doesn't need to be read.
 //! Like Apache Iceberg's ManifestGroup::ignoreDeleted. Manifests with unknown counts are read.
 static bool ManifestMayMatch(const IcebergFilePruner &pruner, const IcebergManifestListEntry &manifest) {
+	if (manifest.GetRootReference()) {
+		return true;
+	}
 	auto &counts = manifest.GetManifest().counts;
 	if (counts && counts->HasNoLiveFiles()) {
 		return false;
@@ -162,7 +170,7 @@ void IcebergScanPlanner::InitializeView() const {
 	auto &committed_data = GetScanPlanProvider().DataManifests();
 	for (auto &manifest : committed_data) {
 		data_scan.manifests.emplace_back(manifest);
-		data_scan.matching_manifests.push_back(GetSnapshot().HasRootManifest() || ManifestMayMatch(pruner, manifest));
+		data_scan.matching_manifests.push_back(ManifestMayMatch(pruner, manifest));
 	}
 	for (auto &manifest : GetScanPlanProvider().TransactionDataManifests()) {
 		auto &metadata = manifest.get().manifest_metadata;
@@ -203,7 +211,7 @@ bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanPr
 		auto &data = data_scan.files[data_scan.next_file++];
 		auto &file = data.file;
 		IcebergPartition partition {data.partition_spec_id, file.partition_info};
-		if (GetOptions().allow_moved_paths && !GetSnapshot().HasRootManifest()) {
+		if (ShouldRelocateFiles()) {
 			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {
 				shared_state->data_file_partitions[entry_path] = partition;
@@ -257,9 +265,7 @@ IcebergDataFileDescriptor IcebergScanPlanner::CreateDataFileDescriptor(const Ice
 	auto &file = entry.file;
 	IcebergDataFileDescriptor task;
 	task.original_file_path = file.file_path;
-	task.file_path = GetOptions().allow_moved_paths && !GetSnapshot().HasRootManifest()
-	                     ? IcebergUtils::GetFullPath(GetPath(), file.file_path, fs)
-	                     : file.file_path;
+	task.file_path = ShouldRelocateFiles() ? IcebergUtils::GetFullPath(GetPath(), file.file_path, fs) : file.file_path;
 	task.file_format = file.file_format;
 	task.file_size_in_bytes = file.file_size_in_bytes;
 	task.record_count = file.record_count;
@@ -421,24 +427,29 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 	auto partition_values = IcebergFilePruner::PartitionValueMap(data_file);
 	idx_t candidates_visited = 0;
 	for (auto &handle : indexes) {
+		auto root_ref = delete_manifests[handle.manifest_idx].entry.GetRootReference();
 		auto buckets = handle.index->Lookup(data_file.file_path, data.partition_spec_id, partition_values);
 		for (auto &bucket : buckets) {
 			candidates_visited += bucket.get().size();
 			for (auto entry_idx : bucket.get()) {
+				// The cached index returns physical Avro positions. Visibility belongs to this root.
+				if (root_ref && root_ref->manifest_info.IsMasked(entry_idx)) {
+					continue;
+				}
 				auto &delete_entry = handle.index->Entries()[entry_idx];
 				if (!IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(delete_context, delete_entry, data)) {
 					continue;
 				}
 				if (table_filters.HasFilters() &&
-				    !DeleteEntryMatchesFilters(delete_context, handle.manifest_idx, entry_idx, delete_entry)) {
+				    !DeleteEntryMatchesFilters(delete_context, handle, entry_idx, delete_entry)) {
 					continue;
 				}
 				optional_ptr<IcebergEqualityDeleteBounds> bounds;
 				if (delete_entry.data_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES) {
 					bounds = &shared_state->GetEqualityDeleteBounds(handle.manifest_idx, entry_idx);
 				}
-				if (IcebergDeletePlanner::DeleteEntryAppliesToDataFile(delete_context, handle.manifest_idx,
-				                                                       delete_entry, data, partition_values, bounds)) {
+				if (IcebergDeletePlanner::DeleteEntryAppliesToDataFile(delete_context, handle, delete_entry, data,
+				                                                       partition_values, bounds)) {
 					result.emplace_back(delete_entry.data_file);
 				}
 			}
@@ -449,12 +460,12 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 }
 
 bool IcebergScanPlanner::DeleteEntryMatchesFilters(const IcebergDeletePlanningContext &delete_context,
-                                                   idx_t manifest_idx, idx_t entry_idx,
+                                                   const IcebergDeleteManifestHandle &handle, idx_t entry_idx,
                                                    const IcebergManifestEntry &entry) const {
 	optional_ptr<DeletePredicateResult> cached;
 	{
 		lock_guard<mutex> guard(delete_predicate_lock);
-		auto &slot = delete_entry_matches[manifest_idx][entry_idx];
+		auto &slot = delete_entry_matches[handle.manifest_idx][entry_idx];
 		if (!slot) {
 			slot = make_uniq<DeletePredicateResult>();
 		}
@@ -464,7 +475,7 @@ bool IcebergScanPlanner::DeleteEntryMatchesFilters(const IcebergDeletePlanningCo
 	// while acquiring the planning lock (matching never reacquires that lock).
 	lock_guard<mutex> guard(cached->lock);
 	if (!cached->matches) {
-		auto matches = IcebergDeletePlanner::DeleteEntryMatchesFilters(delete_context, manifest_idx, entry);
+		auto matches = IcebergDeletePlanner::DeleteEntryMatchesFilters(delete_context, handle, entry);
 		cached->matches = matches;
 		delete_predicate_evaluations++;
 	}

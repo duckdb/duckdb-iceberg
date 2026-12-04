@@ -391,7 +391,9 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 				if (manifest.parsed_manifest && manifest.parsed_manifest->DeleteIndex()) {
 					indexes.push_back(manifest.parsed_manifest->DeleteIndex());
 				} else {
-					auto &spec = context.metadata.partition_specs.at(manifest.GetManifest().partition_spec_id);
+					auto spec_id = manifest.GetRootReference() ? manifest.manifest_metadata->partition_spec_id
+					                                           : manifest.GetManifest().partition_spec_id;
+					auto &spec = context.metadata.partition_specs.at(spec_id);
 					indexes.push_back(make_shared_ptr<IcebergDeleteCandidateIndex>(
 					    context.context, manifest.TakeManifestEntries(), spec));
 					index_builds++;

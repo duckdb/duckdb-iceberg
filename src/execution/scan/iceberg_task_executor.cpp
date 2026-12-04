@@ -181,8 +181,7 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		auto &task = task_list->GetTask(reader_data.reader->file_list_idx.GetIndex());
 		auto &execution = *info.execution;
 		IcebergDeleteExecutionContext delete_context {context, FileSystem::GetFileSystem(context),
-		                                              execution.metadata.location, execution.options,
-		                                              execution.metadata};
+		                                              execution.metadata.location, false, execution.metadata};
 		auto deletes = execution.deletes.ProcessDeletes(delete_context, task.original_file_path, task.delete_files);
 		//! InitializeTaskReader resolves physical fields and fallback partition constants before
 		//! CreateMapping evaluates these filters. A rejected constant skips the data read safely;
