@@ -1,6 +1,5 @@
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 
-#include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
 
 namespace duckdb {
@@ -80,10 +79,7 @@ idx_t EstimateManifestEntries(const vector<IcebergManifestEntry> &entries) {
 
 string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_idx) {
 	auto &file = scan.manifest_files[manifest_idx].GetFile();
-	auto path = scan.options.allow_moved_paths
-	                ? IcebergUtils::GetFullPath(scan.iceberg_path, file.manifest_path, scan.fs)
-	                : file.manifest_path;
-	path = scan.fs.ExpandPath(path);
+	auto path = scan.fs.ExpandPath(scan.GetManifestPath(manifest_idx));
 	if (!FileSystem::IsRemoteFile(path) && !scan.fs.IsPathAbsolute(path)) {
 		path = scan.fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
 	}
@@ -164,11 +160,8 @@ IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFil
 	auto &file = manifest.GetFile();
 	auto metadata =
 	    IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file.partition_spec_id);
-	if (metadata.content != file.content ||
-	    (metadata.format_version >= 2 && metadata.partition_spec_id != file.partition_spec_id)) {
-		throw InvalidConfigurationException("Manifest file '%s' header does not match its manifest-list descriptor",
-		                                    file.manifest_path);
-	}
+	file.ValidateHeader(metadata);
+	file.ValidateRootEntryCount(Entries().size());
 	if (metadata.format_version > scan.metadata.iceberg_version) {
 		throw InvalidConfigurationException(
 		    "Manifest file has format-version %d, which is newer than the table's format-version %d",

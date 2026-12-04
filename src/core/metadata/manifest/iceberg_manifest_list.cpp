@@ -1,5 +1,6 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/manifest/iceberg_pending_manifest.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 
 #include "core/metadata/manifest/iceberg_avro_codec.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -28,6 +29,35 @@
 #include <optional>
 
 namespace duckdb {
+
+optional<idx_t> IcebergManifestFile::DeclaredEntryCount() const {
+	if (root_reference) {
+		return NumericCast<idx_t>(root_reference->record_count);
+	}
+	if (counts && counts->FilesComplete()) {
+		return *counts->added_files_count + *counts->existing_files_count + *counts->deleted_files_count;
+	}
+	return nullopt;
+}
+
+void IcebergManifestFile::ValidateRootEntryCount(idx_t actual) const {
+	if (root_reference && actual != NumericCast<idx_t>(root_reference->record_count)) {
+		throw InvalidConfigurationException("Avro manifest '%s' has entry count %llu, expected %lld", manifest_path,
+		                                    actual, root_reference->record_count);
+	}
+}
+
+void IcebergManifestFile::ValidateHeader(const IcebergManifestMetadata &header) const {
+	if (root_reference && (header.format_version < 1 || header.format_version > 3)) {
+		throw InvalidConfigurationException("Avro data manifest '%s' has unsupported format-version %d", manifest_path,
+		                                    header.format_version);
+	}
+	bool check_spec = root_reference ? root_reference->spec_id.has_value() : header.format_version >= 2;
+	if (content != header.content || (check_spec && partition_spec_id != header.partition_spec_id)) {
+		throw InvalidConfigurationException("Manifest file '%s' header does not match its %s descriptor", manifest_path,
+		                                    root_reference ? "root manifest" : "manifest-list");
+	}
+}
 
 string IcebergManifestContentTypeToString(IcebergManifestContentType type) {
 	switch (type) {

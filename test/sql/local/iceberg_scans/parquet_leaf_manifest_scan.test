@@ -168,3 +168,39 @@ statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/missing-seq.metadata.json');
 ----
 Missing sequence number for V4 data file
+
+# The Avro child has one physical entry. A root claiming more or fewer must fail
+# whether the scan prepares a parsed cache entry or only streams its batches.
+statement ok
+COPY (SELECT content FROM read_blob('data/persistent/row_lineage_stored_columns/warehouse/default/row_lineage_stored_columns/metadata/appended-m0.avro'))
+	TO '{TEMP_DIR}/data.avro' (FORMAT BLOB);
+
+foreach n 0 2
+
+statement ok
+COPY (SELECT * REPLACE ('avro' AS fmt, struct_update(info, v:=0) AS info)
+	FROM single_leaf('data.avro',{n},100)) TO '{TEMP_DIR}/avro-{n}.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata('avro-{n}.parquet')) TO '{TEMP_DIR}/avro-{n}.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+foreach cache false true
+
+statement ok
+SET iceberg_enable_manifest_cache = {cache};
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/avro-0.metadata.json');
+----
+has entry count 1, expected 0
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/avro-2.metadata.json');
+----
+has entry count 1, expected 2
+
+endloop

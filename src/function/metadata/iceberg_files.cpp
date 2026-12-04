@@ -268,7 +268,6 @@ static void IcebergFilesFunction(ClientContext &context, TableFunctionInput &dat
 	idx_t out = 0;
 	while (global_state.manifest_idx < manifests.size() && out < STANDARD_VECTOR_SIZE) {
 		auto &manifest = manifests[global_state.manifest_idx];
-		auto &manifest_file = manifest.GetFile();
 		auto &entries = manifest.GetManifestEntries();
 		if (global_state.entry_idx >= entries.size()) {
 			global_state.manifest_idx++;
@@ -278,15 +277,14 @@ static void IcebergFilesFunction(ClientContext &context, TableFunctionInput &dat
 		if (global_state.entry_idx == 0) {
 			global_state.bound_manifest.emplace(manifest);
 		}
-		auto &entry = entries[global_state.entry_idx++];
+		auto bound_entry = global_state.bound_manifest->BindEntry(global_state.entry_idx++);
 		//! Only files that are live in this snapshot
-		if (entry.status == IcebergManifestEntryStatusType::DELETED) {
+		if (!bound_entry.is_live) {
 			continue;
 		}
-		auto &data_file = entry.data_file;
+		auto &data_file = bound_entry.file;
 
 		//! A file without a first row id inherits the next one of its manifest
-		auto bound_entry = global_state.bound_manifest->BindEntry(entry);
 		auto first_row_id =
 		    bound_entry.first_row_id ? Value::BIGINT(*bound_entry.first_row_id) : Value(LogicalType::BIGINT);
 
@@ -294,7 +292,7 @@ static void IcebergFilesFunction(ClientContext &context, TableFunctionInput &dat
 		output.data[col++].SetValue(out, Value::INTEGER(static_cast<int32_t>(data_file.content)));
 		output.data[col++].SetValue(out, Value(data_file.file_path));
 		output.data[col++].SetValue(out, Value(data_file.file_format));
-		output.data[col++].SetValue(out, Value::INTEGER(manifest_file.partition_spec_id));
+		output.data[col++].SetValue(out, Value::INTEGER(bound_entry.partition_spec_id));
 		if (!bind_data.partition_fields.empty()) {
 			output.data[col++].SetValue(out, IcebergPartitionStruct::GetValue(bind_data.partition_fields, data_file));
 		}

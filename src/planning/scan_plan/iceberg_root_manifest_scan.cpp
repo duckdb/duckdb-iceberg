@@ -2,7 +2,6 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/expression/iceberg_value.hpp"
-#include "core/metadata/manifest/mumbling_bitmap.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
@@ -177,8 +176,7 @@ private:
 					throw InvalidInputException("Inherited row ID overflows in leaf manifest '%s'", manifest->location);
 				}
 			}
-			auto &dv = manifest->manifest_info.dv;
-			if (dv && pos < MUMBLING_MAX_POSITIONS && dv->contains(NumericCast<uint32_t>(pos))) {
+			if (manifest->manifest_info.IsMasked(pos)) {
 				continue;
 			}
 			if (tracking.status == IcebergTrackingStatus::ADDED) {
@@ -212,6 +210,7 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 	(void)context.metadata.GetSchemaFromId(root.schema_id);
 	vector<IcebergManifestDataFile> files;
 	vector<IcebergDataManifestRef> leaves;
+	vector<IcebergManifestListEntry> avro_manifests;
 	for (auto &tracked : root.entries) {
 		auto &tracking =
 		    std::visit([](const auto &entry) -> const IcebergTracking & { return entry.tracking; }, tracked);
@@ -223,14 +222,29 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 			continue;
 		}
 		auto manifest = std::get_if<IcebergDataManifestRef>(&tracked);
-		auto leaf = manifest ? std::get_if<IcebergLeafManifestRef>(&manifest->target) : nullptr;
-		if (!leaf) {
-			throw NotImplementedException("Scanning live Avro child manifests in Iceberg V4 root '%s' is not supported",
+		if (!manifest) {
+			throw NotImplementedException("Scanning live Avro delete manifests in Iceberg root '%s' is not supported",
 			                              file.path);
 		}
+		auto leaf = std::get_if<IcebergLeafManifestRef>(&manifest->target);
 		if (manifest->key_metadata) {
-			throw NotImplementedException("Scanning encrypted V4 leaf manifest '%s' is not supported",
-			                              manifest->location);
+			throw NotImplementedException("Scanning encrypted %s '%s' is not supported",
+			                              leaf ? "V4 leaf manifest" : "Avro data manifest", manifest->location);
+		}
+		if (!leaf) {
+			if (manifest->spec_id && !context.metadata.FindPartitionSpecById(*manifest->spec_id)) {
+				throw InvalidConfigurationException("Avro manifest '%s' references unknown spec_id %d",
+				                                    manifest->location, *manifest->spec_id);
+			}
+			IcebergManifest descriptor(manifest->spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
+			                           IcebergManifestContentType::DATA, *tracking.sequence_number);
+			descriptor.first_row_id = tracking.first_row_id;
+			descriptor.min_sequence_number = manifest->manifest_info.min_sequence_number;
+			IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(context.path, manifest->location),
+			                          manifest->file_size_in_bytes, *tracking.snapshot_id, std::move(descriptor));
+			child.root_reference = make_shared_ptr<IcebergDataManifestRef>(std::move(*manifest));
+			avro_manifests.emplace_back(std::move(child));
+			continue;
 		}
 		if (leaf->column_files && !leaf->column_files->empty()) {
 			throw NotImplementedException("Scanning V4 leaf manifest '%s' with column files is not supported",
@@ -239,6 +253,7 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 		leaves.push_back(std::move(*manifest));
 	}
 	// Validate the entire root before publishing: a later entry can carry deletes for an earlier file.
+	committed_data_manifests = std::move(avro_manifests);
 	leaf_manifests = std::move(leaves);
 	root_data_files = std::move(files);
 }

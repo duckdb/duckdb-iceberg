@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_upgrade.test
-# description: Read the pre-upgrade snapshot and detect its carried-forward Avro manifest in the Spark-written V4 root
+# description: Read a carried-forward Avro data manifest before and after a root masks its first file
 # group: [reads]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -11,15 +11,83 @@ include test/sql/init_requires
 set ignore_error_messages
 
 statement ok
+BEGIN;
+
+statement ok
 SET VARIABLE before_upgrade = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.v4_fixture.reference_upgrade)
 	WHERE sequence_number = 1);
 
+statement ok
+SET VARIABLE upgraded = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.v4_fixture.reference_upgrade)
+	WHERE sequence_number = 2);
+
+statement ok
+CREATE TEMP TABLE original AS SELECT id, _row_id, _last_updated_sequence_number
+FROM my_datalake.v4_fixture.reference_upgrade AT (VERSION => getvariable('before_upgrade'));
+
 query I
-SELECT id FROM my_datalake.v4_fixture.reference_upgrade AT (VERSION => getvariable('before_upgrade'));
+SELECT id FROM original ORDER BY id;
 ----
 11
+12
 
-statement error
-SELECT id FROM my_datalake.v4_fixture.reference_upgrade LIMIT 1;
+# The upgraded root contains the original Avro manifest and one direct data file.
+# The Avro header supplies the partition spec omitted from the root.
+statement ok
+SET iceberg_enable_manifest_cache = false;
+
+query III
+SELECT first_row_id, sequence_number, partition_spec_id FROM iceberg_scan_plan('my_datalake.v4_fixture.reference_upgrade',
+	snapshot_from_id = getvariable('upgraded'), produce_sequence_number = true) ORDER BY first_row_id;
 ----
-<REGEX>:.*Scanning live Avro child manifests.*is not supported.*
+0	1	0
+1	1	0
+2	2	NULL
+
+statement ok
+SET iceberg_enable_manifest_cache = true;
+
+# Read the masked snapshot first, then read the same Avro file through the earlier root.
+# The surviving Avro file retains row ID 1 and the Parquet leaf retains the direct file's lineage.
+query III
+SELECT coalesce(o._row_id, t.id), t._row_id, t._last_updated_sequence_number
+FROM my_datalake.v4_fixture.reference_upgrade t LEFT JOIN original o ON t.id = o.id
+ORDER BY t._row_id;
+----
+1	1	1
+42	2	2
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+query III
+SELECT coalesce(o._row_id, t.id), t._row_id, t._last_updated_sequence_number
+FROM my_datalake.v4_fixture.reference_upgrade t AT (VERSION => getvariable('upgraded')) LEFT JOIN original o ON t.id = o.id
+ORDER BY t._row_id;
+----
+0	0	1
+1	1	1
+42	2	2
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%parsed_manifest_hits=1 %';
+----
+true
+
+# File metrics from the Avro manifest still participate in scan-task pruning.
+statement ok
+SET VARIABLE tasks = (SELECT list(t) FROM iceberg_scan_plan('my_datalake.v4_fixture.reference_upgrade',
+	row_filter = 'id < 20', produce_sequence_number = true) t);
+
+query II
+SELECT [t.first_row_id FOR t IN getvariable('tasks')], [t.partition_spec_id FOR t IN getvariable('tasks')];
+----
+[1]	[0]
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('tasks')) t JOIN original o USING (id) WHERE o._row_id = 1;
+----
+1
+
+statement ok
+COMMIT;

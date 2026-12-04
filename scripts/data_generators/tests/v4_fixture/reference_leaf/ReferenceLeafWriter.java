@@ -49,11 +49,35 @@ public class ReferenceLeafWriter {
         V4ManifestWriter nextRoot = newRoot(snapshotId);
         try (nextRoot) {
             nextRoot.existing(entries.get(0));
-            maskFiles(nextRoot, entries.get(1), snapshotId);
+            // Position 0 has two rows. Position 2048 starts the second DuckDB vector.
+            maskFiles(nextRoot, entries.get(1), snapshotId, 3, 0, 2048);
             nextRoot.existing(entries.get(2));
         }
         commit(nextRoot, snapshotId, DataOperations.DELETE,
                 Map.of("deleted-data-files", "2", "deleted-records", "3", "total-data-files", "2050", "total-records", "2050"));
+    }
+
+    public void maskUpgradedManifest() throws Exception {
+        TableMetadata base = ops.current();
+        List<TrackedFile> entries = readRoot(base.currentSnapshot());
+        TrackedFile avro = entries.stream().filter(f -> f.fileFormat() == FileFormat.AVRO).findFirst().orElseThrow();
+        TrackedFile data = entries.stream().filter(f -> f.contentType() == FileContent.DATA).findFirst().orElseThrow();
+        if (entries.size() != 2 || avro.recordCount() != 2 || avro.manifestInfo().addedRowsCount() != 2) {
+            throw new IllegalStateException("Expected two single-row files in the carried-forward Avro manifest");
+        }
+        long snapshotId = ops.newSnapshotId();
+        V4ManifestWriter leaf = V4ManifestWriter.createLeaf(output("leaf"), base.specsById(), stats, Map.of(),
+                base.currentSchemaId(), snapshotId);
+        try (leaf) {
+            leaf.existing(data);
+        }
+        V4ManifestWriter root = newRoot(snapshotId);
+        try (root) {
+            maskFiles(root, avro, snapshotId, 1, 0);
+            root.append(leaf.toTrackedManifest());
+        }
+        commit(root, snapshotId, DataOperations.DELETE,
+                Map.of("deleted-data-files", "1", "deleted-records", "1", "total-data-files", "2", "total-records", "2"));
     }
 
     private List<TrackedFile> readRoot(Snapshot snapshot) throws IOException {
@@ -94,22 +118,22 @@ public class ReferenceLeafWriter {
                 snapshotId, base.nextSequenceNumber(), base.nextRowId());
     }
 
-    private static void maskFiles(V4ManifestWriter root, TrackedFile leaf, long snapshotId) throws Exception {
-        // Position 0 has two rows. Position 2048 starts the second DuckDB vector.
-        ManifestBitmap deleted = MumblingBitmaps.newMutableBitmap(0, 2048);
-        ManifestInfo old = leaf.manifestInfo();
+    private static void maskFiles(V4ManifestWriter root, TrackedFile manifest, long snapshotId, long rows,
+                                  int... positions) throws Exception {
+        ManifestBitmap deleted = MumblingBitmaps.newMutableBitmap(positions);
+        ManifestInfo old = manifest.manifestInfo();
         ManifestInfo info = ManifestInfoStruct.builder().formatVersion(old.formatVersion())
-                .addedFilesCount(old.addedFilesCount() - 2).addedRowsCount(old.addedRowsCount() - 3)
-                .existingFilesCount(0).existingRowsCount(0).deletedFilesCount(2).deletedRowsCount(3)
+                .addedFilesCount(old.addedFilesCount() - positions.length).addedRowsCount(old.addedRowsCount() - rows)
+                .existingFilesCount(0).existingRowsCount(0).deletedFilesCount(positions.length).deletedRowsCount(rows)
                 .replacedFilesCount(0).replacedRowsCount(0).modifiedFilesCount(0).modifiedRowsCount(0)
                 .minSequenceNumber(old.minSequenceNumber()).dv(deleted).build();
-        TrackedFile masked = new Delegates.DelegatingTrackedFile(leaf) {
+        TrackedFile masked = new Delegates.DelegatingTrackedFile(manifest) {
             @Override
             public ManifestInfo manifestInfo() {
                 return info;
             }
         };
-        Tracking tracking = TrackingBuilder.from(leaf.tracking(), snapshotId).deletedPositions(deleted.buffer()).build();
+        Tracking tracking = TrackingBuilder.from(manifest.tracking(), snapshotId).deletedPositions(deleted.buffer()).build();
         // modify() only accepts data-file DVs. Feed the manifest-DV tracking to
         // the same write method used by all of Iceberg's status-specific methods.
         var write = V4ManifestWriter.class.getDeclaredMethod("write", TrackedFile.class, Tracking.class);

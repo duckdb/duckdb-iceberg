@@ -1,4 +1,5 @@
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
+#include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 
 namespace duckdb {
@@ -42,16 +43,21 @@ IcebergManifestFileScanInfo::IcebergManifestFileScanInfo(ClientContext &context,
 		return;
 	}
 	unordered_set<int32_t> partition_spec_ids;
+	bool needs_all_specs = snapshot_info.snapshot && !snapshot_info.snapshot->manifests.empty();
 	for (auto manifest_idx : manifest_indexes) {
 		if (manifest_idx >= manifest_files.size()) {
 			throw InternalException("Manifest selection index %llu is out of bounds", manifest_idx);
 		}
 		auto &manifest_list_entry = manifest_files[manifest_idx];
 		auto &manifest = manifest_list_entry.GetFile();
-		partition_spec_ids.insert(manifest.partition_spec_id);
+		if (manifest.root_reference && manifest.partition_spec_id == IcebergPartitionSpec::NO_SPEC_ID) {
+			needs_all_specs = true;
+		} else {
+			partition_spec_ids.insert(manifest.partition_spec_id);
+		}
 	}
-	// V1 snapshots can list paths directly. These have no spec ID until we read the manifest header.
-	if (snapshot_info.snapshot && !snapshot_info.snapshot->manifests.empty()) {
+	// Bare paths and root entries without a spec ID get their spec from the Avro header.
+	if (needs_all_specs) {
 		for (auto &spec : metadata.partition_specs) {
 			partition_spec_ids.insert(spec.first);
 		}
@@ -74,6 +80,13 @@ IcebergManifestFileScanInfo::IcebergManifestFileScanInfo(ClientContext &context,
 }
 
 IcebergManifestFileScanInfo::~IcebergManifestFileScanInfo() {
+}
+
+string IcebergManifestFileScanInfo::GetManifestPath(idx_t manifest_index) const {
+	auto &file = manifest_files[manifest_index].GetFile();
+	return options.allow_moved_paths && !file.root_reference
+	           ? IcebergUtils::GetFullPath(iceberg_path, file.manifest_path, fs)
+	           : file.manifest_path;
 }
 
 void IcebergManifestFileScanInfo::SetManifestMetadata(idx_t manifest_index, IcebergManifestMetadata header) {
@@ -105,11 +118,10 @@ void IcebergManifestFileScanInfo::PublishEntries(idx_t manifest_index, vector<Ic
 	auto &manifest_entries = manifest_file.GetOrCreateManifestEntries();
 	idx_t start_index = manifest_entries.size();
 	if (read_state) {
-		//! Streaming consumers retain references into this vector after publication. AvroScan
-		//! reserves the exact manifest-list file count for selected misses, so exceeding the
-		//! reserved capacity means the advertised count was wrong; appending would invalidate those
-		//! references.
+		//! Streaming consumers retain references into this vector. AvroScan reserved the declared count
+		//! for this cache miss before publishing any entries.
 		if (entries.size() > manifest_entries.capacity() - manifest_entries.size()) {
+			manifest_file.GetFile().ValidateRootEntryCount(start_index + entries.size());
 			throw InvalidConfigurationException("Manifest '%s' contains more entries than its manifest-list counts",
 			                                    manifest_file.GetFile().manifest_path);
 		}
