@@ -128,7 +128,7 @@ public:
 	static bool UnsafeVersionGuessingEnabled(ClientContext &context);
 	static string GetTableVersionFromHint(const string &path, FileSystem &fs, string version_format);
 	static string GuessTableVersion(const string &meta_path, FileSystem &fs, const IcebergOptions &options);
-	static string PickTableVersion(vector<OpenFileInfo> &found_metadata, string &version_pattern, string &glob);
+	static string PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob);
 
 	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;

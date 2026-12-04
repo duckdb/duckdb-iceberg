@@ -31,6 +31,7 @@ class IcebergTest:
     catalog_mapping: dict[str, str] = {}
     skips: dict[str, str] = {}
     supported_catalogs: set[str] | None = None
+    required_format_version: int | None = None
     expected_failures: dict[str, str] = {}
 
     @classmethod

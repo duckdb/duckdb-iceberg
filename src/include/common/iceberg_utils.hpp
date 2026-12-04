@@ -12,6 +12,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
+#include "duckdb/planner/expression.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
@@ -46,8 +47,8 @@ public:
 	static string GetStorageLocation(ClientContext &context, const string &input);
 	static IcebergResolvedMetadata ResolveTableMetadata(ClientContext &context, const string &input,
 	                                                    const IcebergOptions &options);
-	//! Parse a 'table', 'schema.table' or 'catalog.schema.table' string
-	static QualifiedName ParseTableName(const string &input_string);
+	//! Parse a 'table', 'schema.table' or 'catalog.schema.table' string, or a longer path into an attached catalog
+	static QualifiedName ParseTableName(ClientContext &context, const string &input_string);
 	//! Look up a table named by a 'table', 'schema.table' or 'catalog.schema.table' string
 	static optional_ptr<CatalogEntry> GetTableEntry(ClientContext &context, string &input_string);
 	//! Look up a catalog entry of 'type' named by a 'name', 'schema.name' or 'catalog.schema.name' string
@@ -65,6 +66,9 @@ public:
 	static int64_t AddFileSizeChecked(int64_t total, int64_t file_size_in_bytes);
 	static timestamp_ms_t GetTransactionStartTimeMS(ClientContext &context);
 	static bool IsIcebergCatalog(Catalog &catalog);
+	//! Extract the nested field at 'child_indexes' (0-based, one per struct level) from 'column' with struct_extract_at
+	static unique_ptr<Expression> ExtractStructField(ClientContext &context, unique_ptr<Expression> column,
+	                                                 const vector<idx_t> &child_indexes);
 };
 
 } // namespace duckdb

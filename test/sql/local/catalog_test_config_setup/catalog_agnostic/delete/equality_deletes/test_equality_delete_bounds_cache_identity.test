@@ -118,11 +118,10 @@ endloop
 statement ok
 set threads=1;
 
-# An empty cache entry for unsafe NULL-key bounds must coexist with the two
-# usable entries. All three data files still need this new delete.
+# A NULL-only delete has no bounds. Its empty cache entry must coexist with the two bounded deletes.
 statement ok
 delete from my_datalake.default.equality_delete_bounds_cache_identity
-where label is null or label = 'absent-key-with-a-long-string-value';
+where label is null;
 
 query II
 select record_count, len(delete_files)

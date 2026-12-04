@@ -19,6 +19,7 @@
 #include "common/iceberg_geography_type.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
+#include "planning/deletes/iceberg_equality_delete_columns.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "core/expression/iceberg_predicate_stats.hpp"
@@ -80,26 +81,12 @@ const Expression &IcebergEqualityDeleteReadColumn::GetKeyExpression(const MultiF
 	return expression;
 }
 
-using MultiFileColumnPath = vector<idx_t>;
-
-static void PopulateFieldIdMap(const vector<MultiFileColumnDefinition> &columns,
-                               unordered_map<int32_t, MultiFileColumnPath> &field_id_map,
-                               MultiFileColumnPath &column_path) {
-	for (idx_t i = 0; i < columns.size(); i++) {
-		auto &column = columns[i];
-		column_path.push_back(i);
-		if (!column.identifier.IsNull()) {
-			field_id_map[column.GetIdentifierFieldId()] = column_path;
-		}
-		PopulateFieldIdMap(column.children, field_id_map, column_path);
-		column_path.pop_back();
-	}
-}
+using MultiFileColumnPath = IcebergColumnPath;
 
 static unordered_map<int32_t, MultiFileColumnPath> CreateFieldIdMap(const vector<MultiFileColumnDefinition> &columns) {
 	unordered_map<int32_t, MultiFileColumnPath> result;
-	MultiFileColumnPath column_path;
-	PopulateFieldIdMap(columns, result, column_path);
+	IcebergEqualityDeleteColumns::ForEachFieldId(
+	    columns, [&](int32_t field_id, const MultiFileColumnPath &path) { result[field_id] = path; });
 	return result;
 }
 
@@ -238,23 +225,25 @@ AddEqualityDeleteColumn(const IcebergTableMetadataSchemas &schemas, int32_t fiel
 	MultiFileColumnPath column_path;
 	auto field_entry = field_id_to_scan_column.find(field_id);
 	if (field_entry == field_id_to_scan_column.end()) {
-		auto schema = schemas.FindSchemaWithFieldId(field_id);
-		if (!schema) {
+		auto field = schemas.FindColumnByFieldId(field_id);
+		if (!field) {
 			throw InvalidConfigurationException(
 			    "Column %d must be read to apply equality deletes, but no schema contains that field id", field_id);
 		}
-		// Restore the historical root and extract the key at its original path. A nested Parquet field
-		// cannot be read by appending its leaf as a top-level scan column.
-		auto &index = schema->GetSourceIdMap().at(field_id);
-		auto new_column = schema->columns[index.GetPrimaryIndex()]->GetMultiFileColumnDefinition();
+		IcebergFieldPath field_path;
+		if (!IcebergEqualityDeleteColumns::TryGetStructFieldPath(schemas, *field, field_path)) {
+			throw InvalidConfigurationException(
+			    "Column %d must be read to apply equality deletes, but it is inside a list or a map", field_id);
+		}
+		//! A dropped field is read inside the structs that held it, as its own column
+		vector<MultiFileColumnDefinition> new_columns;
+		IcebergEqualityDeleteColumns::AddField(new_columns, field_path);
 		// Equality-delete matching treats a field that is absent from a data file as NULL,
 		// independently of any historical initial default.
-		new_column.default_expression = ConstantExpression::FromValue(Value(new_column.type));
-		scan_columns.push_back(std::move(new_column));
+		IcebergEqualityDeleteColumns::FinalizeColumn(new_columns[0]);
+		scan_columns.push_back(std::move(new_columns[0]));
 		column_path.push_back(scan_columns.size() - 1);
-		for (auto &child : index.GetChildIndexes()) {
-			column_path.push_back(child.GetPrimaryIndex());
-		}
+		column_path.resize(field_path.size(), 0);
 		DUCKDB_LOG(context, IcebergLogType, "Reading dropped field %d privately for equality deletes", field_id);
 	} else {
 		column_path = field_entry->second;
@@ -468,6 +457,17 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 	//! and sets up local_column_ids+expressions for these columns.
 	auto scan_columns = global_columns;
 	auto scan_column_ids = global_column_ids;
+
+	// the file_row_number column is not a column of the file - it is read from the row number virtual column
+	auto &file_row_number_idx = bind_data.reader_bind.file_row_number_idx;
+	if (file_row_number_idx.IsValid()) {
+		for (auto &column_id : scan_column_ids) {
+			if (column_id.GetPrimaryIndex() == file_row_number_idx.GetIndex()) {
+				column_id = ColumnIndex(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+			}
+		}
+	}
+
 	auto read_columns = AddEqualityDeleteColumns(schemas, delete_plan.equality_deletes, scan_columns, scan_column_ids,
 	                                             reader_data, context);
 

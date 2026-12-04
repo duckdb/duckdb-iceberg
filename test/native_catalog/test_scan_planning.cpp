@@ -650,6 +650,92 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	                    Catch::Matchers::Contains("4 bytes after its bitmaps"));
 }
 
+TEST_CASE("Iceberg deletion vectors keep exactly the rows they do not delete", "[iceberg_planning]") {
+	const uint64_t key_size = uint64_t(1) << 32;
+	auto data = make_shared_ptr<IcebergDeletionVectorData>(IcebergFileIdentity("data.parquet"));
+	//! Runs, single positions and both ends of a bitmap, and a key with no bitmap between two that have one
+	roaring::Roaring low;
+	low.addRange(100, 200);
+	for (uint32_t position : {0U, 2047U, 2048U, 4095U, 5000U, 0xFFFFFFFEU, 0xFFFFFFFFU}) {
+		low.add(position);
+	}
+	//! Chunks with more deleted positions than Filter reads at once: all of them, and every other one
+	const uint64_t dense_start = 10000;
+	const uint64_t alternating_start = 20000;
+	low.addRange(dense_start, dense_start + STANDARD_VECTOR_SIZE);
+	for (uint64_t row = alternating_start; row < alternating_start + STANDARD_VECTOR_SIZE; row += 2) {
+		low.add(static_cast<uint32_t>(row));
+	}
+	data->bitmaps.emplace(0, low);
+	data->bitmaps.emplace(2, roaring::Roaring {0, 1, 3});
+	auto deleted = [&](uint64_t row) {
+		auto entry = data->bitmaps.find(static_cast<int32_t>(row >> 32));
+		return entry != data->bitmaps.end() && entry->second.contains(static_cast<uint32_t>(row));
+	};
+	auto expected = [&](uint64_t start, idx_t count) {
+		vector<idx_t> kept;
+		for (idx_t i = 0; i < count; i++) {
+			if (!deleted(start + i)) {
+				kept.push_back(i);
+			}
+		}
+		return kept;
+	};
+	auto filtered = [](DeleteFilter &filter, uint64_t start, idx_t count) {
+		SelectionVector sel;
+		auto kept_count = filter.Filter(static_cast<row_t>(start), count, sel);
+		vector<idx_t> kept;
+		for (idx_t i = 0; i < kept_count; i++) {
+			kept.push_back(sel.get_index(i));
+		}
+		return kept;
+	};
+
+	vector<pair<uint64_t, idx_t>> ranges {{0, STANDARD_VECTOR_SIZE},
+	                                      {STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE},
+	                                      {90, 20},
+	                                      {150, 10},
+	                                      {4096, 1},
+	                                      {5000, 1},
+	                                      {6000, STANDARD_VECTOR_SIZE},
+	                                      {dense_start, STANDARD_VECTOR_SIZE},
+	                                      {dense_start - 100, STANDARD_VECTOR_SIZE},
+	                                      {alternating_start, STANDARD_VECTOR_SIZE},
+	                                      {alternating_start + 1, STANDARD_VECTOR_SIZE},
+	                                      {key_size - 1000, STANDARD_VECTOR_SIZE},
+	                                      {key_size - 1, 2},
+	                                      {2 * key_size - 5, 10},
+	                                      {2 * key_size + 2, 1},
+	                                      {3 * key_size - 1, 2}};
+	auto filter = data->ToFilter();
+	for (auto &range : ranges) {
+		INFO("rows " << range.first << " to " << range.first + range.second);
+		REQUIRE(filtered(*filter, range.first, range.second) == expected(range.first, range.second));
+	}
+	REQUIRE(filtered(*filter, dense_start, STANDARD_VECTOR_SIZE).empty());
+	REQUIRE(filtered(*filter, alternating_start, STANDARD_VECTOR_SIZE).size() == STANDARD_VECTOR_SIZE / 2);
+
+	//! Threads that share one filter, as the threads scanning one data file do, each get their own rows
+	vector<std::thread> threads;
+	atomic<idx_t> mismatches {0};
+	for (idx_t t = 0; t < 8; t++) {
+		threads.emplace_back([&, t]() {
+			for (idx_t round = 0; round < 200; round++) {
+				for (idx_t r = 0; r < ranges.size(); r++) {
+					auto &range = ranges[(r + t) % ranges.size()];
+					if (filtered(*filter, range.first, range.second) != expected(range.first, range.second)) {
+						mismatches++;
+					}
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	REQUIRE(mismatches.load() == 0);
+}
+
 TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conservative fallbacks",
           "[iceberg_planning]") {
 	DuckDB database(nullptr);
@@ -916,6 +1002,40 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 			}
 		}
 	}
+}
+
+TEST_CASE("All-NULL equality deletes require evidence before pruning a data file without bounds",
+          "[iceberg_planning]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (group_id INTEGER, id INTEGER)");
+	auto bound = test.Bind();
+	auto &planner = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &schema = planner.GetSchema();
+	auto field_id = schema.columns[1]->id;
+	IcebergTableFilters filters;
+	IcebergFilePruner pruner(*test.connection.context, planner.GetMetadata(), schema, filters);
+	IcebergManifest data_manifest(0, IcebergManifestContentType::DATA, 1);
+	IcebergManifest delete_manifest(0, IcebergManifestContentType::DELETE, 2);
+	IcebergManifestEntry data_entry, delete_entry;
+	data_entry.status = delete_entry.status = IcebergManifestEntryStatusType::ADDED;
+	data_entry.data_file.content = IcebergManifestEntryContentType::DATA;
+	delete_entry.data_file.content = IcebergManifestEntryContentType::EQUALITY_DELETES;
+	// No metrics for the first equality key. The second key can still rule out a match.
+	delete_entry.data_file.equality_ids = {schema.columns[0]->id, field_id};
+	delete_entry.data_file.record_count = 2;
+	delete_entry.data_file.null_value_counts[field_id] = 2;
+	delete_entry.data_file.value_counts[field_id] = 2;
+	data_entry.data_file.record_count = 3;
+	data_entry.data_file.value_counts[field_id] = 3;
+	IcebergEqualityDeleteBounds bounds;
+	auto applies = [&] {
+		return pruner.DeleteFileMatchesDataFile(delete_manifest, delete_entry, data_manifest, data_entry, {}, &bounds);
+	};
+	REQUIRE(applies()); // Missing null counts allow a match.
+	data_entry.data_file.null_value_counts[field_id] = 1;
+	REQUIRE(applies());
+	data_entry.data_file.null_value_counts[field_id] = 0;
+	REQUIRE_FALSE(applies());
 }
 
 TEST_CASE("Iceberg deletes distinguish signed zeros in floating-point partitions", "[iceberg_planning]") {

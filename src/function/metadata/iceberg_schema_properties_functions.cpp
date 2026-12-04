@@ -159,7 +159,7 @@ static void SetIcebergSchemaPropertiesFunction(ClientContext &context, TableFunc
 	auto &schema = *bind_data.iceberg_schema;
 	auto &transaction = IcebergTransaction::Get(context, schema.catalog);
 	lock_guard<mutex> guard(transaction.table_update_lock);
-	auto &pending = transaction.GetOrCreateSchemaPropertyUpdates(schema.name.GetIdentifierName());
+	auto &pending = transaction.GetOrCreateSchemaPropertyUpdates(schema.namespace_items);
 	auto &properties = transaction.GetSchemaProperties(context, schema);
 	for (const auto &property : bind_data.properties) {
 		pending.removals.erase(property.first);
@@ -188,7 +188,7 @@ static void RemoveIcebergSchemaPropertiesFunction(ClientContext &context, TableF
 	auto &schema = *bind_data.iceberg_schema;
 	auto &transaction = IcebergTransaction::Get(context, schema.catalog);
 	lock_guard<mutex> guard(transaction.table_update_lock);
-	auto &pending = transaction.GetOrCreateSchemaPropertyUpdates(schema.name.GetIdentifierName());
+	auto &pending = transaction.GetOrCreateSchemaPropertyUpdates(schema.namespace_items);
 	auto &properties = transaction.GetSchemaProperties(context, schema);
 	for (const auto &key : bind_data.remove_properties) {
 		pending.updates.erase(key);

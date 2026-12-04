@@ -1,0 +1,170 @@
+{
+  "format-version": 2,
+  "table-uuid": "da79ed74-2165-5158-9185-6fe1d21deb14",
+  "location": "data/persistent/equality_delete_nested_field/dropped_field",
+  "last-sequence-number": 4,
+  "last-updated-ms": 1764000003000,
+  "last-column-id": 4,
+  "current-schema-id": 1,
+  "schemas": [
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        },
+        {
+          "id": 2,
+          "name": "s",
+          "type": {
+            "type": "struct",
+            "fields": [
+              {
+                "id": 3,
+                "name": "x",
+                "type": "int",
+                "required": false
+              },
+              {
+                "id": 4,
+                "name": "y",
+                "type": "string",
+                "required": false
+              }
+            ]
+          },
+          "required": false
+        }
+      ],
+      "schema-id": 0,
+      "identifier-field-ids": []
+    },
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        },
+        {
+          "id": 2,
+          "name": "s",
+          "type": {
+            "type": "struct",
+            "fields": [
+              {
+                "id": 4,
+                "name": "y",
+                "type": "string",
+                "required": false
+              }
+            ]
+          },
+          "required": false
+        }
+      ],
+      "schema-id": 1,
+      "identifier-field-ids": []
+    }
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [
+    {
+      "spec-id": 0,
+      "fields": []
+    }
+  ],
+  "last-partition-id": 999,
+  "default-sort-order-id": 0,
+  "sort-orders": [
+    {
+      "order-id": 0,
+      "fields": []
+    }
+  ],
+  "properties": {},
+  "current-snapshot-id": 5000000000000000003,
+  "refs": {
+    "main": {
+      "snapshot-id": 5000000000000000003,
+      "type": "branch"
+    }
+  },
+  "snapshots": [
+    {
+      "sequence-number": 1,
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000,
+      "summary": {
+        "operation": "append",
+        "added-data-files": "1",
+        "added-records": "8"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/dropped_field/metadata/snap-5000000000000000000-1-ed6d2a0b-a36f-5790-9048-e9afc161d5ce.avro",
+      "schema-id": 0
+    },
+    {
+      "sequence-number": 2,
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "1"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/dropped_field/metadata/snap-5000000000000000001-1-724e358a-a673-5a60-ac26-7dbdd114cb2a.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000000
+    },
+    {
+      "sequence-number": 3,
+      "snapshot-id": 5000000000000000002,
+      "timestamp-ms": 1764000002000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "2"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/dropped_field/metadata/snap-5000000000000000002-1-9b7ab590-55c7-53bd-ac08-2905a7b6a7ca.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000001
+    },
+    {
+      "sequence-number": 4,
+      "snapshot-id": 5000000000000000003,
+      "timestamp-ms": 1764000003000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "2"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/dropped_field/metadata/snap-5000000000000000003-1-870b6ebf-5f5e-59f3-b548-8c743e941ad6.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000002
+    }
+  ],
+  "snapshot-log": [
+    {
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000
+    },
+    {
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000
+    },
+    {
+      "snapshot-id": 5000000000000000002,
+      "timestamp-ms": 1764000002000
+    },
+    {
+      "snapshot-id": 5000000000000000003,
+      "timestamp-ms": 1764000003000
+    }
+  ],
+  "metadata-log": []
+}

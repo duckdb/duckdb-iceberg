@@ -356,6 +356,10 @@ bool MatchVariantBounds(ClientContext &context, ExpressionType comparison_type, 
 	if (!ExpressionExecutor::TryEvaluateScalar(context, right, right_constant)) {
 		return true;
 	}
+	if (right_constant.IsNull()) {
+		//! IS [NOT] DISTINCT FROM NULL is a null test, which the bounds of the field cannot answer
+		return true;
+	}
 
 	Value transformed_lower_bound;
 	Value transformed_upper_bound;

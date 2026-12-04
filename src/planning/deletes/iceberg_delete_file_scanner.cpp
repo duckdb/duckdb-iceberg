@@ -9,13 +9,16 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/execution/execution_context.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parallel/thread_context.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "function/iceberg_functions.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
+#include "planning/deletes/iceberg_equality_delete_columns.hpp"
 #include "planning/metadata_io/deletes/iceberg_deletes_file_reader.hpp"
 
 #include "duckdb/parallel/task_executor.hpp"
@@ -157,27 +160,82 @@ static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &contex
 	}
 }
 
-static void ColumnsReferencedByEqualityIds(DataChunk &source, DataChunk &result,
-                                           const vector<MultiFileColumnDefinition> &global_columns,
-                                           const vector<int32_t> &equality_ids) {
-	D_ASSERT(source.ColumnCount() == global_columns.size());
-	unordered_map<int32_t, column_t> id_to_column;
-	for (column_t column_idx = 0; column_idx < global_columns.size(); column_idx++) {
-		auto &column = global_columns[column_idx];
-		D_ASSERT(!column.identifier.IsNull());
-		id_to_column[column.identifier.GetValue<int32_t>()] = column_idx;
+//! The paths of every field id in the delete scan's output. A nested field can have two, the nested one first
+using EqualityDeleteFieldPaths = unordered_map<int32_t, vector<IcebergColumnPath>>;
+
+static EqualityDeleteFieldPaths GetEqualityDeleteFieldPaths(const vector<MultiFileColumnDefinition> &columns) {
+	EqualityDeleteFieldPaths result;
+	IcebergEqualityDeleteColumns::ForEachFieldId(
+	    columns, [&](int32_t field_id, const IcebergColumnPath &path) { result[field_id].push_back(path); });
+	for (auto &entry : result) {
+		std::stable_sort(entry.second.begin(), entry.second.end(),
+		                 [](const IcebergColumnPath &a, const IcebergColumnPath &b) { return a.size() > b.size(); });
+	}
+	return result;
+}
+
+//! Create expression for extracting an equality delete field, e.g. s.x from column s
+static unique_ptr<Expression> CreateEqualityDeleteFieldExpression(ClientContext &context,
+                                                                  const vector<MultiFileColumnDefinition> &columns,
+                                                                  const IcebergColumnPath &path) {
+	auto column = make_uniq<BoundReferenceExpression>(columns[path[0]].type, path[0]);
+	vector<idx_t> child_indexes(path.begin() + 1, path.end());
+	return IcebergUtils::ExtractStructField(context, std::move(column), child_indexes);
+}
+
+//! Reads the equality fields of one delete file from the delete scan's output, in equality_ids order
+class EqualityDeleteFieldReader {
+public:
+	EqualityDeleteFieldReader(ClientContext &context, const vector<MultiFileColumnDefinition> &columns,
+	                          const EqualityDeleteFieldPaths &field_paths, const vector<int32_t> &equality_ids) {
+		vector<LogicalType> types;
+		for (auto id : equality_ids) {
+			auto entry = field_paths.find(id);
+			if (entry == field_paths.end()) {
+				throw InvalidConfigurationException(
+				    "Equality-delete field id %d is missing from the global delete schema", id);
+			}
+			auto &paths = entry->second;
+			auto expression = CreateEqualityDeleteFieldExpression(context, columns, paths[0]);
+			if (paths.size() > 1) {
+				//! A nested field is stored either inside its struct or as a top-level column, depending on the
+				//! writer. Both are read, and the one missing from the file reads as NULL, so COALESCE returns the
+				//! value the file has.
+				auto coalesce =
+				    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, expression->GetReturnType());
+				coalesce->GetChildrenMutable().push_back(std::move(expression));
+				for (idx_t path_idx = 1; path_idx < paths.size(); path_idx++) {
+					coalesce->GetChildrenMutable().push_back(
+					    CreateEqualityDeleteFieldExpression(context, columns, paths[path_idx]));
+				}
+				expression = std::move(coalesce);
+			}
+			types.push_back(expression->GetReturnType());
+			expressions.push_back(std::move(expression));
+		}
+		executor = make_uniq<ExpressionExecutor>(context, expressions);
+		result.Initialize(context, types);
 	}
 
-	for (auto id : equality_ids) {
-		auto entry = id_to_column.find(id);
-		if (entry == id_to_column.end()) {
-			throw InvalidConfigurationException("Equality-delete field id %d is missing from the global delete schema",
-			                                    id);
-		}
-		auto &values = source.data[entry->second];
+public:
+	DataChunk &Read(DataChunk &source) {
+		result.Reset();
+		executor->Execute(source, result);
+		return result;
+	}
+
+private:
+	vector<unique_ptr<Expression>> expressions;
+	unique_ptr<ExpressionExecutor> executor;
+	DataChunk result;
+};
+
+//! A DATE promoted to a timestamp is read as UNION(date, timestamp) (BuildEqualityDeleteSchema). Every row of one
+//! delete file has the same member, including typed NULLs, and an absent column is entirely NULL, so the member of
+//! the first row supplies the file's keys in the type the file wrote them in.
+static void UnionMembersAsKeys(DataChunk &fields, DataChunk &result) {
+	for (auto &values : fields.data) {
 		if (values.GetType().id() == LogicalTypeId::UNION) {
-			// Every row in this Parquet column has the same physical type, including typed NULLs.
-			// An absent column is entirely NULL, so either member supplies the same keys.
 			union_tag_t tag = 0;
 			UnionVector::TryGetTag(values, 0, tag);
 			result.data.emplace_back(Vector::Ref(UnionVector::GetMember(values, tag)));
@@ -185,21 +243,20 @@ static void ColumnsReferencedByEqualityIds(DataChunk &source, DataChunk &result,
 			result.data.emplace_back(Vector::Ref(values));
 		}
 	}
-	result.SetCardinalityUnsafe(source.size());
+	result.SetCardinalityUnsafe(fields.size());
 }
 
 static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
                                    const IcebergDeleteScanEntry &scan_entry, IcebergEqualityDeleteFile &delete_file,
-                                   DataChunk &source, const vector<MultiFileColumnDefinition> &global_columns) {
+                                   DataChunk &source, EqualityDeleteFieldReader &field_reader) {
 	auto &data_file = scan_entry.file;
 	D_ASSERT(!data_file.equality_ids.empty());
-	D_ASSERT(source.ColumnCount() == global_columns.size());
 	if (source.size() == 0) {
 		return;
 	}
 
 	DataChunk result;
-	ColumnsReferencedByEqualityIds(source, result, global_columns, data_file.equality_ids);
+	UnionMembersAsKeys(field_reader.Read(source), result);
 	auto &equality_values = delete_file.equality_values;
 	if (data_file.record_count < 0) {
 		throw InvalidConfigurationException("Equality delete file '%s' has a negative record count",
@@ -228,6 +285,35 @@ static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
 	equality_values.Append(result, VectorAppendMode::ERROR_ON_NO_SPACE);
 }
 
+//! A field promoted from DATE to a timestamp is read as UNION(date, timestamp): the two types have different ranges,
+//! so each delete file's keys keep the type it wrote them in and a historical date need never be converted to
+//! nanoseconds
+static void MarkDatePromotedFields(const IcebergTableMetadataSchemas &schemas,
+                                   vector<MultiFileColumnDefinition> &columns) {
+	for (auto &column : columns) {
+		if (!column.children.empty()) {
+			MarkDatePromotedFields(schemas, column.children);
+			continue;
+		}
+		if (column.identifier.IsNull()) {
+			continue;
+		}
+		auto type_id = column.type.id();
+		if (type_id != LogicalTypeId::TIMESTAMP && type_id != LogicalTypeId::TIMESTAMP_NS) {
+			continue;
+		}
+		auto field_id = column.GetIdentifierFieldId();
+		bool had_date = false;
+		schemas.ForEachSchema([&](const IcebergTableSchema &schema) {
+			auto field = schema.TryGetColumnByFieldId(field_id);
+			had_date |= field && field->type.id() == LogicalTypeId::DATE;
+		});
+		if (had_date) {
+			column.type = LogicalType::UNION({{"date", LogicalType::DATE}, {"timestamp", column.type}});
+		}
+	}
+}
+
 static vector<MultiFileColumnDefinition>
 BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
                           const vector<reference<const IcebergDeleteScanEntry>> &scan_entries) {
@@ -245,23 +331,22 @@ BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
 				    "Equality-delete file '%s' references field id %d, but no table schema contains that field",
 				    data_file.file_path, field_id);
 			}
-			auto schema_column = column->GetMultiFileColumnDefinition();
-			// A DATE and its promoted timestamp have different ranges. Preserve the file's own type
-			// through the batch scan so a historical date need never be converted to nanoseconds.
-			if (column->type.id() == LogicalTypeId::TIMESTAMP || column->type.id() == LogicalTypeId::TIMESTAMP_NS) {
-				bool had_date = false;
-				schemas.ForEachSchema([&](const IcebergTableSchema &schema) {
-					auto field = schema.TryGetColumnByFieldId(field_id);
-					had_date |= field && field->type.id() == LogicalTypeId::DATE;
-				});
-				if (had_date) {
-					schema_column.type = LogicalType::UNION({{"date", LogicalType::DATE}, {"timestamp", column->type}});
-				}
+			IcebergFieldPath path;
+			if (!IcebergEqualityDeleteColumns::TryGetStructFieldPath(schemas, *column, path)) {
+				throw InvalidConfigurationException(
+				    "Equality-delete file '%s' references field id %d, which is inside a list or a map",
+				    data_file.file_path, field_id);
 			}
-			schema_column.name = Identifier(StringUtil::Format("r%d", field_id));
-			schema_column.default_expression = ConstantExpression::FromValue(Value(schema_column.type));
-			schema.push_back(std::move(schema_column));
+			IcebergEqualityDeleteColumns::AddField(schema, path);
+			if (path.size() > 1) {
+				//! core's equality-delete writer stores a nested field as a top-level column, under its field id
+				IcebergEqualityDeleteColumns::AddField(schema, IcebergFieldPath {path.back()});
+			}
 		}
+	}
+	MarkDatePromotedFields(schemas, schema);
+	for (auto &column : schema) {
+		IcebergEqualityDeleteColumns::FinalizeColumn(column);
 	}
 	return schema;
 }
@@ -346,7 +431,10 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 	auto &multi_file_local_state = local_state->Cast<MultiFileLocalState>();
 
 	vector<reference<IcebergEqualityDeleteFile>> equality_delete_files;
+	vector<unique_ptr<EqualityDeleteFieldReader>> field_readers;
 	if (content == IcebergManifestEntryContentType::EQUALITY_DELETES) {
+		auto &global_columns = multi_file_bind_data.reader_bind.schema;
+		auto field_paths = GetEqualityDeleteFieldPaths(global_columns);
 		for (auto &scan_entry_ref : scan_entries) {
 			auto &scan_entry = scan_entry_ref.get();
 			auto &data_file = scan_entry.file;
@@ -354,6 +442,8 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 			    make_shared_ptr<IcebergEqualityDeleteFile>(data_file.file_path, data_file.equality_ids);
 			equality_delete_files.emplace_back(*equality_delete);
 			scan_result.equality_delete_data.push_back({scan_entry.load, std::move(equality_delete)});
+			field_readers.push_back(make_uniq<EqualityDeleteFieldReader>(context.context, global_columns, field_paths,
+			                                                             data_file.equality_ids));
 		}
 	}
 
@@ -375,7 +465,7 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 			ScanPositionalDeleteFile(context, scan_entry, result);
 		} else {
 			ScanEqualityDeleteFile(context, scan_entry, equality_delete_files[file_idx].get(), result,
-			                       multi_file_bind_data.reader_bind.schema);
+			                       *field_readers[file_idx]);
 		}
 	}
 }

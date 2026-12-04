@@ -300,7 +300,7 @@ string IcebergTableMetadata::GuessTableVersion(const string &meta_path, FileSyst
 
 		auto found_versions = fs.Glob(fs.JoinPath(meta_path, glob_pattern));
 		if (found_versions.size() > 0) {
-			selected_metadata = PickTableVersion(found_versions, version_pattern, glob_pattern);
+			selected_metadata = PickTableVersion(found_versions, glob_pattern);
 			if (!selected_metadata.empty()) { // Found one
 				return selected_metadata;
 			}
@@ -312,17 +312,45 @@ string IcebergTableMetadata::GuessTableVersion(const string &meta_path, FileSyst
 	    version_format);
 }
 
-string IcebergTableMetadata::PickTableVersion(vector<OpenFileInfo> &found_metadata, string &version_pattern,
-                                              string &glob) {
-	// TODO: Different "table_version" strings could customize this
-	// For now: just sort the versions and take the largest
-	if (!found_metadata.empty()) {
-		std::sort(found_metadata.begin(), found_metadata.end(),
-		          [](const OpenFileInfo &a, const OpenFileInfo &b) { return a.path < b.path; });
-		return found_metadata.back().path;
-	} else {
-		return string();
+//! The number matched by the glob's wildcard, before any '-'
+static optional<int64_t> ParseMetadataVersion(const string &path, const string &glob) {
+	auto wildcard = glob.find('*');
+	if (wildcard == string::npos) {
+		return optional<int64_t>();
 	}
+	auto prefix = glob.substr(0, wildcard);
+	auto suffix = glob.substr(wildcard + 1);
+	auto file_name = StringUtil::GetFileName(path);
+	if (file_name.size() < prefix.size() + suffix.size() || !StringUtil::StartsWith(file_name, prefix) ||
+	    !StringUtil::EndsWith(file_name, suffix)) {
+		return optional<int64_t>();
+	}
+	auto version = file_name.substr(prefix.size(), file_name.size() - prefix.size() - suffix.size());
+	version = version.substr(0, version.find('-'));
+	for (auto c : version) {
+		if (!StringUtil::CharacterIsDigit(c)) {
+			return optional<int64_t>();
+		}
+	}
+	int64_t result;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(version), result, true)) {
+		return optional<int64_t>();
+	}
+	return result;
+}
+
+//! The newest metadata file: the highest version, with files that have no version oldest, then the last path
+string IcebergTableMetadata::PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob) {
+	optional_ptr<const OpenFileInfo> newest;
+	optional<int64_t> newest_version;
+	for (auto &file : found_metadata) {
+		auto version = ParseMetadataVersion(file.path, glob);
+		if (!newest || version > newest_version || (version == newest_version && file.path > newest->path)) {
+			newest = &file;
+			newest_version = version;
+		}
+	}
+	return newest ? newest->path : string();
 }
 
 string IcebergTableMetadata::GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,

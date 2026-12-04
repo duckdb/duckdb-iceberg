@@ -39,9 +39,7 @@ class IcebergSparkRestSingleThreaded(IcebergConnection):
         self.con = self.get_connection()
 
     def get_connection(self):
-        os.environ["PYSPARK_SUBMIT_ARGS"] = (
-            f"--packages {self.runtime.runtime_package},{self.runtime.aws_bundle_package} pyspark-shell"
-        )
+        os.environ["PYSPARK_SUBMIT_ARGS"] = self.runtime.pyspark_submit_args
         os.environ["AWS_REGION"] = "us-east-1"
         os.environ["AWS_ACCESS_KEY_ID"] = os.getenv("S3_KEY_ID", "admin")
         os.environ["AWS_SECRET_ACCESS_KEY"] = os.getenv("S3_SECRET", "password")
@@ -66,8 +64,9 @@ class IcebergSparkRestSingleThreaded(IcebergConnection):
             .config("spark.sql.session.timeZone", "UTC")
             .config("spark.sql.catalogImplementation", "in-memory")
             .config("spark.sql.catalog.demo.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-            .config("spark.jars", self.runtime.jar_path.as_posix())
         )
+        if self.runtime.jar_path.is_file():
+            builder = builder.config("spark.jars", self.runtime.jar_path.as_posix())
         warehouse = os.getenv("WAREHOUSE", "s3://warehouse/wh/")
         if warehouse:
             builder = builder.config("spark.sql.catalog.demo.warehouse", warehouse)
