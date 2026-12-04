@@ -20,6 +20,7 @@
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "planning/iceberg_manifest_read_state.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
@@ -447,6 +448,24 @@ TEST_CASE("Iceberg concurrent nested filter lookups retain extracted and missing
 	REQUIRE_FALSE(y_filter->EvaluateWithConstant(context, Value(2)));
 	REQUIRE(parent->Equals(*original));
 	Query(connection, "COMMIT");
+}
+
+TEST_CASE("Iceberg cursors borrow the same manifest batch across appends", "[iceberg_planning]") {
+	ManifestEntryReadState state;
+	vector<IcebergManifestDataFile> files(1);
+	auto *original_file = &files.front().file;
+	state.PushBatch(ManifestReadBatch(std::move(files)));
+
+	IcebergDataViewCursor first;
+	REQUIRE(state.TryReadBatch(first));
+	for (idx_t i = 0; i < 1024; i++) {
+		state.PushBatch(ManifestReadBatch(i, 0, 1));
+	}
+	IcebergDataViewCursor replay;
+	REQUIRE(state.TryReadBatch(replay));
+	REQUIRE(replay.current_batch.get() == first.current_batch.get());
+	auto &batch_files = std::get<vector<IcebergManifestDataFile>>(replay.current_batch->source);
+	REQUIRE(&batch_files.front().file == original_file);
 }
 
 TEST_CASE("Iceberg data file batches preserve inheritance across batches and views", "[iceberg_planning]") {

@@ -12,22 +12,13 @@ void ManifestEntryReadState::PushBatch(ManifestReadBatch &&batch) {
 	}
 }
 
-bool ManifestEntryReadState::GetBatch(idx_t batch_idx, ManifestReadBatch &result) const {
-	lock_guard<mutex> guard(lock);
-	if (batch_idx >= batches.size()) {
-		return false;
-	}
-	result = batches[batch_idx];
-	return true;
-}
-
 bool ManifestEntryReadState::TryReadBatch(IcebergDataViewCursor &cursor) const {
-	if (!GetBatch(cursor.next_batch_idx, cursor.current_batch)) {
+	lock_guard<mutex> guard(lock);
+	if (cursor.next_batch_idx >= batches.size()) {
 		return false;
 	}
-	cursor.next_batch_idx++;
-	cursor.current_batch_offset = cursor.current_batch.start_index;
-	cursor.has_current_batch = true;
+	cursor.current_batch = &batches[cursor.next_batch_idx++];
+	cursor.current_batch_offset = cursor.current_batch->start_index;
 	return true;
 }
 

@@ -461,7 +461,7 @@ bool IcebergManifestStore::DeleteFileIsInvalidated(const IcebergFileIdentity &fi
 }
 
 bool IcebergManifestStore::TryGetNextBatch(IcebergDataViewCursor &cursor) {
-	return cursor.has_current_batch || read_state.TryReadBatch(cursor);
+	return read_state.TryReadBatch(cursor);
 }
 
 bool IcebergManifestStore::WaitForDataFileBatch(idx_t batch_idx) {
