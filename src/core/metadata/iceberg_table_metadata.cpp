@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/unordered_set.hpp"
 
 #include "common/iceberg_utils.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
@@ -83,6 +84,27 @@ optional_ptr<const IcebergSnapshot> IcebergTableMetadata::FindSnapshotByIdIntern
 		return nullptr;
 	}
 	return it->second;
+}
+
+bool IcebergTableMetadata::HasAppendOnlyLineage(int64_t base_snapshot_id, int64_t tip_snapshot_id) const {
+	auto current = FindSnapshotByIdInternal(tip_snapshot_id);
+	if (!current || !FindSnapshotByIdInternal(base_snapshot_id)) {
+		return false;
+	}
+	unordered_set<int64_t> visited;
+	while (current->snapshot_id != base_snapshot_id) {
+		if (!visited.insert(current->snapshot_id).second ||
+		    current->operation != IcebergSnapshotOperationType::APPEND || !current->parent_snapshot_id) {
+			return false;
+		}
+		auto parent = FindSnapshotByIdInternal(*current->parent_snapshot_id);
+		if (!parent || (iceberg_version >= 2 && (!parent->sequence_number || !current->sequence_number ||
+		                                         *parent->sequence_number >= *current->sequence_number))) {
+			return false;
+		}
+		current = parent;
+	}
+	return true;
 }
 
 optional_ptr<const IcebergSnapshot> IcebergTableMetadata::GetSnapshotByTimestampMS(timestamp_ms_t timestamp) const {

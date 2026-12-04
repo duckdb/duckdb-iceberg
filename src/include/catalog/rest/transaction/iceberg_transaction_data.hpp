@@ -29,6 +29,8 @@ public:
 	int64_t GetCommitRetryCount() const;
 	bool SupportsAppendRetry() const;
 	bool RetryStateMatches(const IcebergTable &table_info) const;
+	//! For a maintenance rewrite, validate the parent chain and return the sequence bound for removed deletes, if any.
+	optional<sequence_number_t> ValidateRewriteCommit(const IcebergTableMetadata &metadata) const;
 	//! Whether an update of this type is part of the transaction
 	bool HasUpdate(IcebergTableUpdateType type) const;
 	//! Whether this transaction stages a DELETE snapshot; gates the commit-retry safety check.
@@ -102,6 +104,9 @@ public:
 	optional_idx initial_default_sort_order_id;
 	optional<int64_t> initial_snapshot_id;
 	bool replaces_table = false;
+	string initial_location;
+	string initial_write_data_path;
+	string initial_write_metadata_path;
 
 	ClientContext &context;
 	IcebergTransaction &transaction;
@@ -138,8 +143,10 @@ public:
 	bool has_assert_create = false;
 	//! Whether this transaction rolls main back (TableRollbackToSnapshot)
 	bool rolls_back = false;
-	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
-	bool has_maintenance_rewrite = false;
+	//! A maintenance rewrite is the only data change allowed for this table in the transaction.
+	optional<int64_t> rewrite_base_snapshot_id;
+	//! Set when dropping delete files. Their data sequences are at most the planning snapshot's sequence.
+	optional<sequence_number_t> rewrite_delete_sequence_bound;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.
 	bool contains_merge = false;
 	//! An INSERT OVERWRITE chose the files it replaces against the snapshot it read: its commit can't be re-applied.

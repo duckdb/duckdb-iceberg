@@ -45,7 +45,7 @@ private:
 	unique_ptr<IcebergTableMetadata> format_metadata;
 
 public:
-	IcebergCommitState(const IcebergTable &table_info, ClientContext &context);
+	IcebergCommitState(const IcebergTable &table_info, ClientContext &context, vector<string> &created_metadata_files);
 	~IcebergCommitState();
 	void LoadExistingManifests(DatabaseInstance &db, vector<IcebergManifestListEntry> &&existing_manifests);
 	const IcebergTableMetadata &GetTableMetadata() const;
@@ -61,14 +61,15 @@ public:
 public:
 	const IcebergTable &table_info;
 	ClientContext &context;
-	vector<string> created_metadata_files;
+	vector<string> &created_metadata_files;
 
 	rest_api_objects::CommitTableRequest table_change;
 
 private:
 	int64_t ReconstructTotalFilesSize(int32_t schema_id);
 	void WriteExistingManifests(IcebergSnapshotWriter &writer, int32_t schema_id,
-	                            optional_ptr<const VersionedIcebergManifestDeletes> manifest_deletes);
+	                            optional_ptr<const VersionedIcebergManifestDeletes> manifest_deletes,
+	                            optional<sequence_number_t> rewrite_delete_sequence_bound);
 
 	//! Owned here between snapshots; writer creation transfers them into the next manifest list.
 	vector<IcebergManifestListEntry> manifests;
