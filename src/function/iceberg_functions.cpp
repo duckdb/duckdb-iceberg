@@ -35,6 +35,7 @@ vector<TableFunctionSet> IcebergFunctions::GetTableFunctions(ExtensionLoader &lo
 	functions.push_back(RemoveIcebergSchemaPropertiesFunctions());
 	functions.push_back(GetIcebergToDuckLakeFunction());
 	functions.push_back(GetIcebergLoadTableResponseFunction());
+	functions.push_back(GetIcebergComputeTableStatsFunction());
 	functions.push_back(GetIcebergExpireSnapshotsFunction());
 	functions.push_back(GetIcebergRemoveOrphanFilesFunction());
 	functions.push_back(GetIcebergRewriteDataFilesFunction());

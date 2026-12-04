@@ -1,0 +1,93 @@
+# name: test/sql/local/native_catalog/compute_table_stats_sketch.test
+# description: iceberg_compute_table_stats replaces a snapshot's statistics file, and estimates the distinct count of a column with more values than the sketch keeps
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_replace (a INTEGER, b VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_replace VALUES (1, 'x'), (2, 'y'), (3, 'x');
+
+statement ok
+SET VARIABLE statistics_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats' FROM iceberg_snapshots(my_datalake.default.compute_table_stats_replace));
+
+statement ok
+SET VARIABLE first_file = (SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_replace'));
+
+query III
+SELECT statistics_path = getvariable('first_file'), field_names[1], ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_replace);
+----
+true	a	3
+true	b	2
+
+statement ok
+SET VARIABLE second_file = (
+	SELECT statistics_file
+	FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_replace', columns => ['b']));
+
+query I
+SELECT getvariable('first_file') != getvariable('second_file');
+----
+true
+
+# source: UpdateStatistics.setStatistics: "replacing the previous statistics file for the snapshot if any exists".
+# The snapshot's entry is the new file alone; the blob of column 'a' is not carried over.
+query III
+SELECT statistics_path = getvariable('second_file'), field_names[1], ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_replace);
+----
+true	b	2
+
+query II
+SELECT (SELECT stats(a)::VARCHAR NOT LIKE '%approx_unique%' FROM my_datalake.default.compute_table_stats_replace LIMIT 1),
+	(SELECT s.approx_unique::BIGINT FROM (SELECT stats(b) s FROM my_datalake.default.compute_table_stats_replace LIMIT 1));
+----
+true	2
+
+# The replaced file stays on storage, as with Iceberg's own writer; it is unreferenced and orphan-file cleanup removes it
+query I
+SELECT count(*) FROM glob(getvariable('statistics_glob'));
+----
+2
+
+# A sketch with the default nominal size keeps 4096 values. 'bucket' has exactly that many and 'id' has more, spread
+# over several data files with overlapping values, so that the scan threads see some values more than once.
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_estimate (id BIGINT, bucket INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_estimate SELECT range, range % 4096 FROM range(0, 50000);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_estimate SELECT range, range % 4096 FROM range(25000, 75000);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_estimate SELECT range, range % 4096 FROM range(50000, 100000);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_estimate SELECT range, range % 4096 FROM range(0, 100000, 3);
+
+query II
+SELECT count(DISTINCT id), count(DISTINCT bucket) FROM my_datalake.default.compute_table_stats_estimate;
+----
+100000	4096
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_estimate');
+
+# source: DataSketches theta sketch with 4096 nominal entries: exact while it keeps every value, and above that an
+# estimate with a relative standard error of about 1 / sqrt(4096) = 1.6%; 5% is about three standard errors
+query II
+SELECT field_names[1], CASE WHEN field_names[1] = 'bucket' THEN ndv = 4096 ELSE abs(ndv - 100000) < 5000 AND ndv != 100000 END
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_estimate);
+----
+id	true
+bucket	true

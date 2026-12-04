@@ -69,6 +69,9 @@ public:
 	void TableRemoveProperties(const vector<string> &properties);
 	void TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files);
 	void TableSetLocation();
+	//! Register a statistics file for its snapshot. A snapshot has one statistics file: a file this transaction
+	//! registered for the snapshot before is replaced, and its path is returned (empty when there was none).
+	string TableSetStatistics(IcebergStatisticsFile statistics_file);
 	//! Roll main back to an ancestor snapshot (Spark rollback_to_snapshot semantics).
 	void TableRollbackToSnapshot(int64_t snapshot_id);
 	//! Detach main without removing historical snapshots or enumerating their files.

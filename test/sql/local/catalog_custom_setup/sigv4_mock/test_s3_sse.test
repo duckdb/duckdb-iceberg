@@ -87,6 +87,11 @@ CALL iceberg_rewrite_data_files('sse_catalog.default.catalog_config');
 ----
 's3.sse.type'='s3'
 
+statement error
+SELECT * FROM iceberg_compute_table_stats('sse.default.credential_config');
+----
+Cannot write to Iceberg table 'credential_config': the catalog requests S3 server-side encryption with 's3.sse.type'='dsse-kms'
+
 # A customer-provided key is needed to read the files too, so reads are refused as well
 statement error
 SELECT count(*) FROM sse.default.customer_key;
