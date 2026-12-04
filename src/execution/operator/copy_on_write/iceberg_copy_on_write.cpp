@@ -351,6 +351,102 @@ protected:
 	}
 };
 
+//! The scan of the target table if the DELETE's or UPDATE's plan is that scan alone, under projections: no filter, no
+//! pushed down table filter and no join (without USING / FROM or a subquery, the only scan is the target's). Every
+//! live row of each file it reads then matches, so each such file is replaced whole.
+optional_ptr<LogicalGet> UnfilteredTargetScan(LogicalOperator &match_plan) {
+	reference<LogicalOperator> op = match_plan;
+	while (op.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (op.get().children.size() != 1) {
+			return nullptr;
+		}
+		op = *op.get().children[0];
+	}
+	if (op.get().type != LogicalOperatorType::LOGICAL_GET) {
+		return nullptr;
+	}
+	auto &get = op.get().Cast<LogicalGet>();
+	if (get.table_filters.HasFilters() || (get.dynamic_filters && get.dynamic_filters->HasFilters()) ||
+	    !get.GetTable() || !get.bind_data || !get.bind_data->Cast<MultiFileBindData>().file_list) {
+		return nullptr;
+	}
+	return &get;
+}
+
+//! A copy-on-write DELETE or UPDATE without a predicate: every file with a live row is replaced whole, so the table is
+//! not read again and nothing of it is kept (see PlanJoinRewrite). The statement's own scan, reduced to the filename
+//! and file_row_number of each row and for an UPDATE its new version, counts the rows and records the files; its file
+//! list has the delete files of those files, which are removed with them. A DELETE writes nothing; an UPDATE writes
+//! the new version of every row.
+PhysicalOperator &PlanWholeFileRewrite(ClientContext &context, PhysicalPlanGenerator &planner,
+                                       IcebergTableSchemaVersion &table, LogicalOperator &match_plan, LogicalGet &scan,
+                                       vector<idx_t> row_id_indexes, vector<LogicalType> row_id_types,
+                                       vector<unique_ptr<Expression>> values) {
+	auto &metadata = table.table_info.GetMetadata();
+	const bool with_row_lineage = metadata.iceberg_version >= 3;
+	const bool is_update = !values.empty();
+	//! Planning the scan moves its bind data to the physical scan, which owns the file list from then on
+	auto &scanned_files = scan.bind_data->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>();
+
+	//! An UPDATE writes the rows with the table's types (on V3 followed by the row lineage columns), as the keep scan
+	//! would read them
+	if (is_update) {
+		auto column_types = table.GetTypes();
+		if (with_row_lineage) {
+			column_types.push_back(LogicalType::BIGINT);
+			column_types.push_back(LogicalType::BIGINT);
+		}
+		if (values.size() != column_types.size()) {
+			throw InternalException("Copy-on-write UPDATE: got %llu new values for the %llu written columns",
+			                        values.size(), column_types.size());
+		}
+		for (idx_t i = 0; i < values.size(); i++) {
+			if (values[i]->GetReturnType() != column_types[i]) {
+				values[i] = BoundCastExpression::AddCastToType(context, std::move(values[i]), column_types[i]);
+			}
+		}
+	}
+
+	auto binder = Binder::CreateBinder(context);
+	idx_t max_index = 0;
+	MaxTableIndex(match_plan, max_index);
+	TableIndex matches_index(MaxValue(max_index + 1, binder->GenerateTableIndex().index));
+	auto matches = make_uniq<LogicalCopyOnWriteMatches>(matches_index, match_plan, std::move(row_id_indexes),
+	                                                    std::move(row_id_types), std::move(values));
+	auto counted = make_uniq<LogicalCopyOnWriteRowCount>(std::move(matches), 0);
+	auto &counted_ref = *counted;
+	unique_ptr<LogicalOperator> plan = std::move(counted);
+	plan->ResolveOperatorTypes();
+	auto &matched = planner.CreatePlan(*plan);
+	if (!counted_ref.counter) {
+		throw InternalException("Copy-on-write %s: the rows are not counted", is_update ? "UPDATE" : "DELETE");
+	}
+	//! For an UPDATE every matched row is also an updated one
+	auto &rewrite = planner
+	                    .Make<IcebergCopyOnWriteRewrite>(table.table_info, *counted_ref.counter,
+	                                                     is_update ? counted_ref.counter : nullptr, nullptr, nullptr,
+	                                                     scanned_files, std::move(plan))
+	                    .Cast<IcebergCopyOnWriteRewrite>();
+	if (!is_update) {
+		rewrite.PlanDroppedRows(matched);
+		return rewrite;
+	}
+	//! The new versions follow the filename and file_row_number of each row
+	auto &matched_types = matched.GetTypes();
+	vector<LogicalType> written_types(matched_types.begin() + 2, matched_types.end());
+	vector<unique_ptr<Expression>> select_list;
+	for (idx_t i = 0; i < written_types.size(); i++) {
+		select_list.push_back(make_uniq<BoundReferenceExpression>(written_types[i], 2 + i));
+	}
+	auto &written = planner.Make<PhysicalProjection>(std::move(written_types), std::move(select_list),
+	                                                 matched.estimated_cardinality);
+	written.children.push_back(matched);
+	rewrite.PlanCopy(context, planner, metadata, written, optional_idx(),
+	                 with_row_lineage ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
+	                                  : IcebergInsertVirtualColumns::NONE);
+	return rewrite;
+}
+
 //! For a MERGE: the planned MERGE, and the rows its UPDATE and DELETE actions take
 struct MergeRewrite {
 	PhysicalOperator &merge_plan;
@@ -365,6 +461,10 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
                                   vector<unique_ptr<Expression>> values, optional_ptr<MergeRewrite> merge = nullptr);
 
 } // namespace
+
+bool IcebergCopyOnWrite::RewritesWholeFiles(LogicalOperator &match_plan) {
+	return UnfilteredTargetScan(match_plan) != nullptr;
+}
 
 PhysicalOperator &IcebergCopyOnWrite::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  LogicalDelete &op, IcebergTableSchemaVersion &table) {
@@ -463,6 +563,12 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	const bool with_row_lineage = metadata.iceberg_version >= 3;
 	const bool is_update = !values.empty();
 	const string statement = merge ? "MERGE" : is_update ? "UPDATE" : "DELETE";
+	if (!merge) {
+		if (auto scan = UnfilteredTargetScan(match_plan)) {
+			return PlanWholeFileRewrite(context, planner, table, match_plan, *scan, std::move(row_id_indexes),
+			                            std::move(row_id_types), std::move(values));
+		}
+	}
 
 	//! keep: the whole table again (on V3 followed by its row lineage columns), with its filename and file_row_number
 	//! as the last two columns

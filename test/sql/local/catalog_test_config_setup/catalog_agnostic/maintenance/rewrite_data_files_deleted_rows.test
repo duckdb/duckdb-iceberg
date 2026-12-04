@@ -17,8 +17,9 @@ create table my_datalake.default.rewrite_deleted_rows (id INTEGER);
 statement ok
 insert into my_datalake.default.rewrite_deleted_rows values (1), (2);
 
+# With a predicate, so the file stays with position deletes for all its rows: without one, the DELETE drops it
 statement ok
-delete from my_datalake.default.rewrite_deleted_rows;
+delete from my_datalake.default.rewrite_deleted_rows where id > 0;
 
 query II
 select rewritten_data_files_count, added_data_files_count

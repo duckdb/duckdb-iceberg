@@ -205,8 +205,23 @@ IcebergCopyOnWriteRewrite::IcebergCopyOnWriteRewrite(PhysicalPlan &physical_plan
       merge_rows(std::move(merge_rows)), target_files(target_files), logical_plan(std::move(logical_plan)) {
 }
 
+void IcebergCopyOnWriteRewrite::PlanDroppedRows(PhysicalOperator &rows) {
+	D_ASSERT(children.empty());
+	drops_rows = true;
+	children.push_back(rows);
+}
+
 unique_ptr<GlobalSinkState> IcebergCopyOnWriteRewrite::GetGlobalSinkState(ClientContext &context) const {
 	return make_uniq<IcebergFileRewriteGlobalState>(context, table);
+}
+
+SinkResultType IcebergCopyOnWriteRewrite::Sink(ExecutionContext &context, DataChunk &chunk,
+                                               OperatorSinkInput &input) const {
+	if (drops_rows) {
+		//! The counter below has counted the rows and recorded their files
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	return IcebergFileRewrite::Sink(context, chunk, input);
 }
 
 SourceResultType IcebergCopyOnWriteRewrite::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
