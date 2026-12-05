@@ -1,0 +1,95 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_conflict.test
+# description: iceberg_rewrite_position_delete_files fails its commit when another writer committed to the table first
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_conflict;
+
+statement ok
+create table my_datalake.default.rewrite_pd_conflict (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_conflict select i from range(1, 11) t(i);
+
+foreach k 1 2 3
+
+statement ok
+delete from my_datalake.default.rewrite_pd_conflict where id = {k};
+
+endloop
+
+# A concurrent DELETE commits first.
+statement ok con1
+begin;
+
+query II con1
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_conflict', min_input_files => 2);
+----
+3	1
+
+statement ok con2
+delete from my_datalake.default.rewrite_pd_conflict where id = 4;
+
+statement error con1
+commit;
+----
+<REGEX>:.*TransactionContext Error.*Conflict_409.*
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_conflict;
+----
+6	45
+
+# The three original delete files and the concurrent one are live; the rewrite's output is not.
+query II
+select count(*), max(record_count) from iceberg_files(my_datalake.default.rewrite_pd_conflict) where content = 1;
+----
+4	1
+
+# A concurrent append fails the rewrite too: the snapshot must not change between planning and commit.
+statement ok con1
+begin;
+
+query II con1
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_conflict', min_input_files => 2);
+----
+4	1
+
+statement ok con2
+insert into my_datalake.default.rewrite_pd_conflict values (100);
+
+statement error con1
+commit;
+----
+<REGEX>:.*TransactionContext Error.*Conflict_409.*
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_conflict;
+----
+7	145
+
+query I
+select count(*) from iceberg_files(my_datalake.default.rewrite_pd_conflict) where content = 1;
+----
+4
+
+# Run again after the conflict, it succeeds.
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_conflict', min_input_files => 2);
+----
+4	1
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_conflict;
+----
+7	145
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_conflict;

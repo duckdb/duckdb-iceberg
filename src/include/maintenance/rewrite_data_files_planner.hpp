@@ -5,6 +5,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -15,6 +16,7 @@
 namespace duckdb {
 
 struct IcebergTable;
+struct IcebergTableMetadata;
 
 struct RewriteCandidate {
 	string file_path;
@@ -74,5 +76,19 @@ struct RewriteDataFilesPlanInput {
 };
 
 RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input);
+
+//! Every live data file of a snapshot by path, with the manifest and entry that hold it. Content file uniqueness
+//! allows one live entry per path.
+using LiveDataFiles = unordered_map<string, std::pair<const IcebergManifest *, const IcebergManifestEntry *>>;
+LiveDataFiles CollectLiveDataFiles(const vector<IcebergManifestListEntry> &manifest_files);
+
+enum class DeleteApplyMatch { NO, YES, AMBIGUOUS };
+//! Whether a position delete file is written for the data file's spec and partition values, compared by partition
+//! field id. A missing spec or partition value is ambiguous.
+DeleteApplyMatch PositionDeletePartitionMatch(const IcebergTableMetadata &metadata,
+                                              const IcebergManifest &delete_manifest,
+                                              const IcebergManifestEntry &delete_entry,
+                                              const IcebergManifest &data_manifest,
+                                              const IcebergManifestEntry &data_entry);
 
 } // namespace duckdb

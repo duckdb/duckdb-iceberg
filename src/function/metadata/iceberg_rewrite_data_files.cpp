@@ -2,7 +2,6 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -19,54 +18,18 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "maintenance/maintenance_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/rewrite_data_files_operator.hpp"
 #include "maintenance/rewrite_data_files_planner.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 
-#include <cmath>
-
 namespace duckdb {
 
 namespace {
 
-constexpr int64_t MIN_TARGET_FILE_SIZE_BYTES = 100;
-
-static int64_t ParseByteSizeNamedParameter(const Value &value, const char *parameter_name) {
-	if (value.type().id() == LogicalTypeId::VARCHAR) {
-		idx_t parsed_value;
-		auto error = StringUtil::TryParseFormattedBytes(StringValue::Get(value), parsed_value);
-		if (!error.empty()) {
-			throw InvalidInputException("iceberg_rewrite_data_files: invalid '%s': %s", parameter_name, error);
-		}
-		if (parsed_value > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
-			throw InvalidInputException("iceberg_rewrite_data_files: '%s' is too large", parameter_name);
-		}
-		return static_cast<int64_t>(parsed_value);
-	}
-	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-}
-
-//! A count bound as BIGINT would round a fractional argument (e.g. -0.4 becomes 0), so the original value is checked
-//! for a finite whole number before it is narrowed.
-static int64_t ParseWholeNumberNamedParameter(const Value &value, const char *parameter_name) {
-	auto &type = value.type();
-	bool is_whole = type.IsIntegral();
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		// Converting to DOUBLE can discard fractional digits before we check them.
-		auto scale_factor = Hugeint::POWERS_OF_TEN[DecimalType::GetScale(type)];
-		is_whole = IntegralValue::Get(value) % scale_factor == 0;
-	} else if (type.IsFloating()) {
-		auto number = value.GetValue<double>();
-		is_whole = std::isfinite(number) && std::floor(number) == number;
-	}
-	if (!is_whole) {
-		throw InvalidInputException("iceberg_rewrite_data_files: '%s' must be a whole number, got %s", parameter_name,
-		                            value.ToString());
-	}
-	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-}
+constexpr const char *REWRITE_DATA_FILES_NAME = "iceberg_rewrite_data_files";
 
 static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, TableFunctionBindInput &input) {
 	RewriteDataFilesPlanInput result;
@@ -77,21 +40,21 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 		auto opt = StringUtil::Lower(kv.first.GetIdentifierName());
 		auto &val = kv.second;
 		if (opt == "target_file_size_bytes") {
-			auto target = ParseByteSizeNamedParameter(val, "target_file_size_bytes");
+			auto target = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "target_file_size_bytes");
 			if (target <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'target_file_size_bytes' must be > 0 bytes, got %lld", target);
 			}
 			result.target_file_size_bytes = target;
 		} else if (opt == "min_file_size_bytes") {
-			auto min_size = ParseByteSizeNamedParameter(val, "min_file_size_bytes");
+			auto min_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "min_file_size_bytes");
 			if (min_size < 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'min_file_size_bytes' must be >= 0 bytes, got %lld", min_size);
 			}
 			result.min_file_size_bytes = min_size;
 		} else if (opt == "max_file_size_bytes") {
-			auto max_size = ParseByteSizeNamedParameter(val, "max_file_size_bytes");
+			auto max_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "max_file_size_bytes");
 			if (max_size <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'max_file_size_bytes' must be > 0 bytes, got %lld", max_size);
@@ -118,7 +81,7 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			if (val.IsNull()) {
 				throw InvalidInputException("iceberg_rewrite_data_files: 'delete_file_threshold' cannot be NULL");
 			}
-			auto value = ParseWholeNumberNamedParameter(val, "delete_file_threshold");
+			auto value = ParseWholeNumberNamedParameter(val, REWRITE_DATA_FILES_NAME, "delete_file_threshold");
 			if (value < 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'delete_file_threshold' must be >= 0, got %lld", value);
