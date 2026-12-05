@@ -3,6 +3,8 @@
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/http_util.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
@@ -184,6 +186,42 @@ IcebergLoadTableRequest::IcebergLoadTableRequest(vector<string> namespace_items,
 	}
 }
 
+static bool CanReuseS3Credentials(const case_insensitive_map_t<string> &config, int64_t now_ms) {
+	auto expiry = config.find("s3.session-token-expires-at-ms");
+	if (expiry == config.end()) {
+		auto token = config.find("s3.session-token");
+		return token == config.end() || token->second.empty();
+	}
+	int64_t expires_at_ms;
+	return TryCast::Operation<string_t, int64_t>(string_t(expiry->second), expires_at_ms, true) &&
+	       expires_at_ms > now_ms;
+}
+
+static bool CanRevalidateVendedCredentials(const rest_api_objects::LoadTableResult &result) {
+	if (!result.metadata.location) {
+		return false;
+	}
+	const auto storage_type = DetectStorageType(*result.metadata.location);
+	if (!IcebergTableSecretProvider::SupportsStorageType(storage_type)) {
+		return false;
+	}
+	if (storage_type != "s3") {
+		return true;
+	}
+	const auto now_ms = Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp());
+	if (result.config && !CanReuseS3Credentials(*result.config, now_ms)) {
+		return false;
+	}
+	if (result.storage_credentials) {
+		for (const auto &credential : *result.storage_credentials) {
+			if (!CanReuseS3Credentials(credential.config, now_ms)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, IcebergCatalog &catalog) const {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
@@ -197,10 +235,8 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
 		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
 		if (can_revalidate) {
-			// ETags validate metadata, not credential lifetime. Storage without an Iceberg refresh
-			// provider (e.g. Azure SAS) needs newly vended credentials from a full LoadTable response.
-			auto &location = cached_result->result.metadata.location;
-			can_revalidate = location && IcebergTableSecretProvider::SupportsStorageType(DetectStorageType(*location));
+			// An unchanged ETag does not renew vended storage credentials.
+			can_revalidate = CanRevalidateVendedCredentials(cached_result->result);
 		}
 	}
 	if (can_revalidate) {

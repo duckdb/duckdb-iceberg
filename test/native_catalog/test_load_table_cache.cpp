@@ -540,6 +540,61 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 	}
 }
 
+TEST_CASE("LoadTable revalidates metadata only with reusable vended S3 credentials", "[iceberg_cache]") {
+	for (const bool scoped : {false, true}) {
+		for (const string expiry : {"missing", "invalid", "1", "4102444800000", "permanent"}) {
+			DYNAMIC_SECTION((scoped ? "scoped" : "config") << " S3 credentials: " << expiry) {
+				LoadTableCacheTest test;
+				auto &catalog = test.Catalog();
+				catalog.attach_options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
+				const string location = "s3://warehouse/default/t";
+				auto patch = [&](const string &key, const string &expiration) {
+					auto config = "{\"s3.access-key-id\":\"" + key +
+					              "\",\"s3.secret-access-key\":\"test-secret\",\"s3.region\":\"us-east-1\"";
+					if (expiration != "permanent") {
+						config += ",\"s3.session-token\":\"test-session\"";
+						if (expiration != "missing") {
+							config += ",\"s3.session-token-expires-at-ms\":\"" + expiration + "\"";
+						}
+					}
+					config += "}";
+					auto result = "{\"metadata\":{\"location\":\"" + location + "\"},";
+					if (scoped) {
+						return result + "\"storage-credentials\":[{\"prefix\":\"" + location +
+						       "\",\"config\":" + config + "}]}";
+					}
+					return result + "\"config\":" + config + "}";
+				};
+
+				test.Respond("\"A\"", 200, patch("first-key", expiry));
+				auto initial = IcebergLoadTableRequest({"default"}, "t").Execute(*test.connection.context, catalog);
+				REQUIRE(initial.status_ == HTTPStatusCode::OK_200);
+				auto publication = test.Cache().BeginLoad(test.key);
+				REQUIRE(publication->TryPublish(initial.result_, initial.etag));
+
+				const bool reusable = expiry == "4102444800000" || expiry == "permanent";
+				test.Respond("\"A\"", reusable ? 304 : 200, patch("next-key", "4102444800000"));
+				test.Query("CALL truncate_duckdb_logs()");
+				auto reload = test.Cache().BeginLoad(test.key);
+				auto result =
+				    IcebergLoadTableRequest({"default"}, "t", reload.get()).Execute(*test.connection.context, catalog);
+				REQUIRE(result.result_);
+				if (reusable) {
+					CHECK(result.status_ == HTTPStatusCode::NotModified_304);
+					CHECK(test.LastValidator().ToString() == "\"A\"");
+					CHECK(result.result_ == initial.result_);
+				} else {
+					CHECK(result.status_ == HTTPStatusCode::OK_200);
+					CHECK(test.LastValidator().IsNull());
+					const auto &response = result.result_->result;
+					const auto &config = scoped ? response.storage_credentials->at(0).config : *response.config;
+					CHECK(config.at("s3.access-key-id") == "next-key");
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("Orphan cleanup installs credentials from the caller in the I/O transaction", "[orphan_cleanup]") {
 	LoadTableCacheTest test;
 	auto &original = test.Table();
