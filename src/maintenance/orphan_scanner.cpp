@@ -60,6 +60,32 @@ const char *CanonicalS3Scheme(const string &scheme, const unordered_set<string> 
 	return scheme == "r2" ? "r2" : nullptr;
 }
 
+const char *CanonicalAzureScheme(const string &scheme) {
+	// abfs[s] is the DFS endpoint, az/azure the Blob endpoint. Their URLs lay out the container differently.
+	if (scheme == "abfss" || scheme == "abfs") {
+		return "abfss";
+	}
+	if (scheme == "az" || scheme == "azure") {
+		return "az";
+	}
+	return nullptr;
+}
+
+const char *CanonicalRemoteScheme(const string &scheme, const unordered_set<string> &aliases) {
+	auto s3_scheme = CanonicalS3Scheme(scheme, aliases);
+	return s3_scheme ? s3_scheme : CanonicalAzureScheme(scheme);
+}
+
+bool IsAzureScheme(const char *canonical_scheme) {
+	return canonical_scheme &&
+	       (std::strcmp(canonical_scheme, "abfss") == 0 || std::strcmp(canonical_scheme, "az") == 0);
+}
+
+string LowerScheme(const string &path) {
+	auto end = path.find("://");
+	return end == string::npos ? string() : StringUtil::Lower(path.substr(0, end));
+}
+
 idx_t PathStart(const string &path) {
 	if (IsLocalOrphanPath(path)) {
 		return 0;
@@ -102,11 +128,35 @@ string S3Bucket(const string &path) {
 	return path.substr(start, PathStart(path) - start);
 }
 
+//! Canonical scheme and lower-case authority, so Azure locations compare like the service resolves them.
+string AzureComparableKey(const string &path) {
+	const auto scheme_end = path.find("://");
+	const auto start = scheme_end + 3;
+	const auto path_start = PathStart(path);
+	return string(CanonicalAzureScheme(LowerScheme(path))) + "://" +
+	       StringUtil::Lower(path.substr(start, path_start - start)) + path.substr(path_start);
+}
+
+//! A file or directory name that Iceberg never writes: Delta logs, Hadoop markers, checksums and temporary
+//! files. Partition directories such as _col=value are data. Iceberg Java's DeleteOrphanFiles skips the same.
+bool HasHiddenPathComponent(const string &relative_path) {
+	for (const auto &part : StringUtil::Split(relative_path, '/')) {
+		if (!part.empty() && (part[0] == '_' || part[0] == '.') && part.find('=') == string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
 const char *S3_SECRET_TYPES[] = {"s3", "r2", "gcs", "aws"};
 
 unique_ptr<SecretEntry> LookupStorageSecret(ClientContext &context, CatalogTransaction transaction,
                                             const string &path) {
 	auto &manager = SecretManager::Get(context);
+	if (CanonicalAzureScheme(LowerScheme(path))) {
+		// The azure extension resolves its credentials only from secrets of type azure.
+		return manager.LookupSecret(transaction, path, "azure").secret_entry;
+	}
 	// Match the type precedence of HTTPFS's S3 resolver.
 	for (const auto *type : S3_SECRET_TYPES) {
 		auto match = manager.LookupSecret(transaction, path, type);
@@ -130,8 +180,8 @@ bool IsS3Secret(const Identifier &type) {
 	                   [&](const char *s3_type) { return type == s3_type; });
 }
 
-bool IsObjectStoreSecret(const Identifier &type) {
-	return IsS3Secret(type) || type == "http";
+bool IsObjectStoreSecret(const Identifier &type, bool azure) {
+	return azure ? type == "azure" : IsS3Secret(type) || type == "http";
 }
 
 bool SameStorageSecretRoute(optional_ptr<const SecretEntry> left, optional_ptr<const SecretEntry> right) {
@@ -270,9 +320,32 @@ bool IsLocalOrphanPath(const string &path) {
 	return !HasUriScheme(path);
 }
 
+bool IsAzureOrphanPath(const string &path) {
+	return !IsLocalOrphanPath(path) && CanonicalAzureScheme(LowerScheme(path));
+}
+
+bool IsAzureContainerRoot(const string &path) {
+	D_ASSERT(IsAzureOrphanPath(path));
+	const auto path_start = PathStart(path);
+	const auto start = path.find("://") + 3;
+	const auto authority = path.substr(start, path_start - start);
+	auto rest = path.substr(path_start);
+	vector<string> segments;
+	for (auto &part : StringUtil::Split(rest, '/')) {
+		if (!part.empty()) {
+			segments.push_back(std::move(part));
+		}
+	}
+	// Like the azure extension's URL parser: az://<account>.<endpoint>/<container>/... names the container in the
+	// first path segment, abfss://<container>@<account>.<endpoint>/... and az://<container>/... in the authority.
+	const bool container_in_path =
+	    CanonicalAzureScheme(LowerScheme(path)) == string("az") && authority.find('.') != string::npos;
+	return segments.size() <= (container_in_path ? 1 : 0);
+}
+
 Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, const string &root,
                              const string &metadata_location, bool for_deletion) {
-	if (!IsLocalOrphanPath(root) && !OrphanPathNormalizer(caller).GetS3Scheme(root)) {
+	if (!IsLocalOrphanPath(root) && !OrphanPathNormalizer(caller).GetRemoteScheme(root)) {
 		throw InvalidInputException("iceberg_remove_orphan_files: unsupported remote scan location %s", root);
 	}
 	// The caller owns the catalog transaction and its credential callback. File I/O has a private
@@ -358,7 +431,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 }
 
 OrphanPathNormalizer::OrphanPathNormalizer(ClientContext &context_p, const string &scan_root,
-                                           optional_ptr<ClientContext> caller)
+                                           optional_ptr<ClientContext> caller, const string &table_location)
     : context(context_p) {
 	Value aliases;
 	if (context.TryGetCurrentSetting("s3_url_scheme_aliases", aliases) && !aliases.IsNull() &&
@@ -369,8 +442,8 @@ OrphanPathNormalizer::OrphanPathNormalizer(ClientContext &context_p, const strin
 			}
 		}
 	}
-	s3_scan_scheme = GetS3Scheme(scan_root);
-	if (s3_scan_scheme) {
+	scan_scheme = scan_root.empty() ? nullptr : GetRemoteScheme(scan_root);
+	if (scan_scheme) {
 		auto &catalog = Catalog::GetSystemCatalog(context);
 		if (caller && catalog.GetCatalogVersion(*caller) != catalog.GetCatalogVersion(context)) {
 			caller_catalog = CatalogTransaction::GetSystemCatalogTransaction(*caller);
@@ -378,8 +451,16 @@ OrphanPathNormalizer::OrphanPathNormalizer(ClientContext &context_p, const strin
 			// come from the context: use the same cloned and vended credentials for both lookups.
 			caller_catalog->context = &context;
 		}
-		s3_scan_bucket = S3Bucket(scan_root);
-		ValidateS3Routes(scan_root);
+		scan_bucket = S3Bucket(scan_root);
+		if (IsAzureScheme(scan_scheme)) {
+			auto table_scheme = table_location.empty() ? nullptr : GetRemoteScheme(table_location);
+			if (!table_scheme || std::strcmp(table_scheme, scan_scheme) != 0) {
+				throw InvalidConfigurationException(
+				    "iceberg_remove_orphan_files requires the Azure scan location to use the table location's scheme");
+			}
+			azure_table_prefix = DirectoryPrefix(AzureComparableKey(table_location));
+		}
+		ValidateRemoteRoutes(scan_root);
 	}
 }
 
@@ -394,40 +475,40 @@ unique_ptr<SecretEntry> OrphanPathNormalizer::ResolveStorageSecret(const string 
 	return selected;
 }
 
-void OrphanPathNormalizer::RequireSameS3Route(const string &path) const {
-	if (!SameStorageSecretRoute(s3_scan_secret.get(), ResolveStorageSecret(path).get())) {
+void OrphanPathNormalizer::RequireSameRoute(const string &path) const {
+	if (!SameStorageSecretRoute(scan_secret.get(), ResolveStorageSecret(path).get())) {
 		throw InvalidConfigurationException(
 		    "iceberg_remove_orphan_files cannot scan across different S3 storage routes");
 	}
 }
 
-void OrphanPathNormalizer::ValidateS3Routes(const string &scan_root) {
+void OrphanPathNormalizer::ValidateRemoteRoutes(const string &scan_root) {
 	ValidateS3UriSuffix(scan_root);
 	ValidateS3PathComponents(scan_root);
 	if (scan_root.find_first_of("*[\\") != string::npos) {
 		throw InvalidConfigurationException(
 		    "iceberg_remove_orphan_files requires an S3 scan prefix without glob characters");
 	}
-	s3_scan_prefix = DirectoryPrefix(scan_root);
-	s3_scan_secret = ResolveStorageSecret(s3_scan_prefix + "**");
-	if (s3_scan_secret && s3_scan_secret->secret->MatchScore(s3_scan_prefix) == NumericLimits<int64_t>::Minimum()) {
+	scan_prefix = DirectoryPrefix(scan_root);
+	scan_secret = ResolveStorageSecret(scan_prefix + "**");
+	if (scan_secret && scan_secret->secret->MatchScore(scan_prefix) == NumericLimits<int64_t>::Minimum()) {
 		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files requires the S3 listing secret to cover the scan "
-		    "prefix");
+		    "iceberg_remove_orphan_files requires the S3 listing secret to cover the scan prefix");
 	}
 
 	// Within the listing prefix, the selected secret can change only at a narrower scope.
 	// Resolve those scopes once so shadowed secrets do not count as different storage routes.
-	RequireSameS3Route(s3_scan_prefix);
+	RequireSameRoute(scan_prefix);
+	const bool azure = IsAzureScheme(scan_scheme);
 	auto &manager = SecretManager::Get(context);
 	unordered_set<string> scopes;
 	auto collect_scopes = [&](CatalogTransaction transaction) {
 		for (const auto &entry : manager.AllSecrets(transaction)) {
-			if (!IsObjectStoreSecret(entry.secret->GetType())) {
+			if (!IsObjectStoreSecret(entry.secret->GetType(), azure)) {
 				continue;
 			}
 			for (const auto &scope : entry.secret->GetScope()) {
-				if (scope.size() > s3_scan_prefix.size() && StringUtil::StartsWith(scope, s3_scan_prefix)) {
+				if (scope.size() > scan_prefix.size() && StringUtil::StartsWith(scope, scan_prefix)) {
 					scopes.insert(scope);
 				}
 			}
@@ -438,13 +519,13 @@ void OrphanPathNormalizer::ValidateS3Routes(const string &scan_root) {
 		collect_scopes(*caller_catalog);
 	}
 	for (const auto &scope : scopes) {
-		RequireSameS3Route(scope);
+		RequireSameRoute(scope);
 	}
-	if (s3_scan_secret && IsS3Secret(s3_scan_secret->secret->GetType())) {
+	if (scan_secret && IsS3Secret(scan_secret->secret->GetType())) {
 		Value use_global(true);
 		context.TryGetCurrentSetting(S3_GLOBAL_CONFIGURATION, use_global);
 		Value policy;
-		if (s3_scan_secret->secret->Cast<KeyValueSecret>().TryGetValue(S3_GLOBAL_CONFIGURATION, policy) &&
+		if (scan_secret->secret->Cast<KeyValueSecret>().TryGetValue(S3_GLOBAL_CONFIGURATION, policy) &&
 		    !Value::NotDistinctFrom(policy, use_global)) {
 			throw InvalidConfigurationException(
 			    "iceberg_remove_orphan_files cannot mix S3 global configuration policies");
@@ -458,7 +539,7 @@ string OrphanPathNormalizer::ReferenceKey(const string &path, bool validate_file
 	}
 	auto scheme_end = path.find("://");
 	auto scheme = StringUtil::Lower(path.substr(0, scheme_end));
-	auto canonical_scheme = CanonicalS3Scheme(scheme, s3_aliases);
+	auto canonical_scheme = CanonicalRemoteScheme(scheme, s3_aliases);
 	if (!canonical_scheme) {
 		throw InvalidInputException("iceberg_remove_orphan_files cannot verify a remote path with scheme '%s'", scheme);
 	}
@@ -472,20 +553,28 @@ string OrphanPathNormalizer::ReferenceKey(const string &path, bool validate_file
 
 void OrphanPathNormalizer::ValidateReferenceRoute(const string &path, const char *scheme) const {
 	ValidateS3PathComponents(path, true);
-	if (!s3_scan_scheme || std::strcmp(scheme, s3_scan_scheme) != 0 || StringUtil::StartsWith(path, s3_scan_prefix)) {
+	if (!scan_scheme || std::strcmp(scheme, scan_scheme) != 0) {
+		return;
+	}
+	if (IsAzureScheme(scan_scheme) && !StringUtil::StartsWith(AzureComparableKey(path), azure_table_prefix)) {
+		// OneLake reaches one file through workspace and item names or through their GUIDs. A reference spelled
+		// differently from the listing would not protect the listed file.
+		throw InvalidConfigurationException(
+		    "iceberg_remove_orphan_files requires Azure references to lie under the table location: %s", path);
+	}
+	if (StringUtil::StartsWith(path, scan_prefix)) {
 		return;
 	}
 	// A bucket and an access point alias can address the same objects through the same secret.
-	if (!StringUtil::CIEquals(S3Bucket(path), s3_scan_bucket)) {
+	if (!StringUtil::CIEquals(S3Bucket(path), scan_bucket)) {
 		throw InvalidConfigurationException(
 		    "iceberg_remove_orphan_files requires S3 references to use the scan bucket: %s", path);
 	}
-	RequireSameS3Route(path);
+	RequireSameRoute(path);
 }
 
-const char *OrphanPathNormalizer::GetS3Scheme(const string &path) const {
-	return IsLocalOrphanPath(path) ? nullptr
-	                               : CanonicalS3Scheme(StringUtil::Lower(path.substr(0, path.find("://"))), s3_aliases);
+const char *OrphanPathNormalizer::GetRemoteScheme(const string &path) const {
+	return IsLocalOrphanPath(path) ? nullptr : CanonicalRemoteScheme(LowerScheme(path), s3_aliases);
 }
 
 OrphanFileReferences::OrphanFileReferences(const string &scan_key)
@@ -646,6 +735,15 @@ bool HasOrphanPathPrefix(const string &path, const string &prefix) {
 
 namespace {
 
+bool IsEmptyListedFile(const OpenFileInfo &info) {
+	if (!info.extended_info) {
+		return false;
+	}
+	auto &options = info.extended_info->options;
+	auto entry = options.find("file_size");
+	return entry != options.end() && !entry->second.IsNull() && entry->second.GetValue<int64_t>() == 0;
+}
+
 bool TryGetExtendedTimestamp(const OpenFileInfo &info, timestamp_t &last_modified) {
 	try {
 		return info.extended_info && info.extended_info->TryGetOption("last_modified", last_modified);
@@ -666,7 +764,7 @@ public:
 		if (IsLocalOrphanPath(input.scan_root)) {
 			ScanDirectoryTree(input.scan_root);
 		} else {
-			ScanS3Prefix(input.scan_root);
+			ScanObjectPrefix(input.scan_root);
 		}
 		std::sort(result.candidates.begin(), result.candidates.end());
 		result.candidates.erase(std::unique(result.candidates.begin(), result.candidates.end()),
@@ -684,9 +782,18 @@ private:
 		}
 	}
 
-	void ScanS3Prefix(const string &root) {
+	void ScanObjectPrefix(const string &root) {
 		const auto prefix = DirectoryPrefix(root);
-		RequireRegisteredFileSystem("S3FileSystem");
+		const auto canonical_scheme = input.paths.GetRemoteScheme(prefix);
+		D_ASSERT(canonical_scheme);
+		const bool azure = IsAzureScheme(canonical_scheme);
+		if (!azure) {
+			RequireRegisteredFileSystem("S3FileSystem");
+		} else if (std::strcmp(canonical_scheme, "abfss") == 0) {
+			RequireRegisteredFileSystem("AzureDfsStorageFileSystem");
+		} else {
+			RequireRegisteredFileSystem("AzureBlobStorageFileSystem");
+		}
 		const auto pattern = prefix + "**";
 		const auto scheme = prefix.substr(0, prefix.find("://"));
 		const auto scheme_length = scheme.size();
@@ -708,7 +815,13 @@ private:
 			result.scanned_count++;
 			// Skip listed keys that other clients could interpret as a different path.
 			if (HasS3UriSuffix(info.path) || HasParentDirectoryReference(info.path) ||
-			    HasAmbiguousPathComponents(info.path, true)) {
+			    HasAmbiguousPathComponents(info.path, true) ||
+			    HasHiddenPathComponent(info.path.substr(prefix.size()))) {
+				continue;
+			}
+			// A flat Blob listing of a hierarchical namespace account (e.g. OneLake) also returns directories,
+			// as empty blobs. Iceberg never writes an empty file.
+			if (azure && IsEmptyListedFile(info)) {
 				continue;
 			}
 			const auto key = key_prefix + info.path.substr(prefix.size());
@@ -736,6 +849,7 @@ private:
 	}
 
 	void ScanDirectoryTree(const string &root) {
+		const auto root_key = NormalizeOrphanPath(root);
 		vector<string> pending_directories {root};
 		unordered_set<string> visited_directories;
 		while (!pending_directories.empty()) {
@@ -765,11 +879,16 @@ private:
 				if (!metadata) {
 					return;
 				}
+				const bool hidden = HasHiddenPathComponent(key.substr(root_key.size()));
 				if (metadata->file_type == FileType::FILE_TYPE_DIR) {
-					pending_directories.push_back(std::move(path));
+					if (!hidden) {
+						pending_directories.push_back(std::move(path));
+					}
 				} else if (metadata->file_type == FileType::FILE_TYPE_REGULAR) {
 					result.scanned_count++;
-					ScanFile(path, key, info, &*metadata);
+					if (!hidden) {
+						ScanFile(path, key, info, &*metadata);
+					}
 				}
 			};
 			if (!fs.ListFiles(directory, visit_entry) &&

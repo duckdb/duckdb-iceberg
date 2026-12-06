@@ -444,9 +444,15 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		throw InvalidConfigurationException("%s: physical deletion requires a directory below the storage root",
 		                                    REMOVE_ORPHAN_FILES_NAME);
 	}
-	if (!input.dry_run && !IsLocalOrphanPath(scan_root) && !StringUtil::StartsWith(scan_root, "s3://")) {
-		throw NotImplementedException("%s: physical deletion is only supported for local paths and s3://",
-		                              REMOVE_ORPHAN_FILES_NAME);
+	const bool azure = IsAzureOrphanPath(scan_root);
+	if (!input.dry_run && !IsLocalOrphanPath(scan_root) && !StringUtil::StartsWith(scan_root, "s3://") && !azure) {
+		throw NotImplementedException(
+		    "%s: physical deletion is only supported for local paths, s3:// and Azure (abfss://, az://)",
+		    REMOVE_ORPHAN_FILES_NAME);
+	}
+	if (!input.dry_run && azure && IsAzureContainerRoot(scan_root)) {
+		throw InvalidConfigurationException("%s: physical deletion requires a directory below the Azure container",
+		                                    REMOVE_ORPHAN_FILES_NAME);
 	}
 	const auto expanded_metadata_location = ExpandStoredOrphanPath(caller_fs, metadata_location, "metadata-location");
 
@@ -460,7 +466,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	auto storage = OpenOrphanStorage(context, table_info, scan_root, expanded_metadata_location, !input.dry_run);
 	auto &io = IsLocalOrphanPath(scan_root) ? context : *storage.context;
 	auto &fs = FileSystem::GetFileSystem(io);
-	OrphanPathNormalizer paths(io, scan_root, &context);
+	OrphanPathNormalizer paths(io, scan_root, &context, table_location);
 	OrphanFileReferences references(paths.ReferenceKey(scan_root));
 	IcebergFileSecret file_secret(std::move(secret_name), std::to_string(table_info.catalog.GetOid()));
 	ReferencedFileCollector collector(*storage.context, table_location, paths, file_secret, references);
