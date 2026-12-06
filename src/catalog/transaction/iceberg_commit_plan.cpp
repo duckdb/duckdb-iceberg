@@ -419,7 +419,8 @@ bool IcebergCommitPlan::StageTable(ClientContext &context, IcebergStagedCommit &
 	return true;
 }
 
-void IcebergCommitPlan::OnTablesUpdated() {
+void IcebergCommitPlan::OnTablesUpdated(ClientContext &context) {
+	transaction.CleanupExpiredSnapshotFiles(*transaction.GetAlterUpdate(), context);
 	auto &backend = transaction.GetCatalog().GetBackend();
 	for (auto &entry : transaction.GetAlterUpdate()->updated_tables) {
 		auto &table = entry.second.get();

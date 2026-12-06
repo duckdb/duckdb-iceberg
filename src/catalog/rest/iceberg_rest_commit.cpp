@@ -118,7 +118,7 @@ void IcebergRestCommit::CommitTableUpdates() {
 		    context, plan, [&](IcebergStagedCommit &staged) { return plan.StageTable(context, staged); },
 		    [&](IcebergStagedCommit &staged) { return PublishTable(staged); });
 	}
-	plan.OnTablesUpdated();
+	plan.OnTablesUpdated(context);
 }
 
 //! The categorized error of a failed commit request, raising the HTTPException CommitResult::Throw raises

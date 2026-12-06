@@ -26,14 +26,17 @@ IcebergLoadTableResponse::IcebergLoadTableResponse(rest_api_objects::LoadTableRe
     : IcebergLoadedTable(GetLoadTableAccess(result_p)), result(std::move(result_p)) {
 }
 
-shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(ClientContext &context,
-                                                                             const IcebergTable &table) const {
+shared_ptr<const IcebergTableMetadata>
+IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable &table, bool allow_fallback) const {
 	// Resolve the callback on every initialization, even when the file's parsed contents are already cached.
 	// Registration and authorization remain connection/transaction-specific.
 	optional<OpenFileInfo> metadata_file;
 	const bool use_metadata_file =
 	    IcebergRestBackend::Get(table.catalog).options.use_metadata_location && result.metadata_location;
-	auto log_fallback = [&](const std::exception &ex) {
+	auto handle_file_error = [&](const std::exception &ex) {
+		if (!allow_fallback) {
+			throw;
+		}
 		DUCKDB_LOG(context, IcebergLogType,
 		           "Could not load table metadata from metadata-location '%s': %s - falling back to the "
 		           "metadata embedded in the catalog response",
@@ -43,7 +46,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 		try {
 			metadata_file = IcebergFileCredentialsCallback::GetFileInfo(context, table, *result.metadata_location);
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	lock_guard<mutex> guard(lock);
@@ -61,7 +64,7 @@ shared_ptr<const IcebergTableMetadata> IcebergLoadTableResponse::GetMetadata(Cli
 			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
 			    IcebergTableMetadata::Parse(*metadata_file, *caching_fs, "none"));
 		} catch (std::exception &ex) {
-			log_fallback(ex);
+			handle_file_error(ex);
 		}
 	}
 	auto parsed = make_shared_ptr<const IcebergTableMetadata>(

@@ -23,8 +23,9 @@ public:
 	optional<string> GetMetadataLocation() const override {
 		return result.metadata_location;
 	}
-	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context,
-	                                                   const IcebergTable &table) const override;
+	//! Cleanup must propagate metadata-file errors because an embedded response can omit retained snapshots.
+	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context, const IcebergTable &table,
+	                                                   bool allow_fallback = true) const override;
 
 	const rest_api_objects::LoadTableResult result;
 

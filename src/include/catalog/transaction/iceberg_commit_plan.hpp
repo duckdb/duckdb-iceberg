@@ -70,7 +70,8 @@ public:
 	bool StageTables(ClientContext &context, IcebergStagedCommit &staged);
 	//! Stages one attempt of the one updated table. Returns false if there is nothing to commit (UPDATE)
 	bool StageTable(ClientContext &context, IcebergStagedCommit &staged);
-	void OnTablesUpdated();
+	//! The updated tables were published: removes the files of the snapshots they expired
+	void OnTablesUpdated(ClientContext &context);
 	//! The dropped table (DROP)
 	IcebergEntryId DroppedTable() const;
 	void OnTableDropped(ClientContext &context);

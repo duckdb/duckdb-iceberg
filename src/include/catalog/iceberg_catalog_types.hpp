@@ -162,9 +162,10 @@ public:
 	//! The location of the metadata file of this generation, if the catalog returned one
 	virtual optional<string> GetMetadataLocation() const = 0;
 	//! The parsed table metadata of this generation. Parsed at most once, and shared by every table that is
-	//! initialized from this generation
-	virtual shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context,
-	                                                           const IcebergTable &table) const = 0;
+	//! initialized from this generation. Without 'allow_fallback', a metadata file that can't be read is an error
+	//! even if the backend could fall back to other metadata (e.g. the metadata embedded in a catalog response)
+	virtual shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context, const IcebergTable &table,
+	                                                           bool allow_fallback = true) const = 0;
 	const IcebergTableAccess &GetAccess() const {
 		return access;
 	}
