@@ -276,6 +276,11 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 				//! No evidence for this filter; the remaining filters can still rule the file out.
 				continue;
 			}
+			//! An extracted cast can change ordering, and an array has the bounds of its elements.
+			//! These bounds describe the stored field.
+			if (column_index.IsPushdownExtract() && column_index.GetScanType().id() != LogicalTypeId::VARIANT) {
+				continue;
+			}
 			//! A filter on an extracted field refers to that field, so compare against the field's bounds
 			vector<string> path;
 			bool path_supported = true;
@@ -315,6 +320,11 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &
 			stats.geometry_stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(column.type));
 		}
 		ApplyNullCounts(data_file, column_id, stats, parents);
+		if (column.type.id() == LogicalTypeId::VARIANT) {
+			//! The null count leaves out variant nulls, which are read as NULL. A field is also NULL where a row
+			//! lacks it or holds a null.
+			stats.has_null = true;
+		}
 
 		auto nan_counts_it = data_file.nan_value_counts.find(column_id);
 		if (nan_counts_it != data_file.nan_value_counts.end()) {
@@ -614,7 +624,10 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergManifest &delete_
 		throw InvalidInputException("Delete manifest references partition_spec_id %d which doesn't exist",
 		                            delete_manifest.partition_spec_id);
 	}
-	if (!partition_spec_it->second.IsUnpartitioned()) {
+	//! Equality deletes of an unpartitioned spec apply to every partition
+	const bool global_delete = partition_spec_it->second.IsUnpartitioned() &&
+	                           delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
+	if (!global_delete) {
 		if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
 			return false;
 		}

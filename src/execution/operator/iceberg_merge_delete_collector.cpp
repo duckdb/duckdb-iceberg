@@ -1,4 +1,4 @@
-#include "execution/operator/merge_into/iceberg_merge_delete_collector.hpp"
+#include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 #include "duckdb/common/exception.hpp"
 
