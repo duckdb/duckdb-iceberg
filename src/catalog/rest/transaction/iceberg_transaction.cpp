@@ -177,7 +177,7 @@ void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
 
 case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
                                                                         const IcebergSchemaEntry &schema) {
-	auto &info = schema_properties[schema.name.GetIdentifierName()];
+	auto &info = schema_properties[schema.namespace_items];
 	if (!info.properties_loaded) {
 		auto properties =
 		    catalog.GetBackend().LoadNamespaceProperties(context, IcebergNamespace(schema.namespace_items));
@@ -190,13 +190,13 @@ case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientCo
 	return info.properties;
 }
 
-SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(const string &schema_name) {
-	auto it = schema_property_updates.find(schema_name);
+SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items) {
+	auto it = schema_property_updates.find(namespace_items);
 	if (it != schema_property_updates.end()) {
 		return it->second;
 	}
 	VerifyCanAddRequest(RequestType::NAMESPACE);
-	return schema_property_updates[schema_name];
+	return schema_property_updates[namespace_items];
 }
 
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {

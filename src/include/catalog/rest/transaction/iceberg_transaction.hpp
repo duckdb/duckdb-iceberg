@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
+
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
@@ -113,7 +115,7 @@ public:
 	//! changes together, a transaction may contain only one
 	void VerifyCanAddRequest(RequestType request) const;
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
-	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const string &schema_name);
+	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
 	//! Register a table the backend published at statement time, which exists ahead of the commit.
 	void TableCreatedInCatalog(const string &table_key, IcebergEntryId id,
 	                           shared_ptr<const IcebergLoadedTable> created);
@@ -201,8 +203,8 @@ public:
 
 private:
 	//! Loaded namespace properties and pending edits are visible only within this transaction.
-	unordered_map<string, IcebergSchemaInformation> schema_properties;
-	unordered_map<string, SchemaPropertyUpdates> schema_property_updates;
+	map<vector<string>, IcebergSchemaInformation> schema_properties;
+	map<vector<string>, SchemaPropertyUpdates> schema_property_updates;
 };
 
 //! Registers 'table_info' as changed in the transaction and applies 'callback' to its transaction-local state, while

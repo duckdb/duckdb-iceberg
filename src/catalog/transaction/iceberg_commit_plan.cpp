@@ -363,12 +363,11 @@ void IcebergCommitPlan::OnNamespaceCreated(idx_t index, bool already_existed) {
 }
 
 vector<IcebergNamespacePropertyUpdate> IcebergCommitPlan::NamespacePropertyUpdates() const {
-	auto &backend = transaction.GetCatalog().GetBackend();
 	vector<IcebergNamespacePropertyUpdate> result;
 	for (auto &properties_update : transaction.schema_property_updates) {
 		auto &schema_property_updates = properties_update.second;
 		IcebergNamespacePropertyUpdate update;
-		update.ns = backend.ParseNamespace(properties_update.first);
+		update.ns = IcebergNamespace(properties_update.first);
 		update.removals.assign(schema_property_updates.removals.begin(), schema_property_updates.removals.end());
 		update.updates = schema_property_updates.updates;
 		result.push_back(std::move(update));
@@ -377,7 +376,7 @@ vector<IcebergNamespacePropertyUpdate> IcebergCommitPlan::NamespacePropertyUpdat
 }
 
 void IcebergCommitPlan::OnNamespaceDropped(idx_t index) {
-	transaction.GetCatalog().GetSchemas().RemoveEntry(dropped_namespaces[index].schema_name);
+	transaction.GetCatalog().GetSchemas().RemoveEntry(dropped_namespaces[index].schema_name, true);
 }
 
 void IcebergCommitPlan::OnNamespacesDropped() {
@@ -509,10 +508,11 @@ vector<IcebergNewView> IcebergCommitPlan::CreatedViews(ClientContext &context) c
 		auto &view_info = view_entry.second;
 		auto &view_name = view_info->GetViewName().GetIdentifierName();
 		// Look up the schema entry from the catalog by name
-		auto &schema_entry = ic_catalog.schemas
-		                         .GetEntry(context, view_info->GetQualifiedName().Schema().GetIdentifierName(),
-		                                   OnEntryNotFound::THROW_EXCEPTION)
-		                         ->Cast<IcebergSchemaEntry>();
+		auto &schema_entry =
+		    ic_catalog.schemas
+		        .GetEntry(context, IcebergCatalog::GetNamespaceKey(view_info->GetQualifiedName().SchemaPath()),
+		                  OnEntryNotFound::THROW_EXCEPTION)
+		        ->Cast<IcebergSchemaEntry>();
 
 		// query may have been moved by ViewCatalogEntry::Initialize(), so use sql field or reconstruct
 		string view_sql;

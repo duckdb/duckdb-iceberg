@@ -1,0 +1,122 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/test_nested_namespace_parent_oid.test
+# description: A child's parent_schema_oid identifies the same namespace across creation and discovery order
+# group: [nested_namespaces]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+CREATE MACRO parent_links(cat) AS TABLE
+	WITH namespaces AS (SELECT * FROM duckdb_schemas() WHERE database_name = cat)
+	SELECT c.schema_name, p.schema_name AS parent_name
+	FROM namespaces c LEFT JOIN namespaces p ON p.oid = c.parent_schema_oid
+	WHERE c.schema_name IN ('oid_branch', 'oid_leaf') ORDER BY c.schema_name;
+
+# The mock allows the leaf to exist before its ancestors. Its parent OID must survive their later creation.
+statement ok
+CREATE SCHEMA my_datalake.oid_root.oid_branch.oid_leaf;
+
+statement ok
+CREATE SCHEMA my_datalake.oid_root.oid_branch;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE SCHEMA my_datalake.oid_root;
+
+query TT
+FROM parent_links('my_datalake');
+----
+oid_branch	oid_root
+oid_leaf	oid_branch
+
+statement ok
+COMMIT;
+
+query TT
+FROM parent_links('my_datalake');
+----
+oid_branch	oid_root
+oid_leaf	oid_branch
+
+statement ok
+CREATE TABLE my_datalake.oid_root.oid_branch.oid_leaf.t AS SELECT 42 AS i;
+
+# The other attachment looks up the leaf before its first recursive listing.
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/nested_namespace_catalog.test_setup
+
+query I
+SELECT i FROM nested_lake.oid_root.oid_branch.oid_leaf.t;
+----
+42
+
+query TT
+FROM parent_links('nested_lake');
+----
+oid_branch	oid_root
+oid_leaf	oid_branch
+
+# Rollbacks of unrelated nested creates must leave existing parent links intact and publish no ancestors.
+loop i 0 100
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE SCHEMA my_datalake.oid_transient_{i}.child;
+
+statement ok
+ROLLBACK;
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name LIKE 'oid_transient_%';
+----
+0
+
+query TT
+FROM parent_links('my_datalake');
+----
+oid_branch	oid_root
+oid_leaf	oid_branch
+
+statement ok
+DROP TABLE my_datalake.oid_root.oid_branch.oid_leaf.t;
+
+# Keep an old entry alive across DROP and CREATE in another connection.
+statement ok reader
+BEGIN;
+
+query I reader
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'oid_leaf';
+----
+1
+
+statement ok
+SET VARIABLE old_oid = (SELECT oid FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'oid_leaf');
+
+statement ok
+DROP SCHEMA my_datalake.oid_root.oid_branch.oid_leaf;
+
+statement ok
+CREATE SCHEMA my_datalake.oid_root.oid_branch.oid_leaf;
+
+query I
+SELECT oid <> getvariable('old_oid') FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'oid_leaf';
+----
+true
+
+statement ok reader
+ROLLBACK;
+
+statement ok
+DROP SCHEMA my_datalake.oid_root.oid_branch.oid_leaf;
+
+statement ok
+DROP SCHEMA my_datalake.oid_root.oid_branch;
+
+statement ok
+DROP SCHEMA my_datalake.oid_root;
