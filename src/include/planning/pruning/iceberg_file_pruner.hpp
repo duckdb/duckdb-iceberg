@@ -15,6 +15,8 @@ struct IcebergEqualityDeleteBounds {
 		reference<const IcebergColumnDefinition> column;
 		Value lower_bound;
 		Value upper_bound;
+		bool may_contain_null;
+		bool may_contain_nan;
 	};
 
 	//! Only lazy initialization takes this lock. Columns are immutable afterwards.
