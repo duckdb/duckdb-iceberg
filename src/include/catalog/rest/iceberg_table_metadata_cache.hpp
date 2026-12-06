@@ -20,6 +20,9 @@ public:
 	const rest_api_objects::TableMetadata &GetSpecMetadata() const override {
 		return result.metadata;
 	}
+	optional<string> GetMetadataLocation() const override {
+		return result.metadata_location;
+	}
 	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context,
 	                                                   const IcebergTable &table) const override;
 

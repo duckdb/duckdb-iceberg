@@ -159,6 +159,8 @@ public:
 public:
 	//! The table metadata of this generation, as the catalog returned it
 	virtual const rest_api_objects::TableMetadata &GetSpecMetadata() const = 0;
+	//! The location of the metadata file of this generation, if the catalog returned one
+	virtual optional<string> GetMetadataLocation() const = 0;
 	//! The parsed table metadata of this generation. Parsed at most once, and shared by every table that is
 	//! initialized from this generation
 	virtual shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context,
