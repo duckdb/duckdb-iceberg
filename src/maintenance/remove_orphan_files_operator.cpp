@@ -262,7 +262,13 @@ struct CatalogPathAlias {
 	}
 
 	string Translate(const string &path) const {
-		if (!Active() || !StringUtil::StartsWith(path, catalog_prefix)) {
+		if (!Active()) {
+			return path;
+		}
+		if (path == catalog_location || path + "/" == catalog_prefix) {
+			return file_location;
+		}
+		if (!StringUtil::StartsWith(path, catalog_prefix)) {
 			return path;
 		}
 		return file_prefix + path.substr(catalog_prefix.size());
