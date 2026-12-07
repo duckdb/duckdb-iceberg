@@ -1,8 +1,8 @@
 # DuckDB main compatibility report
 
-The extension base is `d44753fc9291a666046e0122411af02d77dda072`. This worktree moves DuckDB from `8d78114e90a53823803660bf821f6073ac87da8c` to `e48490050ac6ebb86afe4ea99cfec78ade31c3dc`, the head of `main` resolved on December 7, 2026. The target CLI reports `v2.1.0-dev97543`.
+The extension base is `d44753fc9291a666046e0122411af02d77dda072`. The original DuckDB pin was `8d78114e90a53823803660bf821f6073ac87da8c`. The first bump to `e48490050ac6ebb86afe4ea99cfec78ade31c3dc` exposed the wrong result below. The Iceberg PR now pins `b8dc36f9631be6ad43ac50c46fa08830860255eb`, the main commit that merged the optimizer fix and its Parquet regression test. [Optimizer fix](https://github.com/duckdb/duckdb/commit/b8dc36f9631be6ad43ac50c46fa08830860255eb) · [Full core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...b8dc36f9631be6ad43ac50c46fa08830860255eb)
 
-**The extension builds, but the pin has a confirmed wrong-result regression on Parquet-backed data.** Three upstream fixture checks remain red. A same-file comparison isolates the wrong counts to the new DuckDB optimizer. The other two failures have the same behavior on the old Iceberg build. [DuckDB core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...e48490050ac6ebb86afe4ea99cfec78ade31c3dc)
+The build, fixture counts and benchmarks below describe the first bump unless a different revision is named. On that revision three upstream fixture checks failed. A same-file comparison isolated the wrong counts to the DuckDB optimizer. The other two cases behaved the same way on the old Iceberg build. [First core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...e48490050ac6ebb86afe4ea99cfec78ade31c3dc)
 
 ## Build changes
 
