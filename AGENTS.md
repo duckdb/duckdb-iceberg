@@ -95,6 +95,8 @@ The test-only `mock` marker is also supported for SQL tests. `make mock` / `make
 
 `make test_mock_native_reldebug` runs the same supported catalog suite using an in-process C++ HTTP provider, without services or networking. `test/configs/mock_native.json` inherits the Python mock's capabilities and skips. Native targets do not change `.catalogs/.active_catalog`. Run `build/reldebug/test/unittest_iceberg_native` for database-lifetime and publication-failure API tests. See `test/native_catalog/README.md`.
 
+`make test_jdbc_reldebug` runs `test/sql/local/jdbc_catalog/*` and the `catalog_agnostic` SQL suite (excluding `.test_slow`) against an in-process DuckDB-backed Iceberg JDBC catalog (`test/configs/jdbc.json`), without Docker, services, or networking. JDBC targets do not change `.catalogs/.active_catalog`. Run `build/reldebug/test/unittest_iceberg_committer` and `build/reldebug/test/unittest_iceberg_jdbc` for committer and JDBC backend C++ unit tests.
+
 ```shell
 make fixture-data
 make lakekeeper-data

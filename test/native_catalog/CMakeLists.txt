@@ -114,3 +114,23 @@ duckdb_link_extensions(
   iceberg
   httpfs
   iceberg_mock)
+
+add_executable(unittest_iceberg_committer test_metadata_committer.cpp)
+target_include_directories(
+  unittest_iceberg_committer PRIVATE ${CMAKE_SOURCE_DIR}/third_party/catch
+                                     ${CMAKE_CURRENT_LIST_DIR}/../../src/include)
+set_target_properties(
+  unittest_iceberg_committer PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+                                        ${CMAKE_BINARY_DIR}/test)
+target_link_libraries(unittest_iceberg_committer duckdb_static)
+duckdb_link_extensions(unittest_iceberg_committer avro parquet json iceberg)
+
+add_executable(unittest_iceberg_jdbc test_jdbc_prototype.cpp)
+target_include_directories(
+  unittest_iceberg_jdbc PRIVATE ${CMAKE_SOURCE_DIR}/third_party/catch
+                                ${CMAKE_CURRENT_LIST_DIR}/../../src/include)
+set_target_properties(
+  unittest_iceberg_jdbc PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+                                   ${CMAKE_BINARY_DIR}/test)
+target_link_libraries(unittest_iceberg_jdbc duckdb_static)
+duckdb_link_extensions(unittest_iceberg_jdbc avro parquet json iceberg)

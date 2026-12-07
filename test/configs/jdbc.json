@@ -1,0 +1,68 @@
+{
+	"description": "In-process DuckDB-backed Iceberg JDBC catalog. Requires no service, Docker, or network.",
+	"on_init": "ATTACH 'test_catalog' AS my_datalake (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb:{TEMP_DIR}/jdbc_catalog.duckdb', WAREHOUSE '{TEMP_DIR}/jdbc_warehouse'); CREATE SCHEMA IF NOT EXISTS my_datalake.default;",
+	"statically_loaded_extensions": ["core_functions", "parquet", "json", "avro", "iceberg", "httpfs", "icu"],
+	"test_env": [
+		{"env_name": "CATALOG_TEST_CONFIG_SETUP", "env_value": "jdbc"},
+		{"env_name": "STAGED_CREATE_SUPPORT", "env_value": "true"},
+		{"env_name": "FORMAT_V3_SUPPORT", "env_value": "true"},
+		{"env_name": "COLUMN_DEFAULT_SUPPORT", "env_value": "true"},
+		{"env_name": "UNKNOWN_SUPPORT", "env_value": "true"},
+		{"env_name": "VARIANT_SUPPORT", "env_value": "true"},
+		{"env_name": "GEOMETRY_SUPPORT", "env_value": "true"},
+		{"env_name": "TIMESTAMP_NS_SUPPORT", "env_value": "true"},
+		{"env_name": "TIMESTAMP_NS_DEFAULT_SUPPORT", "env_value": "true"},
+		{"env_name": "TIMESTAMPTZ_NS_DEFAULT_SUPPORT", "env_value": "true"},
+		{"env_name": "FILE_CLEANUP_SUPPORT", "env_value": "true"},
+		{"env_name": "CASE_SENSITIVE_TABLE_NAMES_SUPPORT", "env_value": "true"},
+		{"env_name": "SNAPSHOT_HISTORY_SUPPORT", "env_value": "true"},
+		{"env_name": "NAMESPACE_PROPERTIES_SUPPORT", "env_value": "true"},
+		{"env_name": "NESTED_NAMESPACE_SUPPORT", "env_value": "true"},
+		{"env_name": "METADATA_FILE_READ_SUPPORT", "env_value": "true"},
+		{"env_name": "METADATA_LOG_SUPPORT", "env_value": "true"},
+		{"env_name": "TIMETRAVEL_SUPPORT", "env_value": "true"},
+		{"env_name": "MULTI_TABLE_COMMIT_SUPPORT", "env_value": "true"},
+		{"env_name": "ATOMIC_COMMIT_CONFLICT_SUPPORT", "env_value": "true"},
+		{"env_name": "VIEW_SUPPORT", "env_value": "true"},
+		{"env_name": "SCAN_PLANNING_MODE", "env_value": "client"}
+	],
+	"skip_tests": [
+		{
+			"reason": "The test hard-codes the REST fixture catalog's initial field-ID order; JDBC preserves the client's valid field IDs",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_unknown_type_omitted_from_data_files.test"
+			]
+		},
+		{
+			"reason": "Test expects REST-specific no-view server error or REST local-fs disabled failure mode",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_local_fs_disabled.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/capabilities/no_view.test"
+			]
+		},
+		{
+			"reason": "JDBC does not issue REST HTTP requests, so tests asserting duckdb_logs_parsed('HTTP') or REST /views/ endpoint URLs do not apply",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/capabilities/no_etag.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_view_metadata.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/delete_table.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/iceberg_catalog_eager_refresh.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/insert_overwrite/insert_overwrite_conflict.test"
+			]
+		},
+		{
+			"reason": "JDBC uses a local warehouse without HTTP storage requests, so HTTP file-read logging assertions do not apply",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_no_head_request_for_deletes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_do_not_read_equality_deletes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_delete_manifest_filter_pushdown.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads_v3/test_partitioned_reads_v3.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/partitioning/test_partitioning_pushdown_bucket.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_data_manifest_late_materialization.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/test_in_filter_partition_pruning.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_merge_append_no_manifest_reads.test"
+			]
+		}
+	]
+}

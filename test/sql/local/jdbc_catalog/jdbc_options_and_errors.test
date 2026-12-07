@@ -1,0 +1,155 @@
+# name: test/sql/local/jdbc_catalog/jdbc_options_and_errors.test
+# description: Test JDBC attach options, V0/V1 schema detection, secrets, READ_ONLY, and error handling
+# group: [jdbc_catalog]
+
+require iceberg
+
+require parquet
+
+require avro
+
+# Missing WAREHOUSE fails
+statement error
+ATTACH 'c1' AS bad1 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb::memory:');
+----
+Missing required 'warehouse' option
+
+# Missing URI fails
+statement error
+ATTACH 'c1' AS bad2 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', WAREHOUSE '{TEST_DIR}/wh');
+----
+Missing required 'uri' option
+
+# Unsupported URI scheme fails
+statement error
+ATTACH 'c1' AS bad3 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'http://localhost:8181', WAREHOUSE '{TEST_DIR}/wh');
+----
+Unsupported JDBC catalog URI
+
+# Conflicting REST-only options fail
+statement error
+ATTACH 'c1' AS bad4 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb::memory:', WAREHOUSE '{TEST_DIR}/wh', AUTHORIZATION_TYPE 'oauth2');
+----
+only supported for REST catalogs
+
+statement error
+ATTACH 'c1' AS bad5 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb::memory:', WAREHOUSE '{TEST_DIR}/wh', ACCESS_DELEGATION_MODE 'vended_credentials');
+----
+only supported for REST catalogs
+
+# INIT_CATALOG_TABLES false on fresh DB fails
+statement error
+ATTACH 'c1' AS bad6 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb:{TEST_DIR}/uninit.duckdb', WAREHOUSE '{TEST_DIR}/wh', INIT_CATALOG_TABLES false);
+----
+INIT_CATALOG_TABLES is false
+
+# READ_ONLY on fresh DB fails
+statement error
+ATTACH 'c1' AS bad7 (TYPE ICEBERG, CATALOG_TYPE 'jdbc', URI 'duckdb:{TEST_DIR}/ro_uninit.duckdb', WAREHOUSE '{TEST_DIR}/wh', READ_ONLY);
+----
+read-only mode
+
+# V0 schema init + auto-detection + view rejection
+statement ok
+ATTACH 'v0_cat' AS v0_lake (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/v0_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/v0_wh',
+    SCHEMA_VERSION 'v0'
+);
+
+statement ok
+CREATE SCHEMA v0_lake.s1;
+
+statement ok
+CREATE TABLE v0_lake.s1.t1 (id INT);
+
+statement ok
+INSERT INTO v0_lake.s1.t1 VALUES (42);
+
+# Views are rejected on V0 schema
+statement error
+CREATE VIEW v0_lake.s1.v1 AS SELECT * FROM v0_lake.s1.t1;
+----
+does not support creating views
+
+statement ok
+DETACH v0_lake;
+
+# Requesting V1 against an existing V0 DB fails
+statement error
+ATTACH 'v0_cat' AS v0_as_v1 (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/v0_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/v0_wh',
+    SCHEMA_VERSION 'v1'
+);
+----
+incompatible with requested SCHEMA_VERSION 'v1'
+
+# Auto-detect V0 in READ_ONLY mode succeeds and reads data
+statement ok
+ATTACH 'v0_cat' AS v0_ro (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/v0_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/v0_wh',
+    READ_ONLY
+);
+
+query I
+SELECT id FROM v0_ro.s1.t1;
+----
+42
+
+statement ok
+DETACH v0_ro;
+
+# Secret-based URI and WAREHOUSE
+statement ok
+CREATE SECRET my_jdbc_secret (
+    TYPE ICEBERG,
+    PROVIDER jdbc,
+    URI 'duckdb:{TEST_DIR}/secret_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/secret_wh'
+);
+
+statement ok
+ATTACH 'sec_cat' AS sec_lake (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    SECRET 'my_jdbc_secret'
+);
+
+statement ok
+CREATE SCHEMA sec_lake.s1;
+
+statement ok
+CREATE TABLE sec_lake.s1.t1 AS SELECT 99 AS x;
+
+query I
+SELECT x FROM sec_lake.s1.t1;
+----
+99
+
+statement ok
+DETACH sec_lake;
+
+# Self-attach protection
+statement ok
+ATTACH '{TEST_DIR}/self_attached.duckdb' AS existing_db;
+
+statement error
+ATTACH 'self_cat' AS self_lake (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/self_attached.duckdb',
+    WAREHOUSE '{TEST_DIR}/self_wh'
+);
+----
+already attached in this DuckDB instance
+
+statement ok
+DETACH existing_db;

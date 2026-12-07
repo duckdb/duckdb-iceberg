@@ -1,0 +1,186 @@
+# name: test/sql/local/jdbc_catalog/jdbc_basic_ddl_dml.test
+# description: End-to-end DDL, DML, views, time travel, multi-table transactions, and purge on DuckDB-backed JDBC catalog
+# group: [jdbc_catalog]
+
+require iceberg
+
+require parquet
+
+require avro
+
+statement ok
+ATTACH 'test_cat' AS jdbc_lake (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/basic_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/basic_wh'
+);
+
+# Backing database must not be exposed in duckdb_databases()
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = '__iceberg_jdbc_db';
+----
+0
+
+# Create namespaces including nested and wildcard-containing names
+statement ok
+CREATE SCHEMA jdbc_lake.ns1;
+
+statement ok
+CREATE SCHEMA jdbc_lake.ns1.child1;
+
+statement ok
+CREATE SCHEMA jdbc_lake."ns_wild%1";
+
+statement ok
+CREATE SCHEMA jdbc_lake."ns_wild%1"."sub_child";
+
+# Create table, insert, update, delete, merge
+statement ok
+CREATE TABLE jdbc_lake.ns1.t1 (id INT, name VARCHAR);
+
+statement ok
+INSERT INTO jdbc_lake.ns1.t1 VALUES (1, 'alice'), (2, 'bob');
+
+query IT
+SELECT id, name FROM jdbc_lake.ns1.t1 ORDER BY id;
+----
+1	alice
+2	bob
+
+statement ok
+UPDATE jdbc_lake.ns1.t1 SET name = 'robert' WHERE id = 2;
+
+statement ok
+DELETE FROM jdbc_lake.ns1.t1 WHERE id = 1;
+
+query IT
+SELECT id, name FROM jdbc_lake.ns1.t1 ORDER BY id;
+----
+2	robert
+
+# Rename table
+statement ok
+ALTER TABLE jdbc_lake.ns1.t1 RENAME TO t1_renamed;
+
+query IT
+SELECT id, name FROM jdbc_lake.ns1.t1_renamed ORDER BY id;
+----
+2	robert
+
+# Multi-table atomic transaction (commit)
+statement ok
+CREATE TABLE jdbc_lake.ns1.t2 (id INT, val INT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jdbc_lake.ns1.t1_renamed VALUES (3, 'carol');
+
+statement ok
+INSERT INTO jdbc_lake.ns1.t2 VALUES (3, 300);
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, name FROM jdbc_lake.ns1.t1_renamed ORDER BY id;
+----
+2	robert
+3	carol
+
+query II
+SELECT id, val FROM jdbc_lake.ns1.t2 ORDER BY id;
+----
+3	300
+
+# Multi-table rollback leaves both tables unchanged
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jdbc_lake.ns1.t1_renamed VALUES (4, 'dave');
+
+statement ok
+INSERT INTO jdbc_lake.ns1.t2 VALUES (4, 400);
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM jdbc_lake.ns1.t1_renamed;
+----
+2
+
+query I
+SELECT count(*) FROM jdbc_lake.ns1.t2;
+----
+1
+
+# Views on V1 JDBC schema
+statement ok
+CREATE VIEW jdbc_lake.ns1.v1 AS SELECT id, name FROM jdbc_lake.ns1.t1_renamed WHERE id >= 2;
+
+query IT
+SELECT id, name FROM jdbc_lake.ns1.v1 ORDER BY id;
+----
+2	robert
+3	carol
+
+statement ok
+DROP VIEW jdbc_lake.ns1.v1;
+
+# Drop non-empty schema fails
+statement error
+DROP SCHEMA jdbc_lake.ns1;
+----
+not empty
+
+statement error
+DROP SCHEMA jdbc_lake."ns_wild%1";
+----
+child namespaces exist
+
+statement ok
+DROP SCHEMA jdbc_lake."ns_wild%1"."sub_child";
+
+statement ok
+DROP SCHEMA jdbc_lake."ns_wild%1";
+
+statement ok
+DROP TABLE jdbc_lake.ns1.t1_renamed;
+
+statement ok
+DROP TABLE jdbc_lake.ns1.t2;
+
+statement ok
+DROP SCHEMA jdbc_lake.ns1.child1;
+
+statement ok
+DROP SCHEMA jdbc_lake.ns1;
+
+statement ok
+DETACH jdbc_lake;
+
+# Verify PURGE_REQUESTED = true works cleanly
+statement ok
+ATTACH 'purge_cat' AS purge_lake (
+    TYPE ICEBERG,
+    CATALOG_TYPE 'jdbc',
+    URI 'duckdb:{TEST_DIR}/purge_cat.duckdb',
+    WAREHOUSE '{TEST_DIR}/purge_wh',
+    PURGE_REQUESTED true
+);
+
+statement ok
+CREATE SCHEMA purge_lake.s1;
+
+statement ok
+CREATE TABLE purge_lake.s1.p1 AS SELECT 1 AS a, 'x' AS b;
+
+statement ok
+DROP TABLE purge_lake.s1.p1;
+
+statement ok
+DETACH purge_lake;
