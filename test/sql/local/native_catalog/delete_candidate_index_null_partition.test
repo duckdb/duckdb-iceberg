@@ -1,0 +1,187 @@
+# name: test/sql/local/native_catalog/delete_candidate_index_null_partition.test
+# description: Deletes of a NULL partition are not candidates for data files that have a value in that field
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET iceberg_use_server_side_scan_planning=false;
+
+statement ok
+CREATE TABLE my_datalake.default.delete_candidate_null_partition (id INTEGER, p VARCHAR, q VARCHAR)
+PARTITIONED BY (p, q) WITH ('format-version'=2);
+
+statement ok
+SET VARIABLE null_partition_field_ids = (
+	SELECT {
+		id: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name'='id'),
+		p: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name'='p'),
+		q: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name'='q')
+	}
+	FROM (
+		SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+		FROM iceberg_load_table_response(my_datalake.default.delete_candidate_null_partition)
+	)
+);
+
+# Model an external writer: DuckDB writes 'referenced_data_file' on every position delete file
+# and no partition-scoped equality deletes. Data files: a in (x, k), b in (x, NULL), c in (y, k).
+statement ok
+CREATE TEMP TABLE null_partition_rows AS
+SELECT * FROM (VALUES
+	('a', 1, 'x', 'k'), ('a', 2, 'x', 'k'), ('a', 3, 'x', 'k'),
+	('b', 4, 'x', NULL), ('b', 5, 'x', NULL), ('b', 6, 'x', NULL),
+	('c', 7, 'y', 'k'), ('c', 8, 'y', 'k')
+) v(file, id, p, q);
+
+foreach file a b c
+
+statement ok
+COPY (SELECT id, p, q FROM null_partition_rows WHERE file='{file}' ORDER BY id)
+TO '{TEST_DIR}/null_partition_data_{file}.parquet'
+(FORMAT PARQUET, FIELD_IDS getvariable('null_partition_field_ids'));
+
+endloop
+
+# Delete files, all newer than the data files:
+# pos_null: partition (x, NULL), names no data file; holds a position of b and one of a
+# eq_null:  partition (x, NULL), equality delete on id; holds an id of b and one of a
+# ref_a:    partition (x, k), names data file a
+statement ok
+CREATE TEMP TABLE null_partition_positions AS
+SELECT * FROM (VALUES ('pos_null', 'b', 0), ('pos_null', 'a', 0), ('ref_a', 'a', 2)) v(name, file, pos);
+
+foreach name pos_null ref_a
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/null_partition_data_' || file || '.parquet' AS file_path, pos::BIGINT AS pos
+	FROM null_partition_positions WHERE name='{name}' ORDER BY file_path, pos
+) TO '{TEST_DIR}/null_partition_{name}.parquet'
+(FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+endloop
+
+statement ok
+COPY (SELECT id::INTEGER AS id FROM (VALUES (2), (5)) v(id))
+TO '{TEST_DIR}/null_partition_eq_null.parquet'
+(FORMAT PARQUET, FIELD_IDS {id: getvariable('null_partition_field_ids').id});
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 3::BIGINT AS snapshot_id,
+		NULL::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+		{
+			content: 0::INTEGER,
+			file_path: '{TEST_DIR}/null_partition_data_' || file || '.parquet',
+			file_format: 'PARQUET', partition: {p: p, q: q},
+			record_count: count(*)::BIGINT, file_size_in_bytes: 1000::BIGINT
+		} AS data_file
+	FROM null_partition_rows GROUP BY file, p, q ORDER BY file
+) TO '{TEST_DIR}/null_partition_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000, q: 1001}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+CREATE TEMP TABLE null_partition_delete_files AS
+SELECT * FROM (VALUES
+	('pos_null', 1, 'x', NULL, 2, NULL),
+	('eq_null', 2, 'x', NULL, 2, NULL),
+	('ref_a', 1, 'x', 'k', 1, 'a')
+) v(name, content, p, q, records, referenced);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 3::BIGINT AS snapshot_id,
+		NULL::BIGINT AS sequence_number, 3::BIGINT AS file_sequence_number,
+		{
+			content: content::INTEGER,
+			file_path: '{TEST_DIR}/null_partition_' || name || '.parquet',
+			file_format: 'PARQUET', partition: {p: p, q: q},
+			record_count: records::BIGINT, file_size_in_bytes: 1000::BIGINT,
+			equality_ids: CASE WHEN content=2 THEN [getvariable('null_partition_field_ids').id] END,
+			referenced_data_file: '{TEST_DIR}/null_partition_data_' || referenced || '.parquet'
+		} AS data_file
+	FROM null_partition_delete_files
+) TO '{TEST_DIR}/null_partition_deletes.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000, q: 1001}, record_count: 103, file_size_in_bytes: 104,
+			equality_ids: {__duckdb_field_id: 135, list: 136}, referenced_data_file: 143}
+	}
+);
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/null_partition_' || kind || '.avro' AS manifest_path,
+		1000::BIGINT AS manifest_length, 0::INTEGER AS partition_spec_id,
+		content::INTEGER AS content, seq::BIGINT AS sequence_number,
+		0::BIGINT AS min_sequence_number, 3::BIGINT AS added_snapshot_id,
+		files::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count, 0::INTEGER AS deleted_files_count,
+		rows::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count
+	FROM (VALUES ('data', 0, 2, 3, 8), ('deletes', 1, 3, 3, 5)) v(kind, content, seq, files, rows)
+) TO '{TEST_DIR}/null_partition_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514
+	}
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/delete_candidate_null_partition',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 3, 'sequence-number', 3, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/null_partition_list.avro',
+			'summary', json_object('operation', 'overwrite'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 3))));
+----
+200
+
+query III
+SELECT count(*) FILTER (WHERE content='DATA'), count(*) FILTER (WHERE content='POSITION_DELETES'),
+	count(*) FILTER (WHERE content='EQUALITY_DELETES')
+FROM iceberg_metadata(my_datalake.default.delete_candidate_null_partition) WHERE status<>'DELETED';
+----
+3	2	1
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# ref_a removes id 3 from a; pos_null and eq_null remove ids 4 and 5 from b. Their records for a
+# (ids 1 and 2) do not apply: a is in another partition.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.delete_candidate_null_partition;
+----
+[1, 2, 6, 7, 8]
+
+# Every delete that names no data file is NULL in q, so a data file with a value in q visits only
+# the deletes that name it: ref_a for a, none for c. b visits the two deletes of its partition.
+query II
+SELECT sum(regexp_extract(message, 'scan_tasks=(\d+)', 1)::BIGINT),
+       sum(regexp_extract(message, 'delete_candidate_visits=(\d+)', 1)::BIGINT)
+FROM duckdb_logs() WHERE type='Iceberg' AND message LIKE '%phase=delete_planning%';
+----
+3	3
+
+statement ok
+DROP TABLE my_datalake.default.delete_candidate_null_partition;

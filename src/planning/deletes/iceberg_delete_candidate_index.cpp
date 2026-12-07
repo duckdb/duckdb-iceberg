@@ -208,6 +208,15 @@ IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t da
 	if (partition_fields.empty()) {
 		result.push_back(unreferenced);
 	} else if (data_spec_id == spec_id) {
+		for (idx_t i = 0; i < partition_fields.size(); i++) {
+			// No entry that names no data file has a value in a column that stayed untyped, so a data file with a
+			// value there matches none of them. The entries that name it are already in the result.
+			auto value = partition_values.find(partition_fields[i]);
+			if (partition_types[i].id() == LogicalTypeId::SQLNULL && value != partition_values.end() &&
+			    !value->second.get().IsNull()) {
+				return result;
+			}
+		}
 		vector<Value> key;
 		if (!TryPartitionKey(partition_values, key)) {
 			result.push_back(unreferenced);

@@ -1,0 +1,297 @@
+# name: test/sql/local/native_catalog/rewrite_dangling_deletes_unreadable_partition.test
+# description: remove_dangling_deletes keeps delete files whose partition values cannot all be read
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.dangling_unreadable (id INTEGER, p VARCHAR)
+PARTITIONED BY (p) WITH ('format-version' = 2);
+
+statement ok
+SET VARIABLE unreadable_field_ids = (
+	SELECT {
+		id: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'id'),
+		p: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'p')
+	}
+	FROM (
+		SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+		FROM iceberg_load_table_response(my_datalake.default.dangling_unreadable)
+	)
+);
+
+# Spec 1 has a field, gone, whose source column 99 is in no schema of the table. Such a field has no type, so the
+# partition values of gone are not read.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_unreadable',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-spec', 'spec', json_object('spec-id', 1, 'fields', json_array(
+			json_object('name', 'p', 'transform', 'identity',
+				'source-id', getvariable('unreadable_field_ids').p, 'field-id', 1000),
+			json_object('name', 'gone', 'transform', 'identity', 'source-id', 99, 'field-id', 1001)))))));
+----
+200
+
+# b has 4 rows, so that the 1 row named_b deletes stays below the default delete_ratio_threshold of 0.3 and no
+# call selects a data file.
+statement ok
+CREATE TABLE unreadable_rows AS
+SELECT * FROM (VALUES ('a', 1), ('a', 2), ('a', 3), ('b', 4), ('b', 5), ('b', 6), ('b', 7)) t(file, id);
+
+foreach file a b
+
+statement ok
+COPY (SELECT id, 'x' AS p FROM unreadable_rows WHERE file = '{file}' ORDER BY id)
+TO '{TEST_DIR}/unreadable_{file}.parquet' (
+	FORMAT PARQUET, FIELD_IDS getvariable('unreadable_field_ids')
+);
+
+endloop
+
+# Position delete files: name, data file of the position, position. notlive is not a data file of the table, so only
+# named_b deletes a row.
+statement ok
+CREATE TABLE unreadable_positions AS
+SELECT * FROM (VALUES
+	('scoped', 'notlive', 0),
+	('named_notlive', 'notlive', 0),
+	('named_b', 'b', 0),
+	('dangling', 'notlive', 0)
+) t(name, file, pos);
+
+foreach name scoped named_notlive named_b dangling
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/unreadable_' || file || '.parquet' AS file_path, pos::BIGINT AS pos
+	FROM unreadable_positions WHERE name = '{name}'
+) TO '{TEST_DIR}/unreadable_{name}.parquet' (
+	FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545}
+);
+
+endloop
+
+# The equality delete file eq deletes id 99, which no row has.
+statement ok
+COPY (SELECT 99::INTEGER AS id)
+TO '{TEST_DIR}/unreadable_eq.parquet' (
+	FORMAT PARQUET, FIELD_IDS {'id': getvariable('unreadable_field_ids').id}
+);
+
+# Data files, both with sequence number 9: a under spec 1, b under spec 0.
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 11::BIGINT AS snapshot_id, 9::BIGINT AS sequence_number,
+		11::BIGINT AS file_sequence_number,
+		{
+			content: 0::INTEGER,
+			file_path: '{TEST_DIR}/unreadable_a.parquet',
+			file_format: 'PARQUET',
+			partition: {p: 'x', gone: 'g'},
+			record_count: 3::BIGINT,
+			file_size_in_bytes: 1000::BIGINT
+		} AS data_file
+) TO '{TEST_DIR}/unreadable_data_1.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '1', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000, gone: 1001}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 11::BIGINT AS snapshot_id, 9::BIGINT AS sequence_number,
+		11::BIGINT AS file_sequence_number,
+		{
+			content: 0::INTEGER,
+			file_path: '{TEST_DIR}/unreadable_b.parquet',
+			file_format: 'PARQUET',
+			partition: {p: 'x'},
+			record_count: 4::BIGINT,
+			file_size_in_bytes: 1000::BIGINT
+		} AS data_file
+) TO '{TEST_DIR}/unreadable_data_0.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+# Delete files, all with sequence number 10: name, content (1 position, 2 equality), spec, the data file it names.
+# Under spec 1, scoped and eq have the partition tuple of a and a higher sequence number, so by the scan-planning
+# rule of the spec they apply to a; named_notlive names a data file that is not live.
+# Under spec 0, named_b applies to b and dangling names a data file that is not live.
+statement ok
+CREATE TABLE unreadable_delete_files AS
+SELECT * FROM (VALUES
+	('scoped', 1, 1, NULL),
+	('eq', 2, 1, NULL),
+	('named_notlive', 1, 1, 'notlive'),
+	('named_b', 1, 0, 'b'),
+	('dangling', 1, 0, 'notlive')
+) t(name, content, spec, referenced);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 10::BIGINT AS snapshot_id, 10::BIGINT AS sequence_number,
+		10::BIGINT AS file_sequence_number,
+		{
+			content: content::INTEGER,
+			file_path: '{TEST_DIR}/unreadable_' || name || '.parquet',
+			file_format: 'PARQUET',
+			partition: {p: 'x', gone: 'g'},
+			record_count: 1::BIGINT,
+			file_size_in_bytes: 1000::BIGINT,
+			referenced_data_file: '{TEST_DIR}/unreadable_' || referenced || '.parquet',
+			equality_ids: CASE WHEN content = 2 THEN [getvariable('unreadable_field_ids').id] END
+		} AS data_file
+	FROM unreadable_delete_files WHERE spec = 1
+) TO '{TEST_DIR}/unreadable_deletes_1.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '1', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000, gone: 1001}, record_count: 103, file_size_in_bytes: 104,
+			referenced_data_file: 143, equality_ids: {__duckdb_field_id: 135, list: 136}}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 10::BIGINT AS snapshot_id, 10::BIGINT AS sequence_number,
+		10::BIGINT AS file_sequence_number,
+		{
+			content: content::INTEGER,
+			file_path: '{TEST_DIR}/unreadable_' || name || '.parquet',
+			file_format: 'PARQUET',
+			partition: {p: 'x'},
+			record_count: 1::BIGINT,
+			file_size_in_bytes: 1000::BIGINT,
+			referenced_data_file: '{TEST_DIR}/unreadable_' || referenced || '.parquet'
+		} AS data_file
+	FROM unreadable_delete_files WHERE spec = 0
+) TO '{TEST_DIR}/unreadable_deletes_0.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104,
+			referenced_data_file: 143}
+	}
+);
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/unreadable_' || kind || '_' || spec || '.avro' AS manifest_path,
+		1000::BIGINT AS manifest_length, spec::INTEGER AS partition_spec_id,
+		content::INTEGER AS content, seq::BIGINT AS sequence_number,
+		0::BIGINT AS min_sequence_number, seq::BIGINT AS added_snapshot_id,
+		files::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count,
+		0::INTEGER AS deleted_files_count,
+		rows::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count,
+		0::BIGINT AS deleted_rows_count
+	FROM (VALUES
+		('data', 1, 0, 11, 1, 3), ('data', 0, 0, 11, 1, 4), ('deletes', 1, 1, 10, 3, 3), ('deletes', 0, 1, 10, 2, 2)
+	) t(kind, spec, content, seq, files, rows)
+) TO '{TEST_DIR}/unreadable_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514
+	}
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_unreadable',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 11, 'sequence-number', 11, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/unreadable_list.avro',
+			'summary', json_object('operation', 'overwrite'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 11))));
+----
+200
+
+# named_b deletes id 4. The other delete files hold no position or key of a row.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_unreadable;
+----
+[1, 2, 3, 5, 6, 7]
+
+# Without the option no delete file is removed.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_unreadable', min_input_files => 99);
+----
+0	0	0	0	0
+
+# An entry of spec 1 has no value of gone. It cannot be compared with a data file and its manifest cannot be
+# written again, so its delete file stays: all three of spec 1 do, named_notlive included. Under spec 0 the call
+# works as on any table: dangling is removed, named_b stays for b.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_unreadable', min_input_files => 99,
+	remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+query TT
+SELECT content, regexp_extract(file_path, 'unreadable_(\w+)\.parquet', 1)
+FROM iceberg_metadata('my_datalake.default.dangling_unreadable')
+WHERE content <> 'DATA' AND status <> 'DELETED' ORDER BY ALL;
+----
+EQUALITY_DELETES	eq
+POSITION_DELETES	named_b
+POSITION_DELETES	named_notlive
+POSITION_DELETES	scoped
+
+# The snapshot of the call counts the one removed position delete file with its 1 record.
+query TIII
+SELECT summary->>'operation',
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-position-delete-files')::BIGINT,
+	(summary->>'removed-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot,
+			metadata::JSON->>'current-snapshot-id' AS current_snapshot_id
+		FROM iceberg_load_table_response(my_datalake.default.dangling_unreadable)
+	)
+	WHERE snapshot->>'snapshot-id' = current_snapshot_id
+);
+----
+replace	1	1	1
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_unreadable;
+----
+[1, 2, 3, 5, 6, 7]
+
+# The delete files of spec 1 stay on a second call as well: it removes nothing and commits no snapshot.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_unreadable', min_input_files => 99,
+	remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+# The snapshot of the catalog request and the one of the first call
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.dangling_unreadable);
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.dangling_unreadable;

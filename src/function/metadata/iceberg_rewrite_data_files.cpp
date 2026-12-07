@@ -138,6 +138,11 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			result.delete_ratio_threshold = value;
 		} else if (opt == "rewrite_all") {
 			result.rewrite_all = BooleanValue::Get(val);
+		} else if (opt == "remove_dangling_deletes") {
+			if (val.IsNull()) {
+				throw InvalidInputException("iceberg_rewrite_data_files: 'remove_dangling_deletes' cannot be NULL");
+			}
+			result.remove_dangling_deletes = BooleanValue::Get(val);
 		} else if (opt == "output_spec_id") {
 			if (val.IsNull()) {
 				throw InvalidInputException("iceberg_rewrite_data_files: 'output_spec_id' cannot be NULL");
@@ -308,6 +313,7 @@ TableFunctionSet IcebergFunctions::GetIcebergRewriteDataFilesFunction() {
 		    .Add("delete_file_threshold", LogicalType::ANY)
 		    .Add("delete_ratio_threshold", LogicalType::DOUBLE)
 		    .Add("rewrite_all", LogicalType::BOOLEAN)
+		    .Add("remove_dangling_deletes", LogicalType::BOOLEAN)
 		    .Add("output_spec_id", LogicalType::INTEGER);
 	});
 	function_set.AddFunction(function);

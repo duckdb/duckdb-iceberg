@@ -1,0 +1,92 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_interop/maintenance/rewrite_data_files_spark_dangling_deletes.test
+# description: remove_dangling_deletes leaves a table Spark compacted as Spark's remove-dangling-deletes leaves its twin
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# Spark wrote the same rows to both tables and compacted them with 'min-input-files' = 2: the three data files of
+# partition a were rewritten, the single one of partition c was not. The position delete file of partition a names
+# no data file ('write.delete.granularity' = 'partition') and is older than the rewritten data file, so it applies
+# to no data file. It is not older than the data file of partition c: Iceberg drops the delete files that are older
+# than every data file of the table on any commit. On spark_rewrite_dangling_deletes_removed Spark removed it with
+# 'remove-dangling-deletes'.
+query TI
+SELECT content, record_count FROM iceberg_metadata('my_datalake.default.spark_rewrite_dangling_deletes')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1
+DATA	3
+POSITION_DELETES	2
+
+query TI
+SELECT content, record_count FROM iceberg_metadata('my_datalake.default.spark_rewrite_dangling_deletes_removed')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1
+DATA	3
+
+query ITT
+SELECT id, category, payload FROM my_datalake.default.spark_rewrite_dangling_deletes ORDER BY id;
+----
+1	a	a1
+3	a	a3
+7	a	a7
+9	c	c9
+
+# Without the option the delete file stays.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.spark_rewrite_dangling_deletes');
+----
+0	0	0	0	0
+
+query I
+SELECT count(*) FROM iceberg_metadata('my_datalake.default.spark_rewrite_dangling_deletes')
+WHERE content <> 'DATA' AND status <> 'DELETED';
+----
+1
+
+# With it DuckDB removes the delete file Spark removed on the twin, where nothing is left to remove.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.spark_rewrite_dangling_deletes',
+	remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.spark_rewrite_dangling_deletes_removed',
+	remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+# Both tables now have the same live files, no delete file among them, and the same rows.
+query TI
+SELECT content, record_count FROM iceberg_metadata('my_datalake.default.spark_rewrite_dangling_deletes')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1
+DATA	3
+
+query TI
+SELECT content, record_count FROM iceberg_metadata('my_datalake.default.spark_rewrite_dangling_deletes_removed')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1
+DATA	3
+
+query ITT
+SELECT id, category, payload FROM my_datalake.default.spark_rewrite_dangling_deletes ORDER BY id;
+----
+1	a	a1
+3	a	a3
+7	a	a7
+9	c	c9
+
+query ITT
+SELECT id, category, payload FROM my_datalake.default.spark_rewrite_dangling_deletes_removed ORDER BY id;
+----
+1	a	a1
+3	a	a3
+7	a	a7
+9	c	c9
