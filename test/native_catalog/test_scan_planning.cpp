@@ -640,8 +640,7 @@ TEST_CASE("Iceberg delete loads retain owned file scope in their cache identity"
 	}
 	// Descriptors must remain usable after the manifest metadata is destroyed.
 	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
-	IcebergOptions options;
-	IcebergDeleteExecutionContext execution {context, fs, test.root, options, metadata};
+	IcebergDeleteExecutionContext execution {context, fs, test.root, false, metadata};
 	IcebergDeleteExecutionState state;
 	vector<idx_t> order;
 	SECTION("Unscoped before scoped") {
@@ -682,8 +681,7 @@ TEST_CASE("Iceberg Puffin validation requires an explicit reference even with eq
 	const string table_path = "unused";
 	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
 	metadata.iceberg_version = 3;
-	IcebergOptions options;
-	IcebergDeleteExecutionContext execution {context, fs, table_path, options, metadata};
+	IcebergDeleteExecutionContext execution {context, fs, table_path, false, metadata};
 	auto file = DeleteEntry(0, Value(1)).data_file;
 	SetFilePathBounds(file, "data.parquet", "data.parquet");
 	IcebergDeleteScanEntry entry {IcebergDeleteFile(file), make_shared_ptr<IcebergDeleteFileLoadState>()};
@@ -1060,8 +1058,9 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 					auto applies = [&](idx_t idx) {
 						IcebergEqualityDeleteBounds bounds;
 						return pruner.DeleteFileMatchesDataFile(
-						    delete_manifest, index.Entries()[idx], data_entry.data_file, data_spec_id,
-						    data_entry.TryGetSequenceNumber(data_manifest),
+						    index.Entries()[idx].data_file, delete_spec_id,
+						    index.Entries()[idx].TryGetSequenceNumber(delete_manifest), data_entry.data_file,
+						    data_spec_id, data_entry.TryGetSequenceNumber(data_manifest),
 						    IcebergFilePruner::PartitionValueMap(data_entry.data_file), &bounds);
 					};
 					for (idx_t i = 0; i < index.Entries().size(); i++) {
@@ -1106,8 +1105,9 @@ TEST_CASE("All-NULL equality deletes require evidence before pruning a data file
 	data_entry.data_file.value_counts[field_id] = 3;
 	IcebergEqualityDeleteBounds bounds;
 	auto applies = [&] {
-		return pruner.DeleteFileMatchesDataFile(delete_manifest, delete_entry, data_entry.data_file,
-		                                        data_manifest.partition_spec_id,
+		return pruner.DeleteFileMatchesDataFile(delete_entry.data_file, delete_manifest.partition_spec_id,
+		                                        delete_entry.TryGetSequenceNumber(delete_manifest),
+		                                        data_entry.data_file, data_manifest.partition_spec_id,
 		                                        data_entry.TryGetSequenceNumber(data_manifest), {}, &bounds);
 	};
 	REQUIRE(applies()); // Missing null counts allow a match.
@@ -1136,8 +1136,9 @@ TEST_CASE("Iceberg deletes distinguish signed zeros in floating-point partitions
 		auto data_entry = DeleteEntry(0, data_value);
 		data_entry.data_file.content = IcebergManifestEntryContentType::DATA;
 		IcebergEqualityDeleteBounds bounds;
-		return pruner.DeleteFileMatchesDataFile(delete_manifest, delete_entry, data_entry.data_file,
-		                                        data_manifest.partition_spec_id,
+		return pruner.DeleteFileMatchesDataFile(delete_entry.data_file, delete_manifest.partition_spec_id,
+		                                        delete_entry.TryGetSequenceNumber(delete_manifest),
+		                                        data_entry.data_file, data_manifest.partition_spec_id,
 		                                        data_entry.TryGetSequenceNumber(data_manifest),
 		                                        IcebergFilePruner::PartitionValueMap(data_entry.data_file), &bounds);
 	};
@@ -2085,7 +2086,7 @@ struct DeleteFileLoadTest {
 		IcebergDeleteExecutionContext execution {context,
 		                                         FileSystem::GetFileSystem(context),
 		                                         planner.GetPath(),
-		                                         planner.GetOptions(),
+		                                         planner.ShouldRelocateFiles(),
 		                                         planner.GetMetadata(),
 		                                         planner.GetFileSecret()};
 		try {

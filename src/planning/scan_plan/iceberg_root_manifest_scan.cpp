@@ -199,6 +199,26 @@ private:
 	int64_t next_row_id = 0;
 };
 
+IcebergManifestFile BindAvroManifest(const IcebergScanPlanContext &context, IcebergManifestRef &&ref,
+                                     IcebergManifestContentType content) {
+	if (ref.key_metadata) {
+		throw NotImplementedException("Scanning encrypted Avro %s manifest '%s' is not supported",
+		                              content == IcebergManifestContentType::DATA ? "data" : "delete", ref.location);
+	}
+	if (ref.spec_id && !context.metadata.FindPartitionSpecById(*ref.spec_id)) {
+		throw InvalidConfigurationException("Avro manifest '%s' references unknown spec_id %d", ref.location,
+		                                    *ref.spec_id);
+	}
+	IcebergManifest descriptor(ref.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID), content,
+	                           *ref.tracking.sequence_number);
+	descriptor.first_row_id = ref.tracking.first_row_id;
+	descriptor.min_sequence_number = ref.manifest_info.min_sequence_number;
+	IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(context.path, ref.location),
+	                          ref.file_size_in_bytes, *ref.tracking.snapshot_id, std::move(descriptor));
+	child.root_reference = make_shared_ptr<IcebergManifestRef>(std::move(ref));
+	return child;
+}
+
 } // namespace
 
 void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
@@ -210,7 +230,7 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 	(void)context.metadata.GetSchemaFromId(root.schema_id);
 	vector<IcebergManifestDataFile> files;
 	vector<IcebergDataManifestRef> leaves;
-	vector<IcebergManifestListEntry> avro_manifests;
+	vector<IcebergManifestListEntry> data_manifests, delete_manifests;
 	for (auto &tracked : root.entries) {
 		auto &tracking =
 		    std::visit([](const auto &entry) -> const IcebergTracking & { return entry.tracking; }, tracked);
@@ -221,39 +241,31 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 			files.push_back(BindDataFile(context, *entry));
 			continue;
 		}
-		auto manifest = std::get_if<IcebergDataManifestRef>(&tracked);
-		if (!manifest) {
-			throw NotImplementedException("Scanning live Avro delete manifests in Iceberg root '%s' is not supported",
-			                              file.path);
-		}
-		auto leaf = std::get_if<IcebergLeafManifestRef>(&manifest->target);
-		if (manifest->key_metadata) {
-			throw NotImplementedException("Scanning encrypted %s '%s' is not supported",
-			                              leaf ? "V4 leaf manifest" : "Avro data manifest", manifest->location);
-		}
-		if (!leaf) {
-			if (manifest->spec_id && !context.metadata.FindPartitionSpecById(*manifest->spec_id)) {
-				throw InvalidConfigurationException("Avro manifest '%s' references unknown spec_id %d",
-				                                    manifest->location, *manifest->spec_id);
-			}
-			IcebergManifest descriptor(manifest->spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
-			                           IcebergManifestContentType::DATA, *tracking.sequence_number);
-			descriptor.first_row_id = tracking.first_row_id;
-			descriptor.min_sequence_number = manifest->manifest_info.min_sequence_number;
-			IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(context.path, manifest->location),
-			                          manifest->file_size_in_bytes, *tracking.snapshot_id, std::move(descriptor));
-			child.root_reference = make_shared_ptr<IcebergDataManifestRef>(std::move(*manifest));
-			avro_manifests.emplace_back(std::move(child));
+		if (auto manifest = std::get_if<IcebergDeleteManifestRef>(&tracked)) {
+			delete_manifests.emplace_back(
+			    BindAvroManifest(context, std::move(*manifest), IcebergManifestContentType::DELETE));
 			continue;
+		}
+		auto &manifest = std::get<IcebergDataManifestRef>(tracked);
+		auto leaf = std::get_if<IcebergLeafManifestRef>(&manifest.target);
+		if (!leaf) {
+			data_manifests.emplace_back(
+			    BindAvroManifest(context, std::move(manifest), IcebergManifestContentType::DATA));
+			continue;
+		}
+		if (manifest.key_metadata) {
+			throw NotImplementedException("Scanning encrypted V4 leaf manifest '%s' is not supported",
+			                              manifest.location);
 		}
 		if (leaf->column_files && !leaf->column_files->empty()) {
 			throw NotImplementedException("Scanning V4 leaf manifest '%s' with column files is not supported",
-			                              manifest->location);
+			                              manifest.location);
 		}
-		leaves.push_back(std::move(*manifest));
+		leaves.push_back(std::move(manifest));
 	}
 	// Validate the entire root before publishing: a later entry can carry deletes for an earlier file.
-	committed_data_manifests = std::move(avro_manifests);
+	committed_data_manifests = std::move(data_manifests);
+	committed_delete_manifests = std::move(delete_manifests);
 	leaf_manifests = std::move(leaves);
 	root_data_files = std::move(files);
 }

@@ -19,7 +19,7 @@
 namespace duckdb {
 
 struct IcebergPartitionSpec;
-struct IcebergDataManifestRef;
+struct IcebergManifestRef;
 
 using sequence_number_t = int64_t;
 
@@ -157,7 +157,7 @@ struct IcebergManifestFile : public IcebergManifest {
 	int64_t manifest_length;
 	int64_t added_snapshot_id;
 	//! For an Avro child of a Parquet root, the entry count and visibility bitmap belong to this snapshot.
-	shared_ptr<const IcebergDataManifestRef> root_reference;
+	shared_ptr<const IcebergManifestRef> root_reference;
 };
 
 struct IcebergManifestListEntry {
@@ -229,6 +229,9 @@ public:
 			throw InternalException("In-memory manifest content has no Avro file");
 		}
 		return std::get<IcebergManifestFile>(manifest);
+	}
+	optional_ptr<const IcebergManifestRef> GetRootReference() const {
+		return HasFile() ? GetFile().root_reference.get() : nullptr;
 	}
 	IcebergManifest &GetManifest() {
 		return HasFile() ? std::get<IcebergManifestFile>(manifest) : std::get<IcebergManifest>(manifest);

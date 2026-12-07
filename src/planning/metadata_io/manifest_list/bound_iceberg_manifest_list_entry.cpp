@@ -24,13 +24,12 @@ IcebergResolvedDataFile BoundIcebergManifestListEntry::BindEntry(idx_t position)
 		}
 	}
 	auto spec_id = manifest.partition_spec_id;
-	if (entry.HasFile() && entry.GetFile().root_reference) {
-		auto &ref = *entry.GetFile().root_reference;
+	if (auto ref = entry.GetRootReference()) {
 		spec_id = entry.manifest_metadata->partition_spec_id;
 		// A file hidden by this root still consumes its inherited row IDs in physical manifest order.
-		is_live = is_live && !ref.manifest_info.IsMasked(position);
+		is_live = is_live && !ref->manifest_info.IsMasked(position);
 		if (is_live && data_file.content != IcebergManifestEntryContentType::DATA) {
-			throw InvalidConfigurationException("Avro data manifest '%s' contains a delete file", ref.location);
+			throw InvalidConfigurationException("Avro data manifest '%s' contains a delete file", ref->location);
 		}
 	}
 	return {data_file, spec_id, manifest_entry.TryGetSequenceNumber(manifest), first_row_id, row_lineage_mode, is_live};

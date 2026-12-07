@@ -72,7 +72,7 @@ SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json');
 ----
 <REGEX>:.*with a deletion vector is not supported.*
 
-# The Spark upgrade case covers an Avro data manifest. Exercise a carried-forward delete manifest here.
+# A delete manifest never inherits row IDs.
 statement ok
 COPY (SELECT * REPLACE (CASE WHEN path = 'two.parquet' THEN 4 ELSE kind END AS kind,
 	CASE WHEN path = 'two.parquet' THEN 'avro' ELSE fmt END AS fmt),
@@ -88,7 +88,7 @@ COPY (SELECT metadata(snapshot('with-delete.parquet'))) TO '{TEMP_DIR}/delete.me
 statement error
 SELECT id FROM iceberg_scan('{TEMP_DIR}/delete.metadata.json') LIMIT 1;
 ----
-<REGEX>:.*Scanning live Avro delete manifests.*is not supported.*
+<REGEX>:.*Delete manifest.*must have a null first_row_id.*
 
 statement ok
 COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN [{'loc':'columns.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGINT}]

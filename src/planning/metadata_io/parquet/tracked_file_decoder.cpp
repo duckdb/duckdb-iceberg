@@ -303,6 +303,9 @@ void ReadManifestRef(const Record &row, const Record &info, bool data_manifest, 
 	ReadFields(row, ref);
 	auto tracking = row.Struct(TRACKING);
 	static_cast<IcebergTracking &>(ref.tracking) = ReadTracking(tracking, true, data_manifest);
+	if (!data_manifest && ref.tracking.first_row_id) {
+		throw InvalidInputException("Delete manifest '%s' must have a null first_row_id", ref.location);
+	}
 	auto &deleted = ref.tracking.deleted_positions;
 	auto &replaced = ref.tracking.replaced_positions;
 	deleted = tracking.Positions(6, ref.record_count);

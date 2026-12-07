@@ -101,6 +101,11 @@ root. The JVM writer then masks the first Avro file entry and puts the direct da
 file in a Parquet leaf. DuckDB reads all three snapshots and checks the surviving
 files' row IDs, sequence numbers, and scan tasks.
 
+`v4_fixture.reference_delete_manifest` carries V2 position and equality deletes
+and a V3 Puffin deletion vector into a V4 root. A later root masks one of two
+entries in the same Avro equality-delete manifest. DuckDB checks both snapshots
+with the manifest cache enabled and disabled and reads the planned scan tasks.
+
 The native planner's concurrency test reads two JVM-written leaves from
 `data/persistent/leaf_planning_manifests`. Regeneration instructions are in
 `scripts/persistent/LeafPlanningManifests.java`.

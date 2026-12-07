@@ -23,7 +23,7 @@ struct IcebergDeleteExecutionContext {
 	ClientContext &context;
 	FileSystem &fs;
 	const string &table_path;
-	const IcebergOptions &options;
+	bool allow_moved_paths;
 	const IcebergTableMetadata &metadata;
 	IcebergFileSecret file_secret;
 };

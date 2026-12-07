@@ -280,7 +280,8 @@ public:
 			    candidate.manifest.partition_spec_id != data_manifest.partition_spec_id) {
 				return;
 			}
-			if (!pruner.DeleteFileMatchesDataFile(candidate.manifest, candidate.entry, data_file,
+			if (!pruner.DeleteFileMatchesDataFile(candidate.entry.data_file, candidate.manifest.partition_spec_id,
+			                                      candidate.entry.TryGetSequenceNumber(candidate.manifest), data_file,
 			                                      data_manifest.partition_spec_id,
 			                                      data_entry.TryGetSequenceNumber(data_manifest), partition_values,
 			                                      candidate.equality_bounds.get())) {
@@ -638,7 +639,8 @@ void BoundRewrittenRows(ClientContext &context, RewritePlan &plan, const Iceberg
 			for (auto &data : selected) {
 				auto &data_manifest = *live_data.at(data.first->data_file.file_path).first;
 				if (pruner.DeleteFileMatchesDataFile(
-				        manifest, entry, data.first->data_file, data_manifest.partition_spec_id,
+				        entry.data_file, manifest.partition_spec_id, entry.TryGetSequenceNumber(manifest),
+				        data.first->data_file, data_manifest.partition_spec_id,
 				        data.first->TryGetSequenceNumber(data_manifest), data.second, &delete_bounds)) {
 					applies = true;
 					break;

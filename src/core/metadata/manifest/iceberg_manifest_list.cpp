@@ -48,8 +48,9 @@ void IcebergManifestFile::ValidateRootEntryCount(idx_t actual) const {
 }
 
 void IcebergManifestFile::ValidateHeader(const IcebergManifestMetadata &header) const {
-	if (root_reference && (header.format_version < 1 || header.format_version > 3)) {
-		throw InvalidConfigurationException("Avro data manifest '%s' has unsupported format-version %d", manifest_path,
+	auto min_version = content == IcebergManifestContentType::DELETE ? 2 : 1;
+	if (root_reference && (header.format_version < min_version || header.format_version > 3)) {
+		throw InvalidConfigurationException("Avro manifest '%s' has unsupported format-version %d", manifest_path,
 		                                    header.format_version);
 	}
 	bool check_spec = root_reference ? root_reference->spec_id.has_value() : header.format_version >= 2;
