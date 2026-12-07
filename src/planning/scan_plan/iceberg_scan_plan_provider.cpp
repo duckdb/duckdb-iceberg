@@ -45,26 +45,23 @@ void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
 	auto &cursor = scan.manifest_cursor;
 	while (cursor.current_batch || TryGetNextBatch(cursor)) {
 		auto &batch = *cursor.current_batch;
-		auto manifest_idx = std::get_if<idx_t>(&batch.source);
 		if (cursor.current_batch_offset == batch.end_index ||
-		    (manifest_idx && !scan.matching_manifests[*manifest_idx])) {
+		    (!cursor.parquet_files && !scan.matching_manifests[batch.manifest_idx])) {
 			cursor.current_batch = nullptr;
 			continue;
 		}
 		// Cached and server-planned batches may span a whole manifest. Bind a bounded range in file order.
 		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, batch.end_index - cursor.current_batch_offset);
 		scan.files.reserve(count);
-		if (manifest_idx) {
-			auto &manifest = scan.manifests[*manifest_idx];
+		if (cursor.parquet_files) {
+			auto start = cursor.current_batch_offset - batch.start_index;
 			for (idx_t i = 0; i < count; i++) {
-				scan.files.push_back(manifest.BindEntry(cursor.current_batch_offset + i));
+				scan.files.push_back((*cursor.parquet_files)[start + i]);
 			}
 		} else {
-			auto &files = std::get<vector<IcebergManifestDataFile>>(batch.source);
+			auto &manifest = scan.manifests[batch.manifest_idx];
 			for (idx_t i = 0; i < count; i++) {
-				auto &entry = files[cursor.current_batch_offset + i];
-				scan.files.push_back({entry.file, entry.spec_id, entry.sequence_number, entry.file.GetFirstRowId(),
-				                      IcebergRowLineageMode::COMMITTED, true});
+				scan.files.push_back(manifest.BindEntry(cursor.current_batch_offset + i));
 			}
 		}
 		cursor.current_batch_offset += count;

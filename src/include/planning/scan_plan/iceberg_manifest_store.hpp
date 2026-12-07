@@ -9,6 +9,14 @@ namespace duckdb {
 struct IcebergManifestScanningState;
 struct IcebergDeleteManifestLoadState;
 struct IcebergDataManifestRef;
+class IcebergParsedRootManifest;
+class IcebergParsedLeafManifest;
+
+struct IcebergLeafManifestScan {
+	reference<const IcebergDataManifestRef> ref;
+	//! One worker sets this before publishing any files from this leaf.
+	shared_ptr<const IcebergParsedLeafManifest> parsed;
+};
 
 //! Client-side manifest storage and I/O shared by filtered scan views.
 //! The caller's planning lock protects publication; delete I/O runs outside it.
@@ -42,9 +50,11 @@ private:
 	IcebergScanPlanContext context;
 	annotated_mutex delete_manifest_lock DUCKDB_ACQUIRED_AFTER(lock);
 	ManifestEntryReadState read_state;
-	vector<IcebergManifestDataFile> root_data_files DUCKDB_GUARDED_BY(lock);
-	//! Initialized before scheduling. Task workers hold immutable references to the root's leaf descriptors.
-	vector<IcebergDataManifestRef> leaf_manifests;
+	optional<string> parquet_binding_key;
+	shared_ptr<const IcebergParsedRootManifest> root_manifest DUCKDB_GUARDED_BY(lock);
+	vector<IcebergResolvedDataFile> root_data_files DUCKDB_GUARDED_BY(lock);
+	//! Slots are fixed before scheduling. Each worker claims a distinct slot.
+	vector<IcebergLeafManifestScan> leaf_manifests;
 	atomic<idx_t> next_leaf {0};
 
 	bool manifest_list_loaded DUCKDB_GUARDED_BY(lock) = false;

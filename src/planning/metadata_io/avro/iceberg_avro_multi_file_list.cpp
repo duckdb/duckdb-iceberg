@@ -130,7 +130,7 @@ void IcebergManifestFileScanInfo::PublishEntries(idx_t manifest_index, vector<Ic
 		manifest_entries.push_back(std::move(entry));
 	}
 	if (read_state) {
-		read_state->PushBatch(ManifestReadBatch(manifest_index, start_index, manifest_entries.size()));
+		read_state->PushBatch({manifest_index, start_index, manifest_entries.size()});
 	}
 }
 
