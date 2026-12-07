@@ -10,9 +10,11 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/deletes/iceberg_positional_delete.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "execution/helpers/iceberg_position_delete_writer.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
@@ -270,12 +272,53 @@ IcebergManifestEntry MakeDeleteFileEntry(const string &path, const CopyFunctionF
 	return entry;
 }
 
+//! A deletion vector to write for one data file: all of its kept position deletes.
+struct PendingDeletionVector {
+	string data_file_path;
+	vector<data_t> blob;
+	idx_t cardinality = 0;
+	int32_t spec_id = 0;
+	vector<IcebergPartitionInfo> partition_info;
+	sequence_number_t data_sequence_number = 0;
+};
+
+//! The ADDED manifest entry of a deletion vector written to a Puffin file.
+IcebergManifestEntry MakeDeletionVectorEntry(const PendingDeletionVector &pending, const string &path,
+                                             idx_t content_offset, idx_t file_size) {
+	IcebergManifestEntry entry;
+	entry.status = IcebergManifestEntryStatusType::ADDED;
+	auto &data_file = entry.data_file;
+	data_file.content = IcebergManifestEntryContentType::POSITION_DELETES;
+	data_file.file_path = path;
+	data_file.file_format = "puffin";
+	data_file.record_count = NumericCast<int64_t>(pending.cardinality);
+	data_file.file_size_in_bytes = NumericCast<int64_t>(file_size);
+	data_file.content_offset = NumericCast<int64_t>(content_offset);
+	data_file.content_size_in_bytes = NumericCast<int64_t>(pending.blob.size());
+	data_file.referenced_data_file = pending.data_file_path;
+	data_file.partition_info = pending.partition_info;
+	data_file.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value::BLOB_RAW(pending.data_file_path);
+	data_file.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value::BLOB_RAW(pending.data_file_path);
+	entry.SetSequenceNumber(pending.data_sequence_number);
+	return entry;
+}
+
+//! The plan decided between position delete files and deletion vectors by the format version. An upgrade does not
+//! change the snapshot, so it is checked separately.
+void VerifyPlannedFormatVersion(const RewritePositionDeleteFilesPlan &plan, const IcebergTableMetadata &metadata) {
+	if (plan.deletion_vectors != (metadata.iceberg_version >= 3)) {
+		throw CatalogException("%s: table format version changed to %d after planning",
+		                       REWRITE_POSITION_DELETE_FILES_NAME, metadata.iceberg_version);
+	}
+}
+
 RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext &context,
                                                                    const RewritePositionDeleteFilesPlan &plan) {
 	RewritePositionDeleteFilesResult result;
 	auto table_info = ReloadIcebergTableShared(context, plan.table_name, REWRITE_POSITION_DELETE_FILES_NAME);
 	ValidateRewriteSnapshot(plan.starting_snapshot_id, *table_info, "execution", REWRITE_POSITION_DELETE_FILES_NAME);
 	VerifyRewritePositionDeletesVersion(table_info->GetMetadata());
+	VerifyPlannedFormatVersion(plan, table_info->GetMetadata());
 	if (plan.groups.empty()) {
 		return result;
 	}
@@ -298,11 +341,47 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 	IcebergManifestDeletes replaced_files;
 	uint64_t total_dropped = 0;
 	idx_t skipped_groups = 0;
+	vector<PendingDeletionVector> deletion_vectors;
 	for (auto &group : plan.groups) {
 		context.InterruptCheck();
 		auto deletes = ReadGroupDeletes(delete_context, metadata, pruner, live_data, group);
 		if (deletes.rewritten_count == 0) {
 			skipped_groups++;
+			continue;
+		}
+		if (plan.deletion_vectors) {
+			//! A deletion vector replaces every position delete file of its data file, so a partition is converted
+			//! only if all of its files are.
+			if (deletes.rewritten_count != group.files.size()) {
+				DUCKDB_LOG(context, IcebergLogType,
+				           "%s: keeping a partition of spec %d unchanged: some of its files can't be converted",
+				           REWRITE_POSITION_DELETE_FILES_NAME, group.spec_id);
+				skipped_groups++;
+				continue;
+			}
+			for (auto &kept : deletes.kept) {
+				auto cardinality = Cardinality(*kept.second);
+				//! Readers apply only the existing deletion vector, which already holds what applies of these.
+				if (plan.data_files_with_deletion_vector.count(kept.first)) {
+					deletes.dropped_records += cardinality;
+					continue;
+				}
+				PendingDeletionVector pending;
+				pending.data_file_path = kept.first;
+				pending.blob = IcebergDeletionVectorData::ToBlob(*kept.second->invalid_rows);
+				pending.cardinality = cardinality;
+				pending.spec_id = group.spec_id;
+				pending.partition_info = group.partition_info;
+				pending.data_sequence_number = deletes.max_data_sequence_number;
+				deletion_vectors.push_back(std::move(pending));
+			}
+			for (auto &file : group.files) {
+				auto &delete_file = file.entry->data_file;
+				replaced_files.InvalidateFile(IcebergFileIdentity(delete_file.file_path, delete_file.content_offset));
+				result.rewritten_delete_files++;
+				result.rewritten_bytes += delete_file.file_size_in_bytes;
+			}
+			total_dropped += deletes.dropped_records;
 			continue;
 		}
 		auto outputs = LayoutOutputs(deletes.kept, group, plan);
@@ -356,6 +435,38 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 		    REWRITE_POSITION_DELETE_FILES_NAME, group.spec_id, static_cast<uint64_t>(deletes.rewritten_count),
 		    deletes.read_records, kept_records, deletes.dropped_records, static_cast<uint64_t>(outputs.size()));
 	}
+	if (!deletion_vectors.empty()) {
+		//! Puffin files may hold the vectors of several partitions and specs, so they are packed across groups.
+		vector<idx_t> sizes;
+		vector<IcebergPuffinBlobMetadata> blob_metadata;
+		for (auto &pending : deletion_vectors) {
+			sizes.push_back(pending.blob.size());
+			blob_metadata.push_back(
+			    IcebergPuffinBlobMetadata::DeletionVector(pending.data_file_path, pending.cardinality));
+		}
+		auto starts = IcebergPuffinFileLayout::FileStarts(sizes, blob_metadata, plan.target_file_size_bytes);
+		for (idx_t file = 0; file < starts.size(); file++) {
+			context.InterruptCheck();
+			auto end = file + 1 < starts.size() ? starts[file + 1] : deletion_vectors.size();
+			auto path = IcebergPositionDeleteWriter::DeleteFilePath(fs, deletion_vectors[starts[file]].data_file_path,
+			                                                        "puffin");
+			//! Recorded before writing, so a failed write is cleaned up too.
+			written.paths.push_back(path);
+			IcebergPuffinWriter writer(fs, path, context);
+			vector<idx_t> offsets;
+			for (idx_t i = starts[file]; i < end; i++) {
+				offsets.push_back(writer.WriteBlob(deletion_vectors[i].blob, blob_metadata[i]));
+			}
+			auto file_size = writer.Finish();
+			for (idx_t i = starts[file]; i < end; i++) {
+				auto &pending = deletion_vectors[i];
+				new_entries[pending.spec_id].push_back(
+				    MakeDeletionVectorEntry(pending, path, offsets[i - starts[file]], file_size));
+				result.added_delete_files++;
+				result.added_bytes += NumericCast<int64_t>(pending.blob.size());
+			}
+		}
+	}
 	DUCKDB_LOG(context, IcebergLogType, "%s: skipped %llu group(s) that would not change, dropped %llu record(s)",
 	           REWRITE_POSITION_DELETE_FILES_NAME, static_cast<uint64_t>(skipped_groups), total_dropped);
 	if (result.rewritten_delete_files == 0) {
@@ -369,6 +480,7 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 		ValidateRewriteSnapshot(plan.starting_snapshot_id, transaction_data.table_info, "transaction commit",
 		                        REWRITE_POSITION_DELETE_FILES_NAME);
 		VerifyRewritePositionDeletesVersion(transaction_data.table_info.GetMetadata());
+		VerifyPlannedFormatVersion(plan, transaction_data.table_info.GetMetadata());
 		{
 			lock_guard<mutex> guard(transaction_data.lock);
 			transaction_data.VerifyCanAddSnapshot();

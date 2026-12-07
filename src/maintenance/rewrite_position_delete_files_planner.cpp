@@ -144,10 +144,9 @@ void VerifyRewritePositionDeletesVersion(const IcebergTableMetadata &metadata) {
 		throw NotImplementedException("%s on Iceberg V%d tables", REWRITE_POSITION_DELETE_FILES_NAME,
 		                              metadata.iceberg_version);
 	}
-	if (metadata.iceberg_version > 2) {
-		throw NotImplementedException("%s on Iceberg V%d tables: converting position deletes to deletion vectors is "
-		                              "not supported yet",
-		                              REWRITE_POSITION_DELETE_FILES_NAME, metadata.iceberg_version);
+	if (metadata.iceberg_version > 3) {
+		throw NotImplementedException("%s on Iceberg V%d tables", REWRITE_POSITION_DELETE_FILES_NAME,
+		                              metadata.iceberg_version);
 	}
 }
 
@@ -166,6 +165,7 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 	auto sizes = ResolveSizes(input, table_metadata);
 	plan.target_file_size_bytes = sizes.target;
 	plan.granularity = table_metadata.GetDeleteGranularity();
+	plan.deletion_vectors = table_metadata.iceberg_version >= 3;
 	table_metadata.VerifyDeleteFileFormat();
 	table_info.VerifyWriteEncryptionSupported();
 	plan.table_info = std::move(table_info_ptr);
@@ -205,6 +205,9 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 				continue;
 			}
 			identity_count[IcebergFileIdentity(delete_file.file_path, delete_file.content_offset)]++;
+			if (delete_file.IsDeletionVector()) {
+				plan.data_files_with_deletion_vector.insert(*delete_file.referenced_data_file);
+			}
 			//! Equality deletes are not rewritten. Deletion vectors must not be in a v2 table; if one is, it stays.
 			if (!StringUtil::CIEquals(delete_file.file_format, "parquet") || delete_file.content_offset) {
 				continue;
@@ -224,21 +227,37 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 	//! Group by spec and partition, in a stable order. Files of two specs never share a group: the output takes the
 	//! group's spec and partition, and would stop applying to the data files of the other spec.
 	std::map<string, vector<PositionDeleteRewriteFile>> candidates_by_partition;
+	unordered_set<string> partitions_with_duplicates;
 	idx_t live_count = 0;
 	for (auto &file : live_deletes) {
 		auto &delete_file = file.entry->data_file;
+		IcebergPartition partition {file.manifest->partition_spec_id, delete_file.partition_info};
 		if (identity_count[IcebergFileIdentity(delete_file.file_path, delete_file.content_offset)] > 1) {
+			partitions_with_duplicates.insert(partition.GroupKey());
 			continue;
 		}
 		live_count++;
-		if (!IsCandidate(delete_file, input, sizes)) {
+		//! v3 converts every position delete file: a deletion vector replaces all of its data file's position deletes.
+		if (!plan.deletion_vectors && !IsCandidate(delete_file, input, sizes)) {
 			continue;
 		}
-		IcebergPartition partition {file.manifest->partition_spec_id, delete_file.partition_info};
 		candidates_by_partition[partition.GroupKey()].push_back(file);
 	}
 	for (auto &partition : candidates_by_partition) {
-		BinPackPartition(partition.second, input, sizes, plan.groups);
+		if (!plan.deletion_vectors) {
+			BinPackPartition(partition.second, input, sizes, plan.groups);
+			continue;
+		}
+		//! A partition is converted whole, so that no position delete file of a data file that gets a deletion vector
+		//! is left behind. One listed twice can't be removed, so its partition stays unchanged.
+		if (partitions_with_duplicates.count(partition.first)) {
+			continue;
+		}
+		PositionDeleteRewriteGroup group;
+		for (auto &file : partition.second) {
+			AddToGroup(group, file);
+		}
+		plan.groups.push_back(std::move(group));
 	}
 	DUCKDB_LOG(context, IcebergLogType, "%s: live_position_delete_files=%llu partitions=%llu groups=%llu",
 	           REWRITE_POSITION_DELETE_FILES_NAME, static_cast<uint64_t>(live_count),

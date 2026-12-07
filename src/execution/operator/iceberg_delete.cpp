@@ -195,23 +195,6 @@ SinkCombineResultType IcebergDelete::Combine(ExecutionContext &context, Operator
 // Finalize
 //===--------------------------------------------------------------------===//
 
-vector<data_t> IcebergDelete::SerializeDeletionVector(const set<idx_t> &sorted_deletes) const {
-	// Build deletion vector data
-	unordered_map<int32_t, roaring::Roaring> bitmaps;
-
-	// Group row indices by high 32 bits
-	for (auto row_idx : sorted_deletes) {
-		int64_t row_id = static_cast<int64_t>(row_idx);
-		int32_t high_bits = static_cast<int32_t>(row_id >> 32);
-		uint32_t low_bits = static_cast<uint32_t>(row_id & 0xFFFFFFFF);
-
-		auto &bitmap = bitmaps[high_bits];
-		bitmap.add(low_bits);
-	}
-
-	return IcebergDeletionVectorData::ToBlob(bitmaps);
-}
-
 IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &context, const string &filename,
                                                                IcebergDeleteFileInfo delete_file,
                                                                const set<idx_t> &sorted_deletes) const {
@@ -248,14 +231,7 @@ static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergD
 namespace {
 
 IcebergPuffinBlobMetadata DeletionVectorMetadata(const IcebergDeleteFileInfo &file) {
-	IcebergPuffinBlobMetadata metadata;
-	metadata.type = "deletion-vector-v1";
-	metadata.fields.push_back(MultiFileReader::DELETE_POS_FIELD_ID);
-	metadata.snapshot_id = -1;
-	metadata.sequence_number = -1;
-	metadata.properties = unordered_map<string, string> {{"referenced-data-file", file.data_file_path},
-	                                                     {"cardinality", std::to_string(file.delete_count)}};
-	return metadata;
+	return IcebergPuffinBlobMetadata::DeletionVector(file.data_file_path, file.delete_count);
 }
 
 void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergDeleteGlobalState &global_state,
@@ -329,26 +305,24 @@ public:
 	void Schedule() override {
 		// DVs are always per data file. Unlike v2 position deletes, write.delete.granularity does not
 		// constrain their containers: the v3 spec permits Puffin files to span partitions and specs.
-		vector<shared_ptr<Task>> tasks;
-		vector<reference<IcebergDeleteFileWrite>> inputs;
-		IcebergPuffinFileLayout layout;
+		vector<idx_t> sizes;
+		vector<IcebergPuffinBlobMetadata> metadata;
 		for (auto &write : writes) {
-			auto next_layout = layout;
-			auto metadata = DeletionVectorMetadata(write.delete_file);
-			auto size = next_layout.AddBlob(write.deletion_vector.size(), metadata);
-			if (!inputs.empty() && size > target_file_size) {
-				tasks.push_back(
-				    make_shared_ptr<IcebergDeletionVectorWriteTask>(executor, shared_from_this(), std::move(inputs)));
-				inputs = vector<reference<IcebergDeleteFileWrite>>();
-				next_layout = IcebergPuffinFileLayout();
-				next_layout.AddBlob(write.deletion_vector.size(), std::move(metadata));
-			}
-			// An oversized vector must stay intact: a data file can only have one live DV.
-			inputs.push_back(write);
-			layout = next_layout;
+			sizes.push_back(write.deletion_vector.size());
+			metadata.push_back(DeletionVectorMetadata(write.delete_file));
 		}
-		tasks.push_back(
-		    make_shared_ptr<IcebergDeletionVectorWriteTask>(executor, shared_from_this(), std::move(inputs)));
+		// An oversized vector must stay intact: a data file can only have one live DV.
+		auto starts = IcebergPuffinFileLayout::FileStarts(sizes, metadata, target_file_size);
+		vector<shared_ptr<Task>> tasks;
+		for (idx_t file = 0; file < starts.size(); file++) {
+			auto end = file + 1 < starts.size() ? starts[file + 1] : writes.size();
+			vector<reference<IcebergDeleteFileWrite>> inputs;
+			for (idx_t i = starts[file]; i < end; i++) {
+				inputs.push_back(writes[i]);
+			}
+			tasks.push_back(
+			    make_shared_ptr<IcebergDeletionVectorWriteTask>(executor, shared_from_this(), std::move(inputs)));
+		}
 		SetTasks(std::move(tasks));
 	}
 
@@ -495,7 +469,7 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 		    IcebergPositionDeleteWriter::DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
 		result.delete_file = WritePositionalDeleteFile(context, filename, std::move(delete_file), sorted_deletes);
 	} else {
-		result.deletion_vector = SerializeDeletionVector(sorted_deletes);
+		result.deletion_vector = IcebergDeletionVectorData::ToBlob(sorted_deletes);
 		delete_file.file_format = "puffin";
 		delete_file.delete_count = sorted_deletes.size();
 		delete_file.content_size_in_bytes = result.deletion_vector.size();

@@ -3,6 +3,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -57,6 +58,10 @@ struct RewritePositionDeleteFilesPlan {
 	int64_t target_file_size_bytes = 0;
 	bool rewrite_all = false;
 	IcebergDeleteGranularity granularity = IcebergDeleteGranularity::FILE;
+	//! v3: the position delete files are converted to deletion vectors, a whole partition at a time
+	bool deletion_vectors = false;
+	//! v3: data files that already have a live deletion vector. Readers ignore their position deletes.
+	unordered_set<string> data_files_with_deletion_vector;
 	//! Keep the loaded metadata and manifests alive until the rewrite is staged.
 	shared_ptr<IcebergTable> table_info;
 	shared_ptr<IcebergManifestList> manifest_list;
@@ -66,8 +71,8 @@ struct RewritePositionDeleteFilesPlan {
 RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &context,
                                                               const RewritePositionDeleteFilesPlanInput &input);
 
-//! Refuse what this function can't rewrite: v1 tables have no delete files, and v3 tables must not get new position
-//! delete files.
+//! Refuse what this function can't rewrite: v1 tables have no delete files, and v4 places deletion vectors with their
+//! data files.
 void VerifyRewritePositionDeletesVersion(const IcebergTableMetadata &metadata);
 
 } // namespace duckdb
