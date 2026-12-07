@@ -2,7 +2,28 @@
 
 The extension base is `d44753fc9291a666046e0122411af02d77dda072`. The original DuckDB pin was `8d78114e90a53823803660bf821f6073ac87da8c`. The first bump to `e48490050ac6ebb86afe4ea99cfec78ade31c3dc` exposed the wrong result below. The Iceberg PR now pins `b8dc36f9631be6ad43ac50c46fa08830860255eb`, the main commit that merged the optimizer fix and its Parquet regression test. [Optimizer fix](https://github.com/duckdb/duckdb/commit/b8dc36f9631be6ad43ac50c46fa08830860255eb) · [Full core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...b8dc36f9631be6ad43ac50c46fa08830860255eb)
 
-The build, fixture counts and benchmarks below describe the first bump unless a different revision is named. On that revision three upstream fixture checks failed. A same-file comparison isolated the wrong counts to the DuckDB optimizer. The other two cases behaved the same way on the old Iceberg build. [First core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...e48490050ac6ebb86afe4ea99cfec78ade31c3dc)
+**The current pin restores the missing rows.** With optimizations enabled, the `b8dc36f963` build returned `(1000, 1000)` both from the original Parquet file and from an Iceberg table populated from that file. The fixture’s three vended-credential SQL tests also passed on this revision. The following sections describe the first bump where they name `e48490050a` or compare the two original builds. [First core diff](https://github.com/duckdb/duckdb/compare/8d78114e90a53823803660bf821f6073ac87da8c...e48490050ac6ebb86afe4ea99cfec78ade31c3dc)
+
+## Validation at the current pin
+
+The second pin builds as `v2.1.0-dev97706` on macOS arm64. It changes 36 upstream SQL tests relative to the first pin, bringing the full selection to 1,598. The original Iceberg regex test and the new Parquet regression test both passed on the fixture. [Selected tests](../build/bump-report/b8dc-changed-tests.txt) · [Parquet and Iceberg reproducer results](../build/bump-report/b8dc-optimizer.log)
+
+| Final upstream fixture outcome | Paths |
+| --- | ---: |
+| Passed | 878 |
+| Failed | 3 |
+| Skipped on an existing error-message rule | 410 |
+| Skipped on a runtime requirement | 18 |
+| Excluded by an exact config path | 289 |
+| **Selected** | **1,598** |
+
+The three failures left enabled are the missing-namespace `USE` described below, the common-subplan test that expects one shared join, and the checkpoint test that drops a table created in the same transaction. Each behavior reproduced with the original DuckDB pin. The final run started with a fresh catalog and exited with status 1. [All per-test outcomes](../build/bump-report/b8dc-fixture-outcomes.tsv) · [Final run log](../build/bump-report/b8dc-final-fixture.log)
+
+Three new parser cases passed on native storage and failed individually on a clean Iceberg fixture. Both the original and current pins gave the same results for the underlying SQL. Two exact fixture exclusions cover corrected `CREATE TABLE` statements that require native diagnostics. Iceberg quotes the missing target schema in the first case and reports the missing CTAS source table first in the second. In the third case, `USE nodb_1875` succeeded and `current_schema()` reported that name despite the namespace being absent. Iceberg assumes that a non-default namespace exists on first lookup to save a REST round trip. That case stays enabled. [Individual runs and comparison](../build/bump-report/b8dc-parser-controls.log)
+
+The fixture’s Python interoperability suite passed with both CI runtimes. Spark 4.0.1 and PyIceberg 0.11.1 had 220 passes, seven skips and one expected failure. Spark 3.5.2 and PyIceberg 0.9.1 had 124 passes and 104 skips. The fixture generator completed 58 cases with two skips. [Spark 4 log](../build/bump-report/b8dc-python-spark4.log) · [Spark 3 log](../build/bump-report/b8dc-python-spark3.log)
+
+The six native API executables passed 4,194 assertions in 103 cases. The local-storage workflow passed 138 SQL tests with 999 skips. The five SigV4 mock tests passed. On GitHub, the Linux and Windows standalone tests and the Wasm build passed. The native mock, HTTP mock and fixture catalog jobs each failed the same two nested-geometry tests in the geometry-statistics assertion described below. The fixture smoke gate then skipped the dependent jobs. [Distribution results](https://github.com/duckdb/duckdb-iceberg/actions/runs/47918013051) · [Catalog results](https://github.com/duckdb/duckdb-iceberg/actions/runs/47918012356)
 
 ## Build changes
 
@@ -31,7 +52,7 @@ SELECT count(*) FILTER (WHERE k = 'abcdefghijklé'),
 FROM (SELECT regexp_replace(s, '://.*$', '') AS k FROM read_parquet('strings.parquet'));
 ```
 
-The target plan puts `optional: ((s = 'abcdefghijklé') OR (s = 'äabcdefghijk'))` on the Parquet scan. Those comparisons are valid for the transformed value `k`. The stored strings still contain their `://…` suffixes. Native-table execution on the target returned both expected counts. Disabling `filter_pushdown` alone or `expression_rewriter` alone also restored them. The port leaves this failure visible.
+The `e48490050a` plan puts `optional: ((s = 'abcdefghijklé') OR (s = 'äabcdefghijk'))` on the Parquet scan. Those comparisons are valid for the transformed value `k`. The stored strings still contain their `://…` suffixes. Native-table execution on that revision returned both expected counts. Disabling `filter_pushdown` alone or `expression_rewriter` alone also restored them. At `b8dc36f963` the optional filter retains the projected expression, so Parquet can no longer discard that row group using the raw strings.
 
 ## Validation environment
 
@@ -43,6 +64,7 @@ The builds use RelWithDebInfo on macOS arm64. The baseline is a separate checkou
 * **The optimizer changed two scan-task estimates visible in `EXPLAIN`.** The join-order optimizer rounds the saturated `BIGINT` maximum from `2^63 − 1` to `2^63` through `double`. It also floors an estimate of zero to one unless the provider supplies a proven upper bound. Iceberg now supplies an exact upper bound of zero for a null or empty task list. Counts from nonempty descriptors remain estimates, since files can contain more rows than the caller declares. The SQL test checks the displayed estimates, actual results and join-filter file reads. [Linux distribution failure](https://github.com/duckdb/duckdb-iceberg/actions/runs/47848016722/job/146729290550)
 * **The Windows catalog suite could not start.** The new runner generates `test/unittest.py` on Windows. The mock catalog targets now invoke that script with Python on Windows and use the generated executable wrapper on Unix. [Windows distribution failure](https://github.com/duckdb/duckdb-iceberg/actions/runs/47848016722/job/146729290770)
 * **Testing the downloaded extension exposed two setup problems.** With no staged DuckDB binary for this SHA, Linux built a core-only test shell but tried to install Iceberg’s vcpkg dependencies. The Makefile now derives the manifest from the selected extensions when building a custom configuration. On Windows the shell started, but eleven tests used an Iceberg function or setting absent from DuckDB’s autoload registry as their first Iceberg operation. Those tests now explicitly load the downloaded extension. [Linux test job](https://github.com/duckdb/duckdb-iceberg/actions/runs/47852589702/job/146750148377) · [Windows test job](https://github.com/duckdb/duckdb-iceberg/actions/runs/47852589702/job/146753401982)
+* **Rejected S3 range reads now appear in the HTTP log with their status.** On the old pin, a controlled credential refresh logged `HEAD 200`, a ranged `GET` with `NULL` status, then `GET 206` with the refreshed credential. The first bump logged `403 Forbidden` for the rejected request. The fixture test now checks the `403` both when refreshing succeeds and when the replacement credential also fails. All three credential-refresh SQL tests passed against the isolated fixture after this change.
 * **An assertion build can reject an insert into a struct containing `GEOMETRY`.** Iceberg gives an unqualified geometry column the default CRS `OGC:CRS84`. When a struct with an unqualified geometry value is cast to the table’s struct type, DuckDB’s optimizer copies geometry statistics carrying the source CRS. `StructStats::SetChildStats` then asserts that the copied type matches the destination field. Both the native and HTTP mock catalog jobs reported this in the same two nested-geometry tests. [Native catalog job](https://github.com/duckdb/duckdb-iceberg/actions/runs/47852588958/job/146750872070) · [HTTP mock job](https://github.com/duckdb/duckdb-iceberg/actions/runs/47852588958/job/146750872143)
 * **A previously valid aggregate CTAS can now fail.** For `v DECIMAL(38,0)`, the old core types both `v * 1` and `sum(v * 1)` as `DECIMAL(38,0)`. Main infers `DECIMAL(48,0)` and `DECIMAL(68,0)`. The fixture rejects the inferred output type even when every value fits in 38 digits. This reproduced in `sparse_clustered_aggregation.test`. Where the result fits, an explicit cast of the aggregate result to an Iceberg-supported precision makes the output schema representable. The broadening also affects tests that deliberately create very wide decimals.
 * **A warm remote metadata read acquired a redundant HTTP request during the port.** DuckDB’s new generic cached open asks the cached handle for its file type. That reopens the underlying HTTP handle. The first port made one extra `HEAD` across two connections for plain and gzip metadata. The fixed native test observes one `GET` and zero `HEAD`s across both reads, and a fresh `GET` when the metadata location changes. The test also covers explicit validation, disabled caching and version hints.
@@ -54,7 +76,7 @@ The builds use RelWithDebInfo on macOS arm64. The baseline is a separate checkou
 
 * **The 80 MB memory-limit test changed outcome.** The old fixture build raised the expected out-of-memory error for `APPROX_QUANTILE` over 100,000 groups. The target fixture completed that query, while the target native-table control still raised the expected error. This establishes a difference at the configured limit. The run did not measure peak process memory.
 
-## Remaining fixture failures
+## Fixture failures on the first pin
 
 | Test | What the comparison established |
 | --- | --- |
@@ -62,7 +84,7 @@ The builds use RelWithDebInfo on macOS arm64. The baseline is a separate checkou
 | `optimizer/test_common_subplan_matching_plan.test` | The native plan shares a join across two filtered aggregates. In a reduced Iceberg case both revisions planned two joins, returned the same counts and sums, and omitted the shared CTE. This is a missed optimization exposed by the new assertion. |
 | `storage/create_table_checkpoint_lock.test` | `DROP TABLE` cannot find a table just created in the same transaction. On both revisions a minimal `BEGIN`, CTAS, `SELECT`, `DROP` reproduced the failure even without a checkpoint. The preceding `SELECT` saw the new row. |
 
-## Upstream SQL test results
+## Upstream SQL test results at `e48490050a`
 
 The skill selected 1,571 added or changed `.test` and `.test_coverage` paths. A direct-reference review of changed data and test includes found no additional unchanged SQL tests referencing them. Slow tests were outside the fixture workflow selection. Each run used one worker.
 
@@ -77,24 +99,24 @@ The skill selected 1,571 added or changed `.test` and `.test_coverage` paths. A 
 
 99 exact paths were added for reproduced fixture incompatibilities. Of 26 existing exclusions re-examined, three passed without their exclusion, 20 still failed and three encountered an existing runtime skip. All 102 initial failures reproduced individually on a clean fixture and passed with native storage on the target core, including one partially skipped native test. Of the 13 pre-existing paths, 12 passed their old test text on the old fixture build. `export_legacy_options.test` already failed there. The full per-test reasons are in the [fixture appendix](duckdb-main-e48490050a-fixture.md).
 
-## Performance measurements
+## Performance measurements at `b8dc36f963`
 
 Each cell is median elapsed time in milliseconds. The builds alternated in four old/new pairs on the same host. Each revision contributed 12 warm samples per workload. The short local queries used 10 executions per sample. The local scan-task workloads used the repository benchmark SQL and the same baseline-generated Parquet bytes. Both binaries returned identical measured query results. The cleanup workload used two snapshots on the same isolated fixture table and dry-run mode.
 
-| Workload | Old (ms) | Main (ms) | Change |
+| Workload | `8d78114e90` (ms) | `b8dc36f963` (ms) | Change |
 | --- | ---: | ---: | ---: |
-| Lineitem sum | 1.699 | 1.802 | +6.0% |
-| Filtered lineitem sum | 1.715 | 1.729 | +0.8% |
-| Lineitem top 10 | 3.015 | 2.387 | -20.8% |
-| Lineitem metadata | 0.899 | 0.877 | -2.4% |
-| COUNT over 2,048 tasks | 0.205 | 0.205 | +0.2% |
-| 2,048 tiny tasks, 1 thread | 548.615 | 555.319 | +1.2% |
-| 2,048 tiny tasks, 8 threads | 533.198 | 551.854 | +3.5% |
-| 64 multi-row-group tasks, 1 thread | 183.275 | 174.979 | -4.5% |
-| 64 multi-row-group tasks, 8 threads | 43.322 | 42.911 | -0.9% |
-| REST orphan-file dry run | 18.232 | 20.652 | +13.3% |
+| Lineitem sum | 1.411 | 1.302 | −7.7% |
+| Filtered lineitem sum | 1.536 | 1.474 | −4.0% |
+| Lineitem top 10 | 3.083 | 2.350 | −23.8% |
+| Lineitem metadata | 0.887 | 0.837 | −5.6% |
+| COUNT over 2,048 tasks | 0.195 | 0.187 | −4.0% |
+| 2,048 tiny tasks, 1 thread | 534.295 | 543.009 | +1.6% |
+| 2,048 tiny tasks, 8 threads | 536.899 | 561.536 | +4.6% |
+| 64 multi-row-group tasks, 1 thread | 178.089 | 173.981 | −2.3% |
+| 64 multi-row-group tasks, 8 threads | 44.023 | 41.664 | −5.4% |
+| REST orphan-file dry run | 15.584 | 16.323 | +4.7% |
 
-The top-10 query was faster in all four pairs (20% to 25%), as was the single-threaded multi-row-group scan (1% to 10%). The orphan dry-run median rose by 2.42 ms, or 13.3%, across two snapshots and nine referenced files. Pairwise cleanup timing ranged from 2.5% faster to 92.6% slower. It includes REST and object-storage latency, so these timings do not isolate the cost of the private Avro decoder. Both versions returned `SUCCESS` and deleted zero files.
+Scanning 2,048 tiny tasks on eight threads took 24.6 ms longer on the current pin. All four pairs slowed down, by 0.1% to 8.5%. Lineitem top 10 ran 20% to 27% faster in all four pairs, and the larger multi-row-group scans improved at both thread counts. The REST orphan dry-run median rose by 0.74 ms, with individual pairs ranging from 14% faster to 49% slower. It includes REST and object-storage latency. Both versions returned `SUCCESS`, found nine referenced files and deleted zero files. [Scan samples](../build/bump-report/b8dc-bench/samples.json) · [Orphan-cleanup samples](../build/bump-report/b8dc-bench/orphan.json)
 
 ## Extension validation and evidence
 
@@ -102,4 +124,4 @@ The top-10 query was faster in all four pairs (20% to 25%), as was the single-th
 * The native REST catalog passed **79 of 79** dedicated cases. The catalog-agnostic SQL group passed **696** and skipped **64** on runtime requirements. One passing catalog-agnostic case also reported a partial skip. The local scan selection passed **45** of 46, with one configuration requirement skip and one partial skip. A Python helper smoke test created, read and dropped a table on the real fixture.
 * `make format-check`, `git diff --check` and JSON parsing of every test config passed. The initial local run covered RelWithDebInfo on macOS arm64. The subsequent Linux sanitizer and distribution jobs and the Windows distribution job exposed the issues described above. The initial run excluded the Spark interoperability suite, other REST catalog products and slow suites.
 
-The final build produced the same three failures through the standard `test/unittest` wrapper and exited with status 1. The build tree contains the [original changed-test list](../build/bump-report/changed-tests.txt), [all 1,571 per-test outcomes](../build/bump-report/fixture-outcomes.tsv), [individual fixture reproductions](../build/bump-report/repro.log), [native control results](../build/bump-report/native-control.log), [old fixture results](../build/bump-report/baseline-fixture.log) and [final fixture log](../build/bump-report/final-build-fixture.log). Raw timing samples are available for the [scan workloads](../build/bump-report/bench/samples.json) and [orphan cleanup](../build/bump-report/bench/orphan.json). These local artifacts are in the ignored `build/` directory.
+The first pin produced the same three failures through the standard `test/unittest` wrapper and exited with status 1. The ignored `build/` directory holds the [first changed-test list](../build/bump-report/changed-tests.txt), [all 1,571 first-pin outcomes](../build/bump-report/fixture-outcomes.tsv), [individual fixture reproductions](../build/bump-report/repro.log), [native control results](../build/bump-report/native-control.log), [old fixture results](../build/bump-report/baseline-fixture.log) and [first-pin fixture log](../build/bump-report/final-build-fixture.log).

@@ -1,9 +1,9 @@
 # Fixture results by failing test
 
-All 102 tests listed below initially failed on the pinned REST fixture and failed again in individual processes. The target core passed each with native DuckDB storage. One native control, `test_update_from.test`, had an instability-marked section skipped. The 13 paths that also existed on the old commit were run on the old binary using their **old test text**.
+All 102 tests listed below initially failed on the REST fixture at the first DuckDB pin, `e48490050a`, and failed again in individual processes. That core passed each with native DuckDB storage. One native control, `test_update_from.test`, had an instability-marked section skipped. The 13 paths that also existed on the old commit were run on the old binary using their **old test text**. For results after the pin advanced to `b8dc36f963`, see the [compatibility report](duckdb-main-e48490050a.md).
 
 
-## Failures still visible
+## Failures at `e48490050a`
 
 * `test/sql/function/string/regex_replace_dictionary.test` — Wrong filtered counts over a regex projection, also reproduced with plain Parquet.
 * `test/sql/optimizer/test_common_subplan_matching_plan.test` — Expected a shared join producer across two differently filtered branches.

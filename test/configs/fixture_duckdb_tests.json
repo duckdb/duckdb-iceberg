@@ -2400,6 +2400,13 @@
       "paths": [
         "test/sql/optimizer/test_common_subplan_repeatability_system.test"
       ]
+    },
+    {
+      "reason": "Corrected CREATE TABLE statements assert DuckDB's native missing-schema diagnostic. Iceberg quotes the missing schema name, and CTAS can report the missing source table before the missing target schema.",
+      "paths": [
+        "test/sql/parser/recovery_rules/ddl.test",
+        "test/sql/parser/recovery_rules/expressions.test"
+      ]
     }
   ]
 }
