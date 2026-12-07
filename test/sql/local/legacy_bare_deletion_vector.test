@@ -20,7 +20,7 @@ DELETE	POSITION_DELETES	1
 query II
 SELECT id, source
 FROM iceberg_scan(
-    '__WORKING_DIRECTORY__/data/persistent/legacy_bare_deletion_vector/warehouse/default/legacy_bare_deletion_vector'
+    '{WORKING_DIRECTORY}/data/persistent/legacy_bare_deletion_vector/warehouse/default/legacy_bare_deletion_vector'
 )
 ORDER BY id;
 ----
@@ -34,7 +34,7 @@ SET iceberg_unsafe_skip_puffin_verification = false;
 statement error
 SELECT id, source
 FROM iceberg_scan(
-    '__WORKING_DIRECTORY__/data/persistent/legacy_bare_deletion_vector/warehouse/default/legacy_bare_deletion_vector'
+    '{WORKING_DIRECTORY}/data/persistent/legacy_bare_deletion_vector/warehouse/default/legacy_bare_deletion_vector'
 )
 ORDER BY id;
 ----

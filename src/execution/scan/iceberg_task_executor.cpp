@@ -77,7 +77,7 @@ public:
 		auto &schema = scan_info.execution->schema;
 		//! The filters by table column, as IcebergMultiFileList::PushdownInternal collects them for iceberg_scan.
 		IcebergTableFilters table_filters;
-		for (auto &entry : filters) {
+		for (auto &entry : filters.ColumnFilters()) {
 			auto projection_index = entry.GetIndex().GetIndex();
 			if (projection_index >= pushdown_info.column_indexes.size()) {
 				continue;
@@ -272,13 +272,19 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 		    });
 		//! Incoming table filters already index column_indexes. Appending predicate-only columns
 		//! preserves those positions. Remap descriptor filters and combine them with incoming filters.
-		for (auto &entry : schema_filters) {
+		schema_filters.RemapColumns([&](ProjectionIndex column) {
 			for (idx_t i = 0; i < column_indexes.size(); i++) {
-				if (column_indexes[i] == ColumnIndex(entry.GetIndex().GetIndex())) {
-					filters->PushFilter(ProjectionIndex(i), entry.TakeFilter());
-					break;
+				if (column_indexes[i] == ColumnIndex(column.GetIndex())) {
+					return ProjectionIndex(i);
 				}
 			}
+			throw InternalException("iceberg_scan_tasks: filter column is missing from the scan");
+		});
+		for (auto &entry : schema_filters.ColumnFilters()) {
+			filters->PushFilter(entry.GetIndex(), entry.TakeFilter());
+		}
+		for (auto &filter : schema_filters.GetMultiColumnFilters()) {
+			filters->PushMultiColumnFilter(filter->Cast<ExpressionFilter>().Copy());
 		}
 	}
 	for (auto &column : column_indexes) {

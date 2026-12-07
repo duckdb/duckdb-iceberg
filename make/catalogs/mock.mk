@@ -23,7 +23,7 @@ test_mock:
 	trap '$(MAKE) mock-stop' EXIT; \
 	$(MAKE) mock; \
 	"$(MOCK_TEST_BINARY)" --test-config "$$(scripts/catalog_test_config.sh)" \
-		"$(MOCK_TEST_FILTER)" "exclude:*.test_slow"
+		'"$(MOCK_TEST_FILTER)"~"*.test_slow"'
 
 # The native backend owns its state inside each unittest DatabaseInstance.
 # It neither consults nor changes the active service catalog.
@@ -41,5 +41,5 @@ test_mock_native:
 		"$(MOCK_TEST_BINARY)" --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
 			"test/sql/local/native_catalog/*" && \
 		"$(MOCK_TEST_BINARY)" --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
-			"$(MOCK_NATIVE_TEST_FILTER)" "exclude:*.test_slow"; \
+			'"$(MOCK_NATIVE_TEST_FILTER)"~"*.test_slow"'; \
 	fi

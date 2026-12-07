@@ -104,8 +104,8 @@ jobs:
       #    grep -rl "require iceberg" test/sql/ | xargs sed -i '/^require iceberg$/d'
       #    # not sure why this is needed. Apparently tpch is also not linked
       #    grep -rl "require tpch" test/sql/ | xargs sed -i '/^require tpch$/d'
-      #    ./build/release/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --list-test-names-only || true
-      #    ./build/release/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json --autoloading available
+      #    ./build/release/test/unittest "test/sql/local/catalog_test_config_setup/*" --list-tests
+      #    ./build/release/test/unittest "test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json --autoloading available
 
       - name: Run Generic IRC tests
         if: inputs.local-extension-repo == ''
@@ -113,8 +113,8 @@ jobs:
           FIXTURE_SERVER_AVAILABLE: 1
           EQUALITY_DELETE_WRITES_ENABLED: ${{ inputs.equality-delete-writes-enabled }}
         run: |
-          ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --list-test-names-only || true
-          ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json
+          ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_test_config_setup/*" --list-tests
+          ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json
 
       - name: Run vended credential refresh tests
         if: inputs.local-extension-repo == ''
@@ -131,7 +131,7 @@ jobs:
 
           for i in {1..30}; do
             if curl -fsS --proxy "${VENDED_CREDENTIAL_REFRESH_PROXY}" http://127.0.0.1:8181/v1/config > /dev/null; then
-              ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/sql/local/catalog_custom_setup/fixture/vended_credentials_*"
+              ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_custom_setup/fixture/vended_credentials_*"
               exit 0
             fi
             sleep 1
@@ -145,8 +145,8 @@ jobs:
         env:
           FIXTURE_SERVER_AVAILABLE: 1
         run: |
-          ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/*" --list-test-names-only || true
-          ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/*"
+          ${{ inputs.build-path }}/test/unittest "test/*" --list-tests
+          ${{ inputs.build-path }}/test/unittest "test/*"
 
       - name: Test reads with PyIceberg and Spark
         if: inputs.local-extension-repo == ''

@@ -5,9 +5,9 @@ include test/sql/init_requires
 
 # COPY with 0 rows should also produce a readable empty table
 statement ok
-COPY (SELECT 1 AS x WHERE false) TO '__TEST_DIR__/empty_tbl' (FORMAT ICEBERG)
+COPY (SELECT 1 AS x WHERE false) TO '{TEST_DIR}/empty_tbl' (FORMAT ICEBERG)
 
 # Fails to read the iceberg table.
 query I
-SELECT * FROM iceberg_scan('__TEST_DIR__/empty_tbl')
+SELECT * FROM iceberg_scan('{TEST_DIR}/empty_tbl')
 ----

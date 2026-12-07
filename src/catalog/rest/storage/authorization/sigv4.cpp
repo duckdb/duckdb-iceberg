@@ -179,7 +179,7 @@ unique_ptr<HTTPResponse> SIGV4Authorization::Request(RequestType request_type, C
 	// Note: For SIGV4, custom headers should be added BEFORE signing so they're included in the signature
 	// Merge extra HTTP headers first
 	for (auto &entry : extra_http_headers) {
-		headers.Insert(entry.first, entry.second);
+		headers.InsertIfAbsent(entry.first, entry.second);
 	}
 
 	auto aws_input = CreateAWSInput(context, endpoint_builder);

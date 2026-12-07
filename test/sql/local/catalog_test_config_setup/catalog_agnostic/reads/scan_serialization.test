@@ -53,8 +53,7 @@ INSERT INTO my_datalake.default.scan_serialization_returns VALUES (4);
 statement ok
 PRAGMA explain_output = 'optimized_only';
 
-# Controls for the negative plan assertions below: a materialized CTE keeps its CTE_SCAN, and a window without
-# PARTITION BY is not rewritten into a self-join, so both operator names are visible in this rendering.
+# Positive controls for the plan assertions below: a materialized CTE and a window with a moving frame.
 query II
 EXPLAIN WITH copied AS MATERIALIZED (
     SELECT order_no FROM my_datalake.default.scan_serialization_sales
@@ -64,7 +63,8 @@ SELECT count(*) FROM copied a, copied b;
 logical_opt	<REGEX>:.*CTE_SCAN.*
 
 query II
-EXPLAIN SELECT order_no, count(*) OVER () FROM my_datalake.default.scan_serialization_sales;
+EXPLAIN SELECT order_no, count(*) OVER (ORDER BY order_no ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+FROM my_datalake.default.scan_serialization_sales;
 ----
 logical_opt	<REGEX>:.*WINDOW.*
 

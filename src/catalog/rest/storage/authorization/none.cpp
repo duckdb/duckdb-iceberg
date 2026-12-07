@@ -28,7 +28,7 @@ unique_ptr<HTTPResponse> NoneAuthorization::Request(RequestType request_type, Cl
                                                     const string &data) {
 	// Merge extra HTTP headers
 	for (auto &entry : extra_http_headers) {
-		headers.Insert(entry.first, entry.second);
+		headers.InsertIfAbsent(entry.first, entry.second);
 	}
 
 	return APIUtils::Request(request_type, context, endpoint_builder, headers, data);

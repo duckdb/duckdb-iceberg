@@ -67,8 +67,8 @@ jobs:
         env:
           FIXTURE_SERVER_AVAILABLE: 1
         run: |
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --list-test-names-only || true
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture-latest.json
+          ./build/relassert/test/unittest "test/sql/local/catalog_test_config_setup/*" --list-tests
+          ./build/relassert/test/unittest "test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture-latest.json
 
       - name: Test reads with PyIceberg and Spark
         env:

@@ -147,15 +147,15 @@ CALL enable_logging('HTTP');
 statement ok
 set variable nested_lake_namespaces = (select count(*) from duckdb_schemas() where database_name = 'nested_lake');
 
-# the listing covers both catalogs: one request for my_datalake, and for nested_lake one more per namespace,
-# which carries that namespace as the parent parameter
+# The database-name predicate restricts the listing to nested_lake. It requests the root
+# and lists each namespace once with that namespace as the parent.
 query III
-select count(*) = 2 + getvariable('nested_lake_namespaces'),
+select count(*) = 1 + getvariable('nested_lake_namespaces'),
 	count(*) filter (path = 'namespaces'),
 	count(*) filter (path like 'namespaces?%') = getvariable('nested_lake_namespaces')
 from catalog_requests();
 ----
-true	2	true
+true	1	true
 
 statement ok
 CALL disable_logging();

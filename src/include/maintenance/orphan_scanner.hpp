@@ -87,6 +87,9 @@ struct OrphanScanResult {
 	int64_t scanned_count = 0;
 };
 
+//! Avro decodes cleanup manifests without using the caller's database-wide file cache.
+Connection OpenOrphanManifestReader(ClientContext &storage, bool private_storage);
+
 //! File I/O for a cleanup must not modify the calling connection's settings.
 Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, const string &root,
                              const string &metadata_location, bool for_deletion);

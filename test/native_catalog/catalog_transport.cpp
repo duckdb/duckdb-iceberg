@@ -4,9 +4,8 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 
@@ -76,15 +75,13 @@ public:
 	}
 	unique_ptr<HTTPParams> InitializeParameters(ClientContext &context, const string &url) override {
 		CheckOrigin(url);
-		ClientContextFileOpener opener(context);
-		return HTTPUtil::InitializeParameters(&opener, nullptr);
+		return HTTPUtil::InitializeParameters(context.GetContext(), nullptr);
 	}
 	unique_ptr<HTTPParams> InitializeParameters(DatabaseInstance &db, const string &url) override {
 		CheckOrigin(url);
-		DatabaseFileOpener opener(db);
-		return HTTPUtil::InitializeParameters(&opener, nullptr);
+		return HTTPUtil::InitializeParameters(db.GetContext(), nullptr);
 	}
-	unique_ptr<HTTPParams> InitializeParameters(optional_ptr<FileOpener>, optional_ptr<FileOpenerInfo>) override {
+	unique_ptr<HTTPParams> InitializeParameters(Context &context, optional_ptr<FileLookupInfo>) override {
 		// HTTPFS casts filesystem-session parameters to its own HTTPFSParams before
 		// making requests. Reject that entry point rather than returning base params
 		// to an incompatible consumer. Iceberg uses the context overload above.

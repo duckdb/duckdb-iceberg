@@ -23,7 +23,7 @@ endif
 
 # CI runs slow tests in the dedicated catalog workflows.
 ifeq ($(GITHUB_ACTIONS),true)
-T ?= "test/*" "exclude:*.test_slow"
+T ?= '"test/*"~"*.test_slow"'
 endif
 
 # Include the Makefile from extension-ci-tools
