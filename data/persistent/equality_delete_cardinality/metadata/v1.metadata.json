@@ -1,0 +1,85 @@
+{
+  "format-version": 2,
+  "table-uuid": "1d94d1cb-3a8e-527c-bb12-1ed81f300162",
+  "location": "data/persistent/equality_delete_cardinality",
+  "last-sequence-number": 2,
+  "last-updated-ms": 1764000001000,
+  "last-column-id": 1,
+  "current-schema-id": 0,
+  "schemas": [
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        }
+      ],
+      "schema-id": 0,
+      "identifier-field-ids": []
+    }
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [
+    {
+      "spec-id": 0,
+      "fields": []
+    }
+  ],
+  "last-partition-id": 999,
+  "default-sort-order-id": 0,
+  "sort-orders": [
+    {
+      "order-id": 0,
+      "fields": []
+    }
+  ],
+  "properties": {},
+  "current-snapshot-id": 5000000000000000001,
+  "refs": {
+    "main": {
+      "snapshot-id": 5000000000000000001,
+      "type": "branch"
+    }
+  },
+  "snapshots": [
+    {
+      "sequence-number": 1,
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000,
+      "summary": {
+        "operation": "append",
+        "added-data-files": "1",
+        "added-records": "10"
+      },
+      "manifest-list": "data/persistent/equality_delete_cardinality/metadata/snap-5000000000000000000-1-22e9f00d-a1d8-5642-82af-7f464d643997.avro",
+      "schema-id": 0
+    },
+    {
+      "sequence-number": 2,
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "10"
+      },
+      "manifest-list": "data/persistent/equality_delete_cardinality/metadata/snap-5000000000000000001-1-f34ff507-9bc8-5d83-858d-44faf451af1c.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000000
+    }
+  ],
+  "snapshot-log": [
+    {
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000
+    },
+    {
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000
+    }
+  ],
+  "metadata-log": []
+}

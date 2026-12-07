@@ -14,6 +14,8 @@ public:
 	                      const vector<bool> &delete_manifest_matches);
 
 	optional<idx_t> EstimateCardinality() const;
+	//! An upper bound on the rows of the scan: the data rows of the matching manifests. Deletes only remove rows.
+	optional<idx_t> MaxCardinality() const;
 	optional<idx_t> ExactRowCount() const;
 
 private:

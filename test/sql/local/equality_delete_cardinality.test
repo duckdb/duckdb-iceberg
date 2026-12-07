@@ -1,0 +1,36 @@
+# name: test/sql/local/equality_delete_cardinality.test
+# description: Equality delete records are not deleted rows, so they must not lower the maximum cardinality of a scan
+# group: [local]
+
+include test/sql/init_requires
+
+# id 0 to 9, then an equality delete file on id with 0 and 100 to 108: 10 delete records that remove 1 row.
+# Subtracting the delete records from the data rows gives 0, below the 9 rows of the table.
+
+query II
+SELECT count(*), sum(id)
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/equality_delete_cardinality');
+----
+9	45
+
+# A maximum cardinality below the LIMIT would let the optimizer remove it.
+query I
+SELECT count(*) FROM (
+    SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/equality_delete_cardinality') LIMIT 1
+);
+----
+1
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/equality_delete_cardinality') LIMIT 5
+);
+----
+5
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/equality_delete_cardinality') LIMIT 20
+);
+----
+9
