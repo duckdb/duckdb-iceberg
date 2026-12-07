@@ -1,0 +1,44 @@
+name: OneLake LoadTable probe (temporary)
+on:
+  push:
+    paths:
+      - .github/workflows/onelake-loadtable-probe.yml
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Dump LoadTable for test.calendar_iceberg (no credentials)
+        env:
+          WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
+        run: |
+          set -euo pipefail
+          token="$(az account get-access-token --resource https://storage.azure.com --query accessToken -o tsv)"
+          base=https://onelake.table.fabric.microsoft.com/iceberg
+          config="$(curl -sf -H "Authorization: Bearer $token" "$base/v1/config?warehouse=$(jq -rn --arg w "$WAREHOUSE" '$w|@uri')")"
+          echo "config:"; echo "$config" | jq '{defaults: .defaults, overrides: .overrides, endpoints: .endpoints}'
+          prefix="$(echo "$config" | jq -r '.overrides.prefix // .defaults.prefix // empty')"
+          url="$base/v1/${prefix:+$prefix/}namespaces/test/tables/calendar_iceberg"
+          load="$(curl -sf -H "Authorization: Bearer $token" "$url")"
+          echo "LoadTable:"
+          echo "$load" | jq '{
+            "metadata-location": .["metadata-location"],
+            "metadata.location": .metadata.location,
+            "metadata.properties": .metadata.properties,
+            "config keys": (.config // {} | keys),
+            "config (non-secret)": (.config // {} | with_entries(select(.key | test("token|secret|key|sas"; "i") | not))),
+            "storage-credentials prefixes": [(.["storage-credentials"] // [])[] | .prefix],
+            "top-level keys": keys,
+            "metadata keys": (.metadata | keys)
+          }'
+          echo "every distinct abfss authority/prefix in the response:"
+          echo "$load" | grep -o 'abfss://[^"/]*/[^"/]*' | sort | uniq -c
