@@ -1,4 +1,5 @@
 from scripts.data_generators.tests.base import IcebergTest
+from scripts.data_generators.tests.v4_fixture.reference_leaf import reference_writer
 
 
 @IcebergTest.register()
@@ -19,4 +20,6 @@ class Test(IcebergTest):
         assert current.rootManifestLocation().endswith(".parquet")
         assert previous.manifestListLocation().endswith(".avro")
         rows = spark.sql(f"SELECT id FROM {self.qualified_name} VERSION AS OF {previous.snapshotId()}").collect()
-        assert [row.id for row in rows] == [11]
+        assert sorted(row.id for row in rows) == [11, 12]
+        with reference_writer(spark, table) as writer:
+            writer.maskUpgradedManifest()

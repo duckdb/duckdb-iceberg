@@ -1,8 +1,24 @@
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.data_generators.tests.base import IcebergTest
+
+
+@contextmanager
+def reference_writer(spark, table):
+    # Iceberg's manifest writer is package-private. Compile against the driver
+    # jar and load the helper in the same JVM package and class loader.
+    jvm = spark.sparkContext._jvm
+    iceberg_class = table.getClass()
+    jar = iceberg_class.getProtectionDomain().getCodeSource().getLocation().toURI()
+    javac = Path(jvm.java.lang.System.getProperty("java.home")) / "bin" / "javac"
+    source = Path(__file__).with_name("ReferenceLeafWriter.java")
+    with TemporaryDirectory() as classes:
+        subprocess.run([javac, "-cp", jvm.java.io.File(jar).getPath(), "-d", classes, source], check=True)
+        iceberg_class.getClassLoader().addURL(jvm.java.io.File(classes).toURI().toURL())
+        yield jvm.org.apache.iceberg.ReferenceLeafWriter(table)
 
 
 @IcebergTest.register()
@@ -31,18 +47,8 @@ class Test(IcebergTest):
         table.refresh()
         assert table.currentSnapshot() is None
         (staged,) = table.snapshots()
-        # Iceberg's manifest writer is package-private. Compile against the actual
-        # driver jar and load the helper in the same JVM package and class loader.
-        iceberg_class = table.getClass()
-        jar = iceberg_class.getProtectionDomain().getCodeSource().getLocation().toURI()
-        javac = Path(jvm.java.lang.System.getProperty("java.home")) / "bin" / "javac"
-        with TemporaryDirectory() as classes:
-            subprocess.run(
-                [javac, "-cp", jvm.java.io.File(jar).getPath(), "-d", classes, self.test_dir / "ReferenceLeafWriter.java"],
-                check=True,
-            )
-            iceberg_class.getClassLoader().addURL(jvm.java.io.File(classes).toURI().toURL())
-            jvm.org.apache.iceberg.ReferenceLeafWriter(table).publish(staged)
+        with reference_writer(spark, table) as writer:
+            writer.publish(staged)
 
         spark.catalog.refreshTable(self.qualified_name)
         table.refresh()

@@ -162,7 +162,7 @@ void IcebergScanPlanner::InitializeView() const {
 	auto &committed_data = GetScanPlanProvider().DataManifests();
 	for (auto &manifest : committed_data) {
 		data_scan.manifests.emplace_back(manifest);
-		data_scan.matching_manifests.push_back(ManifestMayMatch(pruner, manifest));
+		data_scan.matching_manifests.push_back(GetSnapshot().HasRootManifest() || ManifestMayMatch(pruner, manifest));
 	}
 	for (auto &manifest : GetScanPlanProvider().TransactionDataManifests()) {
 		auto &metadata = manifest.get().manifest_metadata;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/metadata/manifest/iceberg_avro_manifest.hpp"
+#include "core/metadata/manifest/mumbling_bitmap.hpp"
 #include "core/metadata/partition/iceberg_partition.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/shared_ptr.hpp"
@@ -84,6 +85,10 @@ struct IcebergTrackedDataFile : public IcebergTrackedFileFields {
 
 //! Manifest statistics on the root entry. Its target determines manifest_info.format_version.
 struct IcebergManifestInfo {
+	bool IsMasked(idx_t position) const {
+		return dv && position < MUMBLING_MAX_POSITIONS && dv->contains(static_cast<uint32_t>(position));
+	}
+
 	//! Physical positions of all non-live entries in the referenced manifest.
 	optional<roaring::Roaring> dv;
 	int32_t added_files_count = 0;

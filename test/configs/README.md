@@ -97,8 +97,9 @@ because its `modify` method currently accepts only data-file deletion vectors.
 
 `v4_fixture.reference_upgrade` starts with a V3 append. Spark upgrades the table
 to V4 and appends again, carrying the original Avro data manifest into the new
-root. DuckDB reads the V3 snapshot and checks the unsupported-child error on the
-current snapshot.
+root. The JVM writer then masks the first Avro file entry and puts the direct data
+file in a Parquet leaf. DuckDB reads all three snapshots and checks the surviving
+files' row IDs, sequence numbers, and scan tasks.
 
 The native planner's concurrency test reads two JVM-written leaves from
 `data/persistent/leaf_planning_manifests`. Regeneration instructions are in

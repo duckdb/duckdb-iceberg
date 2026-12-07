@@ -19,6 +19,7 @@
 namespace duckdb {
 
 struct IcebergPartitionSpec;
+struct IcebergDataManifestRef;
 
 using sequence_number_t = int64_t;
 
@@ -148,10 +149,15 @@ struct IcebergManifestFile : public IcebergManifest {
 	//! ADDED entries become EXISTING and explicit identities are preserved. Previously DELETED entries are
 	//! dropped: a tombstone belongs only to the snapshot that deleted the file (Apache Iceberg semantics).
 	vector<IcebergManifestEntry> PrepareEntriesForRewrite(vector<IcebergManifestEntry> entries) const;
+	optional<idx_t> DeclaredEntryCount() const;
+	void ValidateHeader(const IcebergManifestMetadata &header) const;
+	void ValidateRootEntryCount(idx_t actual) const;
 
 	string manifest_path;
 	int64_t manifest_length;
 	int64_t added_snapshot_id;
+	//! For an Avro child of a Parquet root, the entry count and visibility bitmap belong to this snapshot.
+	shared_ptr<const IcebergDataManifestRef> root_reference;
 };
 
 struct IcebergManifestListEntry {

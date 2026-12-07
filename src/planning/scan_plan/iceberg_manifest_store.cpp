@@ -116,7 +116,9 @@ void IcebergManifestStore::LoadManifestList() {
 				committed_delete_manifests.push_back(std::move(manifest_list_entry));
 			}
 		}
+	}
 
+	if (!committed_data_manifests.empty()) {
 		auto &data_manifests = committed_data_manifests;
 		eagerly_loaded_data_manifests.resize(data_manifests.size(), false);
 		vector<idx_t> manifests_to_eagerly_load;
@@ -137,27 +139,28 @@ void IcebergManifestStore::LoadManifestList() {
 				continue;
 			}
 
-			auto &counts = manifest.counts;
-			if (!counts || !counts->FilesComplete()) {
+			auto &file = list_entry.GetFile();
+			auto count = file.DeclaredEntryCount();
+			if (!count) {
 				manifests_to_eagerly_load.push_back(manifest_idx);
 				continue;
 			}
 
-			idx_t reserve_size =
-			    *counts->existing_files_count + *counts->added_files_count + *counts->deleted_files_count;
-			//! Every entry takes at least one byte of the manifest: counts beyond its length cannot be reserved
-			//! exactly, so load the manifest eagerly like one without counts
-			auto manifest_length = list_entry.GetFile().manifest_length;
-			if (manifest_length > 0 && reserve_size > static_cast<idx_t>(manifest_length)) {
+			idx_t reserve_size = *count;
+			// Legacy manifest-list counts can be unreliable. A root declares the physical record count,
+			// which the Avro reader checks against the decoded entries.
+			auto manifest_length = file.manifest_length;
+			if (!file.root_reference && manifest_length > 0 && reserve_size > static_cast<idx_t>(manifest_length)) {
 				manifests_to_eagerly_load.push_back(manifest_idx);
 				continue;
 			}
 			if (reserve_size > max_reserved_entries) {
 				throw InvalidConfigurationException(
-				    "Manifest '%s' declares %llu entries in the manifest list, which exceeds the current limit of %llu "
+				    "Manifest '%s' declares %llu entries in the %s, which exceeds the current limit of %llu "
 				    "entries reserved per manifest. Raise the limit with SET %s (the maximum is %llu)",
-				    list_entry.GetFile().manifest_path, reserve_size, max_reserved_entries,
-				    MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE, MAX_MAX_RESERVED_MANIFEST_ENTRIES);
+				    file.manifest_path, reserve_size, file.root_reference ? "root manifest" : "manifest list",
+				    max_reserved_entries, MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE,
+				    MAX_MAX_RESERVED_MANIFEST_ENTRIES);
 			}
 			// Reserve only selected cache misses, immediately before their Avro scan.
 		}
@@ -261,8 +264,11 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 			tasks.push_back(make_uniq<AvroManifestReadTask>(*data_manifest_read_state, read_state));
 		}
 		executor.ScheduleTasks(std::move(tasks));
-	} else if (!leaf_manifests.empty()) {
-		data_manifest_read_state = make_uniq<IcebergManifestScanningState>(context.context);
+	}
+	if (!leaf_manifests.empty()) {
+		if (!data_manifest_read_state) {
+			data_manifest_read_state = make_uniq<IcebergManifestScanningState>(context.context);
+		}
 		ScheduleLeafManifests(data_manifest_read_state->executor);
 	}
 
@@ -488,7 +494,7 @@ IcebergManifestStore::~IcebergManifestStore() {
 		return;
 	}
 	auto &state = *data_manifest_read_state;
-	if (state.scan) {
+	if (state.scan && leaf_manifests.empty()) {
 		try {
 			// An early LIMIT still finishes selected Avro reads for the manifest cache.
 			state.executor.WorkOnTasks();

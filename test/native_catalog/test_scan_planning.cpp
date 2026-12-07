@@ -182,7 +182,7 @@ TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-p
 		// Missing NaN counts are distinct from an explicit zero. Bounds omit NaNs in either case.
 		for (int64_t nan_count : {-1, 0, 1}) {
 			CAPTURE(nan_count);
-			vector<IcebergManifestEntry> files(3);
+			auto &files = manifest.manifest_entries.emplace(3);
 			vector<IcebergResolvedDataFile> entries;
 			for (idx_t i = 0; i < files.size(); i++) {
 				auto &file = files[i].data_file;
@@ -199,7 +199,7 @@ TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-p
 				if (nan_count >= 0) {
 					file.nan_value_counts[17] = nan_count;
 				}
-				entries.push_back(binding.BindEntry(files[i]));
+				entries.push_back(binding.BindEntry(i));
 			}
 
 			IcebergScanOrder order;
@@ -243,7 +243,7 @@ TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips d
 		BoundIcebergManifestListEntry binding(manifest, IcebergRowLineageMode::NONE);
 
 		// Bounds [1, 1], [2, 2], [3, 3] and [4, 4]. Only file 1 has no NaN count, so it can hold NaN.
-		vector<IcebergManifestEntry> files(4);
+		auto &files = manifest.manifest_entries.emplace(4);
 		auto apply = [&](OrderByStatistics order_by, OrderType order_type, idx_t limit) {
 			vector<IcebergResolvedDataFile> entries;
 			for (idx_t i = 0; i < files.size(); i++) {
@@ -261,7 +261,7 @@ TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips d
 				if (i != 1) {
 					file.nan_value_counts[17] = 0;
 				}
-				entries.push_back(binding.BindEntry(files[i]));
+				entries.push_back(binding.BindEntry(i));
 			}
 			IcebergScanOrder order;
 			order.Set(make_uniq<RowGroupOrderOptions>(StorageIndex(0), order_by, order_type,
@@ -1805,7 +1805,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(entry.GetFileSequenceNumber(file) == 100);
 	REQUIRE(entry.GetSnapshotId(file) == 200);
 	BoundIcebergManifestListEntry binding(second[0], IcebergRowLineageMode::NONE);
-	auto rebound = binding.BindEntry(entry);
+	auto rebound = binding.BindEntry(0);
 	REQUIRE(rebound.partition_spec_id == file.partition_spec_id);
 	REQUIRE(rebound.sequence_number == 100);
 	REQUIRE(rebound.row_lineage_mode == IcebergRowLineageMode::NONE);

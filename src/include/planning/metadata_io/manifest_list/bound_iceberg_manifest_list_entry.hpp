@@ -11,14 +11,15 @@ public:
 	                                       IcebergRowLineageMode row_lineage_mode = IcebergRowLineageMode::COMMITTED);
 
 public:
-	IcebergResolvedDataFile BindEntry(const IcebergManifestEntry &entry);
+	//! Bind in physical entry order so inherited row IDs advance across masked files.
+	IcebergResolvedDataFile BindEntry(idx_t position);
 
 public:
 	const IcebergManifestListEntry &entry;
 	const IcebergRowLineageMode row_lineage_mode;
 
 private:
-	optional<idx_t> next_row_id;
+	optional<int64_t> next_row_id;
 };
 
 } // namespace duckdb

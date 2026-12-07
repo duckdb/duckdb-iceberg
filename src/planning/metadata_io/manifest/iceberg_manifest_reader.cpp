@@ -53,11 +53,6 @@ void ManifestReader::Read() {
 	//! before this reader can produce chunks.
 	D_ASSERT(manifest_file.manifest_metadata);
 	auto &manifest_metadata = *manifest_file.manifest_metadata;
-	if (!scan_info.partition_types_by_spec.count(manifest_metadata.partition_spec_id)) {
-		throw InvalidConfigurationException("Manifest file '%s' key-value metadata references partition-spec-id: "
-		                                    "%d, which is absent from the manifest scan",
-		                                    manifest_file.GetFile().manifest_path, manifest_metadata.partition_spec_id);
-	}
 
 	vector<IcebergManifestEntry> decoded_entries;
 	ReadChunk(scan_info, manifest_metadata, decoded_entries);

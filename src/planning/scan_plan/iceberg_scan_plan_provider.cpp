@@ -56,9 +56,8 @@ void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
 		scan.files.reserve(count);
 		if (manifest_idx) {
 			auto &manifest = scan.manifests[*manifest_idx];
-			auto &entries = manifest.entry.GetManifestEntries();
 			for (idx_t i = 0; i < count; i++) {
-				scan.files.push_back(manifest.BindEntry(entries[cursor.current_batch_offset + i]));
+				scan.files.push_back(manifest.BindEntry(cursor.current_batch_offset + i));
 			}
 		} else {
 			auto &files = std::get<vector<IcebergManifestDataFile>>(batch.source);
