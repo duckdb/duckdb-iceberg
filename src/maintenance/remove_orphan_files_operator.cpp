@@ -269,7 +269,7 @@ struct CatalogPathAlias {
 	}
 
 	rest_api_objects::TableMetadata Translate(const rest_api_objects::TableMetadata &source) const {
-		auto result = source;
+		auto result = source.Copy();
 		if (!Active()) {
 			return result;
 		}
@@ -342,7 +342,7 @@ CatalogPathAlias ResolveCatalogPathAlias(FileSystem &fs, const IcebergFileSecret
 	if (!contents.location || !catalog.location || *contents.location == *catalog.location) {
 		return none;
 	}
-	auto same_version = contents;
+	auto same_version = contents.Copy();
 	same_version.location = catalog.location;
 	if (!CatalogMetadataFileMismatch(catalog, same_version).empty()) {
 		return none;
