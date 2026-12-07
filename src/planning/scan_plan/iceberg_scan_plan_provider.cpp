@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 
 #include "catalog/rest/api/iceberg_expression.hpp"
@@ -65,7 +66,7 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 	unique_ptr<IcebergScanPlanProvider> provider;
 	if (server_side_planning_enabled) {
 		auto &table_info = table_entry->table_info;
-		if (table_info.catalog.supported_urls.count(IcebergServerSideScanPlanning::PLAN_ENDPOINT)) {
+		if (table_info.catalog.GetBackend().SupportsServerSideScanPlanning()) {
 			rest_api_objects::PlanTableScanRequest request;
 			request.snapshot_id = context.snapshot.snapshot->snapshot_id;
 			request.case_sensitive = true;

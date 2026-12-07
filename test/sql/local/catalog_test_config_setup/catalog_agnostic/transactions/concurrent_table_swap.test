@@ -67,7 +67,7 @@ DROP TABLE my_datalake.default.accounts;
 statement error con1
 ALTER TABLE my_datalake.default.external_accounts RENAME TO accounts;
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok con1
 ABORT;

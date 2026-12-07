@@ -1,3 +1,5 @@
+#include "catalog/iceberg_catalog_backend.hpp"
+#include "catalog/iceberg_namespace_utils.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
 
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -68,7 +70,7 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 		auto lookup_name = Identifier(name);
 		if (lookup_name == default_schema) {
 			// Verify the default schema does exist
-			if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, name)) {
+			if (!ic_catalog.GetBackend().SchemaExists(context, name)) {
 				if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 					return nullptr;
 				}
@@ -82,7 +84,7 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 			}
 		}
 		// assume schema exists to avoid extra roundtrip
-		auto schema_entry = MakeEntryInternal(iceberg_transaction, IRCAPI::ParseSchemaName(name));
+		auto schema_entry = MakeEntryInternal(iceberg_transaction, IcebergNamespaceUtils::ParseSchemaName(name));
 		auto inserted_entry = CreateEntryInternal(std::move(schema_entry));
 		iceberg_transaction.schemas.emplace(name, inserted_entry);
 		return inserted_entry.get();

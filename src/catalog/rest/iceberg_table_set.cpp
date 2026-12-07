@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/iceberg_view_entry.hpp"
 
@@ -52,8 +53,10 @@ bool IcebergTableSet::FillEntry(ClientContext &context, IcebergTable &table) {
 		}
 	}
 	auto publication = ic_catalog.table_request_cache.BeginLoad(table.GetTableKey());
-	return ApplyLoadResult(context, table, IRCAPI::GetTable(context, ic_catalog, schema, table.name, publication.get()),
-	                       *publication);
+	return ApplyLoadResult(
+	    context, table,
+	    ic_catalog.GetBackend().LoadTable(context, schema.namespace_items, table.name, publication.get()),
+	    *publication);
 }
 
 bool IcebergTableSet::TryFillEntryFromCache(ClientContext &context, IcebergTable &table) {
@@ -468,7 +471,7 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 	// Immediately create the table with stage_create = true to get metadata & data location(s)
 	// transaction commit will either commit with data (OR) create the table with stage_create = false
 	auto new_table_result = make_shared_ptr<const IcebergLoadTableResponse>(
-	    IRCAPI::CommitNewTable(context, catalog, schema.namespace_items, create_table_request));
+	    catalog.GetBackend().CreateTable(context, schema.namespace_items, create_table_request));
 
 	auto key = IcebergTable::GetTableKey(catalog, schema.namespace_items, info.GetTableName().GetIdentifierName());
 	if (!catalog.attach_options.stage_create_tables) {
@@ -637,7 +640,7 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetEntry(ClientContext &context, con
 	// path separators before routing, so use the listing to rule out absent path names.
 	// Listed entries and transaction-local tables still take precedence over files.
 	if (table_name.find_first_of("/\\") != string::npos &&
-	    EntryMissingFromListing(IRCAPI::GetTables(context, ic_catalog, schema), table_name)) {
+	    EntryMissingFromListing(ic_catalog.GetBackend().ListTables(context, schema.namespace_items), table_name)) {
 		return nullptr;
 	}
 	auto new_version = IcebergTable::CreatePlaceholder(ic_catalog, schema, table_name);
@@ -670,7 +673,7 @@ const unordered_set<string> &IcebergTableSet::LoadViewEntries(ClientContext &con
 	}
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	IcebergListViewsResult views;
-	if (ic_catalog.supported_urls.count("GET /v1/{prefix}/namespaces/{namespace}/views")) {
+	if (ic_catalog.GetBackend().SupportsListViews()) {
 		IcebergRequestExecutor executor(context, ic_catalog);
 		auto result = executor.Schedule(IcebergListViewsRequest(schema.namespace_items));
 		views = executor.WaitAndTakeResult(*result);
@@ -726,19 +729,18 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetViewEntry(ClientContext &context,
 	}
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	// Check if the view endpoint is supported
-	if (ic_catalog.supported_urls.find("GET /v1/{prefix}/namespaces/{namespace}/views/{view}") ==
-	    ic_catalog.supported_urls.end()) {
+	if (!ic_catalog.GetBackend().SupportsViews()) {
 		return nullptr;
 	}
 
 	// Apply the same file-path probe handling as table lookup, after local view resolution.
-	if (view_name.find_first_of("/\\") != string::npos &&
-	    ic_catalog.supported_urls.count("GET /v1/{prefix}/namespaces/{namespace}/views") &&
-	    EntryMissingFromListing(IRCAPI::GetViews(context, ic_catalog, schema), view_name)) {
+	if (view_name.find_first_of("/\\") != string::npos && ic_catalog.GetBackend().SupportsListViews() &&
+	    EntryMissingFromListing(ic_catalog.GetBackend().ListViews(context, schema.namespace_items), view_name)) {
 		return nullptr;
 	}
 
-	return ApplyViewLoadResult(context, view_name, IRCAPI::GetView(context, ic_catalog, schema, view_name));
+	return ApplyViewLoadResult(context, view_name,
+	                           ic_catalog.GetBackend().LoadView(context, schema.namespace_items, view_name));
 }
 
 optional_ptr<CatalogEntry> IcebergTableSet::ApplyViewLoadResult(ClientContext &context, const string &view_name,
@@ -857,7 +859,7 @@ void IcebergTableSet::ScanViews(ClientContext &context, const std::function<void
 		optional_ptr<CatalogEntry> local;
 		// Keep file-path probes on the ordinary lookup path, including their listing checks.
 		if (!TryGetLocalViewEntry(context, load.name, local) && load.name.find_first_of("/\\") == string::npos &&
-		    ic_catalog.supported_urls.count("GET /v1/{prefix}/namespaces/{namespace}/views/{view}")) {
+		    ic_catalog.GetBackend().SupportsViews()) {
 			load.result = executor.Schedule(IcebergLoadViewRequest(schema.namespace_items, load.name));
 		}
 		pending.push_back(std::move(load));

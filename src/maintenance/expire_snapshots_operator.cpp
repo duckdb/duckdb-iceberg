@@ -5,6 +5,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_namespace_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
@@ -24,7 +25,7 @@ vector<LogicalType> ExpireSnapshotsResultTypes() {
 
 IcebergTable &LoadTransactionVisibleTable(ClientContext &context, const QualifiedName &table_name,
                                           IcebergCatalog &catalog, IcebergTransaction &transaction) {
-	auto namespace_items = IRCAPI::ParseSchemaName(IcebergCatalog::GetNamespaceKey(table_name.SchemaPath()));
+	auto namespace_items = IcebergNamespaceUtils::ParseSchemaName(IcebergCatalog::GetNamespaceKey(table_name.SchemaPath()));
 	auto table_key = IcebergTable::GetTableKey(catalog, namespace_items, table_name.Name().GetIdentifierName());
 	auto transaction_state = transaction.GetLatestTableState(table_key);
 	if (!transaction_state) {

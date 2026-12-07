@@ -169,20 +169,41 @@ public:
 	                                  const vector<string> &namespace_items);
 	static bool VerifyTableExistence(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
 	                                 const string &table);
+	static bool VerifyTableExistence(ClientContext &context, IcebergCatalog &catalog,
+	                                 const vector<string> &namespace_items, const string &table);
 	static vector<string> ParseSchemaName(const string &namespace_name);
+	static IcebergLoadTableResult LoadTableREST(ClientContext &context, IcebergCatalog &catalog,
+	                                            const vector<string> &namespace_items, const string &table_name,
+	                                            const shared_ptr<const IcebergLoadTableResponse> &cached_result,
+	                                            const string &etag);
+	static IcebergListTablesResult ListTablesREST(ClientContext &context, IcebergCatalog &catalog,
+	                                              const vector<string> &namespace_items, bool allow_forbidden = true);
+	static IcebergListSchemasResult ListSchemasREST(ClientContext &context, IcebergCatalog &catalog,
+	                                                const vector<string> &parent);
+	static IcebergListViewsResult ListViewsREST(ClientContext &context, IcebergCatalog &catalog,
+	                                            const vector<string> &namespace_items);
+	static IcebergLoadViewResult LoadViewREST(ClientContext &context, IcebergCatalog &catalog,
+	                                          const vector<string> &namespace_items, const string &view_name);
 	static IcebergLoadTableResult GetTable(ClientContext &context, IcebergCatalog &catalog,
 	                                       const IcebergSchemaEntry &schema, const string &table_name,
 	                                       optional_ptr<const LoadTableCachePublication> publication = nullptr);
 	static APIResult<IRCAPICredentials> GetTableCredentials(ClientContext &context, IcebergCatalog &catalog,
 	                                                        const IcebergSchemaEntry &schema, const string &table_name);
+	static APIResult<IRCAPICredentials> GetTableCredentials(ClientContext &context, IcebergCatalog &catalog,
+	                                                        const vector<string> &namespace_items,
+	                                                        const string &table_name);
 	static APIResult<unique_ptr<const rest_api_objects::GetNamespaceResponse>>
 	GetNamespace(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema);
+	static APIResult<unique_ptr<const rest_api_objects::GetNamespaceResponse>>
+	GetNamespace(ClientContext &context, IcebergCatalog &catalog, const vector<string> &namespace_items);
 	static IcebergListSchemasResult GetSchemas(ClientContext &context, IcebergCatalog &catalog,
 	                                           const vector<string> &parent);
 	static CommitResult CommitTableUpdate(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
 	                                      const string &table_name, const string &body);
 	static void CommitTableDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
 	                              const string &table_name);
+	static void CommitTableDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
+	                              const string &table_name, bool purge_requested);
 	static void CommitTableRename(ClientContext &context, IcebergCatalog &catalog, const string &body);
 	static CommitResult CommitMultiTableUpdate(ClientContext &context, IcebergCatalog &catalog, const string &body);
 	//! returns false if the namespace already exists
@@ -206,6 +227,8 @@ public:
 	static IcebergLoadViewResult GetView(ClientContext &context, IcebergCatalog &catalog,
 	                                     const IcebergSchemaEntry &schema, const string &view_name);
 	static void CommitNewView(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
+	                          const string &json_body);
+	static void CommitNewView(ClientContext &context, IcebergCatalog &catalog, const vector<string> &namespace_items,
 	                          const string &json_body);
 	static void CommitViewDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
 	                             const string &view_name);

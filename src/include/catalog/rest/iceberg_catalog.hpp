@@ -22,6 +22,7 @@ namespace rest_api_objects {
 class CatalogConfig;
 }
 
+class IcebergCatalogBackend;
 class IcebergSchemaEntry;
 struct IcebergTable;
 
@@ -203,6 +204,9 @@ public:
 	//! Whether or not this is an in-memory Iceberg database
 	bool InMemory() override;
 	string GetDBPath() override;
+	IcebergCatalogBackend &GetBackend();
+	const IcebergCatalogBackend &GetBackend() const;
+	void SetBackend(unique_ptr<IcebergCatalogBackend> backend_p);
 	//! Allow ATTACH OR REPLACE to actually re-attach when iceberg-specific options change
 	bool HasConflictingAttachOptions(const string &path, const AttachOptions &options) override;
 	void SetAttachOptions(const unordered_map<string, Value> &options);
@@ -234,6 +238,7 @@ private:
 	string warehouse;
 	//! Normalized attach options (after core stripping) used to detect a conflicting ATTACH OR REPLACE
 	unordered_map<string, Value> normalized_attach_options;
+	unique_ptr<IcebergCatalogBackend> backend;
 
 public:
 	unordered_set<string> supported_urls;

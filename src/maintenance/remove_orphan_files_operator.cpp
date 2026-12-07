@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "maintenance/remove_orphan_files_operator.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -323,7 +324,7 @@ void FindOrphanNamespace(ClientContext &context, IcebergCatalog &catalog, const 
                          idx_t start, vector<string> &prefix, vector<string> &match) {
 	if (level == path.size()) {
 		context.InterruptCheck();
-		if (IRCAPI::VerifySchemaExistence(context, catalog, prefix)) {
+		if (catalog.GetBackend().SchemaExists(context, prefix)) {
 			if (!match.empty()) {
 				throw InvalidInputException("%s: ambiguous Iceberg namespace '%s'", REMOVE_ORPHAN_FILES_NAME,
 				                            IcebergCatalog::GetNamespaceKey(path));
@@ -401,7 +402,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		                           REMOVE_ORPHAN_FILES_NAME, name);
 	}
 	auto load_table = [&](optional_ptr<const IcebergTableMetadata> expected) {
-		auto load_result = IRCAPI::GetTable(context, catalog, schema, name);
+		auto load_result = catalog.GetBackend().LoadTable(context, schema.namespace_items, name);
 		if (load_result.error_) {
 			throw HTTPException(
 			    {{"status_code", std::to_string(static_cast<int>(load_result.status_))},

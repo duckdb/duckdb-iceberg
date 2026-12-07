@@ -108,7 +108,7 @@ create table my_datalake.default.test_horizon_mixed_empty_create (id int, label 
 statement error
 insert into my_datalake.default.test_horizon_mixed_existing values (3, 'mixed');
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it would require multiple table commit requests without atomic multi-table commit support
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it would require multiple table commit requests without atomic multi-table commit support
 
 statement ok
 rollback;
@@ -174,7 +174,7 @@ insert into my_datalake.default.test_horizon_guard_a values (11, 'tx');
 statement error
 insert into my_datalake.default.test_horizon_guard_b values (22, 'tx');
 ----
-<REGEX>:.*TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically.*
+<REGEX>:.*TransactionContext Error: Iceberg catalog cannot commit this transaction atomically.*
 
 statement ok
 rollback;
@@ -193,7 +193,7 @@ insert into my_datalake.default.test_horizon_guard_a values (11, 'tx');
 statement error
 alter table my_datalake.default.test_horizon_guard_a rename to test_horizon_guard_d;
 ----
-<REGEX>:.*TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically.*
+<REGEX>:.*TransactionContext Error: Iceberg catalog cannot commit this transaction atomically.*
 
 statement ok
 rollback;
@@ -210,7 +210,7 @@ insert into my_datalake.default.test_horizon_guard_a values (11, 'tx');
 statement error
 drop table my_datalake.default.test_horizon_guard_a;
 ----
-<REGEX>:.*TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically.*
+<REGEX>:.*TransactionContext Error: Iceberg catalog cannot commit this transaction atomically.*
 
 statement ok
 rollback;
@@ -227,7 +227,7 @@ alter table my_datalake.default.test_horizon_guard_a rename to test_horizon_guar
 statement error
 insert into my_datalake.default.test_horizon_guard_d values (44, 'tx');
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 rollback;
@@ -244,7 +244,7 @@ drop table my_datalake.default.test_horizon_guard_c;
 statement error
 insert into my_datalake.default.test_horizon_guard_b values (33, 'tx');
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 rollback;
@@ -262,7 +262,7 @@ select 4 as id, 'new' as label;
 statement error
 alter table my_datalake.default.test_horizon_guard_d rename to test_horizon_guard_d_renamed;
 ----
-<REGEX>:.*TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically.*
+<REGEX>:.*TransactionContext Error: Iceberg catalog cannot commit this transaction atomically.*
 
 statement ok
 rollback;

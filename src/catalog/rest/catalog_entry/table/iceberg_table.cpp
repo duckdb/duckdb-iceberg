@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -942,7 +943,9 @@ bool IcebergTable::HasTransactionUpdates() const {
 
 void IcebergTable::RefreshFromCatalog(ClientContext &context) {
 	auto publication = catalog.table_request_cache.BeginLoad(GetTableKey());
-	ApplyRefreshResult(context, IRCAPI::GetTable(context, catalog, schema, name, publication.get()), *publication);
+	ApplyRefreshResult(
+	    context, catalog.GetBackend().LoadTable(context, schema.namespace_items, name, publication.get()),
+	    *publication);
 }
 
 void IcebergTable::ApplyRefreshResult(ClientContext &context, IcebergLoadTableResult get_table_result,

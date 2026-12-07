@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "common/iceberg_decimal.hpp"
 
@@ -282,7 +283,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 
 	// The view is only sent at commit, so reject catalogs without a create view endpoint here.
 	const auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-	if (!ic_catalog.supported_urls.count("POST /v1/{prefix}/namespaces/{namespace}/views")) {
+	if (!ic_catalog.GetBackend().SupportsCreateViews()) {
 		throw NotImplementedException("This Iceberg REST catalog server does not support creating views");
 	}
 
@@ -1358,7 +1359,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 			return view_entry;
 		}
 		// verify the schema exists
-		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, GetNamespaceKey())) {
+		if (!ic_catalog.GetBackend().SchemaExists(context, GetNamespaceKey())) {
 			// set exists to false here
 			// we would like to throw an error, but this code is also called when listing schemas,
 			// and throwing an error will abort the listing process.

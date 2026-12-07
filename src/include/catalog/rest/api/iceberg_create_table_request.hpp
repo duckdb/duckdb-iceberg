@@ -33,6 +33,12 @@ public:
 	static int32_t AssignReplacementFieldIds(IcebergTableSchema &schema, const IcebergTableMetadata &metadata);
 	string CreateTableToJSON(bool stage_create) const;
 	static void PopulateSchema(JSONWriter &writer, JSONMutableValue schema_json, const IcebergTableSchema &schema);
+	const string &GetName() const {
+		return name;
+	}
+	const string &GetLocation() const {
+		return location;
+	}
 
 private:
 	string name;

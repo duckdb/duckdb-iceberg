@@ -101,7 +101,7 @@ alter table my_datalake.default.renamed_table2 rename to renamed_table3
 statement error
 alter table my_datalake.default.renamed_table3 rename to renamed_table1
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 rollback
@@ -224,7 +224,7 @@ select * from my_datalake.default.renamed_table1 order by i
 statement error
 alter table my_datalake.default.renamed_table1 rename to renamed_table2
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 commit
@@ -243,7 +243,7 @@ select * from my_datalake.default.renamed_table2 order by i
 statement error
 insert into my_datalake.default.renamed_table2 values (30);
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 rollback
@@ -334,7 +334,7 @@ drop table my_datalake.default.renamed_table2;
 statement error
 alter table my_datalake.default.renamed_table1 rename to renamed_table2;
 ----
-TransactionContext Error: Iceberg REST Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+TransactionContext Error: Iceberg catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
 
 statement ok
 rollback

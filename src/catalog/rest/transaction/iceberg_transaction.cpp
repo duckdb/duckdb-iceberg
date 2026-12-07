@@ -31,6 +31,8 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/iceberg_add_snapshot.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
+#include "catalog/iceberg_catalog_backend.hpp"
+#include "catalog/iceberg_namespace_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "maintenance/expire_snapshots_cleanup.hpp"
@@ -103,17 +105,6 @@ IcebergTablePrefetch &IcebergTransaction::GetTablePrefetch(ClientContext &contex
 
 optional_ptr<IcebergTablePrefetch> IcebergTransaction::TryGetTablePrefetch() {
 	return table_prefetch.get();
-}
-
-template <class RESTObject>
-static string RESTObjectToJSONString(const RESTObject &object) {
-	JSONWriter writer;
-	writer.SetRoot(object.ToJSON(writer));
-	return writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN);
-}
-
-static string ConstructTableUpdateJSON(rest_api_objects::CommitTableRequest &table_change) {
-	return RESTObjectToJSONString(table_change);
 }
 
 static rest_api_objects::TableRequirement CreateAssertRefSnapshotIdRequirement(const IcebergSnapshot &old_snapshot) {
@@ -453,13 +444,12 @@ void IcebergTransaction::VerifyAlterUpdateAtomicity(const IcebergTransactionAlte
 	if (CanUseMultiTableCommit(alter_update)) {
 		return;
 	}
-	throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it would "
+	throw TransactionException("Iceberg catalog cannot commit this transaction atomically because it would "
 	                           "require multiple table commit requests without atomic multi-table commit support");
 }
 
 bool IcebergTransaction::MultiTableCommitAvailable() const {
-	return !catalog.attach_options.disable_multi_table_commit &&
-	       catalog.supported_urls.count("POST /v1/{prefix}/transactions/commit");
+	return catalog.GetBackend().SupportsMultiTableCommit();
 }
 
 bool IcebergTransaction::HasTableUpdate() const {
@@ -477,22 +467,22 @@ void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
 		return;
 	}
 	if (request == RequestType::VIEW || !created_views.empty() || !deleted_views.empty()) {
-		throw TransactionException("Iceberg REST Catalog cannot commit view changes atomically with other catalog "
+		throw TransactionException("Iceberg catalog cannot commit view changes atomically with other catalog "
 		                           "changes. Run each view create or drop in a separate transaction");
 	}
 	if (request == RequestType::TABLE && HasTableUpdate()) {
-		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it mixes "
+		throw TransactionException("Iceberg catalog cannot commit this transaction atomically because it mixes "
 		                           "table updates with rename/drop requests");
 	}
-	throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because the namespace "
-	                           "operation requires a separate REST request");
+	throw TransactionException("Iceberg catalog cannot commit this transaction atomically because the namespace "
+	                           "operation requires a separate catalog request");
 }
 
 case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
                                                                         const IcebergSchemaEntry &schema) {
 	auto &info = schema_properties[schema.namespace_items];
 	if (!info.properties_loaded) {
-		auto result = IRCAPI::GetNamespace(context, catalog, schema);
+		auto result = catalog.GetBackend().GetSchemaProperties(context, schema.namespace_items);
 		if (result.error_) {
 			throw HTTPException(
 			    StringUtil::Format("GetNamespace endpoint returned response code %s with message \"%s\"",
@@ -581,7 +571,7 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 		try {
 			//! The committed metadata decides what is still reachable; the reads use this table's credentials.
 			table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
-			auto get_table_result = IRCAPI::GetTable(context, catalog, table.schema, table.name);
+			auto get_table_result = catalog.GetBackend().LoadTable(context, table.schema.namespace_items, table.name);
 			if (get_table_result.error_) {
 				throw HTTPException(StringUtil::Format(
 				    "GetTableInformation endpoint returned response code %s with message \"%s\"",
@@ -673,7 +663,7 @@ void IcebergTransaction::Commit() {
 	if (requests > 1) {
 		// Staging checks enforce this invariant. Fail closed before publishing if a write path missed a check.
 		Rollback();
-		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it has "
+		throw TransactionException("Iceberg catalog cannot commit this transaction atomically because it has "
 		                           "multiple pending catalog write requests");
 	}
 
@@ -750,8 +740,7 @@ void IcebergTransaction::DoTableRename(IcebergTransactionRenameUpdate &rename_up
 	request.source.name = table_name;
 	request.destination._namespace.value = schema.namespace_items;
 	request.destination.name = new_name;
-	auto transaction_json = RESTObjectToJSONString(request);
-	IRCAPI::CommitTableRename(context, catalog, transaction_json);
+	catalog.GetBackend().RenameTable(context, request);
 
 	if (catalog.attach_options.max_table_staleness_micros.IsValid()) {
 		//! The shared cache must only change once the catalog rename is durable.
@@ -778,28 +767,27 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 			backoff.emplace(transaction_info.retry_config);
 		}
 
-		auto transaction_json = RESTObjectToJSONString(transaction_info.request);
-		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json);
+		auto result = catalog.GetBackend().CommitMultiTable(context, transaction_info.request);
 		if (result.Success()) {
 			return;
 		}
 		if (!CommitIsRetryable(transaction_info.retryable, transaction_info.retry_config.num_retries, result,
 		                       attempt)) {
-			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
+			result.Throw(catalog.GetBackend().GetEndpointDescription());
 		}
 		CleanupMetadataFiles(context, transaction_info.created_metadata_files);
 		RefreshRetryTables(alter_update, transaction_info.table_keys, context);
 		//! Back off before the next attempt to de-synchronize concurrent writers; stop if the
 		//! cumulative retry budget (commit.retry.total-timeout-ms) would be exceeded.
 		if (!backoff->WaitBeforeRetry(attempt)) {
-			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
+			result.Throw(catalog.GetBackend().GetEndpointDescription());
 		}
 	}
 }
 
 void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdate &alter_update,
                                                     ClientContext &context) {
-	D_ASSERT(catalog.supported_urls.count("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"));
+	D_ASSERT(catalog.GetBackend().SupportsTableCommit());
 	auto table_info = GetSingleUpdatedTable(alter_update);
 	if (!table_info) {
 		return;
@@ -816,16 +804,15 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		auto &table_change = table_transaction_info.request;
 		D_ASSERT(table_change.identifier);
 		auto &identifier = *table_change.identifier;
-		auto transaction_json = ConstructTableUpdateJSON(table_change);
 		auto result =
-		    IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name, transaction_json);
+		    catalog.GetBackend().CommitTable(context, identifier._namespace.value, identifier.name, table_change);
 		if (result.Success()) {
 			return;
 		}
 
 		if (!CommitIsRetryable(table_transaction_info.retryable, table_transaction_info.retry_config.num_retries,
 		                       result, attempt)) {
-			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
+			result.Throw(catalog.GetBackend().GetEndpointDescription());
 		}
 		CleanupMetadataFiles(context, table_transaction_info.created_metadata_files);
 		unordered_set<string> retry_tables;
@@ -833,7 +820,7 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		RefreshRetryTables(alter_update, retry_tables, context);
 		//! Back off before the next attempt; stop if the retry budget would be exceeded.
 		if (!backoff->WaitBeforeRetry(attempt)) {
-			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
+			result.Throw(catalog.GetBackend().GetEndpointDescription());
 		}
 	}
 }
@@ -842,7 +829,8 @@ void IcebergTransaction::DoTableDeletes(IcebergTransactionDeleteUpdate &delete_u
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	auto &table = delete_update.deleted_table.get();
 	auto &table_name = table.name;
-	IRCAPI::CommitTableDelete(context, catalog, table.schema.namespace_items, table_name);
+	catalog.GetBackend().DropTable(context, table.schema.namespace_items, table_name,
+	                               catalog.attach_options.purge_requested);
 	// remove the load table result
 	ic_catalog.table_request_cache.EvictIfCurrent(table);
 	// remove the table entry from the catalog
@@ -857,14 +845,13 @@ void IcebergTransaction::DoSchemaCreates(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &created_schema : created_schemas) {
 		auto &schema_name = created_schema.first;
-		auto namespace_identifiers = IRCAPI::ParseSchemaName(schema_name);
+		auto namespace_identifiers = IcebergNamespaceUtils::ParseSchemaName(schema_name);
 
 		rest_api_objects::CreateNamespaceRequest request;
 		request._namespace.value = namespace_identifiers;
 		request.properties = case_insensitive_map_t<string>();
-		auto create_body = RESTObjectToJSONString(request);
 
-		if (!IRCAPI::CommitNamespaceCreate(context, ic_catalog, schema_name, create_body)) {
+		if (!ic_catalog.GetBackend().CreateSchema(context, request)) {
 			created_schemas.OnNamespaceExists(schema_name);
 		}
 		ic_catalog.GetSchemas().AddEntry(schema_name, created_schema.second.entry);
@@ -874,8 +861,8 @@ void IcebergTransaction::DoSchemaCreates(ClientContext &context) {
 void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &schema_name : deleted_schemas) {
-		auto namespace_identifier = IRCAPI::ParseSchemaName(schema_name);
-		IRCAPI::CommitNamespaceDrop(context, ic_catalog, namespace_identifier);
+		auto namespace_identifier = IcebergNamespaceUtils::ParseSchemaName(schema_name);
+		ic_catalog.GetBackend().DropSchema(context, namespace_identifier);
 		ic_catalog.GetSchemas().RemoveEntry(schema_name, true);
 	}
 	deleted_schemas.clear();
@@ -890,9 +877,8 @@ void IcebergTransaction::DoSchemaPropertyUpdates(ClientContext &context) {
 		request.removals = vector<string>();
 		request.removals->assign(schema_property_updates.removals.begin(), schema_property_updates.removals.end());
 		request.updates = schema_property_updates.updates;
-		auto create_body = RESTObjectToJSONString(request);
 
-		IRCAPI::CommitNamespacePropertiesUpdate(context, ic_catalog, create_body, namespace_identifiers);
+		ic_catalog.GetBackend().UpdateSchemaProperties(context, namespace_identifiers, request);
 	}
 }
 
@@ -948,21 +934,14 @@ void IcebergTransaction::DoViewCreates(ClientContext &context) {
 			throw InternalException("Cannot commit view '%s': no SQL representation available", view_name);
 		}
 
-		// Build the CreateViewRequest JSON body
-		JSONWriter writer;
-		auto root_object = writer.CreateObject();
-		writer.SetRoot(root_object);
-
-		// name
-		root_object.AddString("name", view_name.c_str());
+		// Build typed CreateViewRequest
+		rest_api_objects::CreateViewRequest request;
+		request.name = view_name;
 
 		// schema — the view's output column types
-		auto schema_obj = writer.CreateObject();
-		root_object.Add("schema", schema_obj);
-		schema_obj.AddString("type", "struct");
-		schema_obj.Add("schema-id", writer.CreateSignedInteger(0));
-		auto fields_arr = writer.CreateArray();
-		schema_obj.Add("fields", fields_arr);
+		request.schema.struct_type.type = "struct";
+		request.schema.object_1.schema_id = 0;
+		request.schema.object_1.identifier_field_ids = vector<int32_t>();
 		idx_t next_field_id = 1;
 		auto column_names = view_info->names;
 		for (idx_t i = 0; i < view_info->aliases.size(); i++) {
@@ -977,49 +956,26 @@ void IcebergTransaction::DoViewCreates(ClientContext &context) {
 			auto field = IcebergTypeHelper::CreateIcebergRestType(
 			    col_name.GetIdentifierName(), view_info->types[i], false, "", Value(),
 			    [&next_field_id]() { return next_field_id++; }, 2);
-			fields_arr.Append(field.ToJSON(writer));
+			request.schema.struct_type.fields.push_back(make_uniq<rest_api_objects::StructField>(std::move(field)));
 		}
-		auto identifier_field_ids = writer.CreateArray();
-		schema_obj.Add("identifier-field-ids", identifier_field_ids);
-		(void)identifier_field_ids;
 
 		// view-version
-		auto version_obj = writer.CreateObject();
-		root_object.Add("view-version", version_obj);
-		version_obj.Add("version-id", writer.CreateSignedInteger(1));
-		version_obj.Add("timestamp-ms",
-		                writer.CreateUnsignedInteger(Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp())));
-		version_obj.Add("schema-id", writer.CreateSignedInteger(0));
-
-		// summary
-		auto summary_obj = writer.CreateObject();
-		version_obj.Add("summary", summary_obj);
-		summary_obj.AddString("engine-name", "DuckDB");
-
-		// default-namespace
-		auto ns_arr = writer.CreateArray();
-		version_obj.Add("default-namespace", ns_arr);
-		for (auto &ns_item : schema_entry.namespace_items) {
-			ns_arr.AppendString(ns_item);
-		}
-
-		// Omit default-catalog: unqualified references belong to this REST catalog,
+		request.view_version.version_id = 1;
+		request.view_version.timestamp_ms = Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp());
+		request.view_version.schema_id = 0;
+		request.view_version.summary.emplace("engine-name", "DuckDB");
+		request.view_version.default_namespace.value = schema_entry.namespace_items;
+		// Omit default-catalog: unqualified references belong to this catalog,
 		// even when another session attaches it using a different local name.
 
-		// representations
-		auto repr_arr = writer.CreateArray();
-		version_obj.Add("representations", repr_arr);
-		auto repr_obj = writer.CreateObject();
-		repr_arr.Append(repr_obj);
-		repr_obj.AddString("type", IcebergConstants::ViewSQLRepresentationType);
-		repr_obj.AddString("sql", view_sql.c_str());
-		repr_obj.AddString("dialect", IcebergConstants::ViewDuckDBDialect);
+		rest_api_objects::ViewRepresentation repr;
+		repr.sqlview_representation.emplace();
+		repr.sqlview_representation->type = IcebergConstants::ViewSQLRepresentationType;
+		repr.sqlview_representation->sql = view_sql;
+		repr.sqlview_representation->dialect = IcebergConstants::ViewDuckDBDialect;
+		request.view_version.representations.push_back(std::move(repr));
 
-		// properties (empty)
-		root_object.Add("properties", writer.CreateObject());
-
-		auto json_body = writer.ToString();
-		IRCAPI::CommitNewView(context, catalog, schema_entry, json_body);
+		catalog.GetBackend().CreateView(context, schema_entry.namespace_items, request);
 	}
 	created_views.clear();
 }
@@ -1027,7 +983,7 @@ void IcebergTransaction::DoViewCreates(ClientContext &context) {
 void IcebergTransaction::DoViewDeletes(ClientContext &context) {
 	for (auto &deleted_view : deleted_views) {
 		auto &info = deleted_view.second;
-		IRCAPI::CommitViewDelete(context, catalog, info.namespace_items, info.view_name);
+		catalog.GetBackend().DropView(context, info.namespace_items, info.view_name);
 	}
 	deleted_views.clear();
 }
@@ -1163,7 +1119,8 @@ void IcebergTransaction::DropCreatedTables() {
 				           table_name);
 				continue;
 			}
-			IRCAPI::CommitTableDelete(temp_context, catalog, table.namespace_items, table.name);
+			catalog.GetBackend().DropTable(temp_context, table.namespace_items, table.name,
+			                               catalog.attach_options.purge_requested);
 			DUCKDB_LOG(temp_context, IcebergLogType, "Iceberg Transaction Cleanup, dropped table '%s'", table_name);
 		} catch (std::exception &ex) {
 			DUCKDB_LOG(temp_context, IcebergLogType, "Iceberg Transaction Cleanup, failed to drop table '%s': %s",

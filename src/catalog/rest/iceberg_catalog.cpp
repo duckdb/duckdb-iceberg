@@ -1,5 +1,9 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 
+#include "catalog/iceberg_catalog_backend.hpp"
+#include "catalog/iceberg_namespace_utils.hpp"
+#include "catalog/rest/rest_catalog_backend.hpp"
+
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/database.hpp"
@@ -121,10 +125,25 @@ IcebergCatalog::IcebergCatalog(AttachedDatabase &db_p, AccessMode access_mode,
     : Catalog(db_p), access_mode(access_mode), auth_handler(std::move(auth_handler)),
       base_uri(attach_options_p.catalog_uri), version("v1"), attach_options(attach_options_p),
       default_schema(default_schema), attach_path(attach_options.warehouse), warehouse(attach_options.warehouse),
-      schemas(*this), table_request_cache(attach_options) {
+      backend(make_uniq<RestCatalogBackend>(*this)), schemas(*this), table_request_cache(attach_options) {
 }
 
 IcebergCatalog::~IcebergCatalog() = default;
+
+IcebergCatalogBackend &IcebergCatalog::GetBackend() {
+	D_ASSERT(backend);
+	return *backend;
+}
+
+const IcebergCatalogBackend &IcebergCatalog::GetBackend() const {
+	D_ASSERT(backend);
+	return *backend;
+}
+
+void IcebergCatalog::SetBackend(unique_ptr<IcebergCatalogBackend> backend_p) {
+	D_ASSERT(backend_p);
+	backend = std::move(backend_p);
+}
 
 //===--------------------------------------------------------------------===//
 // Catalog API
@@ -206,7 +225,7 @@ optional_ptr<CatalogEntry> IcebergCatalog::CreateSchema(CatalogTransaction trans
 	}
 
 	bool schema_exists = !iceberg_transaction.deleted_schemas.count(schema_name) &&
-	                     IRCAPI::VerifySchemaExistence(*context, *this, schema_name);
+	                     GetBackend().SchemaExists(*context, schema_name);
 
 	if (schema_exists) {
 		if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
@@ -215,7 +234,7 @@ optional_ptr<CatalogEntry> IcebergCatalog::CreateSchema(CatalogTransaction trans
 			if (entry) {
 				return entry;
 			}
-			auto new_schema = schemas.MakeEntry(*context, IRCAPI::ParseSchemaName(schema_name));
+			auto new_schema = schemas.MakeEntry(*context, IcebergNamespaceUtils::ParseSchemaName(schema_name));
 			schemas.AddEntry(schema_name, new_schema);
 			iceberg_transaction.schemas[schema_name] = new_schema;
 			return new_schema.get();
@@ -225,7 +244,7 @@ optional_ptr<CatalogEntry> IcebergCatalog::CreateSchema(CatalogTransaction trans
 
 	// Schema does not exist - stage it locally and defer the server creation and catalog publication to commit
 	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::NAMESPACE);
-	auto new_schema = schemas.MakeEntry(*context, IRCAPI::ParseSchemaName(schema_name));
+	auto new_schema = schemas.MakeEntry(*context, IcebergNamespaceUtils::ParseSchemaName(schema_name));
 	auto result = new_schema.get();
 	iceberg_transaction.created_schemas.Add(schema_name, std::move(new_schema), info.on_conflict);
 	return result;
@@ -246,7 +265,7 @@ void IcebergCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	auto &path = info.GetQualifiedName().Path();
 	auto schema_name = GetNamespaceKey(path, path.size() > 1 ? 1 : 0);
 	bool schema_exists = iceberg_transaction.created_schemas.Contains(schema_name) ||
-	                     IRCAPI::VerifySchemaExistence(context, *this, schema_name);
+	                     GetBackend().SchemaExists(context, schema_name);
 
 	if (!schema_exists) {
 		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {

@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "catalog/rest/storage/iceberg_table_secret_provider.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -177,8 +178,8 @@ static CreateSecretInput ReVendVendedCredentials(ClientContext &context, CreateS
 	auto &table_entry = table_entry_p->Cast<IcebergTableSchemaVersion>();
 	auto &table_info = table_entry.table_info;
 
-	auto refreshed_credentials =
-	    IRCAPI::GetTableCredentials(context, ic_catalog, iceberg_schema, table_name.GetIdentifierName());
+	auto refreshed_credentials = ic_catalog.GetBackend().GetTableCredentials(
+	    context, iceberg_schema.namespace_items, table_name.GetIdentifierName());
 	if (refreshed_credentials.error_) {
 		throw HTTPException(StringUtil::Format("Could not refresh Iceberg vended credentials for table '%s': "
 		                                       "GetTableInformation returned response code %s with message \"%s\"",
