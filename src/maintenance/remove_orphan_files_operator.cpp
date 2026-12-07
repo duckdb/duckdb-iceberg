@@ -224,11 +224,26 @@ bool GCEnabled(const IcebergTableMetadata &metadata) {
 	                                    REMOVE_ORPHAN_FILES_NAME, entry->second);
 }
 
-bool CatalogMatchesMetadataFile(const rest_api_objects::TableMetadata &left,
-                                const rest_api_objects::TableMetadata &right) {
-	return left.table_uuid == right.table_uuid && left.location == right.location &&
-	       left.last_updated_ms == right.last_updated_ms &&
-	       left.current_snapshot_id.value_or(-1) == right.current_snapshot_id.value_or(-1);
+//! Describe the first field on which the catalog and the metadata file disagree, or return an empty string.
+string CatalogMetadataFileMismatch(const rest_api_objects::TableMetadata &catalog,
+                                   const rest_api_objects::TableMetadata &file) {
+	if (catalog.table_uuid != file.table_uuid) {
+		return StringUtil::Format("table-uuid '%s' (catalog) vs '%s' (metadata file)", catalog.table_uuid,
+		                          file.table_uuid);
+	}
+	if (catalog.location != file.location) {
+		return StringUtil::Format("location '%s' (catalog) vs '%s' (metadata file)",
+		                          catalog.location.value_or("<missing>"), file.location.value_or("<missing>"));
+	}
+	if (catalog.last_updated_ms != file.last_updated_ms) {
+		return StringUtil::Format("last-updated-ms %lld (catalog) vs %lld (metadata file)",
+		                          catalog.last_updated_ms.value_or(-1), file.last_updated_ms.value_or(-1));
+	}
+	if (catalog.current_snapshot_id.value_or(-1) != file.current_snapshot_id.value_or(-1)) {
+		return StringUtil::Format("current-snapshot-id %lld (catalog) vs %lld (metadata file)",
+		                          catalog.current_snapshot_id.value_or(-1), file.current_snapshot_id.value_or(-1));
+	}
+	return string();
 }
 
 void RequireUniqueSnapshotIds(const rest_api_objects::TableMetadata &source, const IcebergTableMetadata &parsed) {
@@ -276,9 +291,10 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 	auto contents =
 	    IcebergTableMetadata::Parse(file, fs, StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
 	// Each LoadTable response must agree with its own metadata file.
-	if (!CatalogMatchesMetadataFile(catalog, contents)) {
-		throw TransactionException("%s: metadata file and catalog describe different table versions",
-		                           REMOVE_ORPHAN_FILES_NAME);
+	auto mismatch = CatalogMetadataFileMismatch(catalog, contents);
+	if (!mismatch.empty()) {
+		throw TransactionException("%s: metadata file and catalog describe different table versions: %s",
+		                           REMOVE_ORPHAN_FILES_NAME, mismatch);
 	}
 	auto metadata = IcebergTableMetadata::FromTableMetadata(contents);
 	RequireUniqueSnapshotIds(contents, metadata);
