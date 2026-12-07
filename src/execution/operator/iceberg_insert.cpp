@@ -503,21 +503,8 @@ static unique_ptr<Expression> CreateSourceColumnReference(ClientContext &context
 	auto column_index = GetColumnIndexBySourceId(copy_input.schema, source_id);
 	auto primary_index = column_index.GetPrimaryIndex();
 	auto &root_column = *copy_input.schema.columns[primary_index];
-	unique_ptr<Expression> result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
-	for (auto &child_index : GetColumnPath(column_index)) {
-		vector<unique_ptr<Expression>> children;
-		children.push_back(std::move(result));
-		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
-
-		ErrorData error;
-		FunctionBinder binder(context);
-		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
-		                                   std::move(children), error, false);
-		if (!result) {
-			error.Throw();
-		}
-	}
-	return result;
+	auto result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
+	return IcebergUtils::ExtractStructField(context, std::move(result), GetColumnPath(column_index));
 }
 
 static unique_ptr<Expression> BindTransformFunction(ClientContext &context, const string &name,

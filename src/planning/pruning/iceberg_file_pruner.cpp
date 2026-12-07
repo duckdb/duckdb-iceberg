@@ -618,7 +618,10 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_
 		throw InvalidInputException("Delete manifest references partition_spec_id %d which doesn't exist",
 		                            delete_spec_id);
 	}
-	if (!partition_spec_it->second.IsUnpartitioned()) {
+	//! Equality deletes of an unpartitioned spec apply to every partition
+	const bool global_delete = partition_spec_it->second.IsUnpartitioned() &&
+	                           delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
+	if (!global_delete) {
 		if (delete_spec_id != data_spec_id) {
 			return false;
 		}

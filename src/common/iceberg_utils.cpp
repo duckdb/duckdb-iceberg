@@ -1,5 +1,7 @@
 #include "common/iceberg_utils.hpp"
 #include "duckdb/common/path.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 
 #include "duckdb.hpp"
@@ -24,6 +26,24 @@ namespace duckdb {
 
 bool IcebergUtils::IsIcebergCatalog(Catalog &catalog) {
 	return catalog.GetCatalogType() == "iceberg";
+}
+
+unique_ptr<Expression> IcebergUtils::ExtractStructField(ClientContext &context, unique_ptr<Expression> column,
+                                                        const vector<idx_t> &child_indexes) {
+	auto result = std::move(column);
+	for (auto child_index : child_indexes) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(std::move(result));
+		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
+		ErrorData error;
+		FunctionBinder binder(context);
+		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
+		                                   std::move(children), error, false);
+		if (!result) {
+			error.Throw();
+		}
+	}
+	return result;
 }
 
 int64_t IcebergUtils::AddFileSizeChecked(int64_t total, int64_t file_size_in_bytes) {
