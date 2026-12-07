@@ -1,7 +1,9 @@
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -583,6 +585,44 @@ void IcebergAvroMultiFileReader::FinalizeChunk(ClientContext &context, const Mul
 		throw InternalException("AvroScanInfoType not implemented");
 	}
 	return;
+}
+
+static bool IsEncryptedFile(ClientContext &context, const IcebergAvroScanInfo &scan_info, const string &path) {
+	static constexpr const char ENCRYPTED_MAGIC[] = "AGS1";
+	static constexpr idx_t MAGIC_SIZE = sizeof(ENCRYPTED_MAGIC) - 1;
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto file = OpenFileInfo(path);
+	scan_info.file_secret.Apply(file);
+	auto handle = fs.OpenFile(file, FileFlags::FILE_FLAGS_READ);
+	if (handle->GetFileSize() < MAGIC_SIZE) {
+		return false;
+	}
+	char magic[MAGIC_SIZE];
+	handle->Read(magic, MAGIC_SIZE, 0);
+	return memcmp(magic, ENCRYPTED_MAGIC, MAGIC_SIZE) == 0;
+}
+
+shared_ptr<BaseFileReader> IcebergAvroMultiFileReader::CreateReader(ClientContext &context,
+                                                                    GlobalTableFunctionState &gstate,
+                                                                    const OpenFileInfo &file, idx_t file_idx,
+                                                                    const MultiFileBindData &bind_data) {
+	try {
+		return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		//! Check for encryption only after the Avro reader rejects the file
+		if (error.Type() != ExceptionType::INVALID_INPUT || !function_info) {
+			throw;
+		}
+		auto &scan_info = function_info->Cast<IcebergAvroScanInfo>();
+		if (!IsEncryptedFile(context, scan_info, file.path)) {
+			throw;
+		}
+		if (scan_info.type == AvroScanInfoType::MANIFEST_LIST) {
+			throw InvalidConfigurationException("Cannot decrypt manifest list: %s", file.path);
+		}
+		throw InvalidConfigurationException("Cannot decrypt manifest: %s", file.path);
+	}
 }
 
 shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientContext &context,
