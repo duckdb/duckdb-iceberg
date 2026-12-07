@@ -75,13 +75,11 @@ private:
 	//! Whether an earlier statement of this transaction replaced files that the committed manifests still list
 	bool HasInvalidatedFiles() const;
 
-	void InitializeView(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	void EnsureScanOrderApplied(annotated_lock_guard<annotated_mutex> &guard) const DUCKDB_REQUIRES(shared_state->lock);
-	optional_ptr<const IcebergResolvedDataFile> GetDataFile(idx_t file_id,
-	                                                        annotated_lock_guard<annotated_mutex> &guard) const
+	void InitializeView() const DUCKDB_REQUIRES(shared_state->lock);
+	optional<IcebergResolvedDataFile> GetDataFile(idx_t file_id) const;
+	bool ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanProvider &provider) const
 	    DUCKDB_REQUIRES(shared_state->lock);
-	IcebergDataFileDescriptor CreateDataFileDescriptor(const IcebergResolvedDataFile &entry) const
-	    DUCKDB_REQUIRES(shared_state->lock);
+	IcebergDataFileDescriptor CreateDataFileDescriptor(const IcebergResolvedDataFile &entry) const;
 	vector<IcebergDeleteFile> ResolveApplicableDeleteFiles(const IcebergResolvedDataFile &data) const;
 
 private:

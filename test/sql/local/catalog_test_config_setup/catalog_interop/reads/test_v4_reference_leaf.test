@@ -1,0 +1,76 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_leaf.test
+# description: Read Spark data through shared JVM-written Parquet leaves and a snapshot-specific manifest DV
+# group: [reads]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+set ignore_error_messages
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE direct_root = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.v4_fixture.reference_leaf) WHERE sequence_number = 1);
+
+statement ok
+SET VARIABLE before_delete = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.v4_fixture.reference_leaf) WHERE sequence_number = 2);
+
+# The staged Spark snapshot contains the same files as direct root entries.
+query IIIII
+SELECT count(*), count(DISTINCT file_path), count(DISTINCT first_row_id), min(first_row_id), sum(record_count)
+FROM iceberg_scan_plan('my_datalake.v4_fixture.reference_leaf', snapshot_from_id = getvariable('direct_root'));
+----
+2052	2052	2052	0	2053
+
+# Iceberg's writer published one direct file and two leaves. The larger leaf
+# inherits its sequence number and row IDs, except for the explicit sequence of file 17.
+query III
+SELECT id, _row_id, _last_updated_sequence_number
+FROM my_datalake.v4_fixture.reference_leaf AT (VERSION => getvariable('before_delete'))
+WHERE part IN (0, 1, 17, 2049, 2050, 2051) ORDER BY id;
+----
+0	2053	2
+10	2054	2
+11	2055	2
+170	2071	1
+20490	4103	2
+20500	4104	2
+20510	4105	2
+
+# The new root masks positions 0 and 2048 in the same leaf. Its survivors keep their row IDs.
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.v4_fixture.reference_leaf
+WHERE part IN (0, 1, 17, 2049, 2050, 2051) ORDER BY id;
+----
+0	2053	2
+170	2071	1
+20500	4104	2
+20510	4105	2
+
+query IIIII
+SELECT count(*), count(DISTINCT file_path), count(DISTINCT first_row_id), max(first_row_id), sum(record_count)
+FROM iceberg_scan_plan('my_datalake.v4_fixture.reference_leaf');
+----
+2050	2050	2050	4105	2050
+
+# A filter on the non-partition column prunes earlier files without shifting the inherited row ID.
+statement ok
+SET VARIABLE tasks = (SELECT list(t) FROM iceberg_scan_plan('my_datalake.v4_fixture.reference_leaf',
+	row_filter = 'id = 20500', produce_sequence_number = true) t);
+
+query I
+SELECT [t.first_row_id FOR t IN getvariable('tasks')];
+----
+[4104]
+
+query II
+SELECT id, part FROM iceberg_scan_tasks(getvariable('tasks'));
+----
+20500	2050
+
+statement ok
+COMMIT;

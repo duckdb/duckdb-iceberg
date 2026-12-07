@@ -1,0 +1,170 @@
+# name: test/sql/local/iceberg_scans/parquet_leaf_manifest_scan.test
+# description: Reject malformed leaf manifests, unreadable children, and unsupported overlays
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+# Successful leaf scans use the Spark/JVM fixture in test_v4_reference_leaf.test.
+# Inject faults here that the reference writer cannot produce.
+statement ok
+SET VARIABLE ids = {kind:134,path:100,fmt:101,bytes:104,rows:103,
+	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,file_seq:4,first_id:142}};
+
+statement ok
+CREATE MACRO tracking(state, snap, seq, first_id) AS
+	{'status':state::INT,'snap':snap::BIGINT,'seq':seq::BIGINT,'file_seq':seq::BIGINT,'first_id':first_id::BIGINT};
+
+statement ok
+CREATE MACRO entries(n) AS TABLE SELECT 0 AS kind, 'data-' || i || '.parquet' AS path, 'parquet' AS fmt,
+	1::BIGINT AS bytes, 1::BIGINT AS rows, tracking(1,NULL,NULL,NULL) AS tracking FROM range(n) r(i);
+
+statement ok
+COPY (FROM entries(2050)) TO '{TEMP_DIR}/leaf.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM entries(0)) TO '{TEMP_DIR}/empty.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT * REPLACE (tracking(CASE path WHEN 'data-0.parquet' THEN 1 WHEN 'data-1.parquet' THEN 2 ELSE 3 END,22,7,100) AS tracking),
+	{'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} AS dv
+	FROM entries(3) ORDER BY path)
+	TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS struct_insert(getvariable('ids'),
+	dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT * REPLACE (tracking(0,20,NULL,0) AS tracking) FROM entries(1)) TO '{TEMP_DIR}/missing-seq.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+SET VARIABLE root_ids = struct_insert(getvariable('ids'), info := {__duckdb_field_id:150,v:521,a:504,e:505,d:506,r:523,
+	m:525,ar:512,er:513,dr:514,rr:524,mr:526,seq:516});
+
+statement ok
+CREATE MACRO single_leaf(path_arg, n, first_id) AS TABLE
+SELECT 3 AS kind, path_arg AS path, 'parquet' AS fmt, size::BIGINT AS bytes, n::BIGINT AS rows,
+	tracking(1,22,7,first_id) AS tracking, {'v':4,'a':n::INT,'e':0,'d':0,'r':0,'m':0,'ar':n::BIGINT,
+	'er':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'mr':0::BIGINT,'seq':7::BIGINT} AS info FROM read_blob('{TEMP_DIR}/' || path_arg);
+
+statement ok
+COPY (SELECT * REPLACE (struct_update(info, a:=1, d:=1, r:=1, ar:=1::BIGINT, dr:=1::BIGINT, rr:=1::BIGINT) AS info)
+	FROM single_leaf('with-dv.parquet',3,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+# The unreadable row-level overlays are harmless once all three entries are non-live.
+statement ok
+COPY (VALUES (0)) TO '{TEMP_DIR}/deleted.mask' (FORMAT mumbling);
+
+statement ok
+COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4), modified:=22::BIGINT, deleted:=content) AS tracking,
+	struct_insert(struct_update(info, a:=0, d:=2, r:=1, ar:=0::BIGINT, dr:=2::BIGINT, rr:=1::BIGINT), mask:=content) AS info)
+	FROM single_leaf('with-dv.parquet',3,100) l, read_blob('{TEMP_DIR}/deleted.mask'))
+	TO '{TEMP_DIR}/masked-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
+	tracking:=struct_insert(getvariable('root_ids').tracking, modified:=5, deleted:=6),
+	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('leaf.parquet',2049,100)) TO '{TEMP_DIR}/wrong-count-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('empty.parquet',1,100)) TO '{TEMP_DIR}/truncated-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('leaf.parquet',2050,9223372036854775807)) TO '{TEMP_DIR}/overflow-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT l.* REPLACE (CASE WHEN i=0 THEN path ELSE 'unread-leaf.parquet' END AS path)
+	FROM single_leaf('leaf.parquet',2050,100) l, range(2) r(i) ORDER BY i) TO '{TEMP_DIR}/lazy-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT *, 'key'::BLOB AS key FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/encrypted-root.parquet'
+	(FIELD_IDS struct_insert(getvariable('root_ids'), key := 131), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT *, [{'loc':'cols.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGINT}] AS cols
+	FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/columns-root.parquet'
+	(FIELD_IDS struct_insert(getvariable('root_ids'), cols := {__duckdb_field_id:158,element:{__duckdb_field_id:159,
+	loc:160,ids:{__duckdb_field_id:161,element:162},fmt:163,bytes:164}}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('missing-seq.parquet',1,100)) TO '{TEMP_DIR}/missing-seq-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+CREATE MACRO metadata(root) AS (SELECT json_merge_patch(content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}',
+	'current-snapshot-id',22,'last-sequence-number',7,'snapshots',[{'snapshot-id':22,'sequence-number':7,
+	'timestamp-ms':2200,'schema-id':0,'summary':{'operation':'append'},'root-manifest':root,'first-row-id':100,'added-rows':0}],
+	'next-row-id',2150,'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
+
+foreach scenario unmasked masked wrong-count truncated overflow lazy encrypted columns missing-seq
+
+statement ok
+COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+# With one worker a LIMIT can consume the first chunk and retire its queued reader.
+statement ok
+SET threads=1;
+
+query I
+SELECT first_row_id FROM iceberg_scan_plan('{TEMP_DIR}/lazy.metadata.json') LIMIT 1;
+----
+100
+
+statement ok
+SET threads=4;
+
+statement error
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/lazy.metadata.json');
+----
+unread-leaf.parquet
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/unmasked.metadata.json');
+----
+with a deletion vector is not supported
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
+----
+0
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/wrong-count.metadata.json');
+----
+contains 2050 entries, expected 2049
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/truncated.metadata.json');
+----
+contains 0 entries, expected 1
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/overflow.metadata.json');
+----
+Inherited row ID overflows
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/encrypted.metadata.json');
+----
+Scanning encrypted V4 leaf manifest
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/columns.metadata.json');
+----
+<REGEX>:.*Scanning V4 leaf manifest.*with column files is not supported.*
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/missing-seq.metadata.json');
+----
+Missing sequence number for V4 data file

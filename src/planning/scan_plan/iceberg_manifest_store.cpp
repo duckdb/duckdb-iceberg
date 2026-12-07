@@ -1,6 +1,7 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 
 #include "common/iceberg_utils.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -15,16 +16,14 @@
 namespace duckdb {
 
 struct IcebergManifestScanningState {
-	IcebergManifestScanningState(ClientContext &context, unique_ptr<AvroScan> scan,
-	                             vector<IcebergManifestListEntry> &list_entries,
+	IcebergManifestScanningState(ClientContext &context, unique_ptr<AvroScan> scan = nullptr,
 	                             TaskSchedulerType type = TaskSchedulerType::REGULAR)
-	    : context(context), executor(context, type), scan(std::move(scan)), list_entries(list_entries) {
+	    : context(context), scan(std::move(scan)), executor(context, type) {
 	}
 
 	ClientContext &context;
-	TaskExecutor executor;
 	unique_ptr<AvroScan> scan;
-	vector<IcebergManifestListEntry> &list_entries;
+	TaskExecutor executor;
 };
 
 struct IcebergDeleteManifestLoadState {
@@ -42,10 +41,10 @@ struct IcebergDeleteManifestLoadState {
 
 namespace {
 
-class ManifestReadTask : public BaseExecutorTask {
+class AvroManifestReadTask : public ManifestReadTask {
 public:
-	ManifestReadTask(IcebergManifestScanningState &state)
-	    : BaseExecutorTask(state.executor), context(state.context), reader(*state.scan) {
+	AvroManifestReadTask(IcebergManifestScanningState &state, optional_ptr<ManifestEntryReadState> batches = nullptr)
+	    : ManifestReadTask(state.executor, batches), context(state.context), reader(*state.scan) {
 	}
 
 	//! Read one manifest chunk per step. The wrapper loops this while draining and yields between steps.
@@ -212,7 +211,7 @@ void IcebergManifestStore::LoadManifestList() {
 	manifest_list_loaded = true;
 	DUCKDB_LOG(context.context, IcebergLogType,
 	           "Iceberg metadata phase=manifest_list_loaded data_manifests=%llu delete_manifests=%llu",
-	           committed_data_manifests.size() + transaction_data_manifests.size(),
+	           committed_data_manifests.size() + leaf_manifests.size() + transaction_data_manifests.size(),
 	           committed_delete_manifests.size() + transaction_delete_manifests.size());
 }
 
@@ -222,6 +221,9 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 	}
 	data_manifest_scan_started = true;
 
+	if (!root_data_files.empty()) {
+		read_state.PushBatch(ManifestReadBatch(std::move(root_data_files)));
+	}
 	const auto committed_manifest_count = committed_data_manifests.size();
 	vector<idx_t> selected_committed_manifests;
 	for (idx_t manifest_idx = 0; manifest_idx < committed_manifest_count; manifest_idx++) {
@@ -249,15 +251,19 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 		auto data_scan = AvroScan::ScanManifest(context.snapshot, committed_data_manifests, context.options, context.fs,
 		                                        context.path, context.metadata, context.context, &read_state,
 		                                        selected_committed_manifests, context.file_secret);
-		data_manifest_read_state =
-		    make_uniq<IcebergManifestScanningState>(context.context, std::move(data_scan), committed_data_manifests);
+		data_manifest_read_state = make_uniq<IcebergManifestScanningState>(context.context, std::move(data_scan));
 
 		auto &executor = data_manifest_read_state->executor;
 		auto &scheduler = TaskScheduler::GetScheduler(context.context);
 		auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), selected_committed_manifests.size());
+		vector<unique_ptr<BaseExecutorTask>> tasks;
 		for (idx_t i = 0; i < num_threads; i++) {
-			executor.ScheduleTask(make_uniq<ManifestReadTask>(*data_manifest_read_state));
+			tasks.push_back(make_uniq<AvroManifestReadTask>(*data_manifest_read_state, read_state));
 		}
+		executor.ScheduleTasks(std::move(tasks));
+	} else if (!leaf_manifests.empty()) {
+		data_manifest_read_state = make_uniq<IcebergManifestScanningState>(context.context);
+		ScheduleLeafManifests(data_manifest_read_state->executor);
 	}
 
 	idx_t selected_manifest_count = 0;
@@ -267,7 +273,8 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 	DUCKDB_LOG(context.context, IcebergLogType,
 	           "Iceberg metadata phase=data_manifest_scan_started selected_data_manifests=%llu "
 	           "total_data_manifests=%llu filters=%llu",
-	           selected_manifest_count, matching_manifests.size(), filter_count);
+	           selected_manifest_count + leaf_manifests.size(), matching_manifests.size() + leaf_manifests.size(),
+	           filter_count);
 }
 
 void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count) {
@@ -350,13 +357,13 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 				                                   context.file_secret);
 				// The regular threads are inside the scan and cannot take these reads, so queue them where the
 				// async threads take them as well.
-				new_load->scan_state = make_shared_ptr<IcebergManifestScanningState>(
-				    context.context, std::move(scan), new_load->manifests, TaskSchedulerType::ASYNC);
+				new_load->scan_state = make_shared_ptr<IcebergManifestScanningState>(context.context, std::move(scan),
+				                                                                     TaskSchedulerType::ASYNC);
 				auto &executor = new_load->scan_state->executor;
 				auto &scheduler = TaskScheduler::GetScheduler(context.context);
 				auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), to_read.size());
 				for (idx_t i = 0; i < num_threads; i++) {
-					executor.ScheduleTask(make_uniq<ManifestReadTask>(*new_load->scan_state));
+					executor.ScheduleTask(make_uniq<AvroManifestReadTask>(*new_load->scan_state));
 				}
 				{
 					lock_guard<mutex> guard(new_load->lock);
@@ -454,34 +461,16 @@ bool IcebergManifestStore::DeleteFileIsInvalidated(const IcebergFileIdentity &fi
 }
 
 bool IcebergManifestStore::TryGetNextBatch(IcebergDataViewCursor &cursor) {
-	if (cursor.has_current_batch || read_state.TryReadBatch(cursor)) {
-		return true;
-	}
-	if (!data_manifest_read_state) {
-		return false;
-	}
-	auto &scheduler = TaskScheduler::GetScheduler(context.context);
-	auto &executor = data_manifest_read_state->executor;
-	shared_ptr<Task> task_to_execute;
-	if (executor.GetTask(task_to_execute)) {
-		auto res = task_to_execute->Execute(TaskExecutionMode::PROCESS_PARTIAL);
-		if (res == TaskExecutionResult::TASK_NOT_FINISHED) {
-			auto &token = *task_to_execute->token;
-			scheduler.ScheduleTask(token, std::move(task_to_execute));
-		}
-		if (read_state.TryReadBatch(cursor)) {
-			return true;
-		}
-	}
-	//! The executor tracks completion and errors; a finished task can be destroyed after the scan state.
-	executor.WorkOnTasks();
-	data_manifest_read_state->scan->Complete();
 	return read_state.TryReadBatch(cursor);
 }
 
+bool IcebergManifestStore::WaitForDataFileBatch(idx_t batch_idx) {
+	return data_manifest_read_state && read_state.WaitForBatch(batch_idx, data_manifest_read_state->executor,
+	                                                           TaskScheduler::GetScheduler(context.context));
+}
+
 void IcebergManifestStore::FinishScanTasks() {
-	if (data_manifest_read_state) {
-		data_manifest_read_state->executor.WorkOnTasks();
+	if (data_manifest_read_state && data_manifest_read_state->scan) {
 		data_manifest_read_state->scan->Complete();
 	}
 }
@@ -495,20 +484,22 @@ const vector<IcebergManifestListEntry> &IcebergManifestStore::DeleteManifests() 
 }
 
 IcebergManifestStore::~IcebergManifestStore() {
-	if (data_manifest_read_state) {
+	if (!data_manifest_read_state) {
+		return;
+	}
+	auto &state = *data_manifest_read_state;
+	if (state.scan) {
 		try {
-			data_manifest_read_state->executor.WorkOnTasks();
-			// LIMIT may stop consuming batches early. The existing drain still finishes
-			// the selected manifests; publish only if all readers succeeded and the
-			// context was not interrupted.
-			data_manifest_read_state->scan->Complete();
+			// An early LIMIT still finishes selected Avro reads for the manifest cache.
+			state.executor.WorkOnTasks();
+			state.scan->Complete();
 		} catch (...) {
-			//! WorkOnTasks rethrows errors pushed by the manifest-read tasks. Destructors are implicitly
-			//! noexcept (and this one can run while another exception is already unwinding), so letting the
-			//! error escape calls std::terminate and aborts the whole process. Errors are still surfaced on
-			//! the regular scan path (TryGetNextBatch/FinishScanTasks); here they can only be swallowed.
+			// The scan path propagates worker errors. Destruction can run during unwinding.
 		}
 	}
+	state.executor.CancelAndDrain();
+	// A worker is counted as finished just before the scheduler releases its reader and scan handles.
+	read_state.WaitForReaders();
 }
 
 vector<reference<const IcebergManifestListEntry>> IcebergManifestStore::TransactionDataManifests() const {
