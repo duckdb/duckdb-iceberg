@@ -37,7 +37,9 @@ static const case_insensitive_map_t<LogicalType> &IcebergSecretOptions() {
 	    {"oauth2_scope", LogicalType::VARCHAR},
 	    {"oauth2_server_uri", LogicalType::VARCHAR},
 	    {"oauth2_grant_type", LogicalType::VARCHAR},
-	    {"extra_http_headers", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)}};
+	    {"extra_http_headers", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)},
+	    {"warehouse", LogicalType::VARCHAR},
+	    {"catalog_type", LogicalType::VARCHAR}};
 	return options;
 }
 
@@ -395,6 +397,15 @@ unique_ptr<BaseSecret> OAuth2Authorization::CreateCatalogSecretFunction(ClientCo
 		} else {
 			throw InvalidInputException("Unknown named parameter passed to CreateIRCSecretFunction: %s", param_name);
 		}
+	}
+
+	//! ---- JDBC secret (no OAuth2 token exchange) ----
+	auto catalog_type_it = result->secret_map.find("catalog_type");
+	if (StringUtil::CIEquals(input.provider.GetIdentifierName(), "jdbc") ||
+	    (catalog_type_it != result->secret_map.end() &&
+	     StringUtil::CIEquals(catalog_type_it->second.ToString(), "jdbc"))) {
+		result->redact_keys.insert("uri");
+		return std::move(result);
 	}
 
 	//! ---- Token ----

@@ -235,6 +235,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	CreateSecretFunction secret_function = {"iceberg", "config", OAuth2Authorization::CreateCatalogSecretFunction};
 	OAuth2Authorization::SetCatalogSecretParameters(secret_function);
 	loader.RegisterFunction(secret_function);
+	CreateSecretFunction jdbc_secret_function = {"iceberg", "jdbc", OAuth2Authorization::CreateCatalogSecretFunction};
+	OAuth2Authorization::SetCatalogSecretParameters(jdbc_secret_function);
+	loader.RegisterFunction(jdbc_secret_function);
 	IcebergTableSecretProvider::Register(loader);
 
 	auto &log_manager = instance.GetLogManager();

@@ -5,6 +5,8 @@
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
+#include "catalog/iceberg_catalog_backend.hpp"
+#include "catalog/iceberg_metadata_committer.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "catalog/rest/api/url_utils.hpp"
@@ -129,13 +131,31 @@ static void IcebergViewMetadataFunction(ClientContext &context, TableFunctionInp
 	}
 	global_state.done = true;
 
-	auto response = MakeRequest(context, bind_data);
+	rest_api_objects::LoadViewResult load_result;
+	string metadata_json;
+	string request_url;
 
-	// Parse the response as JSON
-	auto doc = ICUtils::APIResultToDoc(response->body);
-	auto root = doc->GetRoot();
-
-	auto load_result = rest_api_objects::LoadViewResult::FromJSON(root);
+	if (bind_data.ic_catalog.attach_options.catalog_type == IcebergCatalogType::JDBC) {
+		auto view_res = bind_data.ic_catalog.GetBackend().LoadView(context, bind_data.ic_schema.namespace_items,
+		                                                           bind_data.view_name);
+		if (view_res.error_) {
+			throw IOException("LoadView failed with status %s: %s", EnumUtil::ToString(view_res.status_),
+			                  view_res.error_->_error.message);
+		}
+		load_result = view_res.result_->Copy();
+		metadata_json = IcebergMetadataCommitter::SerializeViewMetadata(load_result.metadata);
+		request_url = bind_data.ic_catalog.GetBackend().GetEndpointDescription();
+	} else {
+		auto response = MakeRequest(context, bind_data);
+		auto doc = ICUtils::APIResultToDoc(response->body);
+		auto root = doc->GetRoot();
+		load_result = rest_api_objects::LoadViewResult::FromJSON(root);
+		auto metadata_val = root.GetMember("metadata");
+		if (metadata_val.IsValid()) {
+			metadata_json = metadata_val.ToString();
+		}
+		request_url = response->url;
+	}
 
 	output.SetChildCardinality(1);
 
@@ -146,14 +166,10 @@ static void IcebergViewMetadataFunction(ClientContext &context, TableFunctionInp
 
 	// metadata (VARIANT)
 	auto &metadata_vector = output.data[1];
-	{
-		auto metadata_val = root.GetMember("metadata");
-		if (metadata_val.IsValid()) {
-			Vector json_vec(LogicalType::JSON(), 1);
-			FlatVector::GetDataMutable<string_t>(json_vec)[0] =
-			    StringVector::AddString(json_vec, metadata_val.ToString());
-			VectorOperations::Cast(context, json_vec, metadata_vector, 1);
-		}
+	if (!metadata_json.empty()) {
+		Vector json_vec(LogicalType::JSON(), 1);
+		FlatVector::GetDataMutable<string_t>(json_vec)[0] = StringVector::AddString(json_vec, metadata_json);
+		VectorOperations::Cast(context, json_vec, metadata_vector, 1);
 	}
 
 	// config MAP(VARCHAR, VARCHAR)
@@ -167,7 +183,7 @@ static void IcebergViewMetadataFunction(ClientContext &context, TableFunctionInp
 	// request_url
 	auto &request_endpoint_vector = output.data[3];
 	FlatVector::GetDataMutable<string_t>(request_endpoint_vector)[0] =
-	    StringVector::AddString(request_endpoint_vector, response->url);
+	    StringVector::AddString(request_endpoint_vector, request_url);
 }
 
 TableFunctionSet IcebergFunctions::GetIcebergViewMetadataFunction() {

@@ -9,6 +9,8 @@
 
 namespace duckdb {
 
+enum class IcebergCatalogType : uint8_t { REST, JDBC };
+
 enum class IcebergEndpointType : uint8_t { AWS_S3TABLES, AWS_GLUE, INVALID };
 
 enum class IcebergAuthorizationType : uint8_t { OAUTH2, SIGV4, NONE, INVALID };
@@ -32,6 +34,7 @@ enum class IcebergDefaultSchemaPolicy : uint8_t { THROW, CREATE, UNENFORCED };
 enum class IcebergIdentifierCase : uint8_t { PRESERVE_CASE, LOWERCASE };
 
 struct IcebergAttachOptions {
+	IcebergCatalogType catalog_type = IcebergCatalogType::REST;
 	string catalog_uri;
 	string warehouse;
 	string prefix;
@@ -39,6 +42,8 @@ struct IcebergAttachOptions {
 	string default_region;
 	string secret;
 	string name;
+	string schema_version = "auto";
+	bool init_catalog_tables = true;
 	// some catalogs do not yet support stage create
 	bool stage_create_tables = true;
 	// some catalogs reject the multi-table transactions/commit endpoint; opt out of it here
