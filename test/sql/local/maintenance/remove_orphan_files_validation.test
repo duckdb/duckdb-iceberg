@@ -8,6 +8,9 @@ require parquet
 
 require iceberg
 
+statement ok
+LOAD iceberg;
+
 statement error
 SELECT * FROM iceberg_remove_orphan_files(NULL);
 ----

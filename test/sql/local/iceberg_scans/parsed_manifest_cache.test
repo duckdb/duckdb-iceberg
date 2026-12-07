@@ -5,6 +5,9 @@
 include test/sql/init_requires
 
 statement ok
+LOAD iceberg;
+
+statement ok
 SET iceberg_enable_manifest_cache=true;
 
 statement ok

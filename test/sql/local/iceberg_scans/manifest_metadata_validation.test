@@ -4,6 +4,9 @@
 
 include test/sql/init_requires
 
+statement ok
+LOAD iceberg;
+
 require json
 
 # This corruption fixture deliberately overwrites the same immutable manifest path.

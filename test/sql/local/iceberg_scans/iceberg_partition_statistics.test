@@ -8,6 +8,9 @@ require parquet
 
 require iceberg
 
+statement ok
+LOAD iceberg;
+
 # Every partition statistics file of the table, one row per partition
 query IIIIII
 SELECT partition, statistics_snapshot_id, spec_id, data_record_count, data_file_count, total_record_count
