@@ -1,0 +1,88 @@
+name: Test OneLake Orphan Files Reusable
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: "Name of the linux_amd64 extension artifact of the distribution build"
+        required: true
+        type: string
+    secrets:
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      ONELAKE_WAREHOUSE:
+        required: false
+
+# azure/login exchanges the GitHub OIDC token for an Entra ID token
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+
+jobs:
+  test-onelake-orphan-files:
+    name: iceberg_remove_orphan_files against OneLake
+    runs-on: ubuntu-latest
+    # Needs an Entra ID app with a federated credential for this repository and branch, read access to the
+    # lakehouse and write access to the table folder. Without the secrets (upstream, pull requests from forks)
+    # the job is skipped.
+    steps:
+      - name: Check for OneLake credentials
+        id: creds
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::AZURE_CLIENT_ID is not set, skipping the OneLake orphan files test"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.creds.outputs.available == 'true'
+
+      - uses: actions/download-artifact@v4
+        if: steps.creds.outputs.available == 'true'
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: artifact
+
+      - name: Locate the iceberg extension
+        if: steps.creds.outputs.available == 'true'
+        id: extension
+        run: |
+          find artifact -maxdepth 6 | head -50
+          path="$(find artifact -name 'iceberg.duckdb_extension' -print -quit)"
+          if [ -z "$path" ]; then
+            gz="$(find artifact -name 'iceberg.duckdb_extension.gz' -print -quit)"
+            test -n "$gz"
+            gunzip -k "$gz"
+            path="${gz%.gz}"
+          fi
+          echo "path=$PWD/$path" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v6
+        if: steps.creds.outputs.available == 'true'
+        with:
+          python-version: '3.13'
+
+      # The extension is built against the DuckDB submodule, which is v2.0.1
+      - name: Install DuckDB
+        if: steps.creds.outputs.available == 'true'
+        run: python3 -m pip install duckdb==2.0.1
+
+      - name: Azure login (GitHub OIDC)
+        if: steps.creds.outputs.available == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Run the OneLake orphan files test
+        if: steps.creds.outputs.available == 'true'
+        env:
+          ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
+          ONELAKE_TABLE: test.calendar_iceberg
+        run: python3 test/python/cloud/onelake_remove_orphan_files.py "${{ steps.extension.outputs.path }}"

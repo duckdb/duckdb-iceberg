@@ -128,13 +128,11 @@ string S3Bucket(const string &path) {
 	return path.substr(start, PathStart(path) - start);
 }
 
-//! Canonical scheme and lower-case authority, so Azure locations compare like the service resolves them.
+//! Canonical scheme, lower-cased. OneLake resolves workspace and item names case-insensitively, so a reference
+//! that differs from the listing only in case must still protect the listed file. Folding more paths together
+//! only keeps more files.
 string AzureComparableKey(const string &path) {
-	const auto scheme_end = path.find("://");
-	const auto start = scheme_end + 3;
-	const auto path_start = PathStart(path);
-	return string(CanonicalAzureScheme(LowerScheme(path))) + "://" +
-	       StringUtil::Lower(path.substr(start, path_start - start)) + path.substr(path_start);
+	return string(CanonicalAzureScheme(LowerScheme(path))) + StringUtil::Lower(path.substr(path.find("://")));
 }
 
 //! A file or directory name that Iceberg never writes: Delta logs, Hadoop markers, checksums and temporary
@@ -547,6 +545,9 @@ string OrphanPathNormalizer::ReferenceKey(const string &path, bool validate_file
 		ValidateS3UriSuffix(path);
 		ValidateReferenceRoute(path, canonical_scheme);
 	}
+	if (IsAzureScheme(canonical_scheme)) {
+		return AzureComparableKey(path);
+	}
 	// These keys protect files across scheme aliases. Reads still use the original URI.
 	return canonical_scheme + path.substr(scheme_end);
 }
@@ -555,6 +556,11 @@ void OrphanPathNormalizer::ValidateReferenceRoute(const string &path, const char
 	ValidateS3PathComponents(path, true);
 	if (!scan_scheme || std::strcmp(scheme, scan_scheme) != 0) {
 		return;
+	}
+	if (IsAzureScheme(scan_scheme) && path.find('%') != string::npos) {
+		// A writer may store a percent-encoded name that the Azure listing returns decoded.
+		throw InvalidConfigurationException(
+		    "iceberg_remove_orphan_files cannot verify Azure references containing '%%': %s", path);
 	}
 	if (IsAzureScheme(scan_scheme) && !StringUtil::StartsWith(AzureComparableKey(path), azure_table_prefix)) {
 		// OneLake reaches one file through workspace and item names or through their GUIDs. A reference spelled
@@ -820,11 +826,13 @@ private:
 				continue;
 			}
 			// A flat Blob listing of a hierarchical namespace account (e.g. OneLake) also returns directories,
-			// as empty blobs. Iceberg never writes an empty file.
-			if (azure && IsEmptyListedFile(info)) {
+			// as empty blobs, and Iceberg never writes an empty file. A '%' in a listed name could be the decoded
+			// form of a reference, so keep it.
+			if (azure && (IsEmptyListedFile(info) || info.path.find('%') != string::npos)) {
 				continue;
 			}
-			const auto key = key_prefix + info.path.substr(prefix.size());
+			const auto suffix = info.path.substr(prefix.size());
+			const auto key = key_prefix + (azure ? StringUtil::Lower(suffix) : suffix);
 			if (StringUtil::StartsWith(info.path, scheme)) {
 				ScanFile(info.path, key, info);
 			} else {
