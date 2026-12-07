@@ -176,6 +176,11 @@ static bool MatchBoundsConstant(const Value &constant, ExpressionType comparison
 	}
 }
 
+bool IcebergPredicate::ComparisonMayMatch(const Value &constant, ExpressionType comparison,
+                                          const IcebergPredicateStats &stats) {
+	return MatchBoundsConstant(constant, comparison, stats, IcebergTransform::Identity());
+}
+
 //! Identity keeps the source value, so the predicate applies to the bounds unchanged - no projection.
 static bool StrictMatchIdentityBounds(const Value &constant, ExpressionType comparison_type,
                                       const IcebergPredicateStats &stats) {

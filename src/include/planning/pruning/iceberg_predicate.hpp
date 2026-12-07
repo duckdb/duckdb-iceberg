@@ -26,6 +26,9 @@ public:
 	static IcebergMetricsMatch MatchBounds(ClientContext &context, const ExpressionFilter &filter,
 	                                       const IcebergPredicateStats &stats, const IcebergTransform &transform,
 	                                       bool evaluate_strict = false);
+	//! Inclusive test against a source column's bounds.
+	static bool ComparisonMayMatch(const Value &constant, ExpressionType comparison,
+	                               const IcebergPredicateStats &stats);
 };
 
 } // namespace duckdb
