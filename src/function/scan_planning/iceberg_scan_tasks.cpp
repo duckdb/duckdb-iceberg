@@ -343,10 +343,12 @@ static unique_ptr<FunctionData> IcebergScanTasksBind(ClientContext &context, Tab
 	return std::move(result);
 }
 
-//! An estimate, not a maximum: a descriptor's record count is the caller's to state, and deletes, row filters and
-//! the scan's own filters only remove rows from it. iceberg_scan, whose counts are the manifests', gives both.
 static unique_ptr<NodeStatistics> IcebergScanTasksCardinality(ClientContext &, const FunctionData *bind_data) {
 	auto &bind = bind_data->Cast<IcebergScanTasksBindData>();
+	if (bind.tasks.IsNull() || ListValue::GetChildren(bind.tasks).empty()) {
+		return make_uniq<NodeStatistics>(0, 0);
+	}
+	// For nonempty lists the caller's record counts provide only an estimate.
 	return make_uniq<NodeStatistics>(bind.estimated_cardinality);
 }
 

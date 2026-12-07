@@ -1,23 +1,21 @@
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 
-#include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/function/create_sort_key.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 
 namespace duckdb {
 
 struct IcebergDeleteCandidateIndex::PartitionIndex {
-	PartitionIndex(ClientContext &context, const vector<LogicalType> &types, idx_t entry_count)
-	    : table(context, BufferAllocator::Get(context), types, {}, vector<AggregateObject>(),
-	            NextPowerOfTwo(MaxValue<idx_t>(2, MinValue<idx_t>(STANDARD_VECTOR_SIZE, entry_count) * 2))) {
+	explicit PartitionIndex(idx_t column_count)
+	    : modifiers(column_count, OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_FIRST)) {
 	}
 
 	void Add(DataChunk &groups, const vector<idx_t> &entry_indexes) {
-		Vector addresses(LogicalType::POINTER);
-		table.FindOrCreateGroups(groups, addresses);
-		auto rows = addresses.Values<data_ptr_t>();
+		Vector keys(LogicalType::BLOB, groups.size());
+		CreateSortKeyHelpers::CreateSortKey(groups, modifiers, keys);
+		auto rows = keys.Values<string_t>();
 		for (idx_t i = 0; i < entry_indexes.size(); i++) {
-			entries_by_group[rows[i].GetValue()].push_back(entry_indexes[i]);
+			entries_by_group[rows[i].GetValue().GetString()].push_back(entry_indexes[i]);
 		}
 	}
 
@@ -28,24 +26,17 @@ struct IcebergDeleteCandidateIndex::PartitionIndex {
 			groups.data[i].Reference(key[i], count_t(1));
 		}
 		groups.CheckCardinality(1);
-		// LookupGroups never mutates the table. Every concurrent caller owns its scratch.
-		AggregateHTLookupState state;
-		SelectionVector found(1);
-		if (!table.LookupGroups(groups, state, found)) {
-			return nullptr;
-		}
-		auto address = state.addresses.Values<data_ptr_t>()[0].GetValue();
-		return entries_by_group.at(address);
+		Vector encoded(LogicalType::BLOB, 1);
+		CreateSortKeyHelpers::CreateSortKey(groups, modifiers, encoded);
+		auto found = entries_by_group.find(encoded.Values<string_t>()[0].GetValue().GetString());
+		return found == entries_by_group.end() ? nullptr : &found->second;
 	}
 
-	// Group rows stay pinned and stable across table growth. This map associates
-	// their addresses with entry lists; all partition hashing/equality is DuckDB's.
-	// After construction only const LookupGroups and destruction are used. Neither
-	// accesses the native table's construction-time ClientContext reference (there
-	// are no aggregate destructors). Buffers use the database allocator, which
-	// outlives ObjectCache; no connection or credential owner is retained here.
-	GroupedAggregateHashTable table;
-	unordered_map<data_ptr_t, vector<idx_t>> entries_by_group;
+	// The cache can outlive the creating connection. DuckDB's binary sort keys
+	// preserve typed grouping equality (including NULL, NaN and signed zero)
+	// and the index owns the bytes needed by concurrent readers.
+	vector<OrderModifiers> modifiers;
+	unordered_map<string, vector<idx_t>> entries_by_group;
 };
 
 IcebergDeleteCandidateIndex::~IcebergDeleteCandidateIndex() = default;
@@ -63,15 +54,12 @@ idx_t IcebergDeleteCandidateIndex::EstimatedIndexMemory() const {
 		        bucket.second.capacity() * sizeof(idx_t);
 	}
 	if (by_partition) {
-		// The frozen native table's tuples, hash slots and arena are buffer-managed;
-		// include them conservatively in the cache weight as well as the directory.
-		size += sizeof(PartitionIndex) + by_partition->table.GetSizeInBytes();
+		size += sizeof(PartitionIndex) + by_partition->modifiers.capacity() * sizeof(OrderModifiers);
 		size += by_partition->entries_by_group.bucket_count() * sizeof(void *);
 		for (auto &bucket : by_partition->entries_by_group) {
-			size += sizeof(bucket) + 3 * sizeof(void *) + bucket.second.capacity() * sizeof(idx_t);
+			size += sizeof(bucket) + 3 * sizeof(void *) + bucket.first.capacity() + 1 +
+			        bucket.second.capacity() * sizeof(idx_t);
 		}
-		// Native build/probe scratch and row-layout metadata retained by the frozen table.
-		size += STANDARD_VECTOR_SIZE * (128 + 64 * partition_types.size());
 	}
 	return size;
 }
@@ -153,7 +141,7 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 		vector<Value> key;
 		if (TryPartitionKey(values, key)) {
 			if (!by_partition) {
-				by_partition = make_uniq<PartitionIndex>(context, partition_types, unreferenced.size());
+				by_partition = make_uniq<PartitionIndex>(partition_types.size());
 				groups.Initialize(context, partition_types);
 			}
 			for (idx_t i = 0; i < key.size(); i++) {
