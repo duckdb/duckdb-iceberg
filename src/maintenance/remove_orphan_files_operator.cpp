@@ -21,6 +21,7 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
+#include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -246,6 +247,134 @@ string CatalogMetadataFileMismatch(const rest_api_objects::TableMetadata &catalo
 	return string();
 }
 
+//! Orphans are decided by the metadata file and its manifests, so every path is compared in their spelling. Some
+//! catalogs answer LoadTable with every path rewritten to another spelling of the same folder: OneLake returns
+//! workspace and item IDs while the files keep the names the writer used. This maps the catalog's spelling onto
+//! the files'. It is inactive unless ResolveCatalogPathAlias proved both spellings reach one folder.
+struct CatalogPathAlias {
+	string catalog_location;
+	string file_location;
+	string catalog_prefix;
+	string file_prefix;
+
+	bool Active() const {
+		return !catalog_prefix.empty();
+	}
+
+	string Translate(const string &path) const {
+		if (!Active() || !StringUtil::StartsWith(path, catalog_prefix)) {
+			return path;
+		}
+		return file_prefix + path.substr(catalog_prefix.size());
+	}
+
+	rest_api_objects::TableMetadata Translate(const rest_api_objects::TableMetadata &source) const {
+		auto result = source;
+		if (!Active()) {
+			return result;
+		}
+		if (result.location && *result.location == catalog_location) {
+			*result.location = file_location;
+		}
+		if (result.properties) {
+			for (auto &entry : *result.properties) {
+				if (StringUtil::StartsWith(entry.first, "write.") && StringUtil::EndsWith(entry.first, ".path")) {
+					entry.second = Translate(entry.second);
+				}
+			}
+		}
+		if (result.snapshots) {
+			for (auto &snapshot : *result.snapshots) {
+				if (snapshot.manifest_list) {
+					*snapshot.manifest_list = Translate(*snapshot.manifest_list);
+				}
+				if (snapshot.manifests) {
+					for (auto &manifest : *snapshot.manifests) {
+						manifest = Translate(manifest);
+					}
+				}
+			}
+		}
+		if (result.metadata_log) {
+			for (auto &item : result.metadata_log->value) {
+				item.metadata_file = Translate(item.metadata_file);
+			}
+		}
+		if (result.statistics) {
+			for (auto &stats : *result.statistics) {
+				stats.statistics_path = Translate(stats.statistics_path);
+			}
+		}
+		if (result.partition_statistics) {
+			for (auto &stats : *result.partition_statistics) {
+				stats.statistics_path = Translate(stats.statistics_path);
+			}
+		}
+		return result;
+	}
+};
+
+string ReadMetadataFileBytes(FileSystem &fs, const IcebergFileSecret &file_secret, const string &path) {
+	OpenFileInfo file(path);
+	file_secret.Apply(file);
+	return IcebergUtils::FileToString(file, fs);
+}
+
+string DirectoryPrefixOf(const string &path) {
+	return StringUtil::EndsWith(path, "/") ? path : path + "/";
+}
+
+//! Accept a catalog spelling of an Azure table location that differs from the metadata file's only when the
+//! table version is the same and the current metadata file is byte-identical under both spellings, which shows
+//! they reach one folder (a renamed workspace can hand its old name to another one). Otherwise the regular
+//! catalog check reports the mismatch.
+CatalogPathAlias ResolveCatalogPathAlias(FileSystem &fs, const IcebergFileSecret &file_secret,
+                                         const string &metadata_location, const string &catalog_location,
+                                         const rest_api_objects::TableMetadata &catalog) {
+	CatalogPathAlias none;
+	if (!IsAzureOrphanPath(catalog_location) || !IsAzureOrphanPath(metadata_location)) {
+		return none;
+	}
+	OpenFileInfo file(metadata_location);
+	file_secret.Apply(file);
+	auto contents = IcebergTableMetadata::Parse(
+	    file, fs, StringUtil::EndsWith(metadata_location, ".metadata.json.gz") ? "gzip" : "none");
+	if (!contents.location || !catalog.location || *contents.location == *catalog.location) {
+		return none;
+	}
+	auto same_version = contents;
+	same_version.location = catalog.location;
+	if (!CatalogMetadataFileMismatch(catalog, same_version).empty()) {
+		return none;
+	}
+	const auto file_location = ExpandStoredOrphanPath(fs, *contents.location, "table location");
+	if (!IsAzureOrphanPath(file_location) ||
+	    !StringUtil::StartsWith(metadata_location, DirectoryPrefixOf(catalog_location))) {
+		return none;
+	}
+	CatalogPathAlias alias;
+	alias.catalog_location = catalog_location;
+	alias.file_location = file_location;
+	alias.catalog_prefix = DirectoryPrefixOf(catalog_location);
+	alias.file_prefix = DirectoryPrefixOf(file_location);
+	const auto file_spelling = alias.Translate(metadata_location);
+	const auto catalog_bytes = ReadMetadataFileBytes(fs, file_secret, metadata_location);
+	string file_bytes;
+	try {
+		file_bytes = ReadMetadataFileBytes(fs, file_secret, file_spelling);
+	} catch (const std::exception &ex) {
+		throw TransactionException("%s: the catalog spells the table location '%s', the metadata file '%s', and the "
+		                           "metadata file cannot be read under its own spelling: %s",
+		                           REMOVE_ORPHAN_FILES_NAME, catalog_location, file_location, ex.what());
+	}
+	if (catalog_bytes != file_bytes) {
+		throw TransactionException("%s: the catalog spells the table location '%s', the metadata file '%s', and "
+		                           "they do not reach the same metadata file",
+		                           REMOVE_ORPHAN_FILES_NAME, catalog_location, file_location);
+	}
+	return alias;
+}
+
 void RequireUniqueSnapshotIds(const rest_api_objects::TableMetadata &source, const IcebergTableMetadata &parsed) {
 	// The parsed map retains only one manifest list per snapshot ID.
 	if (source.snapshots && source.snapshots->size() != parsed.snapshots.size()) {
@@ -450,8 +579,8 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	if (catalog_metadata.GetLocation().empty()) {
 		return RemoveOrphanFilesResult(PREFIX_MISMATCH);
 	}
-	const auto table_location = ExpandStoredOrphanPath(caller_fs, catalog_metadata.GetLocation(), "table location");
-	const auto scan_root = input.location.empty() ? table_location : caller_fs.ExpandPath(input.location);
+	auto table_location = ExpandStoredOrphanPath(caller_fs, catalog_metadata.GetLocation(), "table location");
+	auto scan_root = input.location.empty() ? table_location : caller_fs.ExpandPath(input.location);
 	if (HasParentDirectoryReference(scan_root) || !HasOrphanPathPrefix(scan_root, table_location)) {
 		return RemoveOrphanFilesResult(PREFIX_MISMATCH);
 	}
@@ -480,17 +609,32 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		    REMOVE_ORPHAN_FILES_NAME);
 	}
 	auto storage = OpenOrphanStorage(context, table_info, scan_root, expanded_metadata_location, !input.dry_run);
+	IcebergFileSecret file_secret(std::move(secret_name), std::to_string(table_info.catalog.GetOid()));
+	const auto alias = ResolveCatalogPathAlias(FileSystem::GetFileSystem(*storage.context), file_secret,
+	                                           expanded_metadata_location, table_location, response->result.metadata);
+	const auto catalog_view = alias.Translate(response->result.metadata);
+	unique_ptr<IcebergTableMetadata> translated_catalog_metadata;
+	if (alias.Active()) {
+		table_location = alias.file_location;
+		scan_root = alias.Translate(scan_root);
+		if (!input.dry_run && IsAzureContainerRoot(scan_root)) {
+			throw InvalidConfigurationException("%s: physical deletion requires a directory below the Azure container",
+			                                    REMOVE_ORPHAN_FILES_NAME);
+		}
+		translated_catalog_metadata =
+		    make_uniq<IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(catalog_view));
+	}
+	const auto &embedded = translated_catalog_metadata ? *translated_catalog_metadata : catalog_metadata;
 	auto &io = IsLocalOrphanPath(scan_root) ? context : *storage.context;
 	auto &fs = FileSystem::GetFileSystem(io);
 	OrphanPathNormalizer paths(io, scan_root, &context, table_location);
 	OrphanFileReferences references(paths.ReferenceKey(scan_root));
-	IcebergFileSecret file_secret(std::move(secret_name), std::to_string(table_info.catalog.GetOid()));
 	ReferencedFileCollector collector(*storage.context, table_location, paths, file_secret, references);
-	if (auto error = collector.CollectFromMetadataFile(expanded_metadata_location, response->result.metadata,
-	                                                   catalog_metadata, true)) {
+	if (auto error = collector.CollectFromMetadataFile(alias.Translate(expanded_metadata_location), catalog_view,
+	                                                   embedded, true)) {
 		return RemoveOrphanFilesResult(error);
 	}
-	collector.CollectMetadataFiles(response->result.metadata);
+	collector.CollectMetadataFiles(catalog_view);
 	auto scan_result = FindOrphanFiles({io, paths, references, scan_root, older_than, !input.dry_run});
 	result.scanned_files = scan_result.scanned_count;
 	result.referenced_files = static_cast<int64_t>(references.Count());
@@ -504,8 +648,9 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		result.error_code = MISSING_METADATA_LOCATION;
 		return result;
 	}
-	auto latest = IcebergTableMetadata::FromTableMetadata(head.metadata);
-	RequireUniqueSnapshotIds(head.metadata, latest);
+	const auto head_view = alias.Translate(head.metadata);
+	auto latest = IcebergTableMetadata::FromTableMetadata(head_view);
+	RequireUniqueSnapshotIds(head_view, latest);
 	if (!GCEnabled(latest)) {
 		result.error_code = GC_DISABLED;
 		return result;
@@ -515,12 +660,12 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	if (*head.metadata_location != metadata_location) {
 		const auto path = ExpandStoredOrphanPath(FileSystem::GetFileSystem(*storage.context), *head.metadata_location,
 		                                         "metadata-location");
-		if (auto error = collector.CollectFromMetadataFile(path, head.metadata, latest, false)) {
+		if (auto error = collector.CollectFromMetadataFile(alias.Translate(path), head_view, latest, false)) {
 			result.error_code = error;
 			return result;
 		}
 	}
-	collector.CollectMetadataFiles(head.metadata);
+	collector.CollectMetadataFiles(head_view);
 	using Candidate = decltype(scan_result.delete_candidates)::value_type;
 	vector<const Candidate *> delete_order;
 	delete_order.reserve(scan_result.delete_candidates.size());
