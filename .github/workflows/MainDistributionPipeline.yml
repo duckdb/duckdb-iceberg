@@ -38,7 +38,8 @@ jobs:
           toolchain: main
           extra_toolchains: python3
       runners: ${{ needs.prepare.outputs.runners }}
-      exclude_archs: 'windows_amd64_mingw'
+      # TEMPORARY while iterating on the OneLake orphan files tests: linux_amd64 only. Restore before the PR.
+      exclude_archs: 'windows_amd64_mingw;windows_amd64;osx_arm64;osx_amd64;linux_arm64;wasm_mvp;wasm_eh;wasm_threads'
 
   test-onelake-orphan-files:
     name: OneLake orphan files

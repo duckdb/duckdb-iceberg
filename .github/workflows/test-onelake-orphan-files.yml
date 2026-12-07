@@ -86,3 +86,12 @@ jobs:
           ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
           ONELAKE_TABLE: test.calendar_iceberg
         run: python3 test/python/cloud/onelake_remove_orphan_files.py "${{ steps.extension.outputs.path }}"
+
+      # Copies the table from OneLake and replays it against a fake OneLake dated 2020, so the cleanup really
+      # deletes files without waiting for the retention floor
+      - name: Run the OneLake replay test
+        if: steps.creds.outputs.available == 'true'
+        env:
+          ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
+          ONELAKE_TABLE: test.calendar_iceberg
+        run: python3 test/python/cloud/onelake_orphan_files_replay.py "${{ steps.extension.outputs.path }}"
