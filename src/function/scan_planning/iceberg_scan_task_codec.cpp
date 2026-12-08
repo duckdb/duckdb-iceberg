@@ -146,10 +146,7 @@ IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor) 
 		file.content_size_in_bytes = BigIntValue::Get(values[8]);
 	}
 	if (StringUtil::CIEquals(file.file_format, "puffin")) {
-		if (content != 1 || !file.referenced_data_file || file.referenced_data_file->empty() || !file.content_offset ||
-		    !file.content_size_in_bytes || *file.content_offset < 0 || *file.content_size_in_bytes < 12 ||
-		    *file.content_offset > file.file_size_in_bytes ||
-		    *file.content_size_in_bytes > file.file_size_in_bytes - *file.content_offset) {
+		if (!file.HasValidDeletionVectorFields()) {
 			throw InvalidInputException("iceberg_scan_tasks invalid Puffin deletion-vector descriptor");
 		}
 	} else if (!StringUtil::CIEquals(file.file_format, "parquet")) {

@@ -1,0 +1,178 @@
+# name: test/sql/local/iceberg_scans/v4_cardinality.test
+# description: Estimate from V4 root summaries and count visible files across snapshots sharing a leaf
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+foreach name,start,stop direct,0,10 a,10,12 b,12,15
+
+statement ok
+COPY (SELECT i::INT AS id FROM range({start}, {stop}) t(i)) TO '{TEMP_DIR}/data-{name}.parquet' (FIELD_IDS {id:1});
+
+endloop
+
+statement ok
+CREATE MACRO tracking(status, first_id) AS {status:status::INT, snap:1::BIGINT, seq:1::BIGINT,
+	fseq:1::BIGINT, first_id:first_id::BIGINT};
+
+statement ok
+SET VARIABLE ids = {kind:134, path:100, fmt:101, bytes:104, rows:103,
+	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,fseq:4,first_id:142},
+	stats:{__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202}}};
+
+statement ok
+CREATE VIEW files AS SELECT 0 AS kind, path, 'parquet' AS fmt, size AS bytes, (hi-lo+1)::BIGINT AS rows,
+	tracking(status,lo) AS tracking, {id:{lo:lo,hi:hi}} AS stats
+	FROM (VALUES ('data-direct.parquet',0,9,4), ('data-a.parquet',10,11,0), ('data-b.parquet',12,14,4))
+	t(path,lo,hi,status) JOIN read_blob('{TEMP_DIR}/data-*.parquet') ON parse_filename(filename)=path;
+
+statement ok
+COPY (FROM files WHERE path <> 'data-direct.parquet' ORDER BY path) TO '{TEMP_DIR}/leaf.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (VALUES (0)) TO '{TEMP_DIR}/partial.mask' (FORMAT mumbling);
+
+statement ok
+COPY (VALUES (0), (1)) TO '{TEMP_DIR}/full.mask' (FORMAT mumbling);
+
+# Snapshots 1 and 2 have no children. Snapshots 3, 4 and 5 share the same two physical leaf entries.
+# Their root summaries move the masked files and their rows from live to deleted status.
+foreach snap 1 2 3 4 5
+
+statement ok
+COPY (
+	FROM files WHERE path='data-direct.parquet' AND {snap} IN (2,4)
+	UNION ALL BY NAME
+	SELECT * REPLACE (tracking(dead.status,0) AS tracking, 'absent.parquet' AS path)
+	FROM files, (VALUES (2),(3)) dead(status) WHERE path='data-direct.parquet' AND {snap}=2
+	UNION ALL BY NAME
+	SELECT 3 AS kind, 'leaf.parquet' AS path, 'parquet' AS fmt, size AS bytes, 2::BIGINT AS rows,
+		tracking(IF({snap}=3,1,4),10) AS tracking, {id:{lo:10,hi:14}} AS stats,
+		{v:4,a:0,e:({snap}=3)::INT,m:({snap}<5)::INT,d:greatest({snap}-3,0),r:0,
+		 ar:0::BIGINT,er:IF({snap}=3,2,0)::BIGINT,mr:IF({snap}<5,3,0)::BIGINT,
+		 dr:CASE {snap} WHEN 4 THEN 2 WHEN 5 THEN 5 ELSE 0 END::BIGINT,rr:0::BIGINT,seq:1::BIGINT,
+		 mask:(SELECT content FROM read_blob('{TEMP_DIR}/*.mask')
+		       WHERE parse_filename(filename)=CASE {snap} WHEN 4 THEN 'partial.mask' WHEN 5 THEN 'full.mask' END)} AS info
+	FROM read_blob('{TEMP_DIR}/leaf.parquet') WHERE {snap}>=3
+) TO '{TEMP_DIR}/root-{snap}.parquet' (FIELD_IDS struct_insert(getvariable('ids'), info:={
+	__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,ar:512,er:513,mr:526,dr:514,rr:524,seq:516,mask:522}),
+	KV_METADATA {'schema-id':'0','format-version':'4'});
+
+endloop
+
+# Two live direct files whose reported counts overflow BIGINT. Execution can still read their five physical rows.
+statement ok
+COPY (SELECT * REPLACE (9223372036854775807::BIGINT AS rows) FROM files WHERE path<>'data-direct.parquet')
+	TO '{TEMP_DIR}/root-6.parquet' (FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT json_merge_patch(content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}',
+	'schemas',[{'schema-id':0,type:'struct',fields:[{id:1,name:'id',type:'int',required:false}]}],
+	'current-snapshot-id',6,'last-sequence-number',6,'next-row-id',15,
+	'snapshots',(SELECT list({'snapshot-id':i,'sequence-number':i,'timestamp-ms':1000*i,'schema-id':0,
+		'summary':{operation:'overwrite'},'root-manifest':'root-'||i||'.parquet','first-row-id':0,'added-rows':0})
+		FROM range(1,7) t(i))))
+	FROM read_text('data/persistent/format_version_4/metadata/v1.metadata.json'))
+	TO '{TEMP_DIR}/table.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE MACRO snapshot_scan(snap) AS TABLE FROM iceberg_scan('{TEMP_DIR}/table.metadata.json', snapshot_from_id=snap);
+
+statement ok
+SET iceberg_enable_manifest_cache=true;
+
+statement ok
+SET enable_external_file_cache=false;
+
+statement ok
+SET parquet_metadata_cache=false;
+
+statement ok
+CALL enable_logging('FileSystem');
+
+statement ok
+CREATE MACRO opens(pattern) AS (SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op='OPEN' AND path LIKE pattern);
+
+# An estimate only needs the root, even on a cold leaf.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM snapshot_scan(3);
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "5"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM snapshot_scan(4);
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "13"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM snapshot_scan(5);
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "0"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM snapshot_scan(4) WHERE id>99;
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "0"[\s\S]*
+
+query II
+SELECT opens('%leaf.parquet'), opens('%data-%.parquet');
+----
+0	0
+
+# Revisit the unmasked and partially masked snapshots after the projected scans have populated the cache.
+foreach snap,n,cold_leaf 3,5,true 4,13,false 3,5,false 4,13,false 5,0,false 2,10,false 1,0,false
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*)={n} FROM snapshot_scan({snap});
+----
+true
+
+query II
+SELECT opens('%data-%.parquet'), (opens('%leaf.parquet')>0)={cold_leaf};
+----
+0	true
+
+query I
+SELECT count(*) FILTER (WHERE id >= 0)={n} FROM snapshot_scan({snap});
+----
+true
+
+query I
+SELECT (opens('%data-%.parquet')>0)=({n}>0);
+----
+true
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Only part of the direct file matches. The leaf bounds exclude all of its data.
+query I
+SELECT count(*) FROM snapshot_scan(4) WHERE id < 7;
+----
+7
+
+query III
+SELECT opens('%data-direct.parquet')>0, opens('%data-a.parquet'), opens('%data-b.parquet');
+----
+true	0	0
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM snapshot_scan(6);
+----
+5
+
+query I
+SELECT opens('%data-%.parquet')>0;
+----
+true

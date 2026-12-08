@@ -9,6 +9,7 @@
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 #include "planning/scan_plan/iceberg_scan_statistics.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/numeric_cast.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
@@ -312,16 +313,24 @@ bool IcebergScanPlanner::HasInvalidatedFiles() const {
 
 unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	//! The manifest counts still include the files replaced earlier in this transaction
-	if (GetMetadata().iceberg_version == 1 || GetSnapshot().HasRootManifest() || HasInvalidatedFiles()) {
+	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles()) {
 		return nullptr;
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 	InitializeView();
+	auto parquet_rows = GetScanPlanProvider().EstimateParquetRows(table_filters, data_scan.matching_manifests);
+	if (!parquet_rows) {
+		return nullptr;
+	}
 	auto cardinality = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
 	                                         delete_manifest_matches)
-	                       .EstimateCardinality();
+	                       .EstimateCardinality(*parquet_rows);
 	if (!cardinality) {
 		return nullptr;
+	}
+	if (GetSnapshot().HasRootManifest()) {
+		// Matching delete summaries can overlap or refer to other files. The estimate is not an upper bound.
+		return make_uniq<NodeStatistics>(*cardinality);
 	}
 	return make_uniq<NodeStatistics>(*cardinality, *cardinality);
 }
@@ -362,24 +371,42 @@ unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(column_t colu
 }
 
 void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) const {
-	if (GetMetadata().iceberg_version == 1 || GetSnapshot().HasRootManifest() || HasInvalidatedFiles()) {
+	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles() || table_filters.HasFilters()) {
 		return;
 	}
-	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 	auto &transaction_data = shared_state->Configuration().scan_info->transaction_data;
 	// Manifest counts still include files invalidated by uncommitted rewrites.
 	if (transaction_data && !transaction_data->manifest_deletes.IsEmpty()) {
 		return;
 	}
-	InitializeView();
-	auto count = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
-	                                   delete_manifest_matches)
-	                 .ExactRowCount();
-	if (!count) {
-		return;
-	}
 	PartitionStatistics stats;
-	stats.count = *count;
+	if (GetSnapshot().HasRootManifest()) {
+		// Child summaries describe groups of files. Inspect the visible entries to validate formats
+		// and resolve per-file delete effects, using the same masks and sequence numbers as execution.
+		int64_t total = 0;
+		for (idx_t i = 0;; i++) {
+			context.InterruptCheck();
+			auto task = GetScanTask(i);
+			if (!task) {
+				break;
+			}
+			auto rows = IcebergScanStatistics::ExactTaskRowCount(*task);
+			if (!rows || !TryAddOperator::Operation(total, *rows, total)) {
+				return;
+			}
+		}
+		stats.count = NumericCast<idx_t>(total);
+	} else {
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		InitializeView();
+		auto count = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
+		                                   delete_manifest_matches)
+		                 .ExactManifestListRowCount();
+		if (!count) {
+			return;
+		}
+		stats.count = *count;
+	}
 	stats.count_type = CountType::COUNT_EXACT;
 	result.push_back(stats);
 }

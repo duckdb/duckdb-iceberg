@@ -17,6 +17,11 @@ void ClientSideScanPlanProvider::AppendParquetManifestMatches(const IcebergFileP
 	store.AppendParquetManifestMatches(pruner, matches);
 }
 
+optional<idx_t> ClientSideScanPlanProvider::EstimateParquetRows(const IcebergTableFilters &filters,
+                                                                const vector<bool> &matches) const {
+	return store.EstimateParquetRows(filters, matches);
+}
+
 bool ClientSideScanPlanProvider::WaitForDataFileBatch(idx_t batch_idx) {
 	return store.WaitForDataFileBatch(batch_idx);
 }

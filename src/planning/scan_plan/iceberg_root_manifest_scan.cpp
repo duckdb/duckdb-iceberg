@@ -291,6 +291,44 @@ void IcebergManifestStore::AppendParquetManifestMatches(const IcebergFilePruner 
 	}
 }
 
+optional<idx_t> IcebergManifestStore::EstimateParquetRows(const IcebergTableFilters &filters,
+                                                          const vector<bool> &matches) const {
+	if (!root_manifest) {
+		return 0;
+	}
+	int64_t rows = 0;
+	IcebergFilePruner pruner(context.context, context.metadata, context.schema, filters);
+	auto &entries = root_manifest->manifest.entries;
+	for (idx_t i = 0; i < entries.size(); i++) {
+		context.context.InterruptCheck();
+		auto data = std::get_if<IcebergTrackedDataFile>(&entries[i]);
+		if (!data || !IsLive(data->tracking.status)) {
+			continue;
+		}
+		if (filters.HasFilters()) {
+			auto spec_id = data->spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID);
+			auto &file = root_manifest->DataFile(context, i, *data);
+			if (pruner.FileMatchesFilter(spec_id, file) == IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
+				continue;
+			}
+		}
+		if (!TryAddOperator::Operation(rows, data->record_count, rows)) {
+			return nullopt;
+		}
+	}
+	auto first_leaf = matches.size() - leaf_manifests.size();
+	for (idx_t i = 0; i < leaf_manifests.size(); i++) {
+		if (!matches[first_leaf + i]) {
+			continue;
+		}
+		auto live_rows = leaf_manifests[i].ref.get().manifest_info.LiveRowCount();
+		if (!live_rows || !TryAddOperator::Operation(rows, *live_rows, rows)) {
+			return nullopt;
+		}
+	}
+	return NumericCast<idx_t>(rows);
+}
+
 void IcebergManifestStore::ScheduleLeafManifests(TaskExecutor &executor, vector<idx_t> indexes) {
 	auto &scheduler = TaskScheduler::GetScheduler(context.context);
 	auto threads = MinValue<idx_t>(scheduler.NumberOfThreads(), indexes.size());

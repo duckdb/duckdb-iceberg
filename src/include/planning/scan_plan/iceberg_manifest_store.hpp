@@ -9,6 +9,7 @@ namespace duckdb {
 struct IcebergDeleteManifestLoadState;
 class AvroScan;
 struct IcebergFilePruner;
+struct IcebergTableFilters;
 struct IcebergDataManifestRef;
 class IcebergParsedRootManifest;
 class IcebergParsedLeafManifest;
@@ -31,6 +32,8 @@ public:
 
 	void LoadManifestList() DUCKDB_REQUIRES(lock);
 	void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const
+	    DUCKDB_REQUIRES(lock);
+	optional<idx_t> EstimateParquetRows(const IcebergTableFilters &filters, const vector<bool> &matches) const
 	    DUCKDB_REQUIRES(lock);
 	bool WaitForDataFileBatch(idx_t batch_idx);
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) DUCKDB_REQUIRES(lock);

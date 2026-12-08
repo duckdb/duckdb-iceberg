@@ -26,6 +26,13 @@ struct IcebergDeleteFile {
 		       content_offset == other.content_offset && content_size_in_bytes == other.content_size_in_bytes;
 	}
 
+	bool HasValidDeletionVectorFields() const {
+		return content == IcebergManifestEntryContentType::POSITION_DELETES && referenced_data_file &&
+		       !referenced_data_file->empty() && content_offset && *content_offset >= 0 &&
+		       *content_offset <= file_size_in_bytes && content_size_in_bytes && *content_size_in_bytes >= 12 &&
+		       *content_size_in_bytes <= file_size_in_bytes - *content_offset;
+	}
+
 	string file_path;
 	string file_format;
 	IcebergManifestEntryContentType content = IcebergManifestEntryContentType::POSITION_DELETES;

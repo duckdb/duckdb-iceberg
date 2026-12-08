@@ -87,6 +87,9 @@ struct IcebergTrackedDataFile : public IcebergTrackedFileFields {
 
 //! Manifest statistics on the root entry. Its target determines manifest_info.format_version.
 struct IcebergManifestInfo {
+	//! Row counts for the live status groups as recorded by this root, or unknown on BIGINT overflow.
+	optional<int64_t> LiveRowCount() const;
+
 	bool IsMasked(idx_t position) const {
 		return dv && position < MUMBLING_MAX_POSITIONS && dv->contains(static_cast<uint32_t>(position));
 	}
