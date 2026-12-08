@@ -196,11 +196,6 @@ IcebergMultiFileReader::InitializeGlobalState(ClientContext &context, const Mult
 	return make_uniq<IcebergMultiFileReaderGlobalState>(file_list);
 }
 
-// TODO: Audit equality-delete projection against Iceberg's normal projection rules, including name mapping.
-// Dropped delete columns must still be read; genuinely absent columns default to NULL. The physical-field
-// presence checks and NULL shortcuts below are not yet verified for all name-mapped files. In particular,
-// a field resolvable through name mapping must not be treated as absent. Cover both the expression and
-// fast-filter paths when addressing this limitation.
 IcebergEqualityDeleteReadColumn IcebergMultiFileReader::AddEqualityDeleteColumn(
     const IcebergTableMetadataSchemas &schemas, int32_t field_id, vector<MultiFileColumnDefinition> &scan_columns,
     vector<ColumnIndex> &scan_column_ids, MultiFileReaderData &reader_data, ClientContext &context) {
@@ -331,6 +326,17 @@ static void FinalizeFieldIds(vector<MultiFileColumnDefinition> &columns,
 		}
 		FinalizeFieldIds(column.children, local_ids);
 	}
+}
+
+void IcebergMultiFileReader::ResolveFieldIds(ClientContext &context, vector<MultiFileColumnDefinition> &columns,
+                                             const vector<IcebergFieldMapping> &mappings,
+                                             optional_ptr<unordered_set<int32_t>> local_ids) {
+	if (!mappings.empty() && !HasFieldIds(columns)) {
+		for (auto &column : columns) {
+			ApplyFieldMapping(column, mappings, mappings[0].field_mapping_indexes, context);
+		}
+	}
+	FinalizeFieldIds(columns, local_ids);
 }
 
 static Value GetSchemaDefault(const IcebergTableMetadataSchemas &schemas, const MultiFileColumnDefinition &column) {
@@ -466,16 +472,9 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 	auto &reader = *reader_data.reader;
 	reader.deletion_filter = std::move(delete_plan.positional_deletes);
 
-	auto &local_columns = reader.columns;
-	if (!mappings.empty() && !HasFieldIds(local_columns)) {
-		auto &root = mappings[0];
-		for (auto &local_column : local_columns) {
-			ApplyFieldMapping(local_column, mappings, root.field_mapping_indexes, context);
-		}
-	}
 	unordered_set<int32_t> local_ids;
 	const bool need_local_ids = !partition_constants.empty() || !read_columns.empty();
-	FinalizeFieldIds(local_columns, need_local_ids ? &local_ids : nullptr);
+	ResolveFieldIds(context, reader.columns, mappings, need_local_ids ? &local_ids : nullptr);
 	ApplyPartitionDefaults(partition_constants, local_ids, scan_columns, scan_column_ids, schemas);
 
 	auto equality_delete_state =
