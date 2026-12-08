@@ -276,13 +276,19 @@ vector<IcebergEqualityDeleteReadColumn> IcebergMultiFileReader::AddEqualityDelet
 	return result;
 }
 
+static bool HasFieldIds(const vector<MultiFileColumnDefinition> &columns) {
+	for (auto &column : columns) {
+		if (!column.identifier.IsNull() || HasFieldIds(column.children)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void ApplyFieldMapping(MultiFileColumnDefinition &col, const vector<IcebergFieldMapping> &mappings,
                               const case_insensitive_map_t<idx_t> &fields, ClientContext &context,
                               optional_ptr<MultiFileColumnDefinition> parent = nullptr) {
-	if (!col.identifier.IsNull()) {
-		return;
-	}
-
+	D_ASSERT(col.identifier.IsNull());
 	auto name = col.name;
 	if (parent && parent->type.id() == LogicalTypeId::MAP && name == "key_value") {
 		//! Deal with MAP, it has a 'key_value' child, which holds the 'key' + 'value' columns
@@ -313,12 +319,17 @@ static void ApplyFieldMapping(MultiFileColumnDefinition &col, const vector<Icebe
 	}
 }
 
-static void CollectFieldIds(const vector<MultiFileColumnDefinition> &columns, unordered_set<int32_t> &result) {
+static void FinalizeFieldIds(vector<MultiFileColumnDefinition> &columns,
+                             optional_ptr<unordered_set<int32_t>> local_ids) {
 	for (auto &column : columns) {
-		if (!column.identifier.IsNull()) {
-			result.insert(column.GetIdentifierFieldId());
+		if (column.identifier.IsNull()) {
+			// DuckDB's field ID mapper stops at the first NULL identifier. An ID outside Iceberg's positive
+			// field ID range keeps this column unmatched while letting the mapper reach later siblings.
+			column.identifier = Value::INTEGER(-1);
+		} else if (local_ids) {
+			local_ids->insert(column.GetIdentifierFieldId());
 		}
-		CollectFieldIds(column.children, result);
+		FinalizeFieldIds(column.children, local_ids);
 	}
 }
 
@@ -455,18 +466,16 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 	auto &reader = *reader_data.reader;
 	reader.deletion_filter = std::move(delete_plan.positional_deletes);
 
-	auto &local_columns = reader_data.reader->columns;
-	if (!mappings.empty()) {
+	auto &local_columns = reader.columns;
+	if (!mappings.empty() && !HasFieldIds(local_columns)) {
 		auto &root = mappings[0];
 		for (auto &local_column : local_columns) {
 			ApplyFieldMapping(local_column, mappings, root.field_mapping_indexes, context);
 		}
 	}
-	//! After the field mapping, so files without field ids are matched too
 	unordered_set<int32_t> local_ids;
-	if (!partition_constants.empty() || !read_columns.empty()) {
-		CollectFieldIds(local_columns, local_ids);
-	}
+	const bool need_local_ids = !partition_constants.empty() || !read_columns.empty();
+	FinalizeFieldIds(local_columns, need_local_ids ? &local_ids : nullptr);
 	ApplyPartitionDefaults(partition_constants, local_ids, scan_columns, scan_column_ids, schemas);
 
 	auto equality_delete_state =
