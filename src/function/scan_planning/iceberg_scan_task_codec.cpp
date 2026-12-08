@@ -101,12 +101,12 @@ child_list_t<LogicalType> IcebergScanTaskCodec::Columns(const LogicalType &parti
 	return columns;
 }
 
-IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor) {
+IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor, int32_t format_version) {
 	if (descriptor.IsNull() || descriptor.type() != DeleteFileType()) {
 		throw InvalidInputException("iceberg_scan_tasks requires non-NULL delete descriptors of the scan-plan type");
 	}
 	auto &values = StructValue::GetChildren(descriptor);
-	for (idx_t i = 0; i < 6; i++) {
+	for (auto i : {0, 1, 2, 4, 5}) {
 		if (values[i].IsNull()) {
 			throw InvalidInputException("iceberg_scan_tasks delete descriptor %s cannot be NULL",
 			                            StructType::GetChildName(descriptor.type(), i));
@@ -115,14 +115,19 @@ IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor) 
 	IcebergDeleteFile file;
 	file.file_path = StringValue::Get(values[0]);
 	file.file_format = StringValue::Get(values[1]);
+	bool is_puffin = StringUtil::CIEquals(file.file_format, "puffin");
 	auto content = IntegerValue::Get(values[2]);
 	if (content != 1 && content != 2) {
 		throw InvalidInputException("iceberg_scan_tasks invalid delete content %d", content);
 	}
 	file.content = static_cast<IcebergManifestEntryContentType>(content);
-	file.file_size_in_bytes = BigIntValue::Get(values[3]);
+	if (!values[3].IsNull()) {
+		file.file_size_in_bytes = BigIntValue::Get(values[3]);
+	} else if (!is_puffin || format_version < 4) {
+		throw InvalidInputException("iceberg_scan_tasks delete descriptor file_size_in_bytes cannot be NULL");
+	}
 	file.record_count = BigIntValue::Get(values[4]);
-	if (file.file_path.empty() || file.file_size_in_bytes < 0 || file.record_count < 0) {
+	if (file.file_path.empty() || file.file_size_in_bytes.value_or(0) < 0 || file.record_count < 0) {
 		throw InvalidInputException(
 		    "iceberg_scan_tasks delete file requires a path and nonnegative size and record count");
 	}
@@ -145,11 +150,9 @@ IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor) 
 	if (!values[8].IsNull()) {
 		file.content_size_in_bytes = BigIntValue::Get(values[8]);
 	}
-	if (StringUtil::CIEquals(file.file_format, "puffin")) {
-		if (content != 1 || !file.referenced_data_file || file.referenced_data_file->empty() || !file.content_offset ||
-		    !file.content_size_in_bytes || *file.content_offset < 0 || *file.content_size_in_bytes < 12 ||
-		    *file.content_offset > file.file_size_in_bytes ||
-		    *file.content_size_in_bytes > file.file_size_in_bytes - *file.content_offset) {
+	if (is_puffin) {
+		if (content != 1 || !file.referenced_data_file || file.referenced_data_file->empty() ||
+		    !file.HasValidPuffinRange(file.file_size_in_bytes.value_or(NumericLimits<int64_t>::Maximum()))) {
 			throw InvalidInputException("iceberg_scan_tasks invalid Puffin deletion-vector descriptor");
 		}
 	} else if (!StringUtil::CIEquals(file.file_format, "parquet")) {
@@ -388,7 +391,7 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 	}
 	auto deletes = ReadValue(input, bind, DELETE_FILES);
 	for (auto &descriptor : ListValue::GetChildren(deletes)) {
-		result.delete_files.push_back(ReadDeleteFile(descriptor));
+		result.delete_files.push_back(ReadDeleteFile(descriptor, metadata.iceberg_version));
 	}
 	if (!result.delete_files.empty() && metadata.iceberg_version >= 4) {
 		auto qualify = ReadValue(input, bind, QUALIFY_DELETE_PATHS, true);
@@ -457,8 +460,8 @@ Value IcebergScanTaskCodec::WriteDeleteFile(const IcebergDeleteFile &file) {
 	return Value::STRUCT(
 	    DeleteFileType(),
 	    {Value(file.file_path), Value(file.file_format), Value::INTEGER(static_cast<int32_t>(file.content)),
-	     Value::BIGINT(file.file_size_in_bytes), Value::BIGINT(file.record_count),
-	     Value::LIST(LogicalType::INTEGER, std::move(equality_ids)),
+	     file.file_size_in_bytes ? Value::BIGINT(*file.file_size_in_bytes) : Value(LogicalType::BIGINT),
+	     Value::BIGINT(file.record_count), Value::LIST(LogicalType::INTEGER, std::move(equality_ids)),
 	     file.referenced_data_file ? Value(*file.referenced_data_file) : Value(LogicalType::VARCHAR),
 	     file.content_offset ? Value::BIGINT(*file.content_offset) : Value(LogicalType::BIGINT),
 	     file.content_size_in_bytes ? Value::BIGINT(*file.content_size_in_bytes) : Value(LogicalType::BIGINT)});

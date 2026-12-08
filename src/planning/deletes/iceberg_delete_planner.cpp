@@ -43,6 +43,11 @@ bool IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(const IcebergDele
                                                                const IcebergResolvedDataFile &data,
                                                                bool qualify_delete_paths) {
 	auto &delete_file = delete_manifest_entry.data_file;
+	// The colocated vector already contains the positions deleted by earlier position delete files.
+	if (data.deletion_vector && delete_file.content == IcebergManifestEntryContentType::POSITION_DELETES &&
+	    !delete_file.IsDeletionVector()) {
+		return false;
+	}
 	// The shared index groups by qualified path. Only a historical snapshot needs a stricter comparison.
 	if (!qualify_delete_paths) {
 		auto referenced = delete_file.SingleReferencedDataFile();

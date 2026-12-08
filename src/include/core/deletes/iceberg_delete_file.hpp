@@ -26,10 +26,16 @@ struct IcebergDeleteFile {
 		       content_offset == other.content_offset && content_size_in_bytes == other.content_size_in_bytes;
 	}
 
+	bool HasValidPuffinRange(int64_t file_size) const {
+		return content_offset && content_size_in_bytes && *content_offset >= 0 && *content_size_in_bytes >= 12 &&
+		       *content_offset <= file_size && *content_size_in_bytes <= file_size - *content_offset;
+	}
+
 	string file_path;
 	string file_format;
 	IcebergManifestEntryContentType content = IcebergManifestEntryContentType::POSITION_DELETES;
-	int64_t file_size_in_bytes = 0;
+	//! A colocated V4 vector records only its blob length. The containing Puffin file's size is unknown.
+	optional<int64_t> file_size_in_bytes;
 	int64_t record_count = 0;
 	vector<int32_t> equality_ids;
 	//! The explicit manifest field, required by Puffin deletion vectors.
