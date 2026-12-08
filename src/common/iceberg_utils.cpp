@@ -8,6 +8,8 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -114,7 +116,8 @@ idx_t IcebergUtils::CountOccurrences(const string &input, const string &to_find)
 	return count;
 }
 
-string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
+string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs,
+                                  optional_ptr<Context> remote_cache_context) {
 	// This function is used to read table metadata files (e.g., metadata.json).
 	//
 	// We intentionally avoid calling GetFileSize() to pre-allocate the result buffer because
@@ -142,7 +145,16 @@ string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
 	    open_options.find("force_full_download") == open_options.end()) {
 		open_options["force_full_download"] = Value::BOOLEAN(true);
 	}
-	auto handle = fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
+	unique_ptr<FileHandle> handle;
+	if (remote_cache_context && FileSystem::IsRemoteFile(file.path)) {
+		// The generic cached open probes the underlying handle for pipes even on a cache hit.
+		// Iceberg metadata objects are regular files. Check access before reading their cached bytes.
+		fs.VerifyCanAccessFile(file.path);
+		auto cached = make_shared_ptr<CachingFileSystemWrapper>(fs, remote_cache_context->GetDatabase());
+		handle = cached->OpenFile(*remote_cache_context, to_open, FileFlags::FILE_FLAGS_READ);
+	} else {
+		handle = fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
+	}
 	string result;
 	idx_t capacity = 32768;
 	idx_t size = 0;
@@ -343,9 +355,9 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 
 	auto table_location = GetStorageLocation(context, input);
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
-	auto table_metadata = IcebergTableMetadata::Parse(metadata_path, *caching_fs, options.metadata_compression_codec);
+	auto table_metadata =
+	    IcebergTableMetadata::Parse(metadata_path, fs, options.metadata_compression_codec, context.GetContext());
 	auto metadata =
 	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
 	if (table_location == metadata_path) {
@@ -369,9 +381,10 @@ string IcebergResolvedMetadata::ResolveStatisticsPath(const string &path, const 
 }
 
 // Function to decompress a gz file content string
-string IcebergUtils::GzFileToString(const OpenFileInfo &file, FileSystem &fs) {
+string IcebergUtils::GzFileToString(const OpenFileInfo &file, FileSystem &fs,
+                                    optional_ptr<Context> remote_cache_context) {
 	// Initialize zlib variables
-	string gzipped_string = FileToString(file, fs);
+	string gzipped_string = FileToString(file, fs, remote_cache_context);
 	return GZipFileSystem::UncompressGZIPString(gzipped_string);
 }
 

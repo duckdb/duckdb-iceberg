@@ -13,7 +13,7 @@ include test/sql/init_requires
 # The equality delete on key=100 lives in partition part=0 only, so it must remove
 # (part=0, key=100) but NOT (part=1, key=100).
 query IIT
-SELECT part, key, val FROM ICEBERG_SCAN('__WORKING_DIRECTORY__/data/persistent/equality_delete_cross_partition/warehouse/ns/t/metadata/vfinal.metadata.json') ORDER BY part, key;
+SELECT part, key, val FROM ICEBERG_SCAN('{WORKING_DIRECTORY}/data/persistent/equality_delete_cross_partition/warehouse/ns/t/metadata/vfinal.metadata.json') ORDER BY part, key;
 ----
 0	999	p0-k999
 1	100	p1-k100

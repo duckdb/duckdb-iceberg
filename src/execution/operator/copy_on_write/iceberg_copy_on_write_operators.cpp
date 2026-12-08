@@ -250,21 +250,22 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	return result;
 }
 
-void IcebergCopyOnWriteRewrite::StageRewrite(IcebergTransactionData &transaction_data,
+void IcebergCopyOnWriteRewrite::StageRewrite(ClientContext &context, IcebergTransactionData &transaction_data,
                                              const IcebergFileRewriteGlobalState &state,
                                              IcebergSnapshotOperationType operation,
                                              vector<IcebergManifestEntry> &&new_entries,
                                              IcebergManifestDeletes &&replaced_files) const {
 	if (!merged_rows) {
-		IcebergFileRewrite::StageRewrite(transaction_data, state, operation, std::move(new_entries),
+		IcebergFileRewrite::StageRewrite(context, transaction_data, state, operation, std::move(new_entries),
 		                                 std::move(replaced_files));
 		return;
 	}
 	//! A MERGE's rewrite joins the snapshot its actions stage
 	if (operation == IcebergSnapshotOperationType::DELETE) {
-		transaction_data.AddDeleteSnapshot(partitioned_manifest_entry_map_t(), std::move(replaced_files), true);
+		transaction_data.AddDeleteSnapshot(context, partitioned_manifest_entry_map_t(), std::move(replaced_files),
+		                                   true);
 	} else {
-		transaction_data.AddSnapshot(operation, std::move(new_entries), std::move(replaced_files), true);
+		transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files), true);
 	}
 }
 

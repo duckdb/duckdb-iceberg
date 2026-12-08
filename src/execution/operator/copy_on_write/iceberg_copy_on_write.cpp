@@ -556,7 +556,7 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 		auto distinct_paths = make_uniq<LogicalDistinct>(std::move(distinct_targets), DistinctType::DISTINCT);
 		distinct_paths->AddChild(std::move(paths));
 		auto window_index = binder->GenerateTableIndex();
-		auto numbering = make_uniq<LogicalWindow>(window_index);
+		auto numbering = make_uniq<LogicalWindow>(window_index, optional_idx());
 		numbering->expressions.push_back(BindRowNumber(context));
 		numbering->AddChild(std::move(distinct_paths));
 		vector<unique_ptr<Expression>> dict_list;

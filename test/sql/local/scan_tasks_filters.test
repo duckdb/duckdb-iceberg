@@ -4,6 +4,9 @@
 
 include test/sql/init_requires
 
+statement ok
+LOAD iceberg;
+
 require json
 
 # Disable caches so a positive control can observe actual data-column reads.

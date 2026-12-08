@@ -31,9 +31,10 @@ namespace {
 
 struct LoadTableCacheTest {
 	LoadTableCacheTest()
-	    : root(FileSystem::CreateLocal()->JoinPath(FileSystem::GetWorkingDirectory(), "duckdb_unittest_tempdir",
-	                                               "load-table-api-" + UUID::ToString(UUID::GenerateRandomUUID()))),
-	      database(nullptr), connection(database) {
+	    : database(nullptr), root(FileSystem::GetLocal(*database.instance)
+	                                  .JoinPath(FileSystem::GetWorkingDirectory(), "duckdb_unittest_tempdir",
+	                                            "load-table-api-" + UUID::ToString(UUID::GenerateRandomUUID()))),
+	      connection(database) {
 		Query("CALL iceberg_test_catalog_init('" + root + "')");
 		Query("ATTACH '' AS lake (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', "
 		      "AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', STAGE_CREATE_TABLES true)");
@@ -49,7 +50,7 @@ struct LoadTableCacheTest {
 
 	~LoadTableCacheTest() {
 		connection.Query("ROLLBACK");
-		FileSystem::CreateLocal()->RemoveDirectory(root);
+		FileSystem::GetLocal(*database.instance).RemoveDirectory(root);
 	}
 
 	template <typename... ARGS>
@@ -112,8 +113,8 @@ struct LoadTableCacheTest {
 		return Value();
 	}
 
-	string root;
 	DuckDB database;
+	string root;
 	Connection connection;
 	const string key = "default.t";
 };
@@ -299,8 +300,7 @@ TEST_CASE("Staleness reads and table copies share metadata until a writer detach
 	auto &table = test.Table();
 	auto parsed = table.GetMetadataOwner();
 	auto copy = table.Copy();
-	auto &transaction = IcebergTransaction::Get(*test.connection.context, test.Catalog());
-	auto transaction_copy = table.Copy(transaction);
+	auto transaction_copy = table.Copy(*test.connection.context);
 	REQUIRE(copy.GetMetadataOwner() == parsed);
 	REQUIRE(transaction_copy.GetMetadataOwner() == parsed);
 
@@ -458,8 +458,7 @@ TEST_CASE("Historical transaction metadata has its own owner outside the head ca
 	future.metadata_log.clear();
 	future.metadata_log.emplace_back(path, timestamp_ms_t(start.value - 1));
 	future.table_properties["owner-test"] = "future";
-	auto &transaction = IcebergTransaction::Get(*test.connection.context, test.Catalog());
-	auto reconstructed = future_table.Copy(transaction);
+	auto reconstructed = future_table.Copy(*test.connection.context);
 	REQUIRE(reconstructed.GetMetadataOwner() != head);
 	REQUIRE(reconstructed.GetMetadataOwner() != future_table.GetMetadataOwner());
 	REQUIRE(reconstructed.GetMetadata().GetTableProperty("owner-test") == "historical");
@@ -666,14 +665,14 @@ public:
 	bool CanHandleFile(const string &file) override {
 		return std::filesystem::path(file) == std::filesystem::path(path);
 	}
-	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
 		stat_calls++;
 		if (action) {
 			auto run = std::move(action);
 			action = nullptr;
 			run();
 		}
-		return LocalFileSystem::GetStatsIfExists(file, opener);
+		return LocalFileSystem::GetStatsIfExists(context, file);
 	}
 
 	idx_t stat_calls = 0;
@@ -687,11 +686,11 @@ TEST_CASE("Physical orphan cleanup deletes only the unreferenced aged file, once
 	LoadTableCacheTest test;
 	test.Query("COMMIT");
 	test.Query("SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL)");
-	auto fs = FileSystem::CreateLocal();
-	auto live = fs->ExpandPath(test.Query("SELECT file_path FROM iceberg_metadata(lake.default.t) WHERE content='DATA'")
-	                               ->Collection()
-	                               .GetValue(0, 0)
-	                               .ToString());
+	auto &fs = FileSystem::GetLocal(*test.database.instance);
+	auto live = fs.ExpandPath(test.Query("SELECT file_path FROM iceberg_metadata(lake.default.t) WHERE content='DATA'")
+	                              ->Collection()
+	                              .GetValue(0, 0)
+	                              .ToString());
 #ifdef _WIN32
 	const auto *filename = "untracked.parquet";
 #else
@@ -717,7 +716,7 @@ TEST_CASE("Physical orphan cleanup deletes only the unreferenced aged file, once
 		struct utimbuf times = {seconds, seconds};
 		REQUIRE(utime(orphan.c_str(), &times) == 0);
 #endif
-		auto stats = fs->GetStatsIfExists(OpenFileInfo(orphan));
+		auto stats = fs.GetStatsIfExists(OpenFileInfo(orphan));
 		REQUIRE(stats.has_value());
 		auto preview = test.Query("SELECT error_code, len(orphan_file_locations) "
 		                          "FROM iceberg_remove_orphan_files('lake.default.t', dry_run => true, "
@@ -764,7 +763,7 @@ TEST_CASE("Physical orphan cleanup deletes only the unreferenced aged file, once
 	if (!expected_error.empty()) {
 		REQUIRE(result->HasError());
 		REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains(expected_error));
-		REQUIRE(fs->FileExists(orphan));
+		REQUIRE(fs.FileExists(orphan));
 		return;
 	}
 	REQUIRE_FALSE(result->HasError());
@@ -772,14 +771,14 @@ TEST_CASE("Physical orphan cleanup deletes only the unreferenced aged file, once
 	if (expected_code != "SUCCESS" || keep_orphan) {
 		REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 0);
 		REQUIRE(result->Collection().GetValue(2, 0).GetValue<int64_t>() == 0);
-		REQUIRE(fs->FileExists(orphan));
+		REQUIRE(fs.FileExists(orphan));
 		return;
 	}
 	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
 	REQUIRE(result->Collection().GetValue(2, 0).GetValue<int64_t>() == 0);
-	REQUIRE_FALSE(fs->FileExists(orphan));
+	REQUIRE_FALSE(fs.FileExists(orphan));
 	REQUIRE(test.Query(cleanup)->Collection().GetValue(1, 0).GetValue<int64_t>() == 0);
-	REQUIRE(fs->FileExists(live));
+	REQUIRE(fs.FileExists(live));
 	auto rows = test.Query("SELECT id FROM lake.default.t ORDER BY id");
 	REQUIRE(rows->Collection().Count() == (committed ? 2 : 1));
 	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int32_t>() == 1);
@@ -794,9 +793,9 @@ TEST_CASE("An unreadable retained manifest prevents orphan deletion", "[iceberg_
 	test.Query("SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL)");
 	test.Query("BEGIN");
 	auto paths = test.Query("SELECT manifest_path, file_path FROM iceberg_metadata(lake.default.t)");
-	auto fs = FileSystem::CreateLocal();
-	auto manifest = fs->ExpandPath(paths->Collection().GetValue(0, 0).ToString());
-	auto live = fs->ExpandPath(paths->Collection().GetValue(1, 0).ToString());
+	auto &fs = FileSystem::GetLocal(*test.database.instance);
+	auto manifest = fs.ExpandPath(paths->Collection().GetValue(0, 0).ToString());
+	auto live = fs.ExpandPath(paths->Collection().GetValue(1, 0).ToString());
 	auto orphan = (std::filesystem::path(live).parent_path() / "unreferenced.parquet").string();
 	std::filesystem::copy_file(live, orphan);
 	auto old = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 7);
@@ -809,14 +808,14 @@ TEST_CASE("An unreadable retained manifest prevents orphan deletion", "[iceberg_
 	auto failed = test.connection.Query(cleanup);
 	REQUIRE(failed->HasError());
 	CHECK_THAT(failed->GetError(), Catch::Matchers::Contains(std::filesystem::path(manifest).filename().string()));
-	CHECK(fs->FileExists(live));
-	CHECK(fs->FileExists(orphan));
+	CHECK(fs.FileExists(live));
+	CHECK(fs.FileExists(orphan));
 
 	std::filesystem::rename(manifest + ".unavailable", manifest);
 	auto retry = test.Query(cleanup);
 	CHECK(retry->Collection().GetValue(0, 0).ToString() == "SUCCESS");
 	CHECK(retry->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
-	CHECK_FALSE(fs->FileExists(orphan));
+	CHECK_FALSE(fs.FileExists(orphan));
 	CHECK(test.Query("SELECT id FROM lake.default.t")->Collection().GetValue(0, 0).GetValue<int32_t>() == 1);
 }
 

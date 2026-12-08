@@ -70,14 +70,30 @@ jobs:
         run: |
           make fixture
 
-      # `exclude:*.test_slow` drops the .test_slow files. They are tagged `[.]`
+      # `~"*.test_slow"` drops the .test_slow files. They are tagged `[.]`
       # (hidden) by the sqllogictest runner, but an explicit name filter such as
       # "test/sql/*" pulls them back in, so they have to be excluded by name.
       - name: Run all duckdb/duckdb tests
         if: inputs.local-extension-repo == ''
         run: |
-          ${{ inputs.build-path }}/test/unittest --order lex --test-dir duckdb "test/sql/*" "exclude:*.test_slow" --list-test-names-only || true
+          runner=("${{ inputs.build-path }}/test/unittest" --test-dir duckdb --test-root test)
+          config="$PWD/test/configs/fixture_duckdb_tests.json"
+          remaining='"test/sql/*"~"*.test_slow"'
+          "${runner[@]}" "$remaining" --list-tests
+
+          run_with_options() {
+            local test_path="$1"
+            shift
+            "${runner[@]}" "$test_path" --test-config "$config" "$@"
+            remaining+="~\"$test_path\""
+          }
+
           # This test compares SELECT * without ORDER BY across multiple inserts.
-          # Run every assertion, comparing rows independently of Iceberg file order.
-          ${{ inputs.build-path }}/test/unittest --test-dir duckdb "test/sql/alter/drop_col/test_drop_col_not_null.test" --test-config test/configs/fixture_duckdb_tests.json --sort-style rowsort
-          ${{ inputs.build-path }}/test/unittest --order lex --test-dir duckdb "test/sql/*" "exclude:*.test_slow" "exclude:test/sql/alter/drop_col/test_drop_col_not_null.test" --test-config test/configs/fixture_duckdb_tests.json
+          run_with_options test/sql/alter/drop_col/test_drop_col_not_null.test --sort-style rowsort
+
+          # These tests assert that cold reads schedule I/O. Resident Parquet ranges need no I/O task.
+          for test_path in test/sql/storage/prefetch/{async_native_scan_pool,async_native_scan_read_ahead}.test; do
+            run_with_options "$test_path" --settings "[{'name':'enable_external_file_cache','value':'false'}]"
+          done
+
+          "${runner[@]}" "$remaining" --test-config "$config"

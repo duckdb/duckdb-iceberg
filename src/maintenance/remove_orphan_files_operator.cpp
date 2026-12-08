@@ -15,6 +15,8 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/context.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -54,10 +56,11 @@ string ExpandStoredOrphanPath(FileSystem &fs, const string &path, const char *ki
 
 class ReferencedFileCollector {
 public:
-	ReferencedFileCollector(ClientContext &context, const string &table_location, const OrphanPathNormalizer &paths,
-	                        const IcebergFileSecret &file_secret, OrphanFileReferences &references)
-	    : table_location(table_location), fs(FileSystem::GetFileSystem(context)), context(context), paths(paths),
-	      file_secret(file_secret), references(references) {
+	ReferencedFileCollector(ClientContext &context, bool private_storage, const string &table_location,
+	                        const OrphanPathNormalizer &paths, const IcebergFileSecret &file_secret,
+	                        OrphanFileReferences &references)
+	    : table_location(table_location), fs(FileSystem::GetFileSystem(context)), context(context),
+	      private_storage(private_storage), paths(paths), file_secret(file_secret), references(references) {
 	}
 
 	const char *CollectFromMetadataFile(const string &path, const rest_api_objects::TableMetadata &catalog,
@@ -117,6 +120,10 @@ private:
 	}
 
 	void CollectSnapshots(const IcebergTableMetadata &metadata, const vector<rest_api_objects::Snapshot> &snapshots) {
+		if (snapshots.empty()) {
+			return;
+		}
+		auto decoder = OpenOrphanManifestReader(context, private_storage);
 		unordered_set<string> manifest_lists;
 		unordered_set<string> manifest_keys;
 		auto already_collected = [&](const IcebergManifestListEntry &manifest_file) {
@@ -143,13 +150,13 @@ private:
 			}
 			const auto &snapshot = *metadata.GetSnapshotById(entry.snapshot_id);
 			vector<IcebergManifestListEntry> manifest_files;
-			IcebergManifestList::LoadManifestFiles({snapshot, metadata.GetCurrentSchemaId()}, metadata, context,
-			                                       manifest_files, file_secret);
+			IcebergManifestList::LoadManifestFiles({snapshot, metadata.GetCurrentSchemaId()}, metadata,
+			                                       *decoder.context, manifest_files, file_secret);
 			auto end = std::remove_if(manifest_files.begin(), manifest_files.end(), already_collected);
 			manifest_files.erase(end, manifest_files.end());
 			if (!manifest_files.empty()) {
 				manifest_file::ManifestReader::ReadPaths(
-				    manifest_files, metadata, context, file_secret,
+				    manifest_files, metadata, *decoder.context, file_secret,
 				    [&](const string &path) { AddReference(path, "data or delete file"); });
 			}
 		}
@@ -159,6 +166,7 @@ private:
 	const string &table_location;
 	FileSystem &fs;
 	ClientContext &context;
+	bool private_storage;
 	const OrphanPathNormalizer &paths;
 	const IcebergFileSecret &file_secret;
 	OrphanFileReferences &references;
@@ -272,6 +280,10 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 	const bool local = IsLocalOrphanPath(path);
 	if (local && !fs.GetStatsIfExists(file)) {
 		return MISSING_METADATA_LOCATION;
+	}
+	// Keep revalidation independent of downloads retained by the private storage connection.
+	if (private_storage && !local) {
+		context.GetContext().GetRegisteredState().Remove("http_state");
 	}
 	auto contents =
 	    IcebergTableMetadata::Parse(file, fs, StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
@@ -463,7 +475,10 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	OrphanPathNormalizer paths(io, scan_root, &context);
 	OrphanFileReferences references(paths.ReferenceKey(scan_root));
 	IcebergFileSecret file_secret(std::move(secret_name), std::to_string(table_info.catalog.GetOid()));
-	ReferencedFileCollector collector(*storage.context, table_location, paths, file_secret, references);
+	auto &metadata_io =
+	    IsLocalOrphanPath(scan_root) && IsLocalOrphanPath(expanded_metadata_location) ? context : *storage.context;
+	ReferencedFileCollector collector(metadata_io, &metadata_io != &context, table_location, paths, file_secret,
+	                                  references);
 	if (auto error = collector.CollectFromMetadataFile(expanded_metadata_location, response->result.metadata,
 	                                                   catalog_metadata, true)) {
 		return RemoveOrphanFilesResult(error);
@@ -491,7 +506,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	// Appends publish new immutable files within the retention period. Only the first head
 	// needs a manifest scan. Still protect metadata and statistics explicitly named by the new head.
 	if (*head.metadata_location != metadata_location) {
-		const auto path = ExpandStoredOrphanPath(FileSystem::GetFileSystem(*storage.context), *head.metadata_location,
+		const auto path = ExpandStoredOrphanPath(FileSystem::GetFileSystem(metadata_io), *head.metadata_location,
 		                                         "metadata-location");
 		if (auto error = collector.CollectFromMetadataFile(path, head.metadata, latest, false)) {
 			result.error_code = error;

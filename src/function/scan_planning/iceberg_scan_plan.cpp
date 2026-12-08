@@ -57,7 +57,7 @@ struct IcebergScanPlanGlobalState : public GlobalTableFunctionState {
 			}
 			auto filters = IcebergRowFilter::TableFilters(context, *bind.filter_expression, columns, done);
 			IcebergTableFilters planning_filters;
-			for (auto &entry : filters) {
+			for (auto &entry : filters.ColumnFilters()) {
 				planning_filters.PushFilter(
 				    columns[entry.GetIndex().GetIndex()],
 				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "iceberg_scan_plan").Copy());

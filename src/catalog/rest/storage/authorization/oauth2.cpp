@@ -125,9 +125,9 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 	// Forward user-supplied headers (e.g. `Polaris-Realm` for multi-tenant Polaris catalogs, see
 	// issue #978) before the service headers so the latter always take precedence.
 	for (auto &entry : credentials.extra_http_headers) {
-		headers.Insert(entry.first, entry.second);
+		headers.InsertIfAbsent(entry.first, entry.second);
 	}
-	headers.Insert("Content-Type", "application/x-www-form-urlencoded");
+	headers.InsertIfAbsent("Content-Type", "application/x-www-form-urlencoded");
 
 	switch (credentials.grant_type) {
 	case OAuth2GrantType::CLIENT_CREDENTIALS: {
@@ -136,7 +136,7 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 		parameters.push_back(StringUtil::Format("scope=%s", XWWWFormUrlEncode(scope)));
 		auto basic_auth = StringUtil::Format("%s:%s", client.client_id, client.client_secret);
 		string_t credentials_blob(basic_auth.data(), basic_auth.size());
-		headers.Insert("Authorization", StringUtil::Format("Basic %s", Blob::ToBase64(credentials_blob)));
+		headers.InsertIfAbsent("Authorization", StringUtil::Format("Basic %s", Blob::ToBase64(credentials_blob)));
 		break;
 	}
 	case OAuth2GrantType::REFRESH_TOKEN: {
@@ -501,10 +501,10 @@ unique_ptr<HTTPResponse> OAuth2Authorization::Request(RequestType request_type, 
 
 	// --- Step 2: Build headers and make the catalog request ---
 	for (auto &entry : extra_http_headers) {
-		headers.Insert(entry.first, entry.second);
+		headers.InsertIfAbsent(entry.first, entry.second);
 	}
 	if (!bearer_token.empty()) {
-		headers["Authorization"] = StringUtil::Format("Bearer %s", bearer_token);
+		headers.Set("Authorization", StringUtil::Format("Bearer %s", bearer_token));
 	}
 
 	auto response = APIUtils::Request(request_type, context, endpoint_builder, headers, data);
@@ -524,7 +524,7 @@ unique_ptr<HTTPResponse> OAuth2Authorization::Request(RequestType request_type, 
 		}
 		// Lock released before retry -- avoid serializing catalog requests
 		if (should_retry) {
-			headers["Authorization"] = StringUtil::Format("Bearer %s", bearer_token);
+			headers.Set("Authorization", StringUtil::Format("Bearer %s", bearer_token));
 			response = APIUtils::Request(request_type, context, endpoint_builder, headers, data);
 		}
 	}

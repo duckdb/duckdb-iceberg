@@ -34,8 +34,7 @@ private:
 	vector<uint64_t> partition_fields;
 	vector<LogicalType> partition_types;
 	unordered_map<string, vector<idx_t>> by_referenced_path;
-	//! Frozen DuckDB groups own typed keys and stable rows for the per-group entry lists.
-	//! Its buffer-managed storage must be released before the database is destroyed.
+	//! Owns the encoded partition keys and their entry lists.
 	unique_ptr<PartitionIndex> by_partition;
 	//! Also used for an unrepresentable lookup key. Never omit a potential match.
 	vector<idx_t> unreferenced;

@@ -63,7 +63,10 @@ TableFilterSet IcebergRowFilter::TableFilters(ClientContext &context, const Expr
 		}
 	}
 	vector<FilterPushdownResult> results;
-	return combiner.GenerateTableScanFilters(columns, results);
+	TableFilterSet filters;
+	combiner.GenerateTableScanFilters(filters, columns, results);
+	always_false = filters.Finalize() == FilterResult::UNSATISFIABLE;
+	return filters;
 }
 
 } // namespace duckdb

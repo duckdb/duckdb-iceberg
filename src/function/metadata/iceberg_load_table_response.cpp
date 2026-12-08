@@ -54,7 +54,7 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 
 	HTTPHeaders headers(*context.db);
 	if (ic_catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 	}
 	unique_ptr<HTTPResponse> response =
 	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);

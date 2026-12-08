@@ -4,6 +4,9 @@
 
 include test/sql/init_requires
 
+statement ok
+LOAD iceberg;
+
 # The path can be a table directory or a metadata file:
 # - a table directory: the metadata version is read from metadata/version-hint.text
 # - a metadata file: that exact version is used, so the expected output can't change if a newer version is added

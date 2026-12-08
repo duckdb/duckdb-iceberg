@@ -321,7 +321,7 @@ def duckdb_setup_tests(request, completed_duckdb_setups):
         output = result.stdout + result.stderr
         if result.returncode:
             pytest.fail(f"DuckDB setup failed: {test_path}\n{output}")
-        if "All tests were skipped" in output:
+        if "ran tests: 0 passed, 1 skipped" in output:
             pytest.skip(f"DuckDB setup unavailable for this catalog/build: {test_path}\n{output}")
         if once:
             completed_duckdb_setups.add(test_path)

@@ -171,8 +171,8 @@ jobs:
         # teardown step and GitHub keeps this step's log (with per-test timings).
         timeout-minutes: 90
         run: |
-          ./build/release/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" "exclude:*.test_slow" --list-test-names-only || true
-          ./build/release/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" "exclude:*.test_slow" --test-config test/configs/cloud_s3tables.json
+          ./build/release/test/unittest '"test/sql/local/catalog_test_config_setup/*"~"*.test_slow"' --list-tests
+          ./build/release/test/unittest '"test/sql/local/catalog_test_config_setup/*"~"*.test_slow"' --test-config test/configs/cloud_s3tables.json
 
       - name: Tear down S3 Tables table bucket
         # Must run even when the build, the smoke test or the suite failed, so a

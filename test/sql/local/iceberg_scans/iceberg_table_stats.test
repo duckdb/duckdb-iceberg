@@ -8,6 +8,9 @@ require parquet
 
 require iceberg
 
+statement ok
+LOAD iceberg;
+
 # Every statistics file of the table, one row per blob
 query IIIIIII
 SELECT statistics_snapshot_id, blob_type, blob_snapshot_id, blob_sequence_number, field_ids, field_names, ndv

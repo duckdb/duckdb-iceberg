@@ -1,7 +1,6 @@
 #pragma once
 
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 #include "core/metadata/schema/iceberg_column_definition.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -102,7 +101,8 @@ public:
 public:
 	//! Opens `file` with its extended information, such as its named secret
 	static rest_api_objects::TableMetadata Parse(const OpenFileInfo &file, FileSystem &fs,
-	                                             const string &metadata_compression_codec);
+	                                             const string &metadata_compression_codec,
+	                                             optional_ptr<Context> remote_cache_context = nullptr);
 	static IcebergTableMetadata FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata);
 	IcebergTableMetadata Copy() const;
 	static string GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,

@@ -1,20 +1,20 @@
 #include "maintenance/orphan_scanner.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/enums/file_glob_options.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
-#include "duckdb/common/opener_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context_state.hpp"
-#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -22,7 +22,6 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
-#include <typeinfo>
 
 #ifdef _WIN32
 #include "duckdb/common/path.hpp"
@@ -219,44 +218,44 @@ bool HasNormalizedPathPrefix(const string &path, const string &prefix) {
 	       (prefix.back() == '/' || path[prefix.size()] == '/');
 }
 
-class OrphanFileSystem final : public OpenerFileSystem {
+// Avro always requests the external file cache. Its private database disables that cache, and every
+// manifest open still goes through the storage connection's access checks and transaction credentials.
+class OrphanManifestFileSystem final : public BaseFileSystem {
 public:
-	explicit OrphanFileSystem(OpenerFileSystem &fs) : fs(fs) {
+	OrphanManifestFileSystem(ClientContext &storage, bool private_storage)
+	    : storage(storage), private_storage(private_storage) {
 	}
-	explicit OrphanFileSystem(unique_ptr<OpenerFileSystem> private_fs)
-	    : owned_fs(std::move(private_fs)), fs(*owned_fs) {
+	string GetName() const override {
+		return "IcebergOrphanManifestFileSystem";
 	}
-
-	FileSystem &GetFileSystem() const override {
-		return fs.GetFileSystem();
-	}
-
-	optional_ptr<FileOpener> GetOpener() const override {
-		return fs.GetOpener();
+	bool CanHandleFile(const string &) override {
+		return true;
 	}
 
 protected:
-	unique_ptr<FileHandle> OpenFileExtended(const OpenFileInfo &file, FileOpenFlags flags,
-	                                        optional_ptr<FileOpener> opener) override {
-		// Avro requests caching even though the shared cache keys files only by path.
+	bool SupportsOpenFileExtended() const override {
+		return true;
+	}
+	unique_ptr<FileHandle> OpenFileExtended(Context &, const OpenFileInfo &file, FileOpenFlags flags) override {
+		if (!flags.OpenForReading() || flags.OpenForWriting() || flags.OpenForAppending()) {
+			throw InternalException("Orphan manifest reader requires read-only file access");
+		}
+		storage.InterruptCheck();
 		flags.SetCachingMode(CachingMode::NO_CACHING);
-		auto context =
-		    owned_fs && !IsLocalOrphanPath(file.path) ? FileOpener::TryGetClientContext(GetOpener()) : nullptr;
-		if (context) {
-			// A listing can hold on to the prior HTTPFS state.
-			context->registered_state->Remove("http_state");
+		auto &fs = FileSystem::GetFileSystem(storage);
+		if (!private_storage || IsLocalOrphanPath(file.path)) {
+			return fs.OpenFile(file, flags);
 		}
-		auto handle = fs.OpenFile(file, flags, opener);
-		if (context) {
-			// The open handle owns its HTTP download state. Release the private connection's reference.
-			context->registered_state->Remove("http_state");
-		}
+		auto &state = storage.GetContext().GetRegisteredState();
+		state.Remove("http_state");
+		auto handle = fs.OpenFile(file, flags);
+		state.Remove("http_state");
 		return handle;
 	}
 
 private:
-	unique_ptr<OpenerFileSystem> owned_fs;
-	OpenerFileSystem &fs;
+	ClientContext &storage;
+	bool private_storage;
 };
 
 } // namespace
@@ -270,6 +269,25 @@ bool IsLocalOrphanPath(const string &path) {
 	return !HasUriScheme(path);
 }
 
+Connection OpenOrphanManifestReader(ClientContext &storage, bool private_storage) {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("enable_external_file_cache", Value::BOOLEAN(false));
+	DuckDB database(nullptr, &config);
+	// Use the same Avro decoder even when the caller loaded it from a custom extension repository.
+	auto &avro = Catalog::GetEntry<TableFunctionCatalogEntry>(
+	    storage, QualifiedName(SYSTEM_CATALOG, DEFAULT_SCHEMA, "read_avro"));
+	ExtensionLoader loader(*database.instance, "avro");
+	loader.RegisterFunction(avro.functions);
+	VirtualFileSystem::Get(*database.instance)
+	    .RegisterSubSystem(make_uniq<OrphanManifestFileSystem>(storage, private_storage));
+	auto connection = Connection::CreateInternal(*database.instance);
+	connection.context->base_context = storage.shared_from_this();
+	connection.BeginTransaction();
+	return connection;
+}
+
 Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, const string &root,
                              const string &metadata_location, bool for_deletion) {
 	if (!IsLocalOrphanPath(root) && !OrphanPathNormalizer(caller).GetS3Scheme(root)) {
@@ -279,26 +297,14 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 	// settings map and transaction, and follows cancellation of the calling query.
 	auto connection = Connection::CreateInternal(caller);
 	auto &io = *connection.context;
-	io.config.user_settings = caller.config.user_settings;
-	io.logger = caller.logger;
+	auto &io_settings = ClientConfig::GetConfig(io).user_settings;
+	io_settings = ClientConfig::GetConfig(caller).user_settings;
+	io.GetContext().SetLogger(caller.GetContext().GetLoggerPtr());
 	auto &original_fs = FileSystem::GetFileSystem(caller);
-	auto &io_fs = ClientData::Get(io).client_file_system;
-	auto original = dynamic_cast<OpenerFileSystem *>(&original_fs);
-	if (original && IsLocalOrphanPath(root) && IsLocalOrphanPath(metadata_location)) {
-		// Only the Avro reader needs a separate context to override its cache mode.
-		// The underlying local filesystem uses the caller's opener and transaction.
+	if (IsLocalOrphanPath(root) && IsLocalOrphanPath(metadata_location)) {
 		table.LoadCredentials(caller);
-		io_fs = make_uniq<OrphanFileSystem>(*original);
-		io.transaction.BeginTransaction();
 		return connection;
 	}
-	auto isolated = dynamic_cast<OpenerFileSystem *>(io_fs.get());
-	if (!original || !isolated || typeid(original_fs) != typeid(*io_fs) ||
-	    &original->GetFileSystem() != &isolated->GetFileSystem() || !original->GetOpener() || !isolated->GetOpener() ||
-	    typeid(*original->GetOpener()) != typeid(*isolated->GetOpener())) {
-		throw InvalidConfigurationException("iceberg_remove_orphan_files cannot inherit the caller's file system");
-	}
-	io_fs = make_uniq<OrphanFileSystem>(unique_ptr_cast<FileSystem, OpenerFileSystem>(std::move(io_fs)));
 	io.transaction.BeginTransaction();
 
 	auto &manager = SecretManager::Get(caller);
@@ -324,7 +330,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 		optional_ptr<const ConfigurationOption> option;
 		auto index = config.TryGetSettingIndex(name, option);
 		if (index.IsValid()) {
-			io.config.user_settings.SetUserSetting(index.GetIndex(), std::move(value));
+			io_settings.SetUserSetting(index.GetIndex(), std::move(value));
 		}
 	};
 	Value use_global(true);
@@ -340,7 +346,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 		    scope.GetScope() == SettingScope::GLOBAL) {
 			continue;
 		}
-		io.config.user_settings.SetUserSetting(entry.second.setting_index.GetIndex(), std::move(value));
+		io_settings.SetUserSetting(entry.second.setting_index.GetIndex(), std::move(value));
 	}
 	// These are DuckDB core options, outside the extension setting registry.
 	for (const auto *name : {"http_proxy", "http_proxy_username", "http_proxy_password"}) {
@@ -373,7 +379,7 @@ OrphanPathNormalizer::OrphanPathNormalizer(ClientContext &context_p, const strin
 	if (s3_scan_scheme) {
 		auto &catalog = Catalog::GetSystemCatalog(context);
 		if (caller && catalog.GetCatalogVersion(*caller) != catalog.GetCatalogVersion(context)) {
-			caller_catalog = CatalogTransaction::GetSystemCatalogTransaction(*caller);
+			caller_catalog.emplace(CatalogTransaction::GetSystemCatalogTransaction(*caller));
 			// Shared secret storage reads the catalog snapshot. Connection and transaction secrets
 			// come from the context: use the same cloned and vended credentials for both lookups.
 			caller_catalog->context = &context;
@@ -692,7 +698,7 @@ private:
 		const auto scheme_length = scheme.size();
 		const auto key_prefix = input.paths.ReferenceKey(prefix);
 		// Route validation covers the whole prefix, including the paths returned by globbing.
-		auto files = fs.Glob(pattern, FileGlobOptions::ALLOW_EMPTY, nullptr);
+		auto files = fs.Glob(pattern, FileGlobOptions::ALLOW_EMPTY);
 		for (const auto &info : files->Files()) {
 			input.context.InterruptCheck();
 			if (info.path == pattern && !info.extended_info) {
