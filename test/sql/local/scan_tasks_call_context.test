@@ -258,20 +258,32 @@ from duckdb_logs() where type='Iceberg';
 statement ok
 call disable_logging();
 
-# A file without field IDs reads its columns by the metadata's name mapping.
+# Only the file without field IDs uses the name mapping for old_id.
 statement ok
 copy (select 5::integer old_id) to '{TEST_DIR}/ctx_names.parquet' (format parquet);
 
+# ID-less fields precede fields with IDs at both levels. The latter still resolve by ID.
 statement ok
-set variable names_list = (select list(t) from (select * replace('{TEST_DIR}/ctx_names.parquet' as file_path,
- (select size from read_blob('{TEST_DIR}/ctx_names.parquet'))::bigint as file_size_in_bytes,
- 1::bigint as record_count) from files) t);
+copy (select 42 as value, 77 as added, 6 as c1, {'key': 10, 'c4': 64} as c3)
+to '{TEST_DIR}/ctx_names_mixed.parquet' (format parquet, field_ids {c1:1, c3:{__duckdb_field_id:3, c4:4}});
 
-query II
-select id, added from iceberg_scan_tasks(getvariable('names_list'), schema_id := 1,
- metadata := getvariable('ctx_metadata'));
+# Even a file whose only ID is nested must ignore the name mapping.
+statement ok
+copy (select 7 as old_id, {'key': 70} as nested)
+to '{TEST_DIR}/ctx_names_nested.parquet' (format parquet, field_ids {nested:{key:4}});
+
+statement ok
+set variable names_list = (select list(t) from (
+ select files.* replace(f.filename as file_path, f.size as file_size_in_bytes, 1::bigint as record_count)
+ from files, read_blob('{TEST_DIR}/ctx_names*.parquet') f) t);
+
+query IIII
+select id, value, nested.key, added from iceberg_scan_tasks(getvariable('names_list'), schema_id := 1,
+ metadata := getvariable('ctx_metadata')) order by id nulls last;
 ----
-5	99
+5	NULL	NULL	99
+6	NULL	64	99
+NULL	NULL	NULL	99
 
 # Deletes: position and equality deletes, on the one-task-at-a-time path, with several threads sharing the delete
 # loads of one execution context.
