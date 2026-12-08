@@ -81,7 +81,7 @@ string IcebergManifestContentTypeToString(IcebergManifestContentType type);
 
 struct IcebergManifestMetadata {
 public:
-	IcebergManifestMetadata(int32_t schema_id, int32_t partition_spec_id, int32_t format_version,
+	IcebergManifestMetadata(optional<int32_t> schema_id, int32_t partition_spec_id, int32_t format_version,
 	                        IcebergManifestContentType content)
 	    : schema_id(schema_id), partition_spec_id(partition_spec_id), format_version(format_version), content(content) {
 	}
@@ -95,9 +95,11 @@ public:
 	static IcebergManifestMetadata FromAvroMetadata(const InsertionOrderPreservingMap<Value> &metadata,
 	                                                const string &path, const IcebergTableMetadata &table_metadata,
 	                                                int32_t manifest_list_spec_id);
+	int32_t GetSchemaIdForWrite() const;
 
 public:
-	const int32_t schema_id;
+	//! Absent when a V1 writer omitted its schema ID and its schema is no longer in the table's history.
+	const optional<int32_t> schema_id;
 	const int32_t partition_spec_id;
 	const int32_t format_version;
 	const IcebergManifestContentType content;
