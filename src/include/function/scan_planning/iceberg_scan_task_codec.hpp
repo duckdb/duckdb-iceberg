@@ -24,6 +24,7 @@ struct IcebergScanTaskCodec {
 		SCHEMA,
 		ROW_FILTER,
 		PARTITION_VALUES,
+		QUALIFY_DELETE_PATHS,
 		COLUMN_COUNT
 	};
 
@@ -36,7 +37,7 @@ struct IcebergScanTaskCodec {
 	//! field by, parsed from the names once per plan rather than once per row.
 	static vector<uint64_t> PartitionValueIds(const LogicalType &partition_values_type);
 	static child_list_t<LogicalType> Columns(const LogicalType &partition_type, const LogicalType &schema_type,
-	                                         const LogicalType &partition_values_type);
+	                                         const LogicalType &partition_values_type, bool include_v4_paths = true);
 	static IcebergDeleteFile ReadDeleteFile(const Value &descriptor);
 	static Value WriteDeleteFile(const IcebergDeleteFile &file);
 

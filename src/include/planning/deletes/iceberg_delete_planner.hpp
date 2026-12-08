@@ -36,7 +36,7 @@ struct IcebergDeletePlanner {
 	//! Cheap reference/provider guard, before query predicates or equality-bound decoding.
 	static bool DeleteEntryMatchesDataFileReference(const IcebergDeletePlanningContext &context,
 	                                                const IcebergManifestEntry &delete_manifest_entry,
-	                                                const IcebergResolvedDataFile &data);
+	                                                const IcebergResolvedDataFile &data, bool qualify_delete_paths);
 	//! Apply partition, sequence, and bounds rules after the reference/provider guard.
 	static bool DeleteEntryAppliesToDataFile(const IcebergDeletePlanningContext &context,
 	                                         const IcebergDeleteManifestHandle &handle,
