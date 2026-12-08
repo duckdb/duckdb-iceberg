@@ -83,11 +83,18 @@ IcebergDataFile BindDataFile(const IcebergScanPlanContext &context, const Iceber
 		// The Parquet partition struct is the union of fields used across multiple specs.
 		if (entry.partition) {
 			for (auto &field : spec->fields) {
-				for (auto &value : *entry.partition) {
-					if (value.field_id == field.partition_field_id) {
-						file.partition_info.push_back(value);
-						break;
+				for (auto &partition : *entry.partition) {
+					if (partition.field_id != field.partition_field_id) {
+						continue;
 					}
+					auto value = partition.value;
+					// Day partitions can be stored as DATE or as integer days since the epoch.
+					if (field.transform.Type() == IcebergTransformType::DAY &&
+					    value.type().id() == LogicalTypeId::DATE) {
+						value = field.transform.ApplyTransform(value);
+					}
+					file.partition_info.push_back({partition.field_id, std::move(value)});
+					break;
 				}
 			}
 		}
