@@ -410,4 +410,27 @@ string IcebergUtils::ResolveTableRelativeLocation(const string &table_location, 
 	return table_location + "/" + location;
 }
 
+string IcebergUtils::DeletePathKey(string path, bool qualify) {
+	if (!qualify || path.empty()) {
+		return path;
+	}
+#ifdef _WIN32
+	if (path.size() >= 3 && StringUtil::CharacterIsAlpha(path[0]) && path[1] == ':' &&
+	    (path[2] == '\\' || (path[2] == '/' && path.compare(1, 3, "://") != 0))) {
+		std::replace(path.begin(), path.end(), '\\', '/');
+		return "file:///" + path;
+	}
+	if (StringUtil::StartsWith(path, "\\\\")) {
+		std::replace(path.begin(), path.end(), '\\', '/');
+		return "file:" + path;
+	}
+#endif
+	// DuckDB opens a bare absolute path on its local filesystem. Keep every byte of the path, including
+	// repeated separators in a V4 object key. Explicit URIs already identify their scheme and authority.
+	if (path.front() == '/') {
+		return "file://" + path;
+	}
+	return path;
+}
+
 } // namespace duckdb

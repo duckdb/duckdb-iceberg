@@ -173,7 +173,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	ret->partition_value_ids = IcebergScanTaskCodec::PartitionValueIds(partition_values_type);
 
 	for (auto &column : IcebergScanTaskCodec::Columns(ret->partition_type, IcebergScanTaskCodec::SchemaType(schema),
-	                                                  partition_values_type)) {
+	                                                  partition_values_type, metadata.iceberg_version >= 4)) {
 		names.emplace_back(column.first);
 		return_types.push_back(column.second);
 	}

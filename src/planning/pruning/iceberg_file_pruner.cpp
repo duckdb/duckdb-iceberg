@@ -586,8 +586,9 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_
                                                   const IcebergDataFile &data_file, int32_t data_spec_id,
                                                   optional<sequence_number_t> sequence_number,
                                                   const partition_value_map_t &data_partition_values,
-                                                  optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const {
-	auto referenced_data_file = delete_file.SingleReferencedDataFile();
+                                                  optional_ptr<IcebergEqualityDeleteBounds> delete_bounds,
+                                                  bool reference_checked) const {
+	auto referenced_data_file = reference_checked ? nullptr : delete_file.SingleReferencedDataFile();
 	if (referenced_data_file && *referenced_data_file != data_file.file_path) {
 		return false;
 	}

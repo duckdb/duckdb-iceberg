@@ -46,6 +46,8 @@ public:
 	static string GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs);
 	//! V4 locations with a URI scheme are absolute. Other locations are joined to the table base with '/'.
 	static string ResolveTableRelativeLocation(const string &table_location, const string &location);
+	//! Identity of an already resolved data path. In a V4 tree a legacy absolute local path acquires its file scheme.
+	static string DeletePathKey(string path, bool qualify = true);
 	static string GetStorageLocation(ClientContext &context, const string &input);
 	static IcebergResolvedMetadata ResolveTableMetadata(ClientContext &context, const string &input,
 	                                                    const IcebergOptions &options);

@@ -300,6 +300,7 @@ optional<IcebergFileScanTask> IcebergScanPlanner::GetScanTask(idx_t file_id) con
 	}
 	// Delete manifest I/O must run without the shared planning lock.
 	task.delete_files = ResolveApplicableDeleteFiles(*entry);
+	task.qualify_delete_paths = GetSnapshot().HasRootManifest();
 	return task;
 }
 
@@ -437,7 +438,8 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 					continue;
 				}
 				auto &delete_entry = handle.index->Entries()[entry_idx];
-				if (!IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(delete_context, delete_entry, data)) {
+				if (!IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(delete_context, delete_entry, data,
+				                                                               root_ref != nullptr)) {
 					continue;
 				}
 				if (table_filters.HasFilters() &&
