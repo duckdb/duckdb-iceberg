@@ -1675,6 +1675,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	                    Catch::Contains("more entries than its manifest-list counts"));
 	auto invalid_content = descriptors;
 	invalid_content[0].GetManifest().content = IcebergManifestContentType::DELETE;
+	IcebergManifestFileScanInfo delete_info(context, base.GetMetadata(), base.GetSnapshot(), invalid_content,
+	                                        base.GetOptions(), fs, base.GetPath(), nullptr, {0});
+	REQUIRE(ManifestCacheKey(delete_info, 0) != key);
 	REQUIRE_THROWS_WITH(read(invalid_content, {0}), Catch::Contains("header does not match"));
 
 	// Interleave two misses before either one publishes, as in concurrent scans.

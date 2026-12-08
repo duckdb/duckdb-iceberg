@@ -516,17 +516,15 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 			auto file_idx = manifest_scan_info.GetManifestIndex(reader_data.reader->file_list_idx.GetIndex());
 			lock_guard<mutex> manifest_guard(manifest_scan_info.GetManifestLock(file_idx));
 			auto &manifest_list_entry = manifest_scan_info.manifest_files[file_idx];
+			auto &descriptor = manifest_list_entry.GetFile();
 			if (!manifest_list_entry.manifest_metadata) {
-				auto manifest_path = manifest_list_entry.GetFile().manifest_path.empty()
-				                         ? reader_data.reader->GetFileName()
-				                         : manifest_list_entry.GetFile().manifest_path;
+				auto manifest_path =
+				    descriptor.manifest_path.empty() ? reader_data.reader->GetFileName() : descriptor.manifest_path;
 				manifest_scan_info.SetManifestMetadata(file_idx, IcebergManifestMetadata::FromAvroMetadata(
 				                                                     reader_data.reader->GetMetadata(), manifest_path,
-				                                                     avro_scan_info.metadata,
-				                                                     manifest_list_entry.GetFile().partition_spec_id));
+				                                                     avro_scan_info.metadata, descriptor));
 			}
 			auto &header = *manifest_list_entry.manifest_metadata;
-			auto &descriptor = manifest_list_entry.GetFile();
 			if (header.content != descriptor.content ||
 			    (header.format_version >= 2 && header.partition_spec_id != descriptor.partition_spec_id)) {
 				throw InvalidConfigurationException(
