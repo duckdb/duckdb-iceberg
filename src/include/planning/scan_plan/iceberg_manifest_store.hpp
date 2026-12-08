@@ -6,8 +6,9 @@
 
 namespace duckdb {
 
-struct IcebergManifestScanningState;
 struct IcebergDeleteManifestLoadState;
+class AvroScan;
+struct IcebergFilePruner;
 struct IcebergDataManifestRef;
 class IcebergParsedRootManifest;
 class IcebergParsedLeafManifest;
@@ -29,13 +30,15 @@ public:
 	~IcebergManifestStore();
 
 	void LoadManifestList() DUCKDB_REQUIRES(lock);
+	void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const
+	    DUCKDB_REQUIRES(lock);
 	bool WaitForDataFileBatch(idx_t batch_idx);
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) DUCKDB_REQUIRES(lock);
 	void ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count);
 	vector<IcebergDeleteManifestHandle> GetDeleteIndexes(const vector<idx_t> &manifest_indexes) DUCKDB_REQUIRES(lock);
 	bool DeleteFileIsInvalidated(const IcebergFileIdentity &file) const;
 	bool TryGetNextBatch(IcebergDataViewCursor &cursor) DUCKDB_REQUIRES(lock);
-	void FinishScanTasks() DUCKDB_REQUIRES(lock);
+	bool TryFinishScanTasks() DUCKDB_REQUIRES(lock);
 	const vector<IcebergManifestListEntry> &DataManifests() DUCKDB_REQUIRES(lock);
 	const vector<IcebergManifestListEntry> &DeleteManifests() DUCKDB_REQUIRES(lock);
 	vector<reference<const IcebergManifestListEntry>> TransactionDataManifests() const DUCKDB_REQUIRES(lock);
@@ -46,7 +49,8 @@ public:
 
 private:
 	void LoadRootManifest(const IcebergRootManifestRef &root) DUCKDB_REQUIRES(lock);
-	void ScheduleLeafManifests(TaskExecutor &executor) DUCKDB_REQUIRES(lock);
+	void ScheduleDataManifests(const vector<bool> &to_read) DUCKDB_REQUIRES(lock);
+	void ScheduleLeafManifests(TaskExecutor &executor, vector<idx_t> selected) DUCKDB_REQUIRES(lock);
 	IcebergScanPlanContext context;
 	annotated_mutex delete_manifest_lock DUCKDB_ACQUIRED_AFTER(lock);
 	ManifestEntryReadState read_state;
@@ -55,10 +59,9 @@ private:
 	vector<IcebergResolvedDataFile> root_data_files DUCKDB_GUARDED_BY(lock);
 	//! Slots are fixed before scheduling. Each worker claims a distinct slot.
 	vector<IcebergLeafManifestScan> leaf_manifests;
-	atomic<idx_t> next_leaf {0};
 
 	bool manifest_list_loaded DUCKDB_GUARDED_BY(lock) = false;
-	bool data_manifest_scan_started DUCKDB_GUARDED_BY(lock) = false;
+	vector<bool> scheduled_data_manifests DUCKDB_GUARDED_BY(lock);
 
 	vector<IcebergManifestListEntry> committed_delete_manifests DUCKDB_GUARDED_BY(lock);
 	//! Owns the scan views of pending content; these never refer to Avro files.
@@ -72,8 +75,10 @@ private:
 	//! started
 	vector<bool> eagerly_loaded_data_manifests DUCKDB_GUARDED_BY(lock);
 	vector<IcebergManifestListEntry> transaction_data_manifests DUCKDB_GUARDED_BY(lock);
-	//! Set once under the planning lock at scan start, then shared with callers waiting outside the lock.
-	unique_ptr<IcebergManifestScanningState> data_manifest_read_state;
+	//! A later view can schedule additional manifests. Each Avro scan owns a disjoint set of descriptors.
+	vector<unique_ptr<AvroScan>> data_avro_scans DUCKDB_GUARDED_BY(lock);
+	//! Set once at scan start, then shared with callers waiting outside the planning lock.
+	unique_ptr<TaskExecutor> data_executor;
 };
 
 } // namespace duckdb

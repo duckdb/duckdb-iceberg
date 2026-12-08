@@ -45,8 +45,7 @@ void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
 	auto &cursor = scan.manifest_cursor;
 	while (cursor.current_batch || TryGetNextBatch(cursor)) {
 		auto &batch = *cursor.current_batch;
-		if (cursor.current_batch_offset == batch.end_index ||
-		    (!cursor.parquet_files && !scan.matching_manifests[batch.manifest_idx])) {
+		if (cursor.current_batch_offset == batch.end_index || !scan.matching_manifests[batch.manifest_idx]) {
 			cursor.current_batch = nullptr;
 			continue;
 		}

@@ -26,6 +26,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
+#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>
@@ -468,6 +469,53 @@ TEST_CASE("Iceberg cursors borrow the same manifest batch across appends", "[ice
 	REQUIRE(replay.current_batch->manifest_idx == 1024);
 	REQUIRE(replay.parquet_files.get() == first.parquet_files.get());
 	REQUIRE(&replay.parquet_files->front().file == &original_file);
+}
+
+TEST_CASE("V4 manifest bounds are inclusive and only tight counts exclude NULL or NaN", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	connection.BeginTransaction();
+	IcebergTableSchema schema;
+	auto column = make_uniq<IcebergColumnDefinition>();
+	column->id = 17;
+	column->name = "x";
+	column->type = LogicalType::DOUBLE;
+	column->required = false;
+	schema.columns.push_back(std::move(column));
+	IcebergTableMetadata metadata(IcebergTableMetadataSchemas {});
+	IcebergDataManifestRef ref;
+	ref.record_count = 1;
+	ref.manifest_info.existing_files_count = 1;
+	auto matches = [&](const string &predicate) {
+		auto filters = Filters(*connection.context, LogicalType::STRUCT({{"x", LogicalType::DOUBLE}}), predicate);
+		return IcebergFilePruner(*connection.context, metadata, schema, filters).ManifestMatchesFilter(ref);
+	};
+	CHECK(matches("x = 9"));
+	auto &stats = ref.content_stats.emplace()[17];
+	stats.lower_bound = Value::DOUBLE(2);
+	stats.upper_bound = Value::DOUBLE(4);
+	stats.null_value_count = 0;
+	stats.nan_value_count = 0;
+	for (auto tight : {optional<bool>(), optional<bool>(false), optional<bool>(true)}) {
+		ref.tight_stats = tight;
+		CHECK(matches("x = 4"));
+		CHECK_FALSE(matches("x = 9"));
+		CHECK(matches("x IS NULL") == !tight.value_or(false));
+		CHECK(matches("x > 4") == !tight.value_or(false));
+	}
+	stats.nan_value_count.reset();
+	stats.null_value_count.reset();
+	CHECK(matches("x > 4"));
+	CHECK(matches("x IS NULL"));
+	// Bounds with a different physical type are unknown under this read schema.
+	stats.lower_bound = Value(2);
+	stats.upper_bound = Value(4);
+	CHECK(matches("x = 9"));
+	// The manifest tracks one file, which contains 50 rows of NULLs.
+	stats.lower_bound = stats.upper_bound = Value();
+	stats.value_count = stats.null_value_count = 50;
+	CHECK_FALSE(matches("x IS NOT NULL"));
+	CHECK(matches("x IS NULL"));
 }
 
 TEST_CASE("Iceberg data file batches preserve inheritance across batches and views", "[iceberg_planning]") {
@@ -1699,6 +1747,40 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 	IcebergScanPlanner planner(*connection.context, scan_info, manifest_dir, {});
 	auto view = planner.CreateView({});
 	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
+	SECTION("Disjoint filtered views schedule previously skipped leaves and skip each other's batches") {
+		auto id = make_uniq<IcebergColumnDefinition>();
+		id->id = 1;
+		id->name = "id";
+		id->type = LogicalType::INTEGER;
+		id->required = true;
+		schema->columns.push_back(std::move(id));
+		// Give the two references disjoint bounds. The physical leaves have no per-file metrics.
+		auto &context = *connection.context;
+		auto root_path = manifest_dir + "/root.parquet";
+		auto root = make_shared_ptr<IcebergParsedRootManifest>();
+		root->manifest = ParquetManifestReader::ReadRoot(context, OpenFileInfo(root_path));
+		for (auto &entry : root->manifest.entries) {
+			if (auto leaf = std::get_if<IcebergDataManifestRef>(&entry)) {
+				auto &stats = leaf->content_stats.emplace()[1];
+				stats.lower_bound = stats.upper_bound = Value(leaf->location == "a.parquet" ? 1 : 2);
+			}
+		}
+		IcebergScanPlanContext plan_context {
+		    context, fs, manifest_dir, planner.GetOptions(), planner.GetSnapshot(), *metadata, *schema, nullptr, {}};
+		auto key = ParquetManifestCacheKey(plan_context, ParquetManifestBindingKey(plan_context), root_path, nullopt);
+		root->EstimateMemory(key.size(), manifest_dir.size());
+		ObjectCache::GetObjectCache(context).PutWithTypePrefix<IcebergParsedRootManifest>(key, root);
+		auto type = LogicalType::STRUCT({{"id", LogicalType::INTEGER}});
+		auto a = planner.CreateView(Filters(context, type, "id=1"));
+		auto b = planner.CreateView(Filters(context, type, "id=2"));
+		// Both views retain the direct file, whose statistics are unknown.
+		REQUIRE(a->GetTotalFileCount() == 2051);
+		REQUIRE(StringUtil::EndsWith(a->GetDataFileDescriptor(1)->file_path, "/a-0.parquet"));
+		REQUIRE(b->GetTotalFileCount() == 2051);
+		REQUIRE(StringUtil::EndsWith(b->GetDataFileDescriptor(1)->file_path, "/b-0.parquet"));
+		REQUIRE_FALSE(a->GetDataFileDescriptor(2051));
+		REQUIRE(view->GetTotalFileCount() == 4101);
+	}
 	SECTION("A warm scan pins the parsed root and leaves after cache eviction") {
 		{
 			IcebergScanPlanner cold(*connection.context, scan_info, manifest_dir, {});

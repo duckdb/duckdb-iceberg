@@ -35,6 +35,7 @@ public:
 	}
 
 	bool ManifestMatchesFilter(const IcebergManifestListEntry &entry) const;
+	bool ManifestMatchesFilter(const IcebergManifestRef &ref) const;
 	//! Scans only need the inclusive answer; ROWS_MUST_MATCH is only returned when `evaluate_strict`.
 	IcebergMetricsMatch FileMatchesFilter(int32_t spec_id, const IcebergDataFile &data_file,
 	                                      bool evaluate_strict = false) const;
@@ -57,6 +58,8 @@ public:
 	                            const string &file_path) const;
 
 private:
+	IcebergMetricsMatch MatchColumnMetrics(const IcebergFileMetrics &metrics, const string &path, const char *file_kind,
+	                                       bool evaluate_strict, const vector<ColumnIndex> &covered_columns) const;
 	bool PartitionValuesMatchFilter(int32_t spec_id, const vector<IcebergPartitionInfo> &partition_info,
 	                                const unordered_map<int32_t, int64_t> &nan_value_counts, const string &file_path,
 	                                bool evaluate_strict, vector<ColumnIndex> &covered_columns) const;

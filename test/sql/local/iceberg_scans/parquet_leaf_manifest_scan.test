@@ -29,9 +29,10 @@ COPY (FROM entries(0)) TO '{TEMP_DIR}/empty.parquet'
 	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT * REPLACE (tracking(CASE path WHEN 'data-0.parquet' THEN 1 WHEN 'data-1.parquet' THEN 2 ELSE 3 END,22,7,100) AS tracking),
-	{'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} AS dv
-	FROM entries(3) ORDER BY path)
+COPY (SELECT * REPLACE (tracking(CASE path WHEN 'data-1.parquet' THEN 2 WHEN 'data-2.parquet' THEN 3 ELSE 1 END,
+	22,7,99 + row_number() OVER (ORDER BY path)) AS tracking),
+	CASE WHEN path <> 'data-3.parquet' THEN {'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} END AS dv
+	FROM entries(4) ORDER BY path)
 	TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS struct_insert(getvariable('ids'),
 	dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}), KV_METADATA {'schema-id':'0','format-version':'4'});
 
@@ -50,18 +51,18 @@ SELECT 3 AS kind, path_arg AS path, 'parquet' AS fmt, size::BIGINT AS bytes, n::
 	'er':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'mr':0::BIGINT,'seq':7::BIGINT} AS info FROM read_blob('{TEMP_DIR}/' || path_arg);
 
 statement ok
-COPY (SELECT * REPLACE (struct_update(info, a:=1, d:=1, r:=1, ar:=1::BIGINT, dr:=1::BIGINT, rr:=1::BIGINT) AS info)
-	FROM single_leaf('with-dv.parquet',3,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
+COPY (SELECT * REPLACE (struct_update(info, a:=2, d:=1, r:=1, ar:=2::BIGINT, dr:=1::BIGINT, rr:=1::BIGINT) AS info)
+	FROM single_leaf('with-dv.parquet',4,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
-# The unreadable row-level overlays are harmless once all three entries are non-live.
+# All three overlays become invisible. A fourth, ordinary live file keeps this leaf selected and cacheable.
 statement ok
 COPY (VALUES (0)) TO '{TEMP_DIR}/deleted.mask' (FORMAT mumbling);
 
 statement ok
 COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4), modified:=22::BIGINT, deleted:=content) AS tracking,
-	struct_insert(struct_update(info, a:=0, d:=2, r:=1, ar:=0::BIGINT, dr:=2::BIGINT, rr:=1::BIGINT), mask:=content) AS info)
-	FROM single_leaf('with-dv.parquet',3,100) l, read_blob('{TEMP_DIR}/deleted.mask'))
+	struct_insert(struct_update(info, a:=1, d:=2, r:=1, ar:=1::BIGINT, dr:=2::BIGINT, rr:=1::BIGINT), mask:=content) AS info)
+	FROM single_leaf('with-dv.parquet',4,100) l, read_blob('{TEMP_DIR}/deleted.mask'))
 	TO '{TEMP_DIR}/masked-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
 	tracking:=struct_insert(getvariable('root_ids').tracking, modified:=5, deleted:=6),
 	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
@@ -228,7 +229,7 @@ unread-leaf.parquet
 query I
 SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
 ----
-0
+1
 
 statement error
 SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/unmasked.metadata.json');

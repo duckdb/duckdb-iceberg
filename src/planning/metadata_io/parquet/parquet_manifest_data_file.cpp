@@ -6,25 +6,24 @@
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 
 namespace duckdb {
-namespace {
 
-void BindFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTableSchema &schema, IcebergDataFile &file) {
-	if (!entry.content_stats) {
+void IcebergTrackedFileFields::BindContentStats(const IcebergTableSchema &schema, IcebergFileMetrics &metrics) const {
+	if (!content_stats) {
 		return;
 	}
-	for (auto &item : *entry.content_stats) {
+	for (auto &item : *content_stats) {
 		auto id = item.first;
 		auto &stats = item.second;
 		// The existing planner consumes exact counts. A V4 writer may omit tight_stats or mark counts as loose.
-		if (entry.tight_stats.value_or(false)) {
+		if (tight_stats.value_or(false)) {
 			if (stats.value_count) {
-				file.value_counts.emplace(id, *stats.value_count);
+				metrics.value_counts.emplace(id, *stats.value_count);
 			}
 			if (stats.null_value_count) {
-				file.null_value_counts.emplace(id, *stats.null_value_count);
+				metrics.null_value_counts.emplace(id, *stats.null_value_count);
 			}
 			if (stats.nan_value_count) {
-				file.nan_value_counts.emplace(id, *stats.nan_value_count);
+				metrics.nan_value_counts.emplace(id, *stats.nan_value_count);
 			}
 		}
 		auto column = schema.TryGetColumnByFieldId(id);
@@ -43,10 +42,12 @@ void BindFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTableSche
 				bounds.emplace(id, encoded.GetValue());
 			}
 		};
-		bind_bound(stats.lower_bound, SerializeBound::LOWER_BOUND, file.lower_bounds);
-		bind_bound(stats.upper_bound, SerializeBound::UPPER_BOUND, file.upper_bounds);
+		bind_bound(stats.lower_bound, SerializeBound::LOWER_BOUND, metrics.lower_bounds);
+		bind_bound(stats.upper_bound, SerializeBound::UPPER_BOUND, metrics.upper_bounds);
 	}
 }
+
+namespace {
 
 IcebergDataFile BindDataFile(const IcebergScanPlanContext &context, const IcebergTrackedDataFile &entry) {
 	if (entry.deletion_vector) {
@@ -92,7 +93,7 @@ IcebergDataFile BindDataFile(const IcebergScanPlanContext &context, const Iceber
 			}
 		}
 	}
-	BindFileMetrics(entry, context.schema, file);
+	entry.BindContentStats(context.schema, file);
 	return file;
 }
 

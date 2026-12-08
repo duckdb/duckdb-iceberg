@@ -147,50 +147,38 @@ IcebergDeletePlanningContext IcebergScanPlanner::GetDeletePlanningContext(Iceber
 	        provider};
 }
 
-//! A manifest whose counts prove it holds only DELETED entries (e.g. the manifest a copy-on-write overwrite rewrites to
-//! tombstone the replaced file) can't contribute files to the scan, so it doesn't need to be read.
-//! Like Apache Iceberg's ManifestGroup::ignoreDeleted. Manifests with unknown counts are read.
-static bool ManifestMayMatch(const IcebergFilePruner &pruner, const IcebergManifestListEntry &manifest) {
-	if (manifest.GetRootReference()) {
-		return true;
-	}
-	auto &counts = manifest.GetManifest().counts;
-	if (counts && counts->HasNoLiveFiles()) {
-		return false;
-	}
-	return pruner.ManifestMatchesFilter(manifest);
-}
-
 void IcebergScanPlanner::InitializeView() const {
 	if (view_initialized) {
 		return;
 	}
-	GetScanPlanProvider().LoadManifestList();
+	auto &provider = GetScanPlanProvider();
+	provider.LoadManifestList();
 	IcebergFilePruner pruner(context, GetMetadata(), GetSchema(), table_filters);
-	auto &committed_data = GetScanPlanProvider().DataManifests();
+	auto &committed_data = provider.DataManifests();
 	for (auto &manifest : committed_data) {
 		data_scan.manifests.emplace_back(manifest);
-		data_scan.matching_manifests.push_back(ManifestMayMatch(pruner, manifest));
+		data_scan.matching_manifests.push_back(pruner.ManifestMatchesFilter(manifest));
 	}
-	for (auto &manifest : GetScanPlanProvider().TransactionDataManifests()) {
+	for (auto &manifest : provider.TransactionDataManifests()) {
 		auto &metadata = manifest.get().manifest_metadata;
 		D_ASSERT(metadata);
 		auto lineage_mode =
 		    metadata->format_version >= 3 ? IcebergRowLineageMode::STORED_ONLY : IcebergRowLineageMode::NONE;
 		data_scan.manifests.emplace_back(manifest, lineage_mode);
-		data_scan.matching_manifests.push_back(ManifestMayMatch(pruner, manifest.get()));
+		data_scan.matching_manifests.push_back(pruner.ManifestMatchesFilter(manifest.get()));
 	}
-	auto &committed_deletes = GetScanPlanProvider().DeleteManifests();
+	provider.AppendParquetManifestMatches(pruner, data_scan.matching_manifests);
+	auto &committed_deletes = provider.DeleteManifests();
 	bool has_matching_deletes = false;
 	for (auto &manifest : committed_deletes) {
 		delete_manifests.emplace_back(manifest);
-		auto matches = ManifestMayMatch(pruner, manifest);
+		auto matches = pruner.ManifestMatchesFilter(manifest);
 		delete_manifest_matches.push_back(matches);
 		has_matching_deletes |= matches;
 	}
-	for (auto &manifest : GetScanPlanProvider().TransactionDeleteManifests()) {
+	for (auto &manifest : provider.TransactionDeleteManifests()) {
 		delete_manifests.emplace_back(manifest);
-		auto matches = ManifestMayMatch(pruner, manifest.get());
+		auto matches = pruner.ManifestMatchesFilter(manifest.get());
 		delete_manifest_matches.push_back(matches);
 		has_matching_deletes |= matches;
 	}
@@ -242,7 +230,10 @@ optional<IcebergResolvedDataFile> IcebergScanPlanner::GetDataFile(idx_t file_id)
 			annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 			InitializeView();
 			provider = &GetScanPlanProvider();
-			provider->StartDataManifestScan(data_scan.matching_manifests, table_filters.FilterCount());
+			if (!data_scan.started) {
+				provider->StartDataManifestScan(data_scan.matching_manifests, table_filters.FilterCount());
+				data_scan.started = true;
+			}
 			if (ConsumeDataFileBatches(file_id, *provider)) {
 				return data_files[file_id];
 			}
@@ -251,7 +242,9 @@ optional<IcebergResolvedDataFile> IcebergScanPlanner::GetDataFile(idx_t file_id)
 		// Help the readers or wait for their next batch without holding up another scan view.
 		if (!provider->WaitForDataFileBatch(next_batch)) {
 			annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-			provider->FinishScanTasks();
+			if (!provider->TryFinishScanTasks()) {
+				continue;
+			}
 			scan_order.Apply(context, GetSchema(), has_matching_delete_manifests.load(), data_files);
 			if (file_id >= data_files.size()) {
 				return nullopt;
