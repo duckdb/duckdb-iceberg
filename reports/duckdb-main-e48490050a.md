@@ -10,6 +10,33 @@ Iceberg now pins `e621ee2946fb328dd1c57c3be3a8737949cf2a10`. It contains `7bbe1c
 
 Before this update, all three failed Iceberg CI jobs reported the same two tests, `test_create_geometry_type.test` and `test_geometry_type_nested.test`. Each hit the DuckDB statistics type assertion. Nine checks passed, including the Linux and Windows standalone tests. Fifteen checks were skipped, including suites gated on the fixture smoke test. [Catalog jobs](https://github.com/duckdb/duckdb-iceberg/actions/runs/47924140059) · [Distribution jobs](https://github.com/duckdb/duckdb-iceberg/actions/runs/47924140645)
 
+The new pin built on macOS arm64 as `v2.1.0-dev97830` with the existing Iceberg port. Both nested-geometry tests passed on the native mock, and DuckDB’s regression test passed for nested `GEOMETRY` and `GEOGRAPHY`. The regex reproducer returned `(1000, 1000)` through both Iceberg and plain Parquet. Of the 36 upstream SQL tests touched since `b8dc36f963`, 21 passed, 13 hit existing error-message rules, one required the legacy parser, and one was excluded by path. Enabling that last test reproduced the missing schema after `USE db`, before it reached its changed row-group assertion. [Changed tests](../build/bump-report/e621-followup-tests.txt) · [Geometry results](../build/bump-report/e621-iceberg-geo.log) · [Regex results](../build/bump-report/e621-optimizer.log)
+
+On a fresh REST fixture, the first pass over the full 1,623-path selection recorded 895 passes, 416 error-message skips, 19 unmet requirements, 290 config exclusions and the three previously reproduced failures. The fixture config now excludes those three exact paths. The common-subplan test asserts one shared join, while Iceberg plans two on both revisions. The checkpoint test assumes DuckDB’s block, WAL and index behavior. Its first failure also exposes an existing Iceberg limitation. A transaction that creates a table with CTAS can read it but cannot drop it before committing. The parser test expects `USE nodb` to fail immediately, while the Iceberg extension’s own `test_request_nonexistent_table.test` explicitly expects `USE` of an unknown namespace to succeed. All three remain covered by DuckDB’s native suite. [Initial run](../build/bump-report/e621-all-fixture.log) · [Iceberg namespace expectations](../test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_request_nonexistent_table.test)
+
+The complete changed-test rerun on a fresh warehouse passed 895 tests. The fixture skipped 416 on existing error-message rules and 19 on runtime requirements, and excluded 293 paths. All 1,623 paths are accounted for. The six native API executables passed 4,194 assertions in 103 cases. [Per-test outcomes](../build/bump-report/e621-final-outcomes.tsv) · [Changed-test list](../build/bump-report/e621-changed-tests.txt) · [Runner log](../build/bump-report/e621-final-fixture.log)
+
+**Cold-read scheduling changed on Iceberg.** Testing the other 4,320 upstream SQL paths exposed two unchanged prefetch tests. On the same million-row Iceberg table, the original binary logged one `ASYNC` or `READ_AHEAD` task, depending on `read_ahead_depth`. The new binary returned the same count of 1,000,000 and sum of 499,999,500,000 without scheduling either task when the requested Parquet ranges were already resident. Turning off the external file cache restored one task in each mode. Both tests passed with native storage on both revisions. The fixture workflow runs these two tests with caching disabled so each checks a real cold read. The separate resident-read test passes with caching enabled. [DuckDB implementation](https://github.com/duckdb/duckdb/commit/a13e5d60ff8887eb26a059134a303cb0580ff706) · [Paired scheduling results](../build/bump-report/e621-scheduling-cache.log) · [Cold-read tests](../build/bump-report/e621-cold-tests.log)
+
+### Performance at `e621ee2946`
+
+Median elapsed time in milliseconds, using four alternating old/new pairs and 12 warm samples per revision. Both binaries read identical data and returned the same results.
+
+| Workload | `8d78114e90` (ms) | `e621ee2946` (ms) | Change |
+| --- | ---: | ---: | ---: |
+| Lineitem sum | 1.581 | 1.584 | +0.2% |
+| Filtered lineitem sum | 1.713 | 1.741 | +1.6% |
+| Lineitem top 10 | 2.969 | 2.516 | −15.2% |
+| Lineitem metadata | 0.980 | 1.020 | +4.1% |
+| COUNT over 2,048 tasks | 0.188 | 0.179 | −4.5% |
+| 2,048 tiny tasks, 1 thread | 534.237 | 543.120 | +1.7% |
+| 2,048 tiny tasks, 8 threads | 540.370 | 514.141 | −4.9% |
+| 64 multi-row-group tasks, 1 thread | 181.038 | 173.863 | −4.0% |
+| 64 multi-row-group tasks, 8 threads | 43.639 | 42.367 | −2.9% |
+| REST orphan-file dry run | 14.080 | 20.055 | +42.4% |
+
+Lineitem metadata was 0.04 ms slower, with all four pairs 2–6% slower. Top 10 was 7–25% faster across pairs. The eight-thread tiny-task scan, which slowed down on the second pin, was faster in each pair on this pin. REST orphan cleanup took 5.98 ms longer at the median. Individual pairs ranged from 3% faster to 111% slower and include REST and object-storage latency. [Scan samples](../build/bump-report/e621-bench/samples.json) · [REST samples](../build/bump-report/e621-bench/orphan.json)
+
 ## Validation at `b8dc36f963`
 
 The second pin builds as `v2.1.0-dev97706` on macOS arm64. It changes 36 upstream SQL tests relative to the first pin, bringing the full selection to 1,598. The original Iceberg regex test and the new Parquet regression test both passed on the fixture. [Selected tests](../build/bump-report/b8dc-changed-tests.txt) · [Parquet and Iceberg reproducer results](../build/bump-report/b8dc-optimizer.log)
