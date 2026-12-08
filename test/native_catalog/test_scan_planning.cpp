@@ -22,7 +22,7 @@
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
-#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "planning/metadata_io/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
@@ -452,20 +452,22 @@ TEST_CASE("Iceberg concurrent nested filter lookups retain extracted and missing
 
 TEST_CASE("Iceberg cursors borrow the same manifest batch across appends", "[iceberg_planning]") {
 	ManifestEntryReadState state;
-	vector<IcebergManifestDataFile> files(1);
-	auto *original_file = &files.front().file;
-	state.PushBatch(ManifestReadBatch(std::move(files)));
+	IcebergDataFile original_file;
+	vector<IcebergResolvedDataFile> files {{original_file, 0, 1, 0, IcebergRowLineageMode::COMMITTED, true}};
+	state.InitializeParquetManifests(1024, 1);
+	state.PushParquetFiles(0, files);
 
 	IcebergDataViewCursor first;
 	REQUIRE(state.TryReadBatch(first));
 	for (idx_t i = 0; i < 1024; i++) {
-		state.PushBatch(ManifestReadBatch(i, 0, 1));
+		state.PushBatch({i, 0, 1});
 	}
 	IcebergDataViewCursor replay;
 	REQUIRE(state.TryReadBatch(replay));
 	REQUIRE(replay.current_batch.get() == first.current_batch.get());
-	auto &batch_files = std::get<vector<IcebergManifestDataFile>>(replay.current_batch->source);
-	REQUIRE(&batch_files.front().file == original_file);
+	REQUIRE(replay.current_batch->manifest_idx == 1024);
+	REQUIRE(replay.parquet_files.get() == first.parquet_files.get());
+	REQUIRE(&replay.parquet_files->front().file == &original_file);
 }
 
 TEST_CASE("Iceberg data file batches preserve inheritance across batches and views", "[iceberg_planning]") {
@@ -1694,9 +1696,52 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 	snapshot.root_manifest = IcebergRootManifestRef {"root.parquet"};
 	auto scan_info =
 	    make_shared_ptr<IcebergScanInfo>(manifest_dir, metadata, IcebergSnapshotScanInfo {snapshot, 0}, *schema);
-	IcebergScanPlanner planner(*connection.context, std::move(scan_info), manifest_dir, {});
+	IcebergScanPlanner planner(*connection.context, scan_info, manifest_dir, {});
 	auto view = planner.CreateView({});
 	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
+	SECTION("A warm scan pins the parsed root and leaves after cache eviction") {
+		{
+			IcebergScanPlanner cold(*connection.context, scan_info, manifest_dir, {});
+			REQUIRE(cold.GetTotalFileCount() == 4101);
+		}
+		IcebergScanPlanContext context {*connection.context,
+		                                fs,
+		                                manifest_dir,
+		                                planner.GetOptions(),
+		                                planner.GetSnapshot(),
+		                                *metadata,
+		                                *schema,
+		                                nullptr,
+		                                {}};
+		auto binding = ParquetManifestBindingKey(context);
+		auto root_key = ParquetManifestCacheKey(context, binding, manifest_dir + "/root.parquet", nullopt);
+		auto &cache = ObjectCache::GetObjectCache(*connection.context);
+		auto root = cache.GetWithTypePrefix<IcebergParsedRootManifest>(root_key);
+		REQUIRE(root);
+		REQUIRE(root->GetEstimatedCacheMemory().GetIndex() > sizeof(IcebergParsedRootManifest));
+		weak_ptr<IcebergParsedRootManifest> root_owner = root;
+		REQUIRE(planner.GetTotalFileCount() == 4101);
+		for (auto &entry : root->manifest.entries) {
+			auto leaf_ref = std::get_if<IcebergDataManifestRef>(&entry);
+			if (!leaf_ref) {
+				continue;
+			}
+			auto leaf_key = ParquetManifestCacheKey(context, binding, manifest_dir + "/" + leaf_ref->location,
+			                                        leaf_ref->file_size_in_bytes);
+			auto leaf = cache.GetWithTypePrefix<IcebergParsedLeafManifest>(leaf_key);
+			REQUIRE(leaf);
+			REQUIRE(leaf->manifest.entries.size() == 2050);
+			weak_ptr<IcebergParsedLeafManifest> owner = leaf;
+			leaf.reset();
+			cache.DeleteWithTypePrefix<IcebergParsedLeafManifest>(leaf_key);
+			REQUIRE(!owner.expired());
+		}
+		root.reset();
+		cache.DeleteWithTypePrefix<IcebergParsedRootManifest>(root_key);
+		REQUIRE(!root_owner.expired());
+		REQUIRE(view->GetTotalFileCount() == 4101);
+		REQUIRE(view->GetDataFileDescriptor(0)->first_row_id == 4100);
+	}
 	SECTION("Two distinct leaf files open concurrently") {
 		auto gate = make_uniq<OverlappingOpensFileSystem>(
 		    unordered_set<string> {manifest_dir + "/a.parquet", manifest_dir + "/b.parquet"});

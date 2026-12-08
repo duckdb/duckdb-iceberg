@@ -1,6 +1,7 @@
-#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
+#include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 
 namespace duckdb {
 
@@ -41,16 +42,160 @@ idx_t ValueMemory(const Value &value) {
 }
 
 template <class T>
+idx_t MapMemory(idx_t buckets, idx_t entries) {
+	return buckets * sizeof(void *) +
+	       entries * (sizeof(typename unordered_map<int32_t, T>::value_type) + 3 * sizeof(void *));
+}
+
+template <class T>
 idx_t MapMemory(const unordered_map<int32_t, T> &map) {
-	return map.bucket_count() * sizeof(void *) +
-	       map.size() * (sizeof(typename unordered_map<int32_t, T>::value_type) + 3 * sizeof(void *));
+	return MapMemory<T>(map.bucket_count(), map.size());
 }
 
 void KeyPart(string &key, const string &part) {
 	key += std::to_string(part.size()) + ":" + part;
 }
 
+string ManifestFileKey(FileSystem &fs, const IcebergFileSecret &secret, const IcebergTableMetadata &metadata,
+                       const string &location, optional<int64_t> length) {
+	auto path = fs.ExpandPath(location);
+	if (!FileSystem::IsRemoteFile(path) && !fs.IsPathAbsolute(path)) {
+		path = fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
+	}
+	string key;
+	KeyPart(key, secret.cache_scope);
+	KeyPart(key, metadata.table_uuid);
+	KeyPart(key, metadata.location);
+	KeyPart(key, path);
+	KeyPart(key, length ? std::to_string(*length) : string());
+	return key;
+}
+
+void AddPartitionSpecs(string &key, const IcebergTableMetadata &metadata) {
+	map<int32_t, string> specs;
+	for (auto &spec : metadata.partition_specs) {
+		specs.emplace(spec.first, spec.second.FieldsToJSONString());
+	}
+	for (auto &spec : specs) {
+		KeyPart(key, std::to_string(spec.first));
+		KeyPart(key, spec.second);
+	}
+}
+
+idx_t ColumnFilesMemory(const optional<vector<IcebergColumnFile>> &files) {
+	if (!files) {
+		return 0;
+	}
+	idx_t size = files->capacity() * sizeof(IcebergColumnFile);
+	for (auto &file : *files) {
+		size +=
+		    file.location.capacity() + file.file_format.capacity() + 2 + file.field_ids.capacity() * sizeof(int32_t);
+		size += file.key_metadata ? file.key_metadata->capacity() : 0;
+	}
+	return size;
+}
+
+idx_t TrackedFieldsMemory(const IcebergTrackedFileFields &entry) {
+	idx_t size = entry.location.capacity() + entry.file_format.capacity() + 2;
+	size += entry.key_metadata ? entry.key_metadata->capacity() : 0;
+	size += entry.split_offsets ? entry.split_offsets->capacity() * sizeof(int64_t) : 0;
+	if (entry.partition) {
+		size += entry.partition->capacity() * sizeof(IcebergPartitionInfo);
+		for (auto &field : *entry.partition) {
+			size += ValueMemory(field.value);
+		}
+	}
+	if (entry.content_stats) {
+		size += MapMemory(*entry.content_stats);
+		for (auto &field : *entry.content_stats) {
+			size += ValueMemory(field.second.lower_bound) + ValueMemory(field.second.upper_bound);
+		}
+	}
+	return size;
+}
+
+idx_t TrackedEntryMemory(const IcebergTrackedDataFile &entry, idx_t table_path_size) {
+	auto fields = TrackedFieldsMemory(entry);
+	// Reserve for the shared scan projection too, even if the loading root masked this entry.
+	// Binding can expand one stats map into three count maps and two bound maps.
+	idx_t size = 2 * fields + sizeof(IcebergDataFile) + 2 * table_path_size + 64;
+	if (entry.content_stats) {
+		auto &stats = *entry.content_stats;
+		size -= MapMemory(stats);
+		size += 3 * MapMemory<int64_t>(stats.bucket_count(), stats.size()) +
+		        2 * MapMemory<Value>(stats.bucket_count(), stats.size());
+	}
+	if (entry.deletion_vector) {
+		size += entry.deletion_vector->location.capacity() + 1;
+		size += entry.deletion_vector->key_metadata ? entry.deletion_vector->key_metadata->capacity() : 0;
+	}
+	return size + ColumnFilesMemory(entry.column_files);
+}
+
+idx_t ManifestRefMemory(const IcebergManifestRef &ref) {
+	auto size = TrackedFieldsMemory(ref);
+	for (auto bitmap : {&ref.manifest_info.dv, &ref.tracking.deleted_positions, &ref.tracking.replaced_positions}) {
+		if (*bitmap) {
+			size += 2 * (*bitmap)->getSizeInBytes() + 64;
+		}
+	}
+	return size;
+}
+
+idx_t TrackedEntryMemory(const IcebergDataManifestRef &ref, idx_t) {
+	auto leaf = std::get_if<IcebergLeafManifestRef>(&ref.target);
+	return ManifestRefMemory(ref) + (leaf ? ColumnFilesMemory(leaf->column_files) : 0);
+}
+
+idx_t TrackedEntryMemory(const IcebergDeleteManifestRef &ref, idx_t) {
+	return ManifestRefMemory(ref);
+}
+
 } // namespace
+
+void IcebergParsedRootManifest::EstimateMemory(idx_t key_size, idx_t table_path_size) {
+	estimated_memory = sizeof(*this) + 2 * key_size + 128 +
+	                   manifest.entries.capacity() * (sizeof(IcebergTrackedFile) + 2 * sizeof(void *));
+	for (auto &entry : manifest.entries) {
+		estimated_memory +=
+		    std::visit([&](const auto &file) { return TrackedEntryMemory(file, table_path_size); }, entry);
+	}
+}
+
+void IcebergParsedLeafManifest::EstimateMemory(idx_t key_size, idx_t table_path_size) {
+	estimated_memory = sizeof(*this) + 2 * key_size + 128 +
+	                   manifest.entries.capacity() * (sizeof(IcebergTrackedDataFile) + 2 * sizeof(void *));
+	for (auto &entry : manifest.entries) {
+		estimated_memory += TrackedEntryMemory(entry, table_path_size);
+	}
+}
+
+bool ManifestCacheEnabled(ClientContext &context) {
+	Value setting;
+	return context.TryGetCurrentSetting(ENABLE_MANIFEST_CACHE_CONFIG_VARIABLE, setting) && setting.GetValue<bool>();
+}
+
+string ParquetManifestBindingKey(const IcebergScanPlanContext &context) {
+	string key;
+	KeyPart(key, context.path);
+	map<uint64_t, string> types;
+	for (auto &field : context.schema.GetSourceIdMap()) {
+		types.emplace(field.first,
+		              IcebergTableSchema::GetFromColumnIndex(context.schema.columns, field.second, 0).type.ToString());
+	}
+	for (auto &field : types) {
+		KeyPart(key, std::to_string(field.first));
+		KeyPart(key, field.second);
+	}
+	KeyPart(key, "specs");
+	AddPartitionSpecs(key, context.metadata);
+	return key;
+}
+
+string ParquetManifestCacheKey(const IcebergScanPlanContext &context, const string &binding_key, const string &path,
+                               optional<int64_t> size) {
+	return ManifestFileKey(context.fs, context.file_secret, context.metadata, path, size) + binding_key;
+}
 
 idx_t EstimateManifestEntries(const vector<IcebergManifestEntry> &entries) {
 	idx_t size = sizeof(entries) + entries.capacity() * sizeof(IcebergManifestEntry);
@@ -79,16 +224,8 @@ idx_t EstimateManifestEntries(const vector<IcebergManifestEntry> &entries) {
 
 string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_idx) {
 	auto &file = scan.manifest_files[manifest_idx].GetFile();
-	auto path = scan.fs.ExpandPath(scan.GetManifestPath(manifest_idx));
-	if (!FileSystem::IsRemoteFile(path) && !scan.fs.IsPathAbsolute(path)) {
-		path = scan.fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
-	}
-	string key;
-	KeyPart(key, scan.file_secret.cache_scope);
-	KeyPart(key, scan.metadata.table_uuid);
-	KeyPart(key, scan.metadata.location);
-	KeyPart(key, path);
-	KeyPart(key, std::to_string(file.manifest_length));
+	auto key = ManifestFileKey(scan.fs, scan.file_secret, scan.metadata, scan.GetManifestPath(manifest_idx),
+	                           file.manifest_length);
 	KeyPart(key, std::to_string(file.partition_spec_id));
 	KeyPart(key, std::to_string(scan.metadata.iceberg_version));
 	// Use the actual merged Avro target types, not a table-local numeric schema ID.
@@ -107,14 +244,7 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	}
 	KeyPart(key, "specs");
 	// All specs affect v1 header resolution and whether DATE-to-INTEGER day casts are enabled.
-	map<int32_t, string> specs;
-	for (auto &spec : scan.metadata.partition_specs) {
-		specs.emplace(spec.first, spec.second.FieldsToJSONString());
-	}
-	for (auto &spec : specs) {
-		KeyPart(key, std::to_string(spec.first));
-		KeyPart(key, spec.second);
-	}
+	AddPartitionSpecs(key, scan.metadata);
 	return key;
 }
 

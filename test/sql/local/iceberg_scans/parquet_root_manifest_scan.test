@@ -52,6 +52,44 @@ statement ok
 SET VARIABLE ids = {kind:134,path:100,fmt:101,bytes:104,rows:103,
 	lineage:{__duckdb_field_id:147,state:0,snap:1,seq:3,file_seq:4,first_id:142}};
 
+# These INTEGER bounds can prune files only while the selected field still has that type.
+statement ok
+COPY (SELECT *, {'id':{'lo':2,'hi':2}} AS stats FROM tracked) TO '{TEMP_DIR}/bounds.parquet'
+	(FIELD_IDS struct_insert(getvariable('ids'), stats := {__duckdb_field_id:146,
+	id:{__duckdb_field_id:10200,lo:10201,hi:10202}}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata(snapshot('bounds.parquet'))) TO '{TEMP_DIR}/int.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT json_merge_patch(metadata(snapshot('bounds.parquet')), json_object('current-schema-id',1,'schemas',[
+	{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]},
+	{'schema-id':1,'type':'struct','fields':[{'id':1,'name':'id','type':'long','required':true}]}])))
+	TO '{TEMP_DIR}/long.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/int.metadata.json', row_filter='id = 9');
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/long.metadata.json', row_filter='id = 9');
+----
+2
+
+# The selected field types match the cached INTEGER projection, but the root's writer schema must still exist.
+statement ok
+COPY (SELECT json_merge_patch(metadata(struct_update(snapshot('bounds.parquet'), "schema-id":=1)),
+	json_object('current-schema-id',1,'schemas',[
+	{'schema-id':1,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}])))
+	TO '{TEMP_DIR}/missing-schema.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/missing-schema.metadata.json');
+----
+Schema id 0 not found in Iceberg metadata
+
 # An unsupported overlay at the end of a root must be detected even for a limited or count-only scan.
 statement ok
 COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN {'loc':'unused.puffin','off':0::BIGINT,'len':2::BIGINT,

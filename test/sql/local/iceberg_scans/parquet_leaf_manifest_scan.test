@@ -79,6 +79,22 @@ COPY (FROM single_leaf('leaf.parquet',2050,9223372036854775807)) TO '{TEMP_DIR}/
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
+COPY (FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/full-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (VALUES (0), (2048)) TO '{TEMP_DIR}/two-positions.mask' (FORMAT mumbling);
+
+statement ok
+COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4, seq:=5::BIGINT, file_seq:=5::BIGINT),
+	modified:=22::BIGINT, deleted:=content) AS tracking, struct_insert(struct_update(info, a:=2048, d:=2,
+	ar:=2048::BIGINT, dr:=2::BIGINT, seq:=5::BIGINT), mask:=content) AS info)
+	FROM single_leaf('leaf.parquet',2050,10) l, read_blob('{TEMP_DIR}/two-positions.mask'))
+	TO '{TEMP_DIR}/partial-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
+	tracking:=struct_insert(getvariable('root_ids').tracking, modified:=5, deleted:=6),
+	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
 COPY (SELECT l.* REPLACE (CASE WHEN i=0 THEN path ELSE 'unread-leaf.parquet' END AS path)
 	FROM single_leaf('leaf.parquet',2050,100) l, range(2) r(i) ORDER BY i) TO '{TEMP_DIR}/lazy-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
@@ -104,7 +120,7 @@ CREATE MACRO metadata(root) AS (SELECT json_merge_patch(content::JSON, json_obje
 	'next-row-id',2150,'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
 	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
 
-foreach scenario unmasked masked wrong-count truncated overflow lazy encrypted columns missing-seq
+foreach scenario unmasked masked wrong-count truncated overflow lazy encrypted columns missing-seq full partial
 
 statement ok
 COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
@@ -124,20 +140,105 @@ SELECT first_row_id FROM iceberg_scan_plan('{TEMP_DIR}/lazy.metadata.json') LIMI
 statement ok
 SET threads=4;
 
+statement ok
+SET iceberg_enable_manifest_cache=true;
+
+# The second chunk exceeds this root's declared count. The next root must read the whole leaf afresh.
+statement error
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/wrong-count.metadata.json');
+----
+contains 2050 entries, expected 2049
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+statement ok
+CREATE MACRO cache_events(manifest_kind, hits) AS (SELECT count(*) FROM duckdb_logs() WHERE type='Iceberg'
+	AND message LIKE 'Iceberg metadata phase=manifest_cache scope=iceberg_parsed_' || manifest_kind ||
+	'_manifest parsed_manifest_hits=' || hits || ' %');
+
+statement ok
+CREATE MACRO planned(root_name) AS TABLE SELECT count(*), min(first_row_id), max(first_row_id),
+	min(sequence_number), max(sequence_number), count(*) FILTER (WHERE suffix(file_path, '/data-2048.parquet'))
+	FROM iceberg_scan_plan('{TEMP_DIR}/' || root_name || '.metadata.json', produce_sequence_number=true);
+
+# The first root hides positions in both chunks. They still consume inherited row IDs.
+query IIIIII
+FROM planned('partial');
+----
+2048	11	2059	5	5	0
+
+query II
+SELECT cache_events('root', 0), cache_events('leaf', 0);
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# A different root reuses the same physical leaf and exposes both previously masked files.
+query IIIIII
+FROM planned('full');
+----
+2050	100	2149	7	7	1
+
+query II
+SELECT cache_events('root', 0), cache_events('leaf', 1);
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query IIIIII
+FROM planned('partial');
+----
+2048	11	2059	5	5	0
+
+query II
+SELECT cache_events('root', 1), cache_events('leaf', 1);
+----
+1	1
+
+statement ok
+SET iceberg_enable_manifest_cache=false;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query IIIIII
+FROM planned('full');
+----
+2050	100	2149	7	7	1
+
+query II
+SELECT cache_events('root', 1), cache_events('leaf', 1);
+----
+0	0
+
+statement ok
+SET iceberg_enable_manifest_cache=true;
+
 statement error
 SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/lazy.metadata.json');
 ----
 unread-leaf.parquet
+
+# The masked read can cache this leaf. Its unsupported overlay must still fail when another root exposes it.
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
+----
+0
 
 statement error
 SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/unmasked.metadata.json');
 ----
 with a deletion vector is not supported
 
-query I
-SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
-----
-0
+foreach cache true false
+
+statement ok
+SET iceberg_enable_manifest_cache={cache};
 
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/wrong-count.metadata.json');
@@ -148,6 +249,11 @@ statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/truncated.metadata.json');
 ----
 contains 0 entries, expected 1
+
+endloop
+
+statement ok
+SET iceberg_enable_manifest_cache=true;
 
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/overflow.metadata.json');
@@ -174,6 +280,30 @@ Missing sequence number for V4 data file
 statement ok
 COPY (SELECT content FROM read_blob('data/persistent/row_lineage_stored_columns/warehouse/default/row_lineage_stored_columns/metadata/appended-m0.avro'))
 	TO '{TEMP_DIR}/data.avro' (FORMAT BLOB);
+
+# The three sources share a manifest index space. The carried-forward Avro file gets its spec from the header.
+statement ok
+COPY (FROM single_leaf('leaf.parquet',2050,100) UNION ALL
+	SELECT * REPLACE ('avro' AS fmt, struct_update(info, v:=0) AS info) FROM single_leaf('data.avro',1,0) UNION ALL
+	SELECT * REPLACE (0 AS kind, 'direct.parquet' AS path, NULL AS info) FROM single_leaf('data.avro',1,99))
+	TO '{TEMP_DIR}/mixed.parquet' (FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata('mixed.parquet')) TO '{TEMP_DIR}/mixed.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach pass disabled cold warm
+
+statement ok
+SET iceberg_enable_manifest_cache = ('{pass}' <> 'disabled');
+
+query III
+SELECT count(*), count(partition_spec_id), count(*) FILTER (WHERE suffix(file_path, '/direct.parquet') AND first_row_id=99)
+FROM iceberg_scan_plan('{TEMP_DIR}/mixed.metadata.json');
+----
+2052	1	1
+
+endloop
 
 foreach n 0 2
 

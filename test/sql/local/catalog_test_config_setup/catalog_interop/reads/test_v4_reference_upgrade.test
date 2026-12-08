@@ -70,7 +70,7 @@ ORDER BY t._row_id;
 42	2	2
 
 query I
-SELECT count(*) > 0 FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%parsed_manifest_hits=1 %';
+SELECT count(*) > 0 FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%scope=avro_scan parsed_manifest_hits=1 %';
 ----
 true
 

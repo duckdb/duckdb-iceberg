@@ -9,7 +9,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
-#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include <condition_variable>
 
@@ -224,10 +224,12 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 	}
 	data_manifest_scan_started = true;
 
-	if (!root_data_files.empty()) {
-		read_state.PushBatch(ManifestReadBatch(std::move(root_data_files)));
-	}
 	const auto committed_manifest_count = committed_data_manifests.size();
+	if (root_manifest) {
+		read_state.InitializeParquetManifests(committed_manifest_count + transaction_data_manifests.size(),
+		                                      1 + leaf_manifests.size());
+		read_state.PushParquetFiles(0, std::move(root_data_files));
+	}
 	vector<idx_t> selected_committed_manifests;
 	for (idx_t manifest_idx = 0; manifest_idx < committed_manifest_count; manifest_idx++) {
 		if (!matching_manifests[manifest_idx]) {

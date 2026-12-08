@@ -6,10 +6,32 @@ namespace duckdb {
 
 void ManifestEntryReadState::PushBatch(ManifestReadBatch &&batch) {
 	lock_guard<mutex> guard(lock);
+	PushBatchLocked(std::move(batch));
+}
+
+void ManifestEntryReadState::PushBatchLocked(ManifestReadBatch &&batch) {
 	batches.push_back(std::move(batch));
 	if (active_readers) {
 		batch_ready.notify_all();
 	}
+}
+
+void ManifestEntryReadState::InitializeParquetManifests(idx_t first_index, idx_t count) {
+	lock_guard<mutex> guard(lock);
+	first_parquet_index = first_index;
+	parquet_manifests.resize(count);
+}
+
+void ManifestEntryReadState::PushParquetFiles(idx_t parquet_idx, vector<IcebergResolvedDataFile> files) {
+	if (files.empty()) {
+		return;
+	}
+	lock_guard<mutex> guard(lock);
+	auto &source = parquet_manifests[parquet_idx];
+	auto start = source.file_count;
+	source.file_count += files.size();
+	source.ranges.emplace(start, std::move(files));
+	PushBatchLocked({first_parquet_index + parquet_idx, start, source.file_count});
 }
 
 bool ManifestEntryReadState::TryReadBatch(IcebergDataViewCursor &cursor) const {
@@ -19,6 +41,12 @@ bool ManifestEntryReadState::TryReadBatch(IcebergDataViewCursor &cursor) const {
 	}
 	cursor.current_batch = &batches[cursor.next_batch_idx++];
 	cursor.current_batch_offset = cursor.current_batch->start_index;
+	auto &batch = *cursor.current_batch;
+	cursor.parquet_files = nullptr;
+	if (!parquet_manifests.empty() && batch.manifest_idx >= first_parquet_index) {
+		cursor.parquet_files =
+		    &parquet_manifests[batch.manifest_idx - first_parquet_index].ranges.at(batch.start_index);
+	}
 	return true;
 }
 

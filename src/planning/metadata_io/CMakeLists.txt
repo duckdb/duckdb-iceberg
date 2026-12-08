@@ -4,7 +4,8 @@ add_subdirectory(manifest)
 add_subdirectory(manifest_list)
 add_subdirectory(parquet)
 
-add_library(iceberg_planning_metadata_io OBJECT base_manifest_reader.cpp)
+add_library(iceberg_planning_metadata_io OBJECT base_manifest_reader.cpp
+                                                iceberg_manifest_cache.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:iceberg_planning_metadata_io>
     PARENT_SCOPE)
