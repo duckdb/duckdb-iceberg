@@ -48,8 +48,8 @@ JdbcConnection::JdbcConnection(ClientContext &parent_context, const string &uri,
 	private_db = make_uniq<DuckDB>(nullptr, &private_config);
 	conn = make_uniq<Connection>(*private_db);
 
-	PropagateSecrets(parent_context);
 	LoadRequiredExtension();
+	PropagateSecrets(parent_context);
 	AttachBackingDatabase();
 }
 
@@ -103,8 +103,7 @@ void JdbcConnection::PropagateSecrets(ClientContext &parent_context) {
 	auto &parent_sm = parent_context.db->GetSecretManager();
 	auto all_secrets = parent_sm.AllSecrets(parent_tx);
 
-	auto &private_sm = private_db->instance->GetSecretManager();
-	auto private_tx = CatalogTransaction::GetSystemCatalogTransaction(*conn->context);
+	vector<unique_ptr<KeyValueSecret>> secrets_to_register;
 	for (auto &entry : all_secrets) {
 		if (!entry.secret || !StringUtil::CIEquals(entry.secret->GetType().GetIdentifierName(), secret_type)) {
 			continue;
@@ -113,10 +112,20 @@ void JdbcConnection::PropagateSecrets(ClientContext &parent_context) {
 		if (!kv) {
 			continue;
 		}
-		auto cloned = make_uniq<KeyValueSecret>(*kv);
-		private_sm.RegisterSecret(private_tx, std::move(cloned), OnCreateConflict::REPLACE_ON_CONFLICT,
-		                          SecretPersistType::TEMPORARY, SecretManager::TEMPORARY_STORAGE_NAME);
+		secrets_to_register.push_back(make_uniq<KeyValueSecret>(*kv));
 	}
+	if (secrets_to_register.empty()) {
+		return;
+	}
+
+	auto &private_sm = private_db->instance->GetSecretManager();
+	conn->context->RunFunctionInTransaction([&]() {
+		auto private_tx = CatalogTransaction::GetSystemCatalogTransaction(*conn->context);
+		for (auto &cloned : secrets_to_register) {
+			private_sm.RegisterSecret(private_tx, std::move(cloned), OnCreateConflict::REPLACE_ON_CONFLICT,
+			                          SecretPersistType::TEMPORARY, SecretManager::TEMPORARY_STORAGE_NAME);
+		}
+	});
 }
 
 void JdbcConnection::LoadRequiredExtension() {
