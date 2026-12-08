@@ -1,0 +1,219 @@
+# name: test/sql/local/iceberg_scans/legacy_delete_paths.test
+# description: Match carried-forward position deletes against resolved V4 data paths
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE MACRO local_path(name) AS replace('{TEMP_DIR_ABSOLUTE}', '\', '/') || '/' || name;
+
+statement ok
+CREATE MACRO file_uri(path) AS (CASE WHEN starts_with(path, '/') THEN 'file://' ELSE 'file:///' END) || path;
+
+foreach name qualified bare reference multi other separator
+
+statement ok
+COPY (SELECT '{name}' AS name, id FROM (VALUES (11), (22)) t(id) ORDER BY id)
+TO '{TEMP_DIR}/{name}.parquet' (FIELD_IDS {name:1,id:2});
+
+endloop
+
+# Two files use equal path bounds. The third has only referenced_data_file.
+foreach name qualified bare reference
+
+statement ok
+COPY (SELECT CASE WHEN '{name}' = 'qualified' THEN file_uri(local_path('{name}.parquet'))
+	ELSE local_path('{name}.parquet') END AS file_path, 0::BIGINT AS pos)
+TO '{TEMP_DIR}/{name}-pos.parquet' (FIELD_IDS {file_path:2147483546,pos:2147483545});
+
+endloop
+
+# An unbounded delete covers two data files. Different authorities, schemes and keys must not delete row 1.
+# V4 '/separator.parquet' resolves to a key with an extra slash. Its single-slash spelling is a different key.
+statement ok
+COPY (SELECT file_path, pos::BIGINT AS pos FROM (VALUES
+	(local_path('multi.parquet'), 0), (local_path('other.parquet'), 0),
+	('file://another-host' || local_path('multi.parquet'), 1), ('s3://bucket' || local_path('multi.parquet'), 1),
+	(local_path('another-directory/other.parquet'), 1), (local_path('separator.parquet'), 1)
+) t(file_path,pos) ORDER BY file_path, pos)
+TO '{TEMP_DIR}/multi-pos.parquet' (FIELD_IDS {file_path:2147483546,pos:2147483545});
+
+statement ok
+CREATE MACRO path_bounds(name) AS CASE name
+	WHEN 'qualified' THEN MAP {2147483546:encode(file_uri(local_path('qualified.parquet')))}
+	WHEN 'bare' THEN MAP {2147483546:encode(local_path('bare.parquet'))} END;
+
+statement ok
+COPY (SELECT 1 AS status, 22::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+	{content:1, file_path:local_path(name || '-pos.parquet'), file_format:'PARQUET',
+	partition:{}, record_count:CASE name WHEN 'multi' THEN 6 ELSE 1 END::BIGINT,
+	file_size_in_bytes:size, lower_bounds:path_bounds(name), upper_bounds:path_bounds(name),
+	referenced_data_file:CASE WHEN name='reference' THEN local_path('reference.parquet') END} AS data_file
+	FROM (VALUES ('qualified'), ('bare'), ('reference'), ('multi')) t(name)
+	JOIN read_blob('{TEMP_DIR}/*-pos.parquet') ON parse_filename(filename) = name || '-pos.parquet')
+TO '{TEMP_DIR}/deletes.avro' (FORMAT AVRO, METADATA {'schema-id':'0','partition-spec-id':'0','format-version':'2','content':'deletes'},
+	FIELD_IDS {status:0,snapshot_id:1,sequence_number:3,file_sequence_number:4,
+	data_file:{__duckdb_field_id:2,content:134,file_path:100,file_format:101,partition:102,
+	record_count:103,file_size_in_bytes:104,referenced_data_file:143,
+	lower_bounds:{__duckdb_field_id:125,key:126,value:127},upper_bounds:{__duckdb_field_id:128,key:129,value:130}}});
+
+statement ok
+COPY (SELECT CASE WHEN is_delete THEN 4 ELSE 0 END AS kind,
+	CASE name WHEN 'separator.parquet' THEN '/' || name ELSE name END AS path,
+	CASE WHEN is_delete THEN 'avro' ELSE 'parquet' END AS fmt, size AS bytes,
+	CASE WHEN is_delete THEN 4 ELSE 2 END::BIGINT AS rows, 0 AS spec,
+	{status:0,snap:22::BIGINT,seq:2::BIGINT,fseq:2::BIGINT,
+	first_id:CASE WHEN NOT is_delete THEN 2 * row_number() OVER (ORDER BY name) END} AS tracking,
+	CASE WHEN is_delete THEN {v:0,a:4,e:0,d:0,m:0,r:0,ar:9::BIGINT,er:0::BIGINT,dr:0::BIGINT,
+	mr:0::BIGINT,rr:0::BIGINT,minseq:2::BIGINT} END AS info
+	FROM (SELECT parse_filename(filename) AS name, size, name='deletes.avro' AS is_delete
+	      FROM read_blob('{TEMP_DIR}/*') WHERE name='deletes.avro' OR (suffix(name,'.parquet') AND NOT suffix(name,'-pos.parquet'))))
+TO '{TEMP_DIR}/root.parquet' (KV_METADATA {'format-version':'4','schema-id':'0'},
+	FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,spec:141,
+	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,fseq:4,first_id:142},
+	info:{__duckdb_field_id:150,v:521,a:504,e:505,d:506,m:525,r:523,ar:512,er:513,dr:514,mr:526,rr:524,minseq:516}});
+
+# The historical snapshot uses the same delete manifest. Its data paths and its deletes still match byte for byte.
+statement ok
+COPY (SELECT 1 AS status, 22::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+	{content:0, file_path:CASE name WHEN 'bare.parquet' THEN local_path(name) ELSE file_uri(local_path(name)) END,
+	file_format:'PARQUET',partition:{},record_count:2::BIGINT,file_size_in_bytes:size} AS data_file
+	FROM (SELECT parse_filename(filename) AS name, size FROM read_blob('{TEMP_DIR}/*.parquet')
+	      WHERE name IN ('bare.parquet','multi.parquet','qualified.parquet','reference.parquet')))
+TO '{TEMP_DIR}/legacy-data.avro' (FORMAT AVRO, METADATA {'schema-id':'0','partition-spec-id':'0','format-version':'2','content':'data'},
+	FIELD_IDS {status:0,snapshot_id:1,sequence_number:3,file_sequence_number:4,
+	data_file:{__duckdb_field_id:2,content:134,file_path:100,file_format:101,partition:102,record_count:103,file_size_in_bytes:104}});
+
+statement ok
+COPY (SELECT file_uri(local_path(parse_filename(filename))) AS manifest_path, size AS manifest_length,
+	0 AS partition_spec_id, suffix(filename, 'deletes.avro')::INT AS content, 2::BIGINT AS sequence_number,
+	2::BIGINT AS min_sequence_number, 22::BIGINT AS added_snapshot_id FROM read_blob('{TEMP_DIR}/*.avro'))
+TO '{TEMP_DIR}/legacy-list.avro' (FORMAT AVRO, FIELD_IDS {manifest_path:500,manifest_length:501,partition_spec_id:502,
+	content:517,sequence_number:515,min_sequence_number:516,added_snapshot_id:503});
+
+statement ok
+COPY (SELECT json_merge_patch(content::JSON, json_object('location',file_uri(replace('{TEMP_DIR_ABSOLUTE}', '\', '/')),
+	'current-snapshot-id',33,'last-sequence-number',3,'next-row-id',16,'snapshots',json_array(
+	{'snapshot-id':22,'sequence-number':2,'timestamp-ms':2200,'schema-id':0,'summary':{'operation':'delete'},
+	'manifest-list':file_uri(local_path('legacy-list.avro'))},
+	{'snapshot-id':33,'parent-snapshot-id':22,'sequence-number':3,'timestamp-ms':3300,'schema-id':0,
+	'summary':{'operation':'replace'},'root-manifest':'root.parquet','first-row-id':16,'added-rows':0}),
+	'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'name','type':'string','required':true},
+	{'id':2,'name':'id','type':'int','required':true}]}],'last-column-id',2))
+	FROM read_text('data/persistent/format_version_4/metadata/v1.metadata.json'))
+TO '{TEMP_DIR}/v4.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach cache false true
+
+statement ok
+SET iceberg_enable_manifest_cache = {cache};
+
+query TT
+SELECT name, list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/v4.metadata.json') GROUP BY name ORDER BY name;
+----
+bare	[22]
+multi	[22]
+other	[22]
+qualified	[22]
+reference	[22]
+separator	[11, 22]
+
+statement ok
+SET VARIABLE tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json') t);
+
+query TT
+SELECT parse_filename(t.file_path, true), list_sort(list_transform(t.delete_files, lambda d: parse_filename(d.file_path, true)))
+FROM unnest(getvariable('tasks')) tasks(t) ORDER BY 1;
+----
+bare	[bare-pos, multi-pos]
+multi	[multi-pos]
+other	[multi-pos]
+qualified	[multi-pos, qualified-pos]
+reference	[multi-pos, reference-pos]
+separator	[multi-pos]
+
+query TT
+SELECT name, list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('tasks')) GROUP BY name ORDER BY name;
+----
+bare	[22]
+multi	[22]
+other	[22]
+qualified	[22]
+reference	[22]
+separator	[11, 22]
+
+# A cached V4 delete index must also support a subsequent time-travel scan of the original snapshot.
+query TT
+SELECT name, list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/v4.metadata.json', snapshot_from_id=22)
+GROUP BY name ORDER BY name;
+----
+bare	[22]
+multi	[11, 22]
+qualified	[22]
+reference	[11, 22]
+
+statement ok
+SET VARIABLE legacy_tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', snapshot_from_id=22) t);
+
+query I
+SELECT list_transform(t.delete_files, lambda d: parse_filename(d.file_path, true)) FROM unnest(getvariable('legacy_tasks')) tasks(t)
+WHERE parse_filename(t.file_path)='reference.parquet';
+----
+[multi-pos]
+
+query TT
+SELECT name, list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('legacy_tasks')) GROUP BY name ORDER BY name;
+----
+bare	[22]
+multi	[11, 22]
+qualified	[22]
+reference	[11, 22]
+
+endloop
+
+# Replay with shared metadata and no snapshot ID still uses the path rules the planner selected.
+statement ok
+SET VARIABLE metadata = (SELECT content::JSON FROM read_text('{TEMP_DIR}/v4.metadata.json'));
+
+foreach plan tasks legacy_tasks
+
+statement ok
+SET VARIABLE old_tasks = (SELECT list(t) FROM (
+	SELECT task.* EXCLUDE (qualify_delete_paths) FROM unnest(getvariable('{plan}')) rows(task)
+) t);
+
+query I
+SELECT list(id ORDER BY id) = CASE WHEN '{plan}'='tasks' THEN [22] ELSE [11,22] END
+FROM iceberg_scan_tasks(getvariable('old_tasks')) WHERE name='multi';
+----
+true
+
+statement ok
+SET VARIABLE compact = (SELECT list(t) FROM (
+	SELECT task.* EXCLUDE (metadata, schema, schema_id, snapshot_id) FROM unnest(getvariable('{plan}')) rows(task)
+) t);
+
+query I
+SELECT list(id ORDER BY id) = CASE WHEN '{plan}'='tasks' THEN [22] ELSE [11,22] END
+FROM iceberg_scan_tasks(getvariable('compact'), metadata=getvariable('metadata'), schema_id=0) WHERE name='multi';
+----
+true
+
+endloop
+
+# With a scheme-less absolute table base, a qualified delete matches the resolved path and the task keeps its I/O path.
+statement ok
+COPY (SELECT json_merge_patch(getvariable('metadata'), json_object('location', replace('{TEMP_DIR_ABSOLUTE}', '\', '/'))))
+TO '{TEMP_DIR}/bare-base.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/bare-base.metadata.json') WHERE file_path=local_path('qualified.parquet');
+----
+1
+
+query I
+SELECT list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/bare-base.metadata.json') WHERE name='qualified';
+----
+[22]

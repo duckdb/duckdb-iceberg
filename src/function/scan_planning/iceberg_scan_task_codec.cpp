@@ -78,22 +78,27 @@ vector<uint64_t> IcebergScanTaskCodec::PartitionValueIds(const LogicalType &part
 
 child_list_t<LogicalType> IcebergScanTaskCodec::Columns(const LogicalType &partition_type,
                                                         const LogicalType &schema_type,
-                                                        const LogicalType &partition_values_type) {
-	return {{"file_path", LogicalType::VARCHAR},
-	        {"file_format", LogicalType::VARCHAR},
-	        {"file_size_in_bytes", LogicalType::BIGINT},
-	        {"record_count", LogicalType::BIGINT},
-	        {"sequence_number", LogicalType::BIGINT},
-	        {"first_row_id", LogicalType::BIGINT},
-	        {"partition_spec_id", LogicalType::INTEGER},
-	        {"partition_constants", partition_type},
-	        {"delete_files", LogicalType::LIST(DeleteFileType())},
-	        {"snapshot_id", LogicalType::BIGINT},
-	        {"schema_id", LogicalType::INTEGER},
-	        {"metadata", LogicalType::VARIANT()},
-	        {"schema", schema_type},
-	        {"row_filter", LogicalType::VARCHAR},
-	        {"partition_values", partition_values_type}};
+                                                        const LogicalType &partition_values_type,
+                                                        bool include_v4_paths) {
+	child_list_t<LogicalType> columns {{"file_path", LogicalType::VARCHAR},
+	                                   {"file_format", LogicalType::VARCHAR},
+	                                   {"file_size_in_bytes", LogicalType::BIGINT},
+	                                   {"record_count", LogicalType::BIGINT},
+	                                   {"sequence_number", LogicalType::BIGINT},
+	                                   {"first_row_id", LogicalType::BIGINT},
+	                                   {"partition_spec_id", LogicalType::INTEGER},
+	                                   {"partition_constants", partition_type},
+	                                   {"delete_files", LogicalType::LIST(DeleteFileType())},
+	                                   {"snapshot_id", LogicalType::BIGINT},
+	                                   {"schema_id", LogicalType::INTEGER},
+	                                   {"metadata", LogicalType::VARIANT()},
+	                                   {"schema", schema_type},
+	                                   {"row_filter", LogicalType::VARCHAR},
+	                                   {"partition_values", partition_values_type}};
+	if (include_v4_paths) {
+		columns.emplace_back("qualify_delete_paths", LogicalType::BOOLEAN);
+	}
+	return columns;
 }
 
 IcebergDeleteFile IcebergScanTaskCodec::ReadDeleteFile(const Value &descriptor, int32_t format_version) {
@@ -187,7 +192,7 @@ IcebergScanTaskCodec::InputLayout IcebergScanTaskCodec::BindInput(const LogicalT
 		}
 		if (entry == indexes.end()) {
 			//! Optional: a descriptor built by hand, or before these columns existed, can leave them out
-			if (i == ROW_FILTER || i == PARTITION_VALUES) {
+			if (i == ROW_FILTER || i == PARTITION_VALUES || i == QUALIFY_DELETE_PATHS) {
 				result.columns.push_back(DConstants::INVALID_INDEX);
 				continue;
 			}
@@ -248,7 +253,7 @@ Value IcebergScanTaskCodec::ReadValue(const Value &input, const InputLayout &bin
 		if (column == ROW_FILTER) {
 			return Value(LogicalType::VARCHAR);
 		}
-		if (column == PARTITION_VALUES) {
+		if (column == PARTITION_VALUES || column == QUALIFY_DELETE_PATHS) {
 			return Value();
 		}
 		throw InternalException(
@@ -388,7 +393,17 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 	for (auto &descriptor : ListValue::GetChildren(deletes)) {
 		result.delete_files.push_back(ReadDeleteFile(descriptor, metadata.iceberg_version));
 	}
-
+	if (!result.delete_files.empty() && metadata.iceberg_version >= 4) {
+		auto qualify = ReadValue(input, bind, QUALIFY_DELETE_PATHS, true);
+		if (!qualify.IsNull()) {
+			result.qualify_delete_paths = BooleanValue::Get(qualify);
+		} else {
+			// Older tasks rely on the selected snapshot, or the current snapshot for a compact call without an ID.
+			auto snapshot = snapshot_id.IsNull() ? metadata.GetLatestSnapshot()
+			                                     : metadata.GetSnapshotById(BigIntValue::Get(snapshot_id));
+			result.qualify_delete_paths = !snapshot || snapshot->root_manifest.has_value();
+		}
+	}
 	return result;
 }
 
@@ -507,6 +522,9 @@ void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileSc
 		deletes.push_back(WriteDeleteFile(file));
 	}
 	output.data[DELETE_FILES].SetValue(row, Value::LIST(DeleteFileType(), std::move(deletes)));
+	if (output.ColumnCount() > QUALIFY_DELETE_PATHS) {
+		output.data[QUALIFY_DELETE_PATHS].SetValue(row, Value::BOOLEAN(task.qualify_delete_paths));
+	}
 }
 
 void IcebergScanTaskCodec::WriteContext(DataChunk &output, idx_t count, optional<int64_t> snapshot_id,

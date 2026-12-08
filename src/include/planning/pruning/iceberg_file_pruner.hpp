@@ -45,7 +45,8 @@ public:
 	                               optional<sequence_number_t> delete_sequence_number, const IcebergDataFile &data_file,
 	                               int32_t data_spec_id, optional<sequence_number_t> data_sequence_number,
 	                               const partition_value_map_t &data_partition_values,
-	                               optional_ptr<IcebergEqualityDeleteBounds> delete_bounds) const;
+	                               optional_ptr<IcebergEqualityDeleteBounds> delete_bounds,
+	                               bool reference_checked = false) const;
 	//! Built once per data file: every delete file considered for it is matched against the same values.
 	static partition_value_map_t PartitionValueMap(const IcebergDataFile &data_file);
 	//! Iceberg partition equality normalizes NaNs and distinguishes positive and negative zero.

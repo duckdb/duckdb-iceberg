@@ -40,18 +40,22 @@ bool IcebergDeletePlanner::DeleteEntryMatchesFilters(const IcebergDeletePlanning
 
 bool IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(const IcebergDeletePlanningContext &context,
                                                                const IcebergManifestEntry &delete_manifest_entry,
-                                                               const IcebergResolvedDataFile &data) {
+                                                               const IcebergResolvedDataFile &data,
+                                                               bool qualify_delete_paths) {
 	auto &delete_file = delete_manifest_entry.data_file;
-	auto &data_file = data.file;
 	// The colocated vector already contains the positions deleted by earlier position delete files.
 	if (data.deletion_vector && delete_file.content == IcebergManifestEntryContentType::POSITION_DELETES &&
 	    !delete_file.IsDeletionVector()) {
 		return false;
 	}
-	if (delete_file.referenced_data_file && *delete_file.referenced_data_file != data_file.file_path) {
-		return false;
+	// The shared index groups by qualified path. Only a historical snapshot needs a stricter comparison.
+	if (!qualify_delete_paths) {
+		auto referenced = delete_file.SingleReferencedDataFile();
+		if (referenced && *referenced != data.file.file_path) {
+			return false;
+		}
 	}
-	return context.provider.DeleteFileAppliesToDataFile(data_file.file_path,
+	return context.provider.DeleteFileAppliesToDataFile(data.file.file_path,
 	                                                    {delete_file.file_path, delete_file.content_offset});
 }
 
@@ -65,7 +69,8 @@ bool IcebergDeletePlanner::DeleteEntryAppliesToDataFile(const IcebergDeletePlann
 	return IcebergFilePruner(context.context, context.metadata, context.schema, context.table_filters)
 	    .DeleteFileMatchesDataFile(delete_manifest_entry.data_file, handle.index->PartitionSpecId(),
 	                               delete_manifest_entry.TryGetSequenceNumber(delete_manifest), data.file,
-	                               data.partition_spec_id, data.sequence_number, data_partition_values, delete_bounds);
+	                               data.partition_spec_id, data.sequence_number, data_partition_values, delete_bounds,
+	                               true /* reference_checked */);
 }
 
 } // namespace duckdb

@@ -100,28 +100,31 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	}
 
 	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto it = positional_delete_data.find(*data_file.referenced_data_file);
+	auto key = IcebergUtils::DeletePathKey(*data_file.referenced_data_file, context.qualify_delete_paths);
+	auto it = positional_delete_data.find(key);
 	if (it != positional_delete_data.end() && it->second->type == IcebergDeleteType::DELETION_VECTOR) {
 		throw InvalidConfigurationException(
 		    "Table is corrupt, two or more deletion vectors exist for the same referenced_data_file");
 	}
-	positional_delete_data[*data_file.referenced_data_file] = IcebergDeletionVectorData::FromBlob(
-	    {data_file.file_path, data_file.content_offset}, local_buffer.get(), length);
+	positional_delete_data[key] = IcebergDeletionVectorData::FromBlob({data_file.file_path, data_file.content_offset},
+	                                                                  local_buffer.get(), length);
 }
 
 static optional_ptr<IcebergPositionalDeleteData> TryGetOrCreatePositionDeletes(position_delete_map_t &deletes,
                                                                                const IcebergDeleteFile &delete_file,
-                                                                               const string &file_path) {
-	auto it = deletes.find(file_path);
+                                                                               const string &path_key,
+                                                                               bool qualify_delete_paths) {
+	auto it = deletes.find(path_key);
 	if (it == deletes.end()) {
-		it = deletes.emplace(file_path, make_shared_ptr<IcebergPositionalDeleteData>()).first;
+		it = deletes.emplace(path_key, make_shared_ptr<IcebergPositionalDeleteData>()).first;
 	}
 	if (it->second->type != IcebergDeleteType::POSITIONAL_DELETE) {
 		return nullptr;
 	}
 	// A deletion vector written for this data file supersedes a file-scoped delete file. A partition-scoped one
 	// may still apply to other data files and stays live.
-	if (delete_file.single_referenced_data_file == file_path) {
+	if (delete_file.single_referenced_data_file &&
+	    IcebergUtils::DeletePathKey(*delete_file.single_referenced_data_file, qualify_delete_paths) == path_key) {
 		it->second->source_files.push_back(delete_file.file_path);
 	}
 	return reinterpret_cast<IcebergPositionalDeleteData &>(*it->second);
@@ -132,27 +135,19 @@ static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &contex
 	auto &data_file = scan_entry.file;
 	auto names = FlatVector::GetData<string_t>(result.data[0]);
 	auto row_ids = FlatVector::GetData<int64_t>(result.data[1]);
-	if (result.size() == 0) {
-		return;
-	}
-
-	reference<const string_t> current_file_path = names[0];
-	auto initial_key = current_file_path.get().GetString();
+	optional_ptr<const string_t> current_file_path;
 	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, initial_key);
-	DUCKDB_LOG(context.context, IcebergLogType,
-	           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-	           data_file.file_path, initial_key);
-
+	optional_ptr<IcebergPositionalDeleteData> deletes;
 	for (idx_t i = 0; i < result.size(); i++) {
 		auto &name = names[i];
-		if (name != current_file_path.get()) {
+		if (!current_file_path || name != *current_file_path) {
 			current_file_path = name;
-			auto key = current_file_path.get().GetString();
+			auto key = IcebergUtils::DeletePathKey(name.GetString(), context.qualify_delete_paths);
 			DUCKDB_LOG(context.context, IcebergLogType,
 			           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
 			           data_file.file_path, key);
-			deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key);
+			deletes =
+			    TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key, context.qualify_delete_paths);
 		}
 		if (deletes) {
 			deletes->AddRow(row_ids[i]);
@@ -541,6 +536,9 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
                                                               const string &data_file_path,
                                                               const vector<IcebergDeleteFile> &descriptors) {
 	IcebergDeletePlan result;
+	if (descriptors.empty()) {
+		return result;
+	}
 	vector<IcebergDeleteScanEntry> scan_entries;
 	vector<shared_ptr<IcebergDeleteFileLoadState>> required_loads;
 	vector<shared_ptr<IcebergDeleteFileLoadState>> claimed_loads;
@@ -553,13 +551,15 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 				shared_ptr<IcebergDeleteFileLoadState> load;
 				auto &bucket = descriptor_loads[{descriptor.file_path, descriptor.content_offset}];
 				for (auto &entry : bucket) {
-					if (entry.first == descriptor) {
+					if (entry.first == descriptor &&
+					    entry.second->qualify_delete_paths == context.qualify_delete_paths) {
 						load = entry.second;
 						break;
 					}
 				}
 				if (!load) {
 					load = make_shared_ptr<IcebergDeleteFileLoadState>();
+					load->qualify_delete_paths = context.qualify_delete_paths;
 					claimed_loads.push_back(load);
 					bucket.emplace_back(descriptor, load);
 					scan_entries.push_back({descriptor, load});
@@ -606,6 +606,7 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 		throw;
 	} // LCOV_EXCL_STOP
 	vector<shared_ptr<IcebergDeleteData>> positions;
+	auto path_key = IcebergUtils::DeletePathKey(data_file_path, context.qualify_delete_paths);
 	for (auto &load : required_loads) {
 		unique_lock<mutex> guard(load->lock);
 		// A delete file another worker claimed: run the read tasks of that claim until this file was read,
@@ -636,7 +637,7 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 		if (load->equality_delete) {
 			result.equality_deletes.emplace_back(*load->equality_delete);
 		}
-		auto entry = load->positional_deletes.find(data_file_path);
+		auto entry = load->positional_deletes.find(path_key);
 		if (entry != load->positional_deletes.end()) {
 			positions.push_back(entry->second);
 		}

@@ -32,6 +32,8 @@ struct IcebergFileScanTask : public IcebergDataFileDescriptor {
 	//! values its writer reported until it is committed.
 	vector<IcebergPartitionInfo> partition_values;
 	vector<IcebergDeleteFile> delete_files;
+	//! A root-manifest task compares legacy absolute paths with their filesystem scheme.
+	bool qualify_delete_paths = false;
 };
 
 } // namespace duckdb
