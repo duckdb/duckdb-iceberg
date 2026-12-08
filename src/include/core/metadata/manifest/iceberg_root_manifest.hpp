@@ -45,6 +45,8 @@ struct IcebergFieldStats {
 
 //! Fields common to the three tracked_file alternatives.
 struct IcebergTrackedFileFields {
+	void BindContentStats(const IcebergTableSchema &schema, IcebergFileMetrics &metrics) const;
+
 	string location;
 	string file_format;
 	int64_t file_size_in_bytes = 0;

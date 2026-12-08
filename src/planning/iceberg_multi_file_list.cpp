@@ -157,8 +157,7 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
 	for (const auto &filter : filters) {
 		combiner.AddFilter(filter->Copy());
 	}
-	vector<FilterPushdownResult> unused;
-	auto filter_set = combiner.GenerateTableScanFilters(info.column_indexes, unused);
+	auto filter_set = IcebergTableFilters::GenerateTableScanFilters(combiner, info.column_indexes);
 	if (!filter_set.HasFilters()) {
 		return nullptr;
 	}
@@ -188,9 +187,8 @@ vector<OpenFileInfo> IcebergMultiFileList::GetAllFiles() const {
 }
 
 FileExpandResult IcebergMultiFileList::GetExpandResult() const {
-	if (have_bound) {
-		GetFileInternal(1);
-	}
+	// DuckDB also asks the original list after a filtered view has started. Enumerating here would open
+	// manifests outside that view just to return the same expansion hint.
 	return FileExpandResult::MULTIPLE_FILES;
 }
 

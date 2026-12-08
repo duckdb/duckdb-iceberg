@@ -50,6 +50,11 @@ bool ManifestEntryReadState::TryReadBatch(IcebergDataViewCursor &cursor) const {
 	return true;
 }
 
+bool ManifestEntryReadState::HasActiveReaders() const {
+	lock_guard<mutex> guard(lock);
+	return active_readers != 0;
+}
+
 void ManifestEntryReadState::RegisterReader() {
 	lock_guard<mutex> guard(lock);
 	active_readers++;

@@ -2,6 +2,7 @@
 #include "planning/scan_plan/iceberg_resolved_data_file.hpp"
 
 #include "core/expression/iceberg_predicate_stats.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
@@ -17,16 +18,16 @@ namespace {
 
 //! How many of a column's values in a data file are NULL, from the counts its manifest entry carries. An absent
 //! null count tells us nothing, so assume both kinds of row are present.
-void ApplyNullCounts(const IcebergDataFile &data_file, int32_t column_id, IcebergPredicateStats &stats,
+void ApplyNullCounts(const IcebergFileMetrics &metrics, int32_t column_id, IcebergPredicateStats &stats,
                      const vector<reference<const IcebergColumnDefinition>> &parents = {}) {
 	optional<int64_t> value_count;
 	optional<int64_t> null_count;
-	auto value_counts_it = data_file.value_counts.find(column_id);
-	if (value_counts_it != data_file.value_counts.end()) {
+	auto value_counts_it = metrics.value_counts.find(column_id);
+	if (value_counts_it != metrics.value_counts.end()) {
 		value_count = value_counts_it->second;
 	}
-	auto null_counts_it = data_file.null_value_counts.find(column_id);
-	if (null_counts_it != data_file.null_value_counts.end()) {
+	auto null_counts_it = metrics.null_value_counts.find(column_id);
+	if (null_counts_it != metrics.null_value_counts.end()) {
 		null_count = null_counts_it->second;
 	}
 
@@ -39,7 +40,7 @@ void ApplyNullCounts(const IcebergDataFile &data_file, int32_t column_id, Iceber
 	}
 	for (auto &parent : parents) {
 		IcebergPredicateStats parent_stats;
-		ApplyNullCounts(data_file, parent.get().id, parent_stats);
+		ApplyNullCounts(metrics, parent.get().id, parent_stats);
 		// Container metrics can exclude NULL ancestors. A field is NULL if any ancestor is NULL, and
 		// cannot have a non-NULL value when an ancestor is entirely NULL. Do not add the counts:
 		// primitive metrics can already include these same NULLs.
@@ -200,19 +201,28 @@ bool IcebergFilePruner::PartitionMatchesFilter(int32_t spec_id, const vector<Ice
 IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const IcebergDataFile &data_file,
                                                          bool evaluate_strict) const {
 	D_ASSERT(table_filters.HasFilters());
+	vector<ColumnIndex> covered_columns;
+	if (!PartitionValuesMatchFilter(spec_id, data_file.partition_info, data_file.nan_value_counts, data_file.file_path,
+	                                evaluate_strict, covered_columns)) {
+		return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+	}
+	if (data_file.content == IcebergManifestEntryContentType::POSITION_DELETES) {
+		return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+	}
+	return MatchColumnMetrics(data_file, data_file.file_path, "data_file",
+	                          evaluate_strict && data_file.content == IcebergManifestEntryContentType::DATA,
+	                          covered_columns);
+}
+
+IcebergMetricsMatch IcebergFilePruner::MatchColumnMetrics(const IcebergFileMetrics &metrics, const string &path,
+                                                          const char *file_kind, bool evaluate_strict,
+                                                          const vector<ColumnIndex> &covered_columns) const {
 	unordered_set<int32_t> mapping_field_ids;
 	for (auto &mapping : metadata.mappings) {
 		if (mapping.field_id != NumericLimits<int32_t>::Maximum()) {
 			mapping_field_ids.insert(mapping.field_id);
 		}
 	}
-
-	vector<ColumnIndex> covered_columns;
-	if (!PartitionValuesMatchFilter(spec_id, data_file.partition_info, data_file.nan_value_counts, data_file.file_path,
-	                                evaluate_strict, covered_columns)) {
-		return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
-	}
-
 	//! A filter counts once, whether a partition value or the file's own bounds proves it; a filter skipped below
 	//! for lack of usable stats is never counted, so the file cannot be reported as fully matching.
 	idx_t covered_filters = 0;
@@ -242,23 +252,19 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const 
 		auto &column = *column_p;
 		auto column_name = column_index.GetName(root.name);
 
-		if (data_file.content == IcebergManifestEntryContentType::POSITION_DELETES) {
-			continue;
-		}
-
 		auto &column_id = column.id;
 		if (!metadata.mappings.empty() && mapping_field_ids.find(column_id) == mapping_field_ids.end()) {
 			continue;
 		}
 
-		auto lower_bound_it = data_file.lower_bounds.find(column_id);
-		auto upper_bound_it = data_file.upper_bounds.find(column_id);
+		auto lower_bound_it = metrics.lower_bounds.find(column_id);
+		auto upper_bound_it = metrics.upper_bounds.find(column_id);
 		Value lower_bound;
 		Value upper_bound;
-		if (lower_bound_it != data_file.lower_bounds.end()) {
+		if (lower_bound_it != metrics.lower_bounds.end()) {
 			lower_bound = lower_bound_it->second;
 		}
-		if (upper_bound_it != data_file.upper_bounds.end()) {
+		if (upper_bound_it != metrics.upper_bounds.end()) {
 			upper_bound = upper_bound_it->second;
 		}
 		IcebergPredicateStats stats;
@@ -311,15 +317,15 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const 
 			// A missing bbox is unknown, but the null counts can still prove that no geometry matches.
 			stats.geometry_stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(column.type));
 		}
-		ApplyNullCounts(data_file, column_id, stats, parents);
+		ApplyNullCounts(metrics, column_id, stats, parents);
 		if (column.type.id() == LogicalTypeId::VARIANT) {
 			//! The null count leaves out variant nulls, which are read as NULL. A field is also NULL where a row
 			//! lacks it or holds a null.
 			stats.has_null = true;
 		}
 
-		auto nan_counts_it = data_file.nan_value_counts.find(column_id);
-		if (nan_counts_it != data_file.nan_value_counts.end()) {
+		auto nan_counts_it = metrics.nan_value_counts.find(column_id);
+		if (nan_counts_it != metrics.nan_value_counts.end()) {
 			stats.has_nan = nan_counts_it->second > 0;
 		}
 
@@ -328,9 +334,9 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const 
 		    IcebergPredicate::MatchBounds(context, filter, stats, IcebergTransform::Identity(), evaluate_strict);
 		if (match == IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
 			DUCKDB_LOG(context, IcebergLogType,
-			           "Iceberg Filter Pushdown, skipped 'data_file': '%s', column '%s' with "
+			           "Iceberg Filter Pushdown, skipped '%s': '%s', column '%s' with "
 			           "bounds [%s, %s] did not match filter: %s",
-			           data_file.file_path, column_name, stats.lower_bound ? stats.lower_bound->ToString() : "N/A",
+			           file_kind, path, column_name, stats.lower_bound ? stats.lower_bound->ToString() : "N/A",
 			           stats.upper_bound ? stats.upper_bound->ToString() : "N/A", filter.ToString(column_name));
 			return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
 		}
@@ -339,11 +345,9 @@ IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(int32_t spec_id, const 
 		}
 	}
 	//! Never claim coverage from an empty filter set, nor for a delete file (only its delete entries would match).
-	if (covered_filters > 0 && covered_filters == table_filters.FilterCount() &&
-	    data_file.content == IcebergManifestEntryContentType::DATA) {
+	if (evaluate_strict && covered_filters > 0 && covered_filters == table_filters.FilterCount()) {
 		DUCKDB_LOG(context, IcebergLogType,
-		           "Iceberg Strict Metrics, every row of file '%s' must match the pushed-down filters",
-		           data_file.file_path);
+		           "Iceberg Strict Metrics, every row of file '%s' must match the pushed-down filters", path);
 		return IcebergMetricsMatch::ROWS_MUST_MATCH;
 	}
 	return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
@@ -665,8 +669,33 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_
 	return true;
 }
 
+bool IcebergFilePruner::ManifestMatchesFilter(const IcebergManifestRef &ref) const {
+	const auto &info = ref.manifest_info;
+	// Keep validating a declared empty child against its physical entry count.
+	const bool only_tombstones = !info.added_files_count && !info.existing_files_count && !info.modified_files_count;
+	if (ref.record_count > 0 &&
+	    (only_tombstones || (info.dv && info.dv->cardinality() == uint64_t(ref.record_count)))) {
+		return false;
+	}
+	if (!table_filters.HasFilters() || !ref.content_stats) {
+		return true;
+	}
+	// Manifest bounds describe the rows in the child even when its files span multiple partitions or specs.
+	IcebergFileMetrics metrics;
+	ref.BindContentStats(schema, metrics);
+	return MatchColumnMetrics(metrics, ref.location, "manifest_file", false, {}) !=
+	       IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+}
+
 bool IcebergFilePruner::ManifestMatchesFilter(const IcebergManifestListEntry &entry) const {
+	if (auto ref = entry.GetRootReference()) {
+		return ManifestMatchesFilter(*ref);
+	}
 	auto &manifest = entry.GetManifest();
+	// Legacy counts can be unknown. Skip tombstone-only manifests when both live-file counts are known zero.
+	if (manifest.counts && manifest.counts->HasNoLiveFiles()) {
+		return false;
+	}
 	auto path = entry.HasFile() ? entry.GetFile().manifest_path : "<in-memory>";
 	auto spec_id = manifest.partition_spec_id;
 	auto partition_spec_it = metadata.partition_specs.find(spec_id);

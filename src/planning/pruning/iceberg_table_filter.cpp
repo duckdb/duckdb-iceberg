@@ -1,11 +1,15 @@
 #include "planning/pruning/iceberg_table_filter.hpp"
 
 #include "duckdb/function/scalar/struct_utils.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
 
 namespace duckdb {
 
@@ -149,6 +153,35 @@ static unique_ptr<Expression> ExtractFilterExpressionForPath(const Expression &e
 }
 
 } // namespace
+
+TableFilterSet IcebergTableFilters::GenerateTableScanFilters(FilterCombiner &combiner,
+                                                             const vector<ColumnIndex> &columns) {
+	vector<FilterPushdownResult> results;
+	auto filters = combiner.GenerateTableScanFilters(columns, results);
+	if (results.empty()) {
+		return filters;
+	}
+	// DuckDB pushes direct NULL checks through its generic expression hook. Manifest selection runs before that
+	// hook, so bind the remaining NULL checks to the same single-column filters.
+	combiner.GenerateFilters([&](unique_ptr<Expression> remaining) {
+		auto op = remaining->GetExpressionType();
+		if (op != ExpressionType::OPERATOR_IS_NULL && op != ExpressionType::OPERATOR_IS_NOT_NULL) {
+			return;
+		}
+		auto &child = remaining->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return;
+		}
+		auto &column = child->Cast<BoundColumnRefExpression>();
+		if (column.Depth() != 0) {
+			return;
+		}
+		auto index = column.Binding().column_index;
+		child = CreateReferenceExpression(child->GetReturnType());
+		filters.PushFilter(index, make_uniq<ExpressionFilter>(std::move(remaining)));
+	});
+	return filters;
+}
 
 bool IcebergTableFilters::FiltersEqual(const ExpressionFilter &left, const ExpressionFilter &right) {
 	if (left.Equals(right)) {

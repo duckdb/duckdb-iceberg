@@ -55,7 +55,17 @@ struct IcebergExtendedPartitionInfo {
 	}
 };
 
-struct IcebergDataFile {
+//! Column metrics describe data rows (or deleted rows), including when aggregated on a manifest reference.
+struct IcebergFileMetrics {
+	unordered_map<int32_t, int64_t> value_counts;
+	unordered_map<int32_t, int64_t> null_value_counts;
+	unordered_map<int32_t, int64_t> nan_value_counts;
+	//! source_id -> blob
+	unordered_map<int32_t, Value> lower_bounds;
+	unordered_map<int32_t, Value> upper_bounds;
+};
+
+struct IcebergDataFile : public IcebergFileMetrics {
 public:
 	static map<idx_t, LogicalType> GetFieldIdToTypeMapping(ClientContext &context,
 	                                                       const IcebergSnapshotScanInfo &snapshot_info,
@@ -94,12 +104,6 @@ public:
 
 	int64_t file_size_in_bytes;
 	unordered_map<int32_t, int64_t> column_sizes;
-	unordered_map<int32_t, int64_t> value_counts;
-	unordered_map<int32_t, int64_t> null_value_counts;
-	unordered_map<int32_t, int64_t> nan_value_counts;
-	//! source_id -> blob
-	unordered_map<int32_t, Value> lower_bounds;
-	unordered_map<int32_t, Value> upper_bounds;
 	vector<int32_t> equality_ids;
 	vector<int64_t> split_offsets;
 

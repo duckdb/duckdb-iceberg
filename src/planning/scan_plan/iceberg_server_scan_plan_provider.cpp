@@ -62,9 +62,6 @@ bool ServerSideScanPlanProvider::TryGetNextBatch(IcebergDataViewCursor &cursor) 
 	return read_state.TryReadBatch(cursor);
 }
 
-void ServerSideScanPlanProvider::FinishScanTasks() {
-}
-
 bool ServerSideScanPlanProvider::DeleteFileAppliesToDataFile(const string &data_file_path,
                                                              const IcebergFileIdentity &delete_file) const {
 	auto refs = plan.delete_files_by_data_file.find(data_file_path);
