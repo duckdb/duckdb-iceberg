@@ -74,11 +74,12 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	auto puffin_file = OpenFileInfo(puffin_path);
 	context.file_secret.Apply(puffin_file);
 	auto file_handle = context.fs.OpenFile(puffin_file, flags);
-	if (!data_file.content_offset) {
-		throw InvalidConfigurationException("Puffin delete file is missing 'content_offset");
-	}
-	if (!data_file.content_size_in_bytes) {
-		throw InvalidConfigurationException("Puffin delete file is missing 'content_size_in_bytes");
+	auto file_size =
+	    data_file.file_size_in_bytes ? *data_file.file_size_in_bytes : context.fs.GetFileSize(*file_handle);
+	if (!data_file.HasValidPuffinRange(file_size)) {
+		throw InvalidInputException("Invalid deletion vector blob range (offset %d, length %d) in '%s' (%d bytes)",
+		                            data_file.content_offset.value_or(-1), data_file.content_size_in_bytes.value_or(-1),
+		                            puffin_path, file_size);
 	}
 
 	auto offset = *data_file.content_offset;
@@ -336,7 +337,7 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		auto &file_info = delete_file_infos.back();
 		file_info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 		context.file_secret.Apply(file_info);
-		file_info.extended_info->options["file_size"] = Value::UBIGINT(data_file.file_size_in_bytes);
+		file_info.extended_info->options["file_size"] = Value::UBIGINT(*data_file.file_size_in_bytes);
 		file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
 		file_info.extended_info->options["etag"] = Value("");
 		file_info.extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));

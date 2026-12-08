@@ -1,6 +1,7 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 
 #include "common/iceberg_utils.hpp"
+#include "core/deletes/iceberg_delete_file.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
@@ -39,12 +40,27 @@ IcebergResolvedDataFile ResolveDataFile(const IcebergScanPlanContext &context,
 	if (!sequence || !file_sequence) {
 		throw InvalidInputException("Missing sequence number for V4 data file '%s'", entry.location);
 	}
-	return {parsed.DataFile(context, position, entry),
-	        entry.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
-	        sequence,
-	        first_row_id,
-	        IcebergRowLineageMode::COMMITTED,
-	        true};
+	IcebergResolvedDataFile result {parsed.DataFile(context, position, entry),
+	                                entry.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
+	                                sequence,
+	                                first_row_id,
+	                                IcebergRowLineageMode::COMMITTED,
+	                                true};
+	if (entry.deletion_vector) {
+		auto &ref = *entry.deletion_vector;
+		if (ref.key_metadata) {
+			throw NotImplementedException("Scanning encrypted V4 deletion vector '%s' is not supported", ref.location);
+		}
+		auto dv = make_shared_ptr<IcebergDeleteFile>();
+		dv->file_path = IcebergUtils::ResolveTableRelativeLocation(context.path, ref.location);
+		dv->file_format = "puffin";
+		dv->referenced_data_file = result.file.file_path;
+		dv->content_offset = ref.offset;
+		dv->content_size_in_bytes = ref.size_in_bytes;
+		dv->record_count = ref.cardinality;
+		result.deletion_vector = std::move(dv);
+	}
+	return result;
 }
 
 template <class MANIFEST>

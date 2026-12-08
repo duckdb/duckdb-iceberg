@@ -43,6 +43,11 @@ bool IcebergDeletePlanner::DeleteEntryMatchesDataFileReference(const IcebergDele
                                                                const IcebergResolvedDataFile &data) {
 	auto &delete_file = delete_manifest_entry.data_file;
 	auto &data_file = data.file;
+	// The colocated vector already contains the positions deleted by earlier position delete files.
+	if (data.deletion_vector && delete_file.content == IcebergManifestEntryContentType::POSITION_DELETES &&
+	    !delete_file.IsDeletionVector()) {
+		return false;
+	}
 	if (delete_file.referenced_data_file && *delete_file.referenced_data_file != data_file.file_path) {
 		return false;
 	}

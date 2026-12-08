@@ -1,5 +1,5 @@
 # name: test/sql/local/iceberg_scans/parquet_root_manifest_scan.test
-# description: Check the missing table location fallback and unsupported root manifest entries
+# description: Resolve root manifest paths, apply colocated row deletes, and reject unsupported entries
 # group: [iceberg_scans]
 
 include test/sql/init_requires
@@ -90,25 +90,167 @@ SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/missing-schema.metadata.json'
 ----
 Schema id 0 not found in Iceberg metadata
 
-# An unsupported overlay at the end of a root must be detected even for a limited or count-only scan.
+include test/sql/local/iceberg_scans/colocated_deletion_vectors.test_setup
+
+# Both direct entries own a different blob in the same Puffin file. There are no delete manifests.
 statement ok
-COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN {'loc':'unused.puffin','off':0::BIGINT,'len':2::BIGINT,
-	'card':1::BIGINT} END AS dv FROM tracked ORDER BY path) TO '{TEMP_DIR}/with-dv.parquet'
-	(FIELD_IDS struct_insert(getvariable('ids'), dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}),
+CREATE VIEW dv_entries AS SELECT 0 AS kind, path, 'parquet' AS fmt, bytes, rows,
+	{'state':1,'snap':1::BIGINT,'seq':1::BIGINT,'file_seq':1::BIGINT,'first_id':(3*i)::BIGINT} AS lineage, dv,
+	true AS tight, {'id':{'lo':11*i,'hi':10*i+2,'nulls':0::BIGINT}} AS stats FROM dv_files;
+
+statement ok
+SET VARIABLE dv_root_ids = struct_insert(getvariable('ids'), dv := getvariable('dv_ids'), tight := 151,
+	stats := {__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202,nulls:10204}});
+
+statement ok
+COPY dv_entries TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS getvariable('dv_root_ids'),
 	 KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (SELECT metadata(snapshot('with-dv.parquet'))) TO '{TEMP_DIR}/dv.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
-statement error
-SELECT id FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json') LIMIT 1;
+query II
+SELECT id, _row_id FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json') ORDER BY id;
 ----
-<REGEX>:.*with a deletion vector is not supported.*
+0	0
+2	2
+11	4
+12	5
 
-statement error
+query I
 SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json');
 ----
-<REGEX>:.*with a deletion vector is not supported.*
+4
+
+# The first file has three physical rows but supplies only two to the ordered limit.
+query I
+SELECT id FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json') ORDER BY id LIMIT 3;
+----
+0
+2
+11
+
+statement ok
+SET VARIABLE tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/dv.metadata.json') t);
+
+query IIIIII
+SELECT d.file_path = '{TEMP_DIR_ABSOLUTE}/vectors.puffin', d.referenced_data_file = t.file_path,
+	d.file_size_in_bytes, d.content_offset, d.content_size_in_bytes, d.record_count
+FROM unnest(getvariable('tasks')) tasks(t), unnest(t.delete_files) deletes(d) ORDER BY t.file_path;
+----
+true	true	NULL	4	42	1
+true	true	NULL	46	42	1
+
+query II
+SELECT id, file_row_number FROM iceberg_scan_tasks(getvariable('tasks')) ORDER BY id;
+----
+0	0
+2	2
+11	1
+12	2
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('tasks'));
+----
+4
+
+# A carried-forward shared position delete still applies to the second file when only the first has a vector.
+# The equality delete applies to both tasks, including the file with the vector.
+statement ok
+COPY (SELECT '{TEMP_DIR_ABSOLUTE}/' || path AS file_path, (1-i)::BIGINT AS pos FROM dv_files ORDER BY path)
+	TO '{TEMP_DIR}/positions.parquet' (FIELD_IDS {file_path:2147483546,pos:2147483545});
+
+statement ok
+COPY (SELECT 2 AS id) TO '{TEMP_DIR}/equality.parquet' (FIELD_IDS {id:1});
+
+statement ok
+COPY (SELECT 1 AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+	{content:kind,file_path:'{TEMP_DIR_ABSOLUTE}/' || parse_filename(filename),file_format:'PARQUET',partition:{},
+	 record_count:rows::BIGINT,file_size_in_bytes:size::BIGINT,equality_ids:CASE WHEN kind=2 THEN [1] END} AS data_file
+	FROM (VALUES (1,'positions.parquet',2),(2,'equality.parquet',1)) t(kind,path,rows)
+	JOIN read_blob(['{TEMP_DIR}/positions.parquet','{TEMP_DIR}/equality.parquet']) ON path=parse_filename(filename))
+	TO '{TEMP_DIR}/deletes.avro' (FORMAT AVRO,
+	METADATA {'schema-id':'0','partition-spec-id':'0','format-version':'2','content':'deletes'},
+	FIELD_IDS {status:0,snapshot_id:1,sequence_number:3,file_sequence_number:4,data_file:{__duckdb_field_id:2,
+	content:134,file_path:100,file_format:101,partition:102,record_count:103,file_size_in_bytes:104,
+	equality_ids:{__duckdb_field_id:135,list:136}}});
+
+statement ok
+COPY (SELECT * REPLACE (CASE WHEN path='data-0.parquet' THEN dv END AS dv), 0 AS spec FROM dv_entries
+	UNION ALL BY NAME SELECT 4 AS kind, 'deletes.avro' AS path, 'avro' AS fmt, size::BIGINT AS bytes, 2::BIGINT AS rows,
+	{'state':1,'snap':2::BIGINT,'seq':2::BIGINT,'file_seq':2::BIGINT,'first_id':NULL::BIGINT} AS lineage, 0 AS spec,
+	{'v':0,'a':2,'e':0,'m':0,'d':0,'r':0,'ar':3::BIGINT,'er':0::BIGINT,'mr':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'seq':2::BIGINT} AS child
+	FROM read_blob('{TEMP_DIR}/deletes.avro')) TO '{TEMP_DIR}/mixed-deletes.parquet'
+	(FIELD_IDS struct_insert(getvariable('dv_root_ids'), spec := 141, child := {__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,
+	ar:512,er:513,mr:526,dr:514,rr:524,seq:516}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT json_merge_patch(metadata(struct_update(snapshot('mixed-deletes.parquet'), "snapshot-id":=2, "sequence-number":=2)),
+	'{"current-snapshot-id":2,"last-sequence-number":2}')) TO '{TEMP_DIR}/mixed-deletes.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+SET VARIABLE mixed = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/mixed-deletes.metadata.json') t);
+
+query TT
+SELECT parse_filename(t.file_path), list_sort([parse_filename(d.file_path) FOR d IN t.delete_files])
+FROM unnest(getvariable('mixed')) tasks(t) ORDER BY t.file_path;
+----
+data-0.parquet	[equality.parquet, vectors.puffin]
+data-1.parquet	[equality.parquet, positions.parquet]
+
+query I
+SELECT list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/mixed-deletes.metadata.json');
+----
+[0, 11, 12]
+
+query I
+SELECT list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('mixed'));
+----
+[0, 11, 12]
+
+# Corrupt ranges and bitmaps must fail when read. Encryption must fail before the plan can lose key metadata.
+foreach fault range footer bitmap encrypted
+
+statement ok
+COPY (SELECT * REPLACE (struct_insert(struct_update(dv,
+	loc:=CASE WHEN '{fault}'='bitmap' THEN 'bad.puffin' ELSE dv.loc END,
+	off:=CASE '{fault}' WHEN 'range' THEN 9223372036854775807 WHEN 'footer' THEN 5 ELSE dv.off END),
+	key:=CASE WHEN '{fault}'='encrypted' THEN 'key'::BLOB END) AS dv)
+	FROM dv_entries WHERE path='data-0.parquet') TO '{TEMP_DIR}/{fault}.parquet'
+	(FIELD_IDS struct_update(getvariable('dv_root_ids'), dv:=struct_insert(getvariable('dv_ids'),key:=149)),
+	 KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata(snapshot('{fault}.parquet'))) TO '{TEMP_DIR}/{fault}.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement ok
+COPY (SELECT content FROM read_blob('data/persistent/deletion_vector_bitmap_count/data/count_negative.puffin'))
+	TO '{TEMP_DIR}/bad.puffin' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/range.metadata.json');
+----
+Invalid deletion vector blob range
+
+# The range is inside the Puffin file, but does not name either blob in its footer.
+statement error
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/footer.metadata.json');
+----
+Deletion vector blob with offset (5) and length (42) not found
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/bitmap.metadata.json');
+----
+Invalid bitmap count
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/encrypted.metadata.json');
+----
+Scanning encrypted V4 deletion vector
 
 # A delete manifest never inherits row IDs.
 statement ok

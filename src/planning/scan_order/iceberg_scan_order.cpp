@@ -88,7 +88,8 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 			return;
 		}
 		auto null_it = data_file.null_value_counts.find(field_id);
-		if (null_it == data_file.null_value_counts.end() || null_it->second > 0) {
+		// A file with a colocated vector cannot guarantee record_count surviving rows for the limit.
+		if (null_it == data_file.null_value_counts.end() || null_it->second > 0 || files[i].deletion_vector) {
 			can_prune = false;
 		}
 		auto upper_bound = *stats.upper_bound;

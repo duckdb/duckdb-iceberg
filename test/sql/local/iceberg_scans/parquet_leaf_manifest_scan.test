@@ -1,13 +1,11 @@
 # name: test/sql/local/iceberg_scans/parquet_leaf_manifest_scan.test
-# description: Reject malformed leaf manifests, unreadable children, and unsupported overlays
+# description: Apply snapshot masks and row deletion vectors in shared leaves, and reject malformed manifests
 # group: [iceberg_scans]
 
 include test/sql/init_requires
 
 require json
 
-# Successful leaf scans use the Spark/JVM fixture in test_v4_reference_leaf.test.
-# Inject faults here that the reference writer cannot produce.
 statement ok
 SET VARIABLE ids = {kind:134,path:100,fmt:101,bytes:104,rows:103,
 	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,file_seq:4,first_id:142}};
@@ -28,12 +26,18 @@ statement ok
 COPY (FROM entries(0)) TO '{TEMP_DIR}/empty.parquet'
 	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
+include test/sql/local/iceberg_scans/colocated_deletion_vectors.test_setup
+
+# Positions 0 and 1 have real row vectors. Position 2 has an unreadable vector and both roots mask it.
+# The leaf itself marks positions 3 and 4 DELETED and REPLACED.
 statement ok
-COPY (SELECT * REPLACE (tracking(CASE path WHEN 'data-0.parquet' THEN 1 WHEN 'data-1.parquet' THEN 2 ELSE 3 END,22,7,100) AS tracking),
-	{'loc':'unused.puffin','off':0::BIGINT,'len':10::BIGINT,'card':1::BIGINT} AS dv
-	FROM entries(3) ORDER BY path)
-	TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS struct_insert(getvariable('ids'),
-	dv := {__duckdb_field_id:148,loc:155,off:144,len:145,card:156}), KV_METADATA {'schema-id':'0','format-version':'4'});
+COPY (SELECT e.kind, e.path, e.fmt, coalesce(f.bytes,e.bytes) AS bytes, coalesce(f.rows,e.rows) AS rows,
+	CASE e.path WHEN 'data-3.parquet' THEN tracking(2,20,5,120) WHEN 'data-4.parquet' THEN tracking(3,20,5,121)
+	ELSE e.tracking END AS tracking,
+	coalesce(f.dv, {'loc':'unreadable.puffin','off':4::BIGINT,'len':42::BIGINT,'card':1::BIGINT}) AS dv
+	FROM entries(5) e LEFT JOIN dv_files f USING (path) ORDER BY e.path)
+	TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS struct_insert(getvariable('ids'),dv:=getvariable('dv_ids')),
+	 KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (SELECT * REPLACE (tracking(0,20,NULL,0) AS tracking) FROM entries(1)) TO '{TEMP_DIR}/missing-seq.parquet'
@@ -49,22 +53,26 @@ SELECT 3 AS kind, path_arg AS path, 'parquet' AS fmt, size::BIGINT AS bytes, n::
 	tracking(1,22,7,first_id) AS tracking, {'v':4,'a':n::INT,'e':0,'d':0,'r':0,'m':0,'ar':n::BIGINT,
 	'er':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'mr':0::BIGINT,'seq':7::BIGINT} AS info FROM read_blob('{TEMP_DIR}/' || path_arg);
 
-statement ok
-COPY (SELECT * REPLACE (struct_update(info, a:=1, d:=1, r:=1, ar:=1::BIGINT, dr:=1::BIGINT, rr:=1::BIGINT) AS info)
-	FROM single_leaf('with-dv.parquet',3,100)) TO '{TEMP_DIR}/unmasked-root.parquet'
-	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
-
-# The unreadable row-level overlays are harmless once all three entries are non-live.
-statement ok
-COPY (VALUES (0)) TO '{TEMP_DIR}/deleted.mask' (FORMAT mumbling);
+foreach snap 21 22
 
 statement ok
-COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4), modified:=22::BIGINT, deleted:=content) AS tracking,
-	struct_insert(struct_update(info, a:=0, d:=2, r:=1, ar:=0::BIGINT, dr:=2::BIGINT, rr:=1::BIGINT), mask:=content) AS info)
-	FROM single_leaf('with-dv.parquet',3,100) l, read_blob('{TEMP_DIR}/deleted.mask'))
-	TO '{TEMP_DIR}/masked-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
+COPY (SELECT pos FROM (VALUES (0),(2)) t(pos) WHERE pos=2 OR {snap}=22) TO '{TEMP_DIR}/dv-{snap}.mask' (FORMAT mumbling);
+
+statement ok
+COPY (SELECT CASE WHEN {snap}=21 THEN 2 ELSE 0 END) TO '{TEMP_DIR}/newly-deleted-{snap}.mask' (FORMAT mumbling);
+
+statement ok
+COPY (SELECT l.* REPLACE (struct_insert(tracking(4,20,5,100), modified:={snap}::BIGINT, deleted:=changed.content) AS tracking,
+	struct_insert(struct_update(info, a:=CASE WHEN {snap}=21 THEN 2 ELSE 1 END,
+	d:=CASE WHEN {snap}=21 THEN 2 ELSE 3 END, r:=1, ar:=CASE WHEN {snap}=21 THEN 6 ELSE 3 END::BIGINT,
+	dr:=CASE WHEN {snap}=21 THEN 2 ELSE 5 END::BIGINT, rr:=1::BIGINT, seq:=5::BIGINT), mask:=mask.content) AS info)
+	FROM single_leaf('with-dv.parquet',5,100) l, read_blob('{TEMP_DIR}/dv-{snap}.mask') mask,
+	read_blob('{TEMP_DIR}/newly-deleted-{snap}.mask') changed)
+	TO '{TEMP_DIR}/dv-{snap}-root.parquet' (FIELD_IDS struct_update(getvariable('root_ids'),
 	tracking:=struct_insert(getvariable('root_ids').tracking, modified:=5, deleted:=6),
 	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+endloop
 
 statement ok
 COPY (FROM single_leaf('leaf.parquet',2049,100)) TO '{TEMP_DIR}/wrong-count-root.parquet'
@@ -114,13 +122,22 @@ COPY (FROM single_leaf('missing-seq.parquet',1,100)) TO '{TEMP_DIR}/missing-seq-
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
+CREATE MACRO snapshot(root, sid, seq) AS {'snapshot-id':sid,'sequence-number':seq,'timestamp-ms':sid*100,'schema-id':0,
+	'summary':{'operation':'append'},'root-manifest':root,'first-row-id':100,'added-rows':0};
+
+statement ok
 CREATE MACRO metadata(root) AS (SELECT json_merge_patch(content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}',
-	'current-snapshot-id',22,'last-sequence-number',7,'snapshots',[{'snapshot-id':22,'sequence-number':7,
-	'timestamp-ms':2200,'schema-id':0,'summary':{'operation':'append'},'root-manifest':root,'first-row-id':100,'added-rows':0}],
+	'current-snapshot-id',22,'last-sequence-number',7,'snapshots',[snapshot(root,22,7)],
 	'next-row-id',2150,'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':true}]}]))
 	FROM read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'));
 
-foreach scenario unmasked masked wrong-count truncated overflow lazy encrypted columns missing-seq full partial
+statement ok
+COPY (SELECT json_merge_patch(metadata('dv-22-root.parquet'), json_object('snapshots',[
+	to_json(snapshot('dv-21-root.parquet',21,6)),
+	to_json(struct_insert(snapshot('dv-22-root.parquet',22,7), "parent-snapshot-id":=21))])))
+	TO '{TEMP_DIR}/dv-history.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach scenario wrong-count truncated overflow lazy encrypted columns missing-seq full partial
 
 statement ok
 COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
@@ -224,21 +241,42 @@ SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/lazy.metadata.json');
 ----
 unread-leaf.parquet
 
-# The masked read can cache this leaf. Its unsupported overlay must still fail when another root exposes it.
-query I
-SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/masked.metadata.json');
-----
-0
+# Cache the leaf under the newer root, expose the first data file under its parent, then revisit the newer root.
+foreach snap 22 21 22
 
-statement error
-SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/unmasked.metadata.json');
+query II
+SELECT list(id ORDER BY id) = CASE WHEN {snap}=21 THEN [0,2,11,12] ELSE [11,12] END,
+	list(_row_id ORDER BY id) = CASE WHEN {snap}=21 THEN [100,102,104,105] ELSE [104,105] END
+FROM iceberg_scan('{TEMP_DIR}/dv-history.metadata.json', snapshot_from_id={snap});
 ----
-with a deletion vector is not supported
+true	true
+
+query I
+SELECT count(*) = CASE WHEN {snap}=21 THEN 4 ELSE 2 END
+FROM iceberg_scan('{TEMP_DIR}/dv-history.metadata.json', snapshot_from_id={snap});
+----
+true
+
+statement ok
+SET VARIABLE dv_tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/dv-history.metadata.json', snapshot_from_id={snap}) t);
+
+query I
+SELECT list(id ORDER BY id) = CASE WHEN {snap}=21 THEN [0,2,11,12] ELSE [11,12] END
+FROM iceberg_scan_tasks(getvariable('dv_tasks'));
+----
+true
+
+endloop
 
 foreach cache true false
 
 statement ok
 SET iceberg_enable_manifest_cache={cache};
+
+query I
+SELECT list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/dv-history.metadata.json', snapshot_from_id=21);
+----
+[0, 2, 11, 12]
 
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/wrong-count.metadata.json');

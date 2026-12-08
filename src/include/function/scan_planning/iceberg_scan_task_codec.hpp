@@ -37,7 +37,7 @@ struct IcebergScanTaskCodec {
 	static vector<uint64_t> PartitionValueIds(const LogicalType &partition_values_type);
 	static child_list_t<LogicalType> Columns(const LogicalType &partition_type, const LogicalType &schema_type,
 	                                         const LogicalType &partition_values_type);
-	static IcebergDeleteFile ReadDeleteFile(const Value &descriptor);
+	static IcebergDeleteFile ReadDeleteFile(const Value &descriptor, int32_t format_version);
 	static Value WriteDeleteFile(const IcebergDeleteFile &file);
 
 	//! Column mapping and schema information established without consuming input rows.

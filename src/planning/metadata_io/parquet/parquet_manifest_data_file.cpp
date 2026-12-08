@@ -49,10 +49,6 @@ void BindFileMetrics(const IcebergTrackedDataFile &entry, const IcebergTableSche
 }
 
 IcebergDataFile BindDataFile(const IcebergScanPlanContext &context, const IcebergTrackedDataFile &entry) {
-	if (entry.deletion_vector) {
-		throw NotImplementedException("Scanning V4 data file '%s' with a deletion vector is not supported",
-		                              entry.location);
-	}
 	if (entry.column_files && !entry.column_files->empty()) {
 		throw NotImplementedException("Scanning V4 data file '%s' with column files is not supported", entry.location);
 	}
