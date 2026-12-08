@@ -4,8 +4,8 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
+#include "planning/pruning/iceberg_table_filter.hpp"
 
 namespace duckdb {
 
@@ -52,18 +52,11 @@ unique_ptr<Expression> IcebergRowFilter::Bind(ClientContext &context, const stri
 TableFilterSet IcebergRowFilter::TableFilters(ClientContext &context, const Expression &expression,
                                               const vector<ColumnIndex> &columns, bool &always_false) {
 	FilterCombiner combiner(context);
-	always_false = false;
-	vector<unique_ptr<Expression>> predicates;
-	predicates.push_back(expression.Copy());
-	LogicalFilter::SplitPredicates(predicates);
-	for (auto &predicate : predicates) {
-		if (combiner.AddFilter(std::move(predicate)) == FilterResult::UNSATISFIABLE) {
-			always_false = true;
-			return TableFilterSet();
-		}
+	always_false = combiner.AddConjuncts(expression.Copy()) == FilterResult::UNSATISFIABLE;
+	if (always_false) {
+		return {};
 	}
-	vector<FilterPushdownResult> results;
-	return combiner.GenerateTableScanFilters(columns, results);
+	return IcebergTableFilters::GenerateTableScanFilters(combiner, columns);
 }
 
 } // namespace duckdb

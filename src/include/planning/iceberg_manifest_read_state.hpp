@@ -32,6 +32,7 @@ public:
 	void InitializeParquetManifests(idx_t first_index, idx_t count);
 	void PushParquetFiles(idx_t parquet_idx, vector<IcebergResolvedDataFile> files);
 	bool TryReadBatch(IcebergDataViewCursor &cursor) const;
+	bool HasActiveReaders() const;
 	void WaitForReaders();
 	bool WaitForBatch(idx_t batch_idx, TaskExecutor &executor, TaskScheduler &scheduler);
 

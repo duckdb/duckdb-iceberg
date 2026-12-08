@@ -12,6 +12,11 @@ void ClientSideScanPlanProvider::LoadManifestList() {
 	store.LoadManifestList();
 }
 
+void ClientSideScanPlanProvider::AppendParquetManifestMatches(const IcebergFilePruner &pruner,
+                                                              vector<bool> &matches) const {
+	store.AppendParquetManifestMatches(pruner, matches);
+}
+
 bool ClientSideScanPlanProvider::WaitForDataFileBatch(idx_t batch_idx) {
 	return store.WaitForDataFileBatch(batch_idx);
 }
@@ -33,8 +38,8 @@ bool ClientSideScanPlanProvider::TryGetNextBatch(IcebergDataViewCursor &cursor) 
 	return store.TryGetNextBatch(cursor);
 }
 
-void ClientSideScanPlanProvider::FinishScanTasks() {
-	store.FinishScanTasks();
+bool ClientSideScanPlanProvider::TryFinishScanTasks() {
+	return store.TryFinishScanTasks();
 }
 
 const vector<IcebergManifestListEntry> &ClientSideScanPlanProvider::DataManifests() {

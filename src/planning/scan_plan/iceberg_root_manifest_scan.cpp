@@ -6,6 +6,7 @@
 #include "duckdb/parallel/task_executor.hpp"
 #include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
+#include "planning/pruning/iceberg_file_pruner.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "iceberg_logging.hpp"
 
@@ -79,12 +80,19 @@ void CacheManifest(const IcebergScanPlanContext &context, const string &key, con
 	ObjectCache::GetObjectCache(context.context).PutWithTypePrefix<MANIFEST>(key, parsed);
 }
 
+struct SelectedLeaves {
+	explicit SelectedLeaves(vector<idx_t> indexes) : indexes(std::move(indexes)) {
+	}
+	const vector<idx_t> indexes;
+	atomic<idx_t> next {0};
+};
+
 class LeafManifestReadTask : public ManifestReadTask {
 public:
 	LeafManifestReadTask(TaskExecutor &executor, ManifestEntryReadState &batches, const IcebergScanPlanContext &context,
-	                     vector<IcebergLeafManifestScan> &leaves, atomic<idx_t> &next_leaf,
+	                     vector<IcebergLeafManifestScan> &leaves, shared_ptr<SelectedLeaves> selected,
 	                     const optional<string> &binding_key)
-	    : ManifestReadTask(executor, batches), context(context), leaves(leaves), next_leaf(next_leaf),
+	    : ManifestReadTask(executor, batches), context(context), leaves(leaves), selected(std::move(selected)),
 	      binding_key(binding_key) {
 	}
 
@@ -94,10 +102,11 @@ public:
 		}
 		context.context.InterruptCheck();
 		if (!leaf) {
-			index = next_leaf++;
-			if (index >= leaves.size()) {
+			auto next = selected->next++;
+			if (next >= selected->indexes.size()) {
 				return TaskExecutionResult::TASK_FINISHED;
 			}
+			index = selected->indexes[next];
 			OpenLeaf(leaves[index]);
 		}
 		if (!reader) {
@@ -187,7 +196,7 @@ private:
 
 	const IcebergScanPlanContext &context;
 	vector<IcebergLeafManifestScan> &leaves;
-	atomic<idx_t> &next_leaf;
+	shared_ptr<SelectedLeaves> selected;
 	const optional<string> &binding_key;
 	optional_ptr<IcebergLeafManifestScan> leaf;
 	idx_t index = 0;
@@ -288,12 +297,23 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 	root_data_files = std::move(files);
 }
 
-void IcebergManifestStore::ScheduleLeafManifests(TaskExecutor &executor) {
+void IcebergManifestStore::AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const {
+	if (!root_manifest) {
+		return;
+	}
+	matches.push_back(true); // Direct root entries are filtered individually.
+	for (auto &leaf : leaf_manifests) {
+		matches.push_back(pruner.ManifestMatchesFilter(leaf.ref.get()));
+	}
+}
+
+void IcebergManifestStore::ScheduleLeafManifests(TaskExecutor &executor, vector<idx_t> indexes) {
 	auto &scheduler = TaskScheduler::GetScheduler(context.context);
-	auto threads = MinValue<idx_t>(scheduler.NumberOfThreads(), leaf_manifests.size());
+	auto threads = MinValue<idx_t>(scheduler.NumberOfThreads(), indexes.size());
+	auto selected = make_shared_ptr<SelectedLeaves>(std::move(indexes));
 	vector<unique_ptr<BaseExecutorTask>> tasks;
 	for (idx_t i = 0; i < threads; i++) {
-		tasks.push_back(make_uniq<LeafManifestReadTask>(executor, read_state, context, leaf_manifests, next_leaf,
+		tasks.push_back(make_uniq<LeafManifestReadTask>(executor, read_state, context, leaf_manifests, selected,
 		                                                parquet_binding_key));
 	}
 	executor.ScheduleTasks(std::move(tasks));

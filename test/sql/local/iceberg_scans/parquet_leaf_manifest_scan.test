@@ -260,6 +260,12 @@ true
 statement ok
 SET VARIABLE dv_tasks = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/dv-history.metadata.json', snapshot_from_id={snap}) t);
 
+# Both roots keep the leaf selected. Its mask determines how many files reach the plan.
+query I
+SELECT len(getvariable('dv_tasks')) = CASE WHEN {snap}=21 THEN 2 ELSE 1 END;
+----
+true
+
 query I
 SELECT list(id ORDER BY id) = CASE WHEN {snap}=21 THEN [0,2,11,12] ELSE [11,12] END
 FROM iceberg_scan_tasks(getvariable('dv_tasks'));
