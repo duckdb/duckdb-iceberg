@@ -422,6 +422,9 @@ IcebergPartition IcebergScanPlanner::GetPartitionForDataFile(const string &file_
 
 vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const IcebergResolvedDataFile &data) const {
 	vector<IcebergDeleteFile> result;
+	if (data.deletion_vector) {
+		result.push_back(*data.deletion_vector);
+	}
 	if (!has_matching_delete_manifests.load()) {
 		return result;
 	}

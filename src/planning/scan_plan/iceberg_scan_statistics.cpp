@@ -94,8 +94,9 @@ optional<int64_t> IcebergScanStatistics::ExactTaskRowCount(const IcebergFileScan
 		if (StringUtil::CIEquals(file.file_format, "parquet")) {
 			continue;
 		}
-		if (dv_count || !StringUtil::CIEquals(file.file_format, "puffin") || !file.HasValidDeletionVectorFields() ||
-		    file.record_count < 0 || file.record_count > task.record_count) {
+		// A colocated DV omits the container size. Execution opens its Puffin file to verify the blob range.
+		if (dv_count || !StringUtil::CIEquals(file.file_format, "puffin") || !file.file_size_in_bytes ||
+		    !file.HasValidDeletionVectorFields() || file.record_count < 0 || file.record_count > task.record_count) {
 			return nullopt;
 		}
 		dv_count = file.record_count;

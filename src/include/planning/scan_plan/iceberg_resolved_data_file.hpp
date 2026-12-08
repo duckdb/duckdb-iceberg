@@ -5,6 +5,8 @@
 
 namespace duckdb {
 
+struct IcebergDeleteFile;
+
 //! The provider owns the file and its metrics for the lifetime of the scan.
 //! Inherited values belong to the snapshot reading it.
 struct IcebergResolvedDataFile {
@@ -16,6 +18,8 @@ struct IcebergResolvedDataFile {
 	IcebergRowLineageMode row_lineage_mode;
 	//! The planner records partition information for tombstones as well as live files.
 	bool is_live;
+	//! A live V4 tracked entry can supply its own row deletes without a delete manifest.
+	shared_ptr<const IcebergDeleteFile> deletion_vector = nullptr;
 };
 
 } // namespace duckdb
