@@ -1368,7 +1368,8 @@ PhysicalOperator &IcebergCatalog::PlanInsert(ClientContext &context, PhysicalPla
 	return insert;
 }
 
-static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &context, BoundCreateTableInfo &info) {
+unique_ptr<IcebergTableMetadata> IcebergInsert::PlanCreateTableMetadata(ClientContext &context,
+                                                                        BoundCreateTableInfo &info) {
 	auto metadata = make_uniq<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
 	metadata->iceberg_version = DEFAULT_ICEBERG_FORMAT_VERSION;
 	metadata->default_spec_id = 0;
@@ -1448,7 +1449,7 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 PhysicalOperator &IcebergCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
                                                     LogicalCreateTable &op, PhysicalOperator &plan_p) {
 	// create a fake local iceberg table with desired columns
-	auto placeholder_metadata = BuildPlaceholderMetadata(context, *op.info);
+	auto placeholder_metadata = IcebergInsert::PlanCreateTableMetadata(context, *op.info);
 	if (placeholder_metadata->iceberg_version < 2) {
 		throw NotImplementedException("Insert into Iceberg V%d tables", placeholder_metadata->iceberg_version);
 	}
