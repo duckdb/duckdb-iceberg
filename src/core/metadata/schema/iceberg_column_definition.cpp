@@ -204,9 +204,13 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type
 		}
 		if (type_str.size() > 9 && type_str[8] == '(' && type_str.back() == ')') {
 			auto crs_str = type_str.substr(9, type_str.size() - 10);
-			// Catalogs can serialize the default CRS as either geometry or geometry(ogc:crs84).
-			if (StringUtil::CIEquals(crs_str, IcebergConstants::DefaultGeometryCRS)) {
-				return LogicalType::GEOMETRY(IcebergConstants::DefaultGeometryCRS);
+			// DuckDB compares CRS names exactly, but a catalog may spell one in any letter case, e.g.
+			// geometry(ogc:crs84). Use DuckDB's spelling for the CRSs it ships; identifying any other CRS
+			// would need a ClientContext, so those are kept as the catalog spells them.
+			for (auto duckdb_crs : IcebergConstants::DuckDBCoordinateSystems) {
+				if (StringUtil::CIEquals(crs_str, duckdb_crs)) {
+					return LogicalType::GEOMETRY(duckdb_crs);
+				}
 			}
 			return LogicalType::GEOMETRY(crs_str);
 		}
