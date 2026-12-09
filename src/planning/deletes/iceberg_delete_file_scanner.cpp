@@ -357,7 +357,8 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 	vector<LogicalType> input_types;
 	vector<Identifier> input_names;
 	TableFunctionRef empty;
-	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema));
+	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema),
+	                                                          context.metadata.mappings);
 	delete_scan_function.function_info = delete_info;
 
 	// the bind sees the function as a bound call would; nothing is read back off it afterwards
