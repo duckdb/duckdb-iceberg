@@ -103,8 +103,10 @@ SET VARIABLE roots = (SELECT list(metadata.location::VARCHAR || '/' || (s->>'roo
 statement ok
 SET VARIABLE old_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE snapshot_id=33);
 
+# Legacy local paths can use Windows separators. V4 relative locations use '/'.
 query IIII
-SELECT r.content_type, count(DISTINCT r.filename), bool_and(getvariable('base') || '/' || r.location = m.manifest_path),
+SELECT r.content_type, count(DISTINCT r.filename),
+	bool_and(replace(getvariable('base'), chr(92), '/') || '/' || r.location = replace(m.manifest_path, chr(92), '/')),
 	bool_and(r.tracking.snapshot_id = m.added_snapshot_id AND r.tracking.sequence_number = m.sequence_number)
 FROM read_parquet(getvariable('roots')) r JOIN read_avro(getvariable('old_list')) m ON r.content_type = m.content + 3
 GROUP BY r.content_type ORDER BY r.content_type;
