@@ -1,0 +1,197 @@
+# name: test/sql/local/native_catalog/v4_count_deletes.test
+# description: Count V4 data with a carried-forward DV and execute counts with unresolved equality deletes
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.count_deletes (id INTEGER) WITH ('format-version'=2);
+
+statement ok
+INSERT INTO my_datalake.default.count_deletes FROM range(10);
+
+statement ok
+DELETE FROM my_datalake.default.count_deletes WHERE id=1;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE pos_manifest = (SELECT manifest_path FROM iceberg_metadata(my_datalake.default.count_deletes)
+	WHERE content='POSITION_DELETES');
+
+statement ok
+COMMIT;
+
+statement ok
+ALTER TABLE my_datalake.default.count_deletes SET ('format-version'=3);
+
+statement ok
+DELETE FROM my_datalake.default.count_deletes WHERE id IN (2,3);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE metadata = (SELECT metadata::JSON FROM iceberg_load_table_response(my_datalake.default.count_deletes));
+
+statement ok
+SET VARIABLE base = getvariable('metadata')->>'location';
+
+statement ok
+CREATE TEMP TABLE entries AS FROM iceberg_metadata(my_datalake.default.count_deletes) WHERE status<>'DELETED';
+
+statement ok
+SET VARIABLE data_name = (SELECT parse_filename(file_path) FROM entries WHERE content='DATA');
+
+# The V3 vector includes the row removed by the original V2 delete. One later equality key matches a
+# surviving data row, the other matches none.
+statement ok
+COPY (FROM (VALUES (0),(20)) t(id)) TO (getvariable('base') || '/eq.parquet') (FIELD_IDS {id:1});
+
+statement ok
+COPY (SELECT file_path, 1::BIGINT AS pos FROM entries WHERE content='DATA')
+	TO (getvariable('base') || '/duplicate.parquet') (FIELD_IDS {file_path:2147483546,pos:2147483545});
+
+foreach name,content,n eq,2,2 duplicate,1,1
+
+statement ok
+COPY (SELECT 1 AS status, 4::BIGINT AS snapshot_id, 4::BIGINT AS sequence_number, 4::BIGINT AS file_sequence_number,
+	{content:{content},file_path:filename,file_format:'PARQUET',partition:{},record_count:{n}::BIGINT,
+	 file_size_in_bytes:size,equality_ids:CASE WHEN {content}=2 THEN [1] END,
+	 referenced_data_file:CASE WHEN {content}=1 THEN (SELECT file_path FROM entries WHERE content='DATA') END} AS data_file
+	FROM read_blob(getvariable('base') || '/{name}.parquet'))
+	TO (getvariable('base') || '/{name}.avro') (FORMAT AVRO,
+	METADATA {'schema-id':'0','partition-spec-id':'0','format-version':'2','content':'deletes'},
+	FIELD_IDS {status:0,snapshot_id:1,sequence_number:3,file_sequence_number:4,data_file:{__duckdb_field_id:2,
+	content:134,file_path:100,file_format:101,partition:102,record_count:103,file_size_in_bytes:104,
+	equality_ids:{__duckdb_field_id:135,list:136},referenced_data_file:143}});
+
+endloop
+
+statement ok
+CREATE TEMP TABLE sources AS
+	SELECT 'direct' AS source, 0 AS kind, file_path AS path, record_count AS rows, data_sequence_number AS seq FROM entries WHERE content='DATA'
+	UNION ALL SELECT 'avro', 3, manifest_path, record_count, manifest_sequence_number FROM entries WHERE content='DATA'
+	UNION ALL SELECT 'dv', 4, manifest_path, record_count, manifest_sequence_number FROM entries WHERE file_format='puffin'
+	UNION ALL SELECT 'pos', 4, getvariable('pos_manifest'), 1, 2
+	UNION ALL SELECT 'eq', 4, getvariable('base') || '/eq.avro', 2, 4
+	UNION ALL SELECT 'duplicate', 4, getvariable('base') || '/duplicate.avro', 1, 4;
+
+statement ok
+SET VARIABLE paths = (SELECT list(path) FROM sources);
+
+foreach scenario dv superseded equality overlap avro
+
+statement ok
+COPY (SELECT kind, substring(path, length(getvariable('base'))+2) AS path,
+	IF(kind=0,'parquet','avro') AS fmt, size AS bytes, IF(kind=0,rows,1)::BIGINT AS rows, 0 AS spec,
+	{status:0,snap:seq,seq:seq,fseq:seq,first_id:IF(kind=4,NULL,0::BIGINT)} AS tracking,
+	CASE WHEN kind<>0 THEN {v:0,a:1,e:0,m:0,d:0,r:0,ar:s.rows,er:0::BIGINT,mr:0::BIGINT,
+		dr:0::BIGINT,rr:0::BIGINT,minseq:seq} END AS info
+	FROM sources s JOIN read_blob(getvariable('paths')) ON filename=path
+	WHERE source=IF('{scenario}'='avro','avro','direct') OR (source='dv' AND '{scenario}'<>'overlap')
+		OR (source='pos' AND '{scenario}' IN ('superseded','overlap')) OR (source='duplicate' AND '{scenario}'='overlap')
+		OR (source='eq' AND '{scenario}'='equality'))
+	TO (getvariable('base') || '/{scenario}.parquet') (KV_METADATA {'schema-id':'0','format-version':'4'},
+	FIELD_IDS {kind:134,path:100,fmt:101,bytes:104,rows:103,spec:141,
+	tracking:{__duckdb_field_id:147,status:0,snap:1,seq:3,fseq:4,first_id:142},
+	info:{__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,ar:512,er:513,mr:526,dr:514,rr:524,minseq:516}});
+
+statement ok
+COPY (SELECT json_merge_patch(getvariable('metadata'), json_object('format-version',4,'current-snapshot-id',5,
+	'last-sequence-number',5,'snapshots',[{'snapshot-id':5,'sequence-number':5,'timestamp-ms':5000,'schema-id':0,
+	'summary':{operation:'overwrite'},'root-manifest':'{scenario}.parquet','first-row-id':10,'added-rows':0}])))
+	TO '{TEMP_DIR}/{scenario}.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement ok
+CREATE MACRO scanned(scenario) AS TABLE FROM iceberg_scan('{TEMP_DIR}/' || scenario || '.metadata.json');
+
+statement ok
+SET enable_external_file_cache=false;
+
+statement ok
+SET parquet_metadata_cache=false;
+
+statement ok
+CALL enable_logging('FileSystem');
+
+statement ok
+CREATE MACRO data_opens() AS (SELECT count(*) FROM duckdb_logs_parsed('FileSystem')
+	WHERE op='OPEN' AND ends_with(path,getvariable('data_name')));
+
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM scanned('dv');
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "7"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM scanned('avro');
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "7"[\s\S]*
+
+foreach scenario dv avro superseded
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM scanned('{scenario}');
+----
+7
+
+query I
+SELECT data_opens();
+----
+0
+
+query II
+SELECT count(*), sum(id) FROM scanned('{scenario}');
+----
+7	39
+
+endloop
+
+# The delete summaries estimate six rows, while the DV alone removes exactly three. A false upper
+# bound of six could eliminate this LIMIT and return all seven rows.
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM scanned('superseded');
+----
+physical_plan	<REGEX>:[\s\S]*"Estimated Cardinality": "6"[\s\S]*
+
+query I
+SELECT count(id) FROM (SELECT id FROM scanned('superseded') LIMIT 6);
+----
+6
+
+# Both position files in the last snapshot delete row 1. Only reading their positions proves the overlap.
+foreach scenario,n,total equality,6,39 overlap,9,44
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*)={n} FROM scanned('{scenario}');
+----
+true
+
+query I
+SELECT data_opens()>0;
+----
+true
+
+query II
+SELECT count(*)={n}, sum(id)={total} FROM scanned('{scenario}');
+----
+true	true
+
+endloop
+
+statement ok
+COMMIT;

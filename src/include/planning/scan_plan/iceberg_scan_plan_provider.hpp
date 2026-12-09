@@ -38,6 +38,9 @@ public:
 	virtual void LoadManifestList() = 0;
 	virtual void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const {
 	}
+	virtual optional<idx_t> EstimateParquetRows(const IcebergTableFilters &filters, const vector<bool> &matches) const {
+		return 0;
+	}
 	virtual void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) = 0;
 	virtual void ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count) = 0;
 	//! Acquire immutable owned content after ReadDeleteManifests. The selected
@@ -73,6 +76,8 @@ public:
 
 	void LoadManifestList() override DUCKDB_REQUIRES(store.lock);
 	void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const override
+	    DUCKDB_REQUIRES(store.lock);
+	optional<idx_t> EstimateParquetRows(const IcebergTableFilters &filters, const vector<bool> &matches) const override
 	    DUCKDB_REQUIRES(store.lock);
 	bool WaitForDataFileBatch(idx_t batch_idx) override;
 	void StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) override
