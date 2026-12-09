@@ -23,8 +23,8 @@ public:
 
 public:
 	IcebergDeleteType type;
-	//! Files a deletion vector written for the data file supersedes: the vector these positions were read from,
-	//! or the file-scoped position-delete files that hold them. Partition-scoped files stay live.
+	//! A rewrite or replacement vector can retire the old vector and any Parquet position-delete file
+	//! whose rows all reference this data file.
 	vector<IcebergFileIdentity> source_files;
 };
 
