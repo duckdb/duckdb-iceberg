@@ -23,9 +23,9 @@ vector<LogicalType> ExpireSnapshotsResultTypes() {
 }
 
 IcebergTable &LoadTransactionVisibleTable(ClientContext &context, const QualifiedName &table_name,
-                                          IcebergCatalog &catalog, IcebergTransaction &transaction) {
+                                          IcebergTransaction &transaction) {
 	auto namespace_items = IRCAPI::ParseSchemaName(IcebergCatalog::GetNamespaceKey(table_name.SchemaPath()));
-	auto table_key = IcebergTable::GetTableKey(catalog, namespace_items, table_name.Name().GetIdentifierName());
+	auto table_key = IcebergTable::GetTableKey(namespace_items, table_name.Name().GetIdentifierName());
 	auto transaction_state = transaction.GetLatestTableState(table_key);
 	if (!transaction_state) {
 		//! The first expiration access bypasses MAX_TABLE_STALENESS. Pin that
@@ -89,7 +89,7 @@ ExpireSnapshotsPlan ExecuteSnapshotExpiration(ClientContext &context, const Expi
 	//! statement reuses the pinned table instead of loading it again.
 	unique_lock<mutex> guard(transaction.table_update_lock);
 	//! Planning and staging must use the same transaction-visible table state.
-	auto &visible_table = LoadTransactionVisibleTable(context, input.table_name, catalog, transaction);
+	auto &visible_table = LoadTransactionVisibleTable(context, input.table_name, transaction);
 	visible_table.GetMetadata().RequireWritableVersion();
 	if (visible_table.transaction_data) {
 		visible_table.transaction_data->VerifySnapshotExpirationAllowed();

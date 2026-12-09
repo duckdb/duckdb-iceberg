@@ -239,7 +239,7 @@ void IcebergTablePrefetch::ScheduleTables(ClientContext &context, IcebergCatalog
 			continue;
 		}
 		auto &schema = schema_entry->Cast<IcebergSchemaEntry>();
-		auto table_key = IcebergTable::GetTableKey(catalog, schema.namespace_items, table_name);
+		auto table_key = IcebergTable::GetTableKey(schema.namespace_items, table_name);
 		if (transaction.GetLatestTableState(table_key)) {
 			continue;
 		}

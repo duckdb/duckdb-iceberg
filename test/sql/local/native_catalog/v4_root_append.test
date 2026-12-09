@@ -162,6 +162,12 @@ not supported for Iceberg format-version 4
 statement ok
 ROLLBACK;
 
+statement error
+EXPLAIN MERGE INTO my_datalake.default.v4_append t USING (VALUES (99)) s(id) ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id);
+----
+not supported for Iceberg format-version 4
+
 statement ok
 SET active_grammar_extensions = ['iceberg_insert_overwrite'];
 

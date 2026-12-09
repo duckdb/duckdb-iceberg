@@ -62,6 +62,9 @@ const IcebergTableSchema &IcebergTableMetadataSchemas::GetSchemaFromId(int32_t s
 	if (it == schemas.end()) {
 		throw InvalidConfigurationException("Schema id %d not found in Iceberg metadata", schema_id);
 	}
+	if (it->second->columns.empty()) {
+		throw InvalidConfigurationException("Iceberg schema %d contains no fields", schema_id);
+	}
 	return *it->second;
 }
 

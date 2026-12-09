@@ -227,6 +227,8 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	auto key = ManifestFileKey(scan.fs, scan.file_secret, scan.metadata, scan.GetManifestPath(manifest_idx),
 	                           file.manifest_length);
 	KeyPart(key, std::to_string(file.partition_spec_id));
+	// A manifest without a content header uses the descriptor to decide whether to build a delete index.
+	KeyPart(key, std::to_string(static_cast<int32_t>(file.content)));
 	KeyPart(key, std::to_string(scan.metadata.iceberg_version));
 	// Use the actual merged Avro target types, not a table-local numeric schema ID.
 	for (auto &field : scan.partition_field_id_to_type) {
@@ -288,8 +290,7 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFileScanInfo &scan,
                                                         const IcebergManifestListEntry &manifest) const {
 	auto &file = manifest.GetFile();
-	auto metadata =
-	    IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file.partition_spec_id);
+	auto metadata = IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file);
 	file.ValidateHeader(metadata);
 	file.ValidateRootEntryCount(Entries().size());
 	if (metadata.format_version > scan.metadata.iceberg_version) {

@@ -31,6 +31,71 @@ SELECT * FROM iceberg_scan('{TEST_DIR}/encrypted_keys.metadata.json', allow_move
 ----
 Not implemented Error: Iceberg table encryption is not supported (encryption-keys is not empty)
 
+# Without the table-level properties, encrypted manifest lists and manifests are recognized by their file magic.
+statement ok
+COPY (
+	SELECT json_merge_patch(content, '{"properties":{"encryption.key-id":null},"encryption-keys":null}')
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/encrypted_table/t_enc/metadata/v2.metadata.json')
+) TO '{TEST_DIR}/no_keys.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_scan('{TEST_DIR}/no_keys.metadata.json');
+----
+Invalid Configuration Error: Cannot decrypt manifest list: data/persistent/encrypted_table/t_enc/metadata/snap-6072362882484064684-1-f5af8c88-9b9a-457b-aa1a-876a819103c2.avro
+
+# A plaintext manifest list that points to the encrypted manifest
+statement ok
+COPY (
+	SELECT '{WORKING_DIRECTORY}/data/persistent/encrypted_table/t_enc/metadata/f5af8c88-9b9a-457b-aa1a-876a819103c2-m0.avro' AS manifest_path,
+	       size::BIGINT AS manifest_length,
+	       0::INTEGER AS partition_spec_id,
+	       0::INTEGER AS content,
+	       1::BIGINT AS sequence_number,
+	       1::BIGINT AS min_sequence_number,
+	       6072362882484064684::BIGINT AS added_snapshot_id,
+	       1::INTEGER AS added_files_count,
+	       0::INTEGER AS existing_files_count,
+	       0::INTEGER AS deleted_files_count,
+	       2::BIGINT AS added_rows_count,
+	       0::BIGINT AS existing_rows_count,
+	       0::BIGINT AS deleted_rows_count
+	FROM read_blob('{WORKING_DIRECTORY}/data/persistent/encrypted_table/t_enc/metadata/f5af8c88-9b9a-457b-aa1a-876a819103c2-m0.avro')
+) TO '{TEST_DIR}/plaintext_manifest_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514
+	}
+);
+
+foreach manifest_list plaintext_manifest_list.avro no_keys.metadata.json
+
+statement ok
+COPY (
+	SELECT json_merge_patch(content::JSON, json_object(
+		'snapshots', json_array(json_merge_patch(
+			content::JSON->'snapshots'->0,
+			json_object('manifest-list', '{TEST_DIR}/{manifest_list}')
+		))
+	))
+	FROM read_text('{TEST_DIR}/no_keys.metadata.json')
+) TO '{TEST_DIR}/{manifest_list}.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement error
+SELECT * FROM iceberg_scan('{TEST_DIR}/plaintext_manifest_list.avro.metadata.json');
+----
+<REGEX>:Invalid Configuration Error: Cannot decrypt manifest: .*/data/persistent/encrypted_table/t_enc/metadata/f5af8c88-9b9a-457b-aa1a-876a819103c2-m0\.avro.*
+
+# A manifest list that is neither Avro nor encrypted keeps the Avro error
+statement error
+SELECT * FROM iceberg_scan('{TEST_DIR}/no_keys.metadata.json.metadata.json');
+----
+Invalid Input Error: Incorrect Avro container file magic number
+
 # An empty key registry does not make a plaintext table encrypted.
 statement ok
 COPY (

@@ -259,7 +259,7 @@ IRCAPITableCredentials IcebergTable::GetVendedCredentials(ClientContext &context
 }
 
 static string CredentialLogTableName(ClientContext &context, const IcebergTable &table) {
-	auto schema_path = StringUtil::Join(table.schema.namespace_items, ".",
+	auto schema_path = StringUtil::Join(table.schema.namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER,
 	                                    [](const string &part) { return SQLQuotedIdentifier::ToString(part); });
 	return IcebergLogType::Redact(context,
 	                              StringUtil::Format("%s.%s.%s", table.catalog.GetName(), schema_path, table.name));
@@ -911,17 +911,27 @@ optional_ptr<CatalogEntry> IcebergTable::GetLatestSchema() {
 	return GetSchemaVersion(nullptr);
 }
 
-string IcebergTable::GetTableKey(const IcebergCatalog &catalog, const vector<string> &namespace_items,
-                                 const string &table_name) {
-	if (namespace_items.empty()) {
-		return table_name;
+string IcebergTable::GetTableKey(const vector<string> &namespace_items, const string &table_name) {
+	string key;
+	// Quote components containing key syntax and double embedded quotes. This keeps boundaries unambiguous
+	// and leaves qualified names readable in transaction errors and logs.
+	auto append_component = [&](const string &component) {
+		if (component.empty() || component.find_first_of(".\"") != string::npos) {
+			key += SQLQuotedIdentifier::ToString(component);
+		} else {
+			key += component;
+		}
+	};
+	for (auto &item : namespace_items) {
+		append_component(item);
+		key += '.';
 	}
-	auto schema_component = IRCPathComponent::NamespaceComponent(namespace_items, catalog.namespace_separator);
-	return schema_component.encoded + "." + table_name;
+	append_component(table_name);
+	return key;
 }
 
 string IcebergTable::GetTableKey() const {
-	return GetTableKey(catalog, schema.namespace_items, name);
+	return GetTableKey(schema.namespace_items, name);
 }
 
 bool IcebergTable::HasTransactionUpdates() const {
