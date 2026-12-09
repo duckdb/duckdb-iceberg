@@ -4,6 +4,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/logging/logger.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -72,12 +73,10 @@ struct GroupDeletes {
 	kept_deletes_t kept;
 	//! By position in the group's files; a file that is not rewritten stays in the table unchanged.
 	vector<bool> rewritten;
-	idx_t rewritten_count = 0;
 	sequence_number_t max_data_sequence_number = 0;
 	//! The data files that each rewritten file kept deletes for, sorted, to tell whether the outputs only repeat them
 	vector<vector<string>> rewritten_data_files;
 	uint64_t read_records = 0;
-	uint64_t dropped_records = 0;
 };
 
 //! Whether Iceberg Java applies the delete file to the data file: a file-scoped delete file by path and sequence
@@ -118,16 +117,13 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 		scan_entries.push_back(
 		    {IcebergDeleteFile(file.entry->data_file), make_shared_ptr<IcebergDeleteFileLoadState>()});
 	}
-	IcebergDeleteFileScanner::ScanFiles(delete_context, scan_entries);
+	IcebergDeleteFileScanner::ScanFiles(delete_context, scan_entries, true);
 	GroupDeletes result;
 	result.rewritten.resize(group.files.size(), false);
 	for (idx_t i = 0; i < group.files.size(); i++) {
 		auto &file = group.files[i];
 		//! First decide for the whole file, so a file that stays is not partly copied into the outputs.
-		vector<const string *> kept_paths;
-		vector<const IcebergPositionalDeleteData *> kept_positions;
-		uint64_t file_records = 0;
-		uint64_t file_dropped = 0;
+		vector<pair<const string *, const IcebergPositionalDeleteData *>> kept_positions;
 		bool rewrite_file = true;
 		for (auto &deletes : scan_entries[i].load->positional_deletes) {
 			if (deletes.second->type != IcebergDeleteType::POSITIONAL_DELETE) {
@@ -135,12 +131,9 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 				                        REWRITE_POSITION_DELETE_FILES_NAME, file.entry->data_file.file_path);
 			}
 			auto &positions = static_cast<const IcebergPositionalDeleteData &>(*deletes.second);
-			auto count = Cardinality(positions);
-			file_records += count;
 			auto &data_file_path = deletes.first;
 			auto live = live_data.find(data_file_path);
 			if (live == live_data.end()) {
-				file_dropped += count;
 				continue;
 			}
 			auto &data_manifest = *live->second.first;
@@ -154,35 +147,32 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 				break;
 			}
 			if (!duckdb_applies) {
-				file_dropped += count;
 				continue;
 			}
-			kept_paths.push_back(&data_file_path);
-			kept_positions.push_back(&positions);
+			kept_positions.emplace_back(&data_file_path, &positions);
 		}
 		if (rewrite_file) {
 			vector<string> data_files;
-			for (idx_t k = 0; k < kept_paths.size(); k++) {
-				auto &target = result.kept[*kept_paths[k]];
+			for (const auto &kept : kept_positions) {
+				auto &target = result.kept[*kept.first];
 				if (!target) {
 					target = make_uniq<IcebergPositionalDeleteData>();
 				}
-				target->MergeRows(*kept_positions[k]);
-				data_files.push_back(*kept_paths[k]);
+				target->MergeRows(*kept.second);
+				data_files.push_back(*kept.first);
 			}
 			std::sort(data_files.begin(), data_files.end());
 			result.rewritten_data_files.push_back(std::move(data_files));
 			result.rewritten[i] = true;
-			result.rewritten_count++;
-			result.max_data_sequence_number = MaxValue(result.max_data_sequence_number, file.data_sequence_number);
-			result.read_records += file_records;
-			result.dropped_records += file_dropped;
+			result.max_data_sequence_number =
+			    MaxValue(result.max_data_sequence_number, file.entry->GetSequenceNumber(*file.manifest));
+			result.read_records += NumericCast<uint64_t>(file.entry->data_file.record_count);
 		} else {
 			DUCKDB_LOG(delete_context.context, IcebergLogType,
 			           "%s: keeping '%s' unchanged: Iceberg readers apply some of its deletes differently",
 			           REWRITE_POSITION_DELETE_FILES_NAME, file.entry->data_file.file_path);
 		}
-		//! The positions are copied out, so the next file's read does not add to this one's memory.
+		//! Release each input bitmap once its positions have been merged.
 		scan_entries[i].load.reset();
 	}
 	return result;
@@ -222,10 +212,9 @@ vector<vector<OutputRun>> LayoutOutputs(const kept_deletes_t &kept, const Positi
 	return outputs;
 }
 
-//! Whether the outputs would hold the same deletes in the same files as the rewritten inputs: no record is dropped,
-//! and each output covers exactly the data files of one input. Rewriting such a group changes nothing.
-bool OutputsRepeatInputs(const GroupDeletes &deletes, const vector<vector<OutputRun>> &outputs) {
-	if (deletes.dropped_records != 0 || outputs.size() != deletes.rewritten_count) {
+//! With equal record counts, rewriting changes nothing if each output covers the data files of one input.
+bool SameFileLayout(vector<vector<string>> &input_data_files, const vector<vector<OutputRun>> &outputs) {
+	if (outputs.size() != input_data_files.size()) {
 		return false;
 	}
 	vector<vector<string>> output_data_files;
@@ -236,7 +225,6 @@ bool OutputsRepeatInputs(const GroupDeletes &deletes, const vector<vector<Output
 		}
 		output_data_files.push_back(std::move(data_files));
 	}
-	auto input_data_files = deletes.rewritten_data_files;
 	std::sort(output_data_files.begin(), output_data_files.end());
 	std::sort(input_data_files.begin(), input_data_files.end());
 	return output_data_files == input_data_files;
@@ -301,22 +289,20 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 	for (auto &group : plan.groups) {
 		context.InterruptCheck();
 		auto deletes = ReadGroupDeletes(delete_context, metadata, pruner, live_data, group);
-		if (deletes.rewritten_count == 0) {
+		if (deletes.rewritten_data_files.empty()) {
 			skipped_groups++;
 			continue;
 		}
 		auto outputs = LayoutOutputs(deletes.kept, group, plan);
-		if (!plan.rewrite_all && OutputsRepeatInputs(deletes, outputs)) {
+		uint64_t kept_records = 0;
+		for (const auto &entry : deletes.kept) {
+			kept_records += Cardinality(*entry.second);
+		}
+		// The per-file counts include duplicate positions. The merged output bitmaps count each position once.
+		auto dropped_records = deletes.read_records - kept_records;
+		if (!plan.rewrite_all && dropped_records == 0 && SameFileLayout(deletes.rewritten_data_files, outputs)) {
 			skipped_groups++;
 			continue;
-		}
-		//! Duplicate positions collapse and dangling records are dropped, so the output can only hold fewer.
-		uint64_t kept_records = deletes.read_records - deletes.dropped_records;
-		if (deletes.read_records > static_cast<uint64_t>(MaxValue<int64_t>(group.total_records, 0))) {
-			throw InvalidConfigurationException(
-			    "%s: the delete files of a partition of spec %d hold %llu records, but their manifests list %lld; "
-			    "nothing was committed",
-			    REWRITE_POSITION_DELETE_FILES_NAME, group.spec_id, deletes.read_records, group.total_records);
 		}
 		for (auto &runs : outputs) {
 			uint64_t expected = 0;
@@ -338,7 +324,8 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 			new_entries[group.spec_id].push_back(
 			    MakeDeleteFileEntry(path, stats, runs, group, deletes.max_data_sequence_number));
 			result.added_delete_files++;
-			result.added_bytes += NumericCast<int64_t>(stats.file_size_bytes);
+			result.added_bytes = AddOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(
+			    result.added_bytes, NumericCast<int64_t>(stats.file_size_bytes));
 		}
 		for (idx_t i = 0; i < group.files.size(); i++) {
 			if (!deletes.rewritten[i]) {
@@ -347,14 +334,16 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 			auto &delete_file = group.files[i].entry->data_file;
 			replaced_files.InvalidateFile(IcebergFileIdentity(delete_file.file_path, delete_file.content_offset));
 			result.rewritten_delete_files++;
-			result.rewritten_bytes += delete_file.file_size_in_bytes;
+			result.rewritten_bytes = AddOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(
+			    result.rewritten_bytes, delete_file.file_size_in_bytes);
 		}
-		total_dropped += deletes.dropped_records;
+		total_dropped += dropped_records;
 		DUCKDB_LOG(
 		    context, IcebergLogType,
 		    "%s: spec %d group of %llu file(s): read %llu record(s), kept %llu, dropped %llu, wrote %llu file(s)",
-		    REWRITE_POSITION_DELETE_FILES_NAME, group.spec_id, static_cast<uint64_t>(deletes.rewritten_count),
-		    deletes.read_records, kept_records, deletes.dropped_records, static_cast<uint64_t>(outputs.size()));
+		    REWRITE_POSITION_DELETE_FILES_NAME, group.spec_id,
+		    static_cast<uint64_t>(deletes.rewritten_data_files.size()), deletes.read_records, kept_records,
+		    dropped_records, static_cast<uint64_t>(outputs.size()));
 	}
 	DUCKDB_LOG(context, IcebergLogType, "%s: skipped %llu group(s) that would not change, dropped %llu record(s)",
 	           REWRITE_POSITION_DELETE_FILES_NAME, static_cast<uint64_t>(skipped_groups), total_dropped);

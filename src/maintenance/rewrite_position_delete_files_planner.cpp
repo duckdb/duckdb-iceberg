@@ -1,6 +1,7 @@
 #include "maintenance/rewrite_position_delete_files_planner.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -13,6 +14,7 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
+#include "maintenance/maintenance_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/rewrite_data_files_executor.hpp"
 
@@ -48,8 +50,9 @@ ResolvedSizes ResolveSizes(const RewritePositionDeleteFilesPlanInput &input, con
 	result.target = input.target_file_size_bytes ? input.target_file_size_bytes.value()
 	                                             : NumericCast<int64_t>(metadata.GetDeleteTargetFileSize());
 	//! Spark SizeBasedFileRewritePlanner defaults: min = 75% of target, max = 180% of target.
-	result.min = input.min_file_size_bytes ? input.min_file_size_bytes.value() : (result.target * 3) / 4;
-	result.max = input.max_file_size_bytes ? input.max_file_size_bytes.value() : (result.target * 9) / 5;
+	auto bounds = RewriteFileSizeBounds::Resolve(result.target, input.min_file_size_bytes, input.max_file_size_bytes);
+	result.min = bounds.min;
+	result.max = bounds.max;
 	//! Parse only compares explicit arguments. These checks run after the table property and the 75% / 180%
 	//! defaults are filled in.
 	if (result.target < MIN_TARGET_FILE_SIZE_BYTES) {
@@ -104,12 +107,13 @@ void AddToGroup(PositionDeleteRewriteGroup &group, const PositionDeleteRewriteFi
 	if (group.files.empty()) {
 		group.spec_id = file.manifest->partition_spec_id;
 		group.partition_info = file.entry->data_file.partition_info;
-		group.max_data_sequence_number = file.data_sequence_number;
 	}
 	group.files.push_back(file);
 	group.total_bytes += file.entry->data_file.file_size_in_bytes;
-	group.total_records += file.entry->data_file.record_count;
-	group.max_data_sequence_number = MaxValue(group.max_data_sequence_number, file.data_sequence_number);
+	if (!TryAddOperator::Operation(group.total_records, file.entry->data_file.record_count, group.total_records)) {
+		throw InvalidConfigurationException("%s: delete file group record counts exceed the supported BIGINT range",
+		                                    REWRITE_POSITION_DELETE_FILES_NAME);
+	}
 }
 
 //! Iceberg Java BinPacking.ListPacker with a lookback of 1: files in path order fill a group until the next file
@@ -129,7 +133,7 @@ void BinPackPartition(vector<PositionDeleteRewriteFile> &candidates, const Rewri
 	};
 	for (auto &candidate : candidates) {
 		auto size = candidate.entry->data_file.file_size_in_bytes;
-		if (!current.files.empty() && current.total_bytes + size > input.max_file_group_size_bytes) {
+		if (!current.files.empty() && size > input.max_file_group_size_bytes - current.total_bytes) {
 			flush();
 		}
 		AddToGroup(current, candidate);
@@ -216,14 +220,13 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 			PositionDeleteRewriteFile file;
 			file.manifest = &manifest;
 			file.entry = &entry;
-			file.data_sequence_number = entry.GetSequenceNumber(manifest);
 			live_deletes.push_back(file);
 		}
 	}
 
 	//! Group by spec and partition, in a stable order. Files of two specs never share a group: the output takes the
 	//! group's spec and partition, and would stop applying to the data files of the other spec.
-	std::map<string, vector<PositionDeleteRewriteFile>> candidates_by_partition;
+	std::map<pair<int32_t, string>, vector<PositionDeleteRewriteFile>> candidates_by_partition;
 	idx_t live_count = 0;
 	for (auto &file : live_deletes) {
 		auto &delete_file = file.entry->data_file;
@@ -234,8 +237,9 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 		if (!IsCandidate(delete_file, input, sizes)) {
 			continue;
 		}
-		IcebergPartition partition {file.manifest->partition_spec_id, delete_file.partition_info};
-		candidates_by_partition[partition.GroupKey()].push_back(file);
+		auto key =
+		    std::make_pair(file.manifest->partition_spec_id, IcebergPartition::ValuesKey(delete_file.partition_info));
+		candidates_by_partition[std::move(key)].push_back(file);
 	}
 	for (auto &partition : candidates_by_partition) {
 		BinPackPartition(partition.second, input, sizes, plan.groups);

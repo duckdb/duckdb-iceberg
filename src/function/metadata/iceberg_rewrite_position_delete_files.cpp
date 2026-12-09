@@ -4,6 +4,8 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/binder.hpp"
 
+#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/maintenance_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
@@ -89,15 +91,14 @@ RewritePositionDeleteFilesPlanInput ParseRewritePositionDeletesInput(ClientConte
 	//! of the target, so an omitted threshold cannot violate the Spark ordering.
 	if (result.target_file_size_bytes) {
 		auto target = result.target_file_size_bytes.value();
-		auto min_size = result.min_file_size_bytes ? result.min_file_size_bytes.value() : (target * 3) / 4;
-		auto max_size = result.max_file_size_bytes ? result.max_file_size_bytes.value() : (target * 9) / 5;
-		if (target <= min_size) {
+		auto bounds = RewriteFileSizeBounds::Resolve(target, result.min_file_size_bytes, result.max_file_size_bytes);
+		if (target <= bounds.min) {
 			throw InvalidInputException("%s: 'target_file_size_bytes' (%lld) must be > 'min_file_size_bytes' (%lld)",
-			                            REWRITE_POSITION_DELETE_FILES_NAME, target, min_size);
+			                            REWRITE_POSITION_DELETE_FILES_NAME, target, bounds.min);
 		}
-		if (target >= max_size) {
+		if (target >= bounds.max) {
 			throw InvalidInputException("%s: 'target_file_size_bytes' (%lld) must be < 'max_file_size_bytes' (%lld)",
-			                            REWRITE_POSITION_DELETE_FILES_NAME, target, max_size);
+			                            REWRITE_POSITION_DELETE_FILES_NAME, target, bounds.max);
 		}
 	}
 	return result;
@@ -109,11 +110,19 @@ unique_ptr<LogicalOperator> RewritePositionDeleteFilesBindOperator(ClientContext
 	if (!input.binder) {
 		throw InternalException("%s: bind_operator called without a binder", REWRITE_POSITION_DELETE_FILES_NAME);
 	}
+	if (input.ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
+		throw NotImplementedException("%s does not support WITH ORDINALITY", REWRITE_POSITION_DELETE_FILES_NAME);
+	}
 	auto plan_input = ParseRewritePositionDeletesInput(context, input);
 	input.binder->SetAlwaysRequireRebind();
 	auto plan = PlanRewritePositionDeleteFiles(context, plan_input);
+	input.binder->GetStatementProperties().RegisterDBModify(plan.table_info->catalog, context,
+	                                                        DatabaseModificationType::ALTER_TABLE);
 	return_names = {"rewritten_delete_files_count", "added_delete_files_count", "rewritten_bytes_count",
 	                "added_bytes_count"};
+	for (idx_t i = 0; i < input.ref.column_name_alias.size() && i < return_names.size(); i++) {
+		return_names[i] = input.ref.column_name_alias[i];
+	}
 	return make_uniq<LogicalRewritePositionDeleteFiles>(bind_index.index, std::move(plan));
 }
 

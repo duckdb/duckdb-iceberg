@@ -3,12 +3,17 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 
-#include <cmath>
-
 namespace duckdb {
+
+RewriteFileSizeBounds RewriteFileSizeBounds::Resolve(int64_t target, optional<int64_t> min, optional<int64_t> max) {
+	// Spark defaults to 75% and 180% of the target. Iceberg file sizes are signed longs.
+	const auto wide_target = hugeint_t(target);
+	return {min ? *min : static_cast<int64_t>(wide_target * 3 / 4),
+	        max ? *max
+	            : static_cast<int64_t>(MinValue<hugeint_t>(wide_target * 9 / 5, NumericLimits<int64_t>::Maximum()))};
+}
 
 int64_t ParseByteSizeNamedParameter(const Value &value, const char *function_name, const char *parameter_name) {
 	if (value.type().id() == LogicalTypeId::VARCHAR) {
@@ -21,24 +26,6 @@ int64_t ParseByteSizeNamedParameter(const Value &value, const char *function_nam
 			throw InvalidInputException("%s: '%s' is too large", function_name, parameter_name);
 		}
 		return static_cast<int64_t>(parsed_value);
-	}
-	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-}
-
-int64_t ParseWholeNumberNamedParameter(const Value &value, const char *function_name, const char *parameter_name) {
-	auto &type = value.type();
-	bool is_whole = type.IsIntegral();
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		// Converting to DOUBLE can discard fractional digits before we check them.
-		auto scale_factor = Hugeint::POWERS_OF_TEN[DecimalType::GetScale(type)];
-		is_whole = IntegralValue::Get(value) % scale_factor == 0;
-	} else if (type.IsFloating()) {
-		auto number = value.GetValue<double>();
-		is_whole = std::isfinite(number) && std::floor(number) == number;
-	}
-	if (!is_whole) {
-		throw InvalidInputException("%s: '%s' must be a whole number, got %s", function_name, parameter_name,
-		                            value.ToString());
 	}
 	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
 }

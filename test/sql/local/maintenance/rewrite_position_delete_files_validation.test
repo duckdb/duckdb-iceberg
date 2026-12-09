@@ -5,6 +5,11 @@
 include test/sql/init_requires
 
 statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c') WITH ORDINALITY;
+----
+does not support WITH ORDINALITY
+
+statement error
 SELECT * FROM iceberg_rewrite_position_delete_files(NULL);
 ----
 'table_name' cannot be NULL

@@ -36,7 +36,6 @@ struct PositionDeleteRewriteFile {
 	//! Point into RewritePositionDeleteFilesPlan::manifest_list
 	const IcebergManifest *manifest = nullptr;
 	const IcebergManifestEntry *entry = nullptr;
-	sequence_number_t data_sequence_number = 0;
 };
 
 //! Delete files of one partition spec and partition, read and written together.
@@ -46,8 +45,6 @@ struct PositionDeleteRewriteGroup {
 	vector<PositionDeleteRewriteFile> files;
 	int64_t total_bytes = 0;
 	int64_t total_records = 0;
-	//! The output files keep the newest data sequence number of the inputs, like Iceberg Java
-	sequence_number_t max_data_sequence_number = 0;
 };
 
 struct RewritePositionDeleteFilesPlan {

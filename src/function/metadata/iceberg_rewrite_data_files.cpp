@@ -2,6 +2,8 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -25,11 +27,33 @@
 #include "maintenance/rewrite_data_files_planner.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 namespace {
 
 constexpr const char *REWRITE_DATA_FILES_NAME = "iceberg_rewrite_data_files";
+
+//! A count bound as BIGINT would round a fractional argument (e.g. -0.4 becomes 0), so the original value is checked
+//! for a finite whole number before it is narrowed.
+static int64_t ParseWholeNumberNamedParameter(const Value &value, const char *parameter_name) {
+	auto &type = value.type();
+	bool is_whole = type.IsIntegral();
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		// Converting to DOUBLE can discard fractional digits before we check them.
+		auto scale_factor = Hugeint::POWERS_OF_TEN[DecimalType::GetScale(type)];
+		is_whole = IntegralValue::Get(value) % scale_factor == 0;
+	} else if (type.IsFloating()) {
+		auto number = value.GetValue<double>();
+		is_whole = std::isfinite(number) && std::floor(number) == number;
+	}
+	if (!is_whole) {
+		throw InvalidInputException("iceberg_rewrite_data_files: '%s' must be a whole number, got %s", parameter_name,
+		                            value.ToString());
+	}
+	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+}
 
 static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, TableFunctionBindInput &input) {
 	RewriteDataFilesPlanInput result;
@@ -81,7 +105,7 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			if (val.IsNull()) {
 				throw InvalidInputException("iceberg_rewrite_data_files: 'delete_file_threshold' cannot be NULL");
 			}
-			auto value = ParseWholeNumberNamedParameter(val, REWRITE_DATA_FILES_NAME, "delete_file_threshold");
+			auto value = ParseWholeNumberNamedParameter(val, "delete_file_threshold");
 			if (value < 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'delete_file_threshold' must be >= 0, got %lld", value);
@@ -118,17 +142,16 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 	//! of the target, so an omitted threshold cannot violate the Spark ordering.
 	if (result.target_file_size_bytes) {
 		auto target = result.target_file_size_bytes.value();
-		auto min_size = result.min_file_size_bytes ? result.min_file_size_bytes.value() : (target * 3) / 4;
-		auto max_size = result.max_file_size_bytes ? result.max_file_size_bytes.value() : (target * 9) / 5;
-		if (target <= min_size) {
+		auto bounds = RewriteFileSizeBounds::Resolve(target, result.min_file_size_bytes, result.max_file_size_bytes);
+		if (target <= bounds.min) {
 			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be > "
 			                            "'min_file_size_bytes' (%lld)",
-			                            target, min_size);
+			                            target, bounds.min);
 		}
-		if (target >= max_size) {
+		if (target >= bounds.max) {
 			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be < "
 			                            "'max_file_size_bytes' (%lld)",
-			                            target, max_size);
+			                            target, bounds.max);
 		}
 	}
 	return result;

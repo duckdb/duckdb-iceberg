@@ -8,7 +8,6 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/parallel/thread_context.hpp"
-#include "duckdb/parser/parsed_data/copy_info.hpp"
 
 #include <roaring/roaring64.h>
 
@@ -24,7 +23,8 @@ struct IcebergTableMetadata;
 //! by `file_path` then `pos`, as the spec requires.
 class IcebergPositionDeleteWriter {
 public:
-	IcebergPositionDeleteWriter(ClientContext &context, const IcebergTableMetadata &metadata, string output_path);
+	IcebergPositionDeleteWriter(ClientContext &context, const IcebergTableMetadata &metadata,
+	                            const string &output_path);
 	IcebergPositionDeleteWriter(const IcebergPositionDeleteWriter &) = delete;
 	IcebergPositionDeleteWriter &operator=(const IcebergPositionDeleteWriter &) = delete;
 
@@ -32,10 +32,6 @@ public:
 	void AddDeletes(const string &data_file_path, const roaring::api::roaring64_bitmap_t &positions);
 	//! Finish the file and return the statistics of what was written.
 	const CopyFunctionFileStatistics &Finalize();
-
-	const string &GetOutputPath() const {
-		return output_path;
-	}
 
 	//! A new file name in the directory of the data file it holds deletes for.
 	static string DeleteFilePath(FileSystem &fs, const string &data_file_path, const string &format);
@@ -46,8 +42,6 @@ private:
 
 private:
 	ClientContext &context;
-	string output_path;
-	CopyInfo info;
 	optional_ptr<CopyFunctionCatalogEntry> copy_function;
 	unique_ptr<FunctionData> bind_data;
 	unique_ptr<GlobalFunctionData> global_state;
@@ -56,8 +50,6 @@ private:
 	unique_ptr<LocalFunctionData> local_state;
 	CopyFunctionFileStatistics stats;
 	DataChunk chunk;
-	//! Keeps the constant `file_path` value of the current chunk alive
-	Value file_path_value;
 	string last_data_file_path;
 	bool finalized = false;
 };

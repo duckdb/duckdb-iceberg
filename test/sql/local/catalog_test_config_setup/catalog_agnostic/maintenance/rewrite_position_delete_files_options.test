@@ -30,6 +30,14 @@ set variable file_size = (
     select max(file_size_in_bytes) from iceberg_files(my_datalake.default.rewrite_pd_options) where content = 1
 );
 
+# Multiplying this target by 9 overflows BIGINT, even though 180% of it fits.
+query IIII
+select n, added_delete_files_count, rewritten_bytes_count, added_bytes_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options',
+    target_file_size_bytes => 4000000000000000000) as r(n);
+----
+0	0	0	0
+
 query I
 select min(file_size_in_bytes) * 5 > max(file_size_in_bytes) * 4
 from iceberg_files(my_datalake.default.rewrite_pd_options) where content = 1;
@@ -124,6 +132,16 @@ select count(*), sum(id) from my_datalake.default.rewrite_pd_options_single;
 8	45
 
 # The table property sets the default target, which the size thresholds follow.
+statement ok
+call set_iceberg_table_properties(my_datalake.default.rewrite_pd_options_single,
+    {'write.delete.target-file-size-bytes': '6000000000000000000'});
+
+# The default upper bound exceeds every representable Iceberg file size.
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_options_single');
+----
+0	0	0	0
+
 statement ok
 call set_iceberg_table_properties(my_datalake.default.rewrite_pd_options_single,
     {'write.delete.target-file-size-bytes': '100'});

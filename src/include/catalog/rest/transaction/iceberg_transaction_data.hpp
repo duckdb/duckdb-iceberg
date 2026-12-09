@@ -84,6 +84,8 @@ private:
 	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
 	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
+	void AddDeleteFileSnapshot(IcebergSnapshotOperationType operation, partitioned_manifest_entry_map_t &&delete_files,
+	                           IcebergManifestDeletes &&altered_manifests, bool merge_action);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
 	void AddSnapshotUpdate(unique_ptr<IcebergAddSnapshot> add_snapshot, IcebergManifestDeletes &&altered_manifests,
 	                       bool merge_action);

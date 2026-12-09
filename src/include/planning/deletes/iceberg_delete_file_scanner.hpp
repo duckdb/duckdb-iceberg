@@ -67,7 +67,8 @@ struct IcebergDeleteScanResult {
 
 struct IcebergDeleteFileScanner {
 	static IcebergDeleteScanResult ScanFiles(const IcebergDeleteExecutionContext &context,
-	                                         const vector<IcebergDeleteScanEntry> &entries);
+	                                         const vector<IcebergDeleteScanEntry> &entries,
+	                                         bool verify_position_rewrite_inputs = false);
 };
 
 //! Materialized delete contents and synchronization for executing planned tasks.

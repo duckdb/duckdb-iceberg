@@ -76,8 +76,6 @@ public:
 	//! Equal for two value lists exactly when they hold the same values by partition field id, in any order. A NULL
 	//! value is kept apart from an empty string.
 	static string ValuesKey(const vector<IcebergPartitionInfo> &fields);
-	//! Equal for two partitions exactly when both the spec id and the values are equal.
-	string GroupKey() const;
 };
 
 struct IcebergDataFile {

@@ -1,4 +1,5 @@
 #include "maintenance/rewrite_data_files_planner.hpp"
+#include "maintenance/maintenance_options.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -64,21 +65,6 @@ int64_t ResolveTargetFileSizeBytes(const RewriteDataFilesPlanInput &input, const
 		return ParseTargetFileSizeProperty(it->second, "write.target-file-size-bytes");
 	}
 	return DEFAULT_TARGET_FILE_SIZE_BYTES;
-}
-
-//! Spark SizeBasedFileRewriter defaults: min = 75% of target, max = 180% of target.
-int64_t ResolveMinFileSizeBytes(const RewriteDataFilesPlanInput &input, int64_t target_file_size_bytes) {
-	if (input.min_file_size_bytes) {
-		return input.min_file_size_bytes.value();
-	}
-	return (target_file_size_bytes * 3) / 4;
-}
-
-int64_t ResolveMaxFileSizeBytes(const RewriteDataFilesPlanInput &input, int64_t target_file_size_bytes) {
-	if (input.max_file_size_bytes) {
-		return input.max_file_size_bytes.value();
-	}
-	return (target_file_size_bytes * 9) / 5;
 }
 
 bool BucketQualifies(const RewriteBucket &bucket, const RewriteDataFilesPlanInput &input,
@@ -678,8 +664,10 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		                              table_metadata.iceberg_version);
 	}
 	plan.target_file_size_bytes = ResolveTargetFileSizeBytes(input, table_metadata);
-	input.min_file_size_bytes = ResolveMinFileSizeBytes(input, plan.target_file_size_bytes);
-	input.max_file_size_bytes = ResolveMaxFileSizeBytes(input, plan.target_file_size_bytes);
+	auto bounds = RewriteFileSizeBounds::Resolve(plan.target_file_size_bytes, input.min_file_size_bytes,
+	                                             input.max_file_size_bytes);
+	input.min_file_size_bytes = bounds.min;
+	input.max_file_size_bytes = bounds.max;
 	if (input.min_file_size_bytes.value() > input.max_file_size_bytes.value()) {
 		throw InvalidInputException("iceberg_rewrite_data_files: resolved 'min_file_size_bytes' (%lld) must be <= "
 		                            "'max_file_size_bytes' (%lld)",

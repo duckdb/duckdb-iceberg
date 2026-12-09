@@ -42,10 +42,6 @@ string IcebergPartition::ValuesKey(const vector<IcebergPartitionInfo> &fields) {
 	return out;
 }
 
-string IcebergPartition::GroupKey() const {
-	return std::to_string(partition_spec_id) + "/" + ValuesKey(fields);
-}
-
 namespace {
 
 using std::optional;

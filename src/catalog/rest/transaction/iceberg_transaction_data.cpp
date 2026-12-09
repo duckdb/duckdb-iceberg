@@ -354,6 +354,19 @@ void IcebergTransactionData::AddSnapshotUpdate(unique_ptr<IcebergAddSnapshot> ad
 
 void IcebergTransactionData::AddDeleteSnapshot(partitioned_manifest_entry_map_t &&delete_files,
                                                IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+	AddDeleteFileSnapshot(IcebergSnapshotOperationType::DELETE, std::move(delete_files), std::move(altered_manifests),
+	                      merge_action);
+}
+
+void IcebergTransactionData::AddRewriteDeletesSnapshot(partitioned_manifest_entry_map_t &&delete_files,
+                                                       IcebergManifestDeletes &&replaced_files) {
+	AddDeleteFileSnapshot(IcebergSnapshotOperationType::REPLACE, std::move(delete_files), std::move(replaced_files),
+	                      false);
+}
+
+void IcebergTransactionData::AddDeleteFileSnapshot(IcebergSnapshotOperationType operation,
+                                                   partitioned_manifest_entry_map_t &&delete_files,
+                                                   IcebergManifestDeletes &&altered_manifests, bool merge_action) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);
 	VerifyNoSnapshotExpiration(updates, "Data changes");
@@ -361,29 +374,13 @@ void IcebergTransactionData::AddDeleteSnapshot(partitioned_manifest_entry_map_t 
 	auto &table_metadata = table_info.GetMetadata();
 	CacheExistingManifestList(guard, table_metadata);
 
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, IcebergSnapshotOperationType::DELETE);
+	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
 	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
 	// make sure we are still inserting into the current schema
 	if (table_metadata.current_snapshot_id) {
 		TableAddAssertCurrentSchemaId();
 	}
 	AddSnapshotUpdate(std::move(add_snapshot), std::move(altered_manifests), merge_action);
-}
-
-void IcebergTransactionData::AddRewriteDeletesSnapshot(partitioned_manifest_entry_map_t &&delete_files,
-                                                       IcebergManifestDeletes &&replaced_files) {
-	//! Serialize snapshot operations so transaction scans retain their insertion order.
-	lock_guard<mutex> guard(lock);
-	VerifyNoSnapshotExpiration(updates, "Data changes");
-	auto &table_metadata = table_info.GetMetadata();
-	CacheExistingManifestList(guard, table_metadata);
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, IcebergSnapshotOperationType::REPLACE);
-	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
-	// make sure we are still inserting into the current schema
-	if (table_metadata.current_snapshot_id) {
-		TableAddAssertCurrentSchemaId();
-	}
-	AddSnapshotUpdate(std::move(add_snapshot), std::move(replaced_files), false);
 }
 
 void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &&data_files,

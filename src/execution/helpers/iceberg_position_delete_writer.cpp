@@ -7,6 +7,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parser/parsed_data/copy_info.hpp"
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
@@ -14,9 +15,9 @@
 namespace duckdb {
 
 IcebergPositionDeleteWriter::IcebergPositionDeleteWriter(ClientContext &context, const IcebergTableMetadata &metadata,
-                                                         string output_path_p)
-    : context(context), output_path(std::move(output_path_p)), thread_context(context),
-      execution_context(context, thread_context, nullptr) {
+                                                         const string &output_path)
+    : context(context), thread_context(context), execution_context(context, thread_context, nullptr) {
+	CopyInfo info;
 	info.file_path = output_path;
 	info.format = "parquet";
 	info.is_from = false;
@@ -53,8 +54,7 @@ void IcebergPositionDeleteWriter::StartDataFile(const string &data_file_path) {
 	}
 	last_data_file_path = data_file_path;
 	// The file_path vector is constant, so one chunk carries the positions of one data file only.
-	file_path_value = Value(data_file_path);
-	chunk.data[0].Reference(file_path_value, count_t(STANDARD_VECTOR_SIZE));
+	chunk.data[0].Reference(Value(data_file_path), count_t(STANDARD_VECTOR_SIZE));
 }
 
 void IcebergPositionDeleteWriter::Sink(idx_t row_count) {
@@ -106,7 +106,7 @@ const CopyFunctionFileStatistics &IcebergPositionDeleteWriter::Finalize() {
 		throw InternalException("IcebergPositionDeleteWriter: Finalize called twice");
 	}
 	if (last_data_file_path.empty()) {
-		throw InternalException("IcebergPositionDeleteWriter: no deletes were added to '%s'", output_path);
+		throw InternalException("IcebergPositionDeleteWriter: no data file was added");
 	}
 	finalized = true;
 	auto &function = copy_function->function;

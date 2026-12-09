@@ -316,7 +316,8 @@ static vector<MultiFileColumnDefinition> BuildPositionalDeleteSchema() {
 
 static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
                                    const vector<reference<const IcebergDeleteScanEntry>> &scan_entries,
-                                   IcebergManifestEntryContentType content, IcebergDeleteScanResult &scan_result) {
+                                   IcebergManifestEntryContentType content, IcebergDeleteScanResult &scan_result,
+                                   bool verify_position_rewrite_inputs = false) {
 	if (scan_entries.empty()) {
 		return;
 	}
@@ -399,6 +400,10 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		}
 	}
 
+	vector<idx_t> records_read;
+	if (verify_position_rewrite_inputs) {
+		records_read.resize(scan_entries.size(), 0);
+	}
 	while (true) {
 		TableFunctionInput function_input(bind_data.get(), local_state.get(), global_state.get());
 		result.Reset();
@@ -413,6 +418,20 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 			                        scan_entries.size());
 		}
 		auto &scan_entry = scan_entries[file_idx].get();
+		if (verify_position_rewrite_inputs) {
+			if (records_read[file_idx] == 0) {
+				// A v2 delete can also carry the deleted row (Iceberg field 2147483544).
+				// The rewrite writer only emits file_path and pos, so replacing this file would lose data.
+				for (const auto &column : multi_file_local_state.job->reader->GetColumns()) {
+					if (!column.identifier.IsNull() && column.GetIdentifierFieldId() == 2147483544) {
+						throw NotImplementedException(
+						    "Cannot rewrite position delete file '%s': contains deleted row values",
+						    scan_entry.file.file_path);
+					}
+				}
+			}
+			records_read[file_idx] += result.size();
+		}
 		if (content == IcebergManifestEntryContentType::POSITION_DELETES) {
 			ScanPositionalDeleteFile(context, scan_entry, result);
 		} else {
@@ -420,12 +439,21 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 			                       *field_readers[file_idx]);
 		}
 	}
+	for (idx_t i = 0; i < records_read.size(); i++) {
+		const auto &file = scan_entries[i].get().file;
+		if (NumericCast<int64_t>(records_read[i]) != file.record_count) {
+			throw InvalidConfigurationException(
+			    "Position delete file '%s' has %llu records, manifest record count is %lld", file.file_path,
+			    records_read[i], file.record_count);
+		}
+	}
 }
 
 } // namespace
 
 IcebergDeleteScanResult IcebergDeleteFileScanner::ScanFiles(const IcebergDeleteExecutionContext &context,
-                                                            const vector<IcebergDeleteScanEntry> &entries) {
+                                                            const vector<IcebergDeleteScanEntry> &entries,
+                                                            bool verify_position_rewrite_inputs) {
 	IcebergDeleteScanResult result;
 	vector<reference<const IcebergDeleteScanEntry>> positional_delete_entries;
 	vector<reference<const IcebergDeleteScanEntry>> equality_delete_entries;
@@ -452,7 +480,7 @@ IcebergDeleteScanResult IcebergDeleteFileScanner::ScanFiles(const IcebergDeleteE
 		}
 	}
 	ScanParquetDeleteFiles(context, positional_delete_entries, IcebergManifestEntryContentType::POSITION_DELETES,
-	                       result);
+	                       result, verify_position_rewrite_inputs);
 	ScanParquetDeleteFiles(context, equality_delete_entries, IcebergManifestEntryContentType::EQUALITY_DELETES, result);
 	return result;
 }

@@ -215,12 +215,10 @@ vector<data_t> IcebergDelete::SerializeDeletionVector(const set<idx_t> &sorted_d
 IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &context, const string &filename,
                                                                IcebergDeleteFileInfo delete_file,
                                                                const set<idx_t> &sorted_deletes) const {
-	auto delete_file_path = delete_file.file_name;
-	IcebergPositionDeleteWriter writer(context, table.table_info.GetMetadata(), delete_file_path);
+	IcebergPositionDeleteWriter writer(context, table.table_info.GetMetadata(), delete_file.file_name);
 	writer.AddDeletes(filename, sorted_deletes);
 	auto &stats = writer.Finalize();
 
-	delete_file.file_name = delete_file_path;
 	delete_file.file_format = "parquet";
 	delete_file.delete_count = stats.row_count;
 	delete_file.file_size_bytes = stats.file_size_bytes;
@@ -235,7 +233,7 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg DELETE, wrote positional_delete_file '%s' for data_file '%s', delete_count=%llu, "
 	           "file_size=%llu bytes",
-	           delete_file_path, filename, stats.row_count, stats.file_size_bytes);
+	           delete_file.file_name, filename, stats.row_count, stats.file_size_bytes);
 	return delete_file;
 }
 

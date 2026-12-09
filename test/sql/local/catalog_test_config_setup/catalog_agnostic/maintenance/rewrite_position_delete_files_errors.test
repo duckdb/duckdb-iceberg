@@ -21,6 +21,17 @@ delete from my_datalake.default.rewrite_pd_errors where id = 1;
 statement ok
 set variable pd_errors_snapshots = (select count(*) from iceberg_snapshots(my_datalake.default.rewrite_pd_errors));
 
+statement ok
+begin transaction read only;
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors', rewrite_all => true);
+----
+read-only
+
+statement ok
+rollback;
+
 statement error
 call iceberg_rewrite_position_delete_files('my_datalake.default.does_not_exist');
 ----
