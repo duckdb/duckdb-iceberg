@@ -151,7 +151,7 @@ shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransa
 	Identifier name(namespace_items.back());
 	if (namespace_items.size() > 1) {
 		vector<string> parent_items(namespace_items.begin(), namespace_items.end() - 1);
-		auto parent_key = StringUtil::Join(parent_items, ".");
+		auto parent_key = StringUtil::Join(parent_items, IcebergSchemaEntry::NAMESPACE_DELIMITER);
 		parent = transaction.created_schemas.GetSharedEntry(parent_key);
 		if (!parent) {
 			auto transaction_parent = transaction.schemas.find(parent_key);
@@ -177,7 +177,7 @@ shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransa
 		}
 		next_oid_cleanup = MaxValue<idx_t>(64, namespace_oids.size() * 2);
 	}
-	auto &namespace_oid = namespace_oids[StringUtil::Join(namespace_items, ".")];
+	auto &namespace_oid = namespace_oids[StringUtil::Join(namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER)];
 	return make_shared_ptr<IcebergSchemaEntry>(catalog, info, std::move(namespace_items), std::move(parent),
 	                                           namespace_oid);
 }

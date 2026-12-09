@@ -44,13 +44,13 @@ void CommitResult::Throw(const string &url) const {
 
 vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
 	idx_t start = 0;
-	idx_t end = namespace_name.find(".", start);
+	idx_t end = namespace_name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, start);
 	vector<string> ret;
 	while (end != std::string::npos) {
 		auto nested_identifier = namespace_name.substr(start, end - start);
 		ret.push_back(nested_identifier);
 		start = end + 1;
-		end = namespace_name.find(".", start);
+		end = namespace_name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, start);
 	}
 	auto last_identifier = namespace_name.substr(start, end - start);
 	ret.push_back(last_identifier);
@@ -217,8 +217,10 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		ret.etag = result->headers.HasHeader("ETag") ? result->headers.GetHeaderValue("ETag") : etag;
 		DUCKDB_LOG(
 		    context, IcebergLogType, "Iceberg table '%s' is unchanged (HTTP 304); reusing cached metadata",
-		    IcebergLogType::Redact(context, StringUtil::Format("%s.%s.%s", catalog.GetName().GetIdentifierName(),
-		                                                       StringUtil::Join(namespace_items, "."), table_name)));
+		    IcebergLogType::Redact(
+		        context, StringUtil::Format("%s.%s.%s", catalog.GetName().GetIdentifierName(),
+		                                    StringUtil::Join(namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER),
+		                                    table_name)));
 		return ret;
 	}
 	if (result->status != HTTPStatusCode::OK_200) {
@@ -600,7 +602,7 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergCatalog &catal
 		return false;
 	}
 	// some catalogs only create a nested namespace inside an existing parent
-	auto parent_end = schema.rfind('.');
+	auto parent_end = schema.rfind(IcebergSchemaEntry::NAMESPACE_DELIMITER);
 	if (response->status == HTTPStatusCode::NotFound_404 && parent_end != string::npos) {
 		auto parent = schema.substr(0, parent_end);
 		if (!VerifySchemaExistence(context, catalog, parent)) {

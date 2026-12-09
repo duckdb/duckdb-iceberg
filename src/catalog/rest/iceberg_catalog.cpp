@@ -169,7 +169,7 @@ string IcebergCatalog::GetNamespaceKey(const vector<Identifier> &schema_path, id
 			continue;
 		}
 		if (!result.empty()) {
-			result += ".";
+			result += IcebergSchemaEntry::NAMESPACE_DELIMITER;
 		}
 		result += schema_path[i].GetIdentifierName();
 	}
