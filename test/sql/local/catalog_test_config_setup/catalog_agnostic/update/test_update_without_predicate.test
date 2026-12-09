@@ -8,6 +8,9 @@ require-env FORMAT_V3_SUPPORT
 
 include test/sql/init_requires
 
+statement ok
+SET VARIABLE cow_update_server_side_planning = current_setting('iceberg_use_server_side_scan_planning');
+
 foreach mode copy-on-write merge-on-read
 
 foreach version 2 3
@@ -31,6 +34,11 @@ DELETE FROM my_datalake.default.cow_update_all WHERE id % 10 = 0;
 ----
 20
 
+# V2 server plans omit the file_path bounds that identify file-scoped position deletes.
+# Plan the V2 rewrite client-side so it can remove those delete files with their data files.
+statement ok
+SET iceberg_use_server_side_scan_planning = ({version} != 2 AND getvariable('cow_update_server_side_planning'));
+
 # Only the UPDATE's own scan runs: no join with the table, no anti join
 query II
 EXPLAIN UPDATE my_datalake.default.cow_update_all SET payload = payload || '!';
@@ -42,6 +50,9 @@ query I
 UPDATE my_datalake.default.cow_update_all SET payload = payload || '!';
 ----
 180
+
+statement ok
+SET iceberg_use_server_side_scan_planning = getvariable('cow_update_server_side_planning');
 
 query III
 SELECT count(*), count(*) FILTER (WHERE id % 10 = 0), count(*) FILTER (WHERE NOT ends_with(payload, '!'))

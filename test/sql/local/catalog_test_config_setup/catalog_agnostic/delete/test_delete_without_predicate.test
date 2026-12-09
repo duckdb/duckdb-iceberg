@@ -8,6 +8,9 @@ require-env FORMAT_V3_SUPPORT
 
 include test/sql/init_requires
 
+statement ok
+SET VARIABLE cow_delete_server_side_planning = current_setting('iceberg_use_server_side_scan_planning');
+
 foreach mode copy-on-write merge-on-read
 
 foreach version 2 3
@@ -39,6 +42,11 @@ SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_all) WHERE 
 ----
 2
 
+# V2 server plans omit the file_path bounds that identify file-scoped position deletes.
+# Plan the V2 rewrite client-side so it can remove those delete files with their data files.
+statement ok
+SET iceberg_use_server_side_scan_planning = ({version} != 2 AND getvariable('cow_delete_server_side_planning'));
+
 # Only the DELETE's own scan runs: no join with the table, no anti join, and with merge-on-read no delete file
 query II
 EXPLAIN DELETE FROM my_datalake.default.cow_delete_all;
@@ -50,6 +58,9 @@ query I
 DELETE FROM my_datalake.default.cow_delete_all;
 ----
 180
+
+statement ok
+SET iceberg_use_server_side_scan_planning = getvariable('cow_delete_server_side_planning');
 
 query I
 SELECT count(*) FROM my_datalake.default.cow_delete_all;
