@@ -1104,16 +1104,6 @@ IcebergCopyOptions IcebergInsert::GetCopyOptions(ClientContext &context, const I
 	// Always use native parquet geometry for writing
 	info->options["geoparquet_version"].emplace_back("NONE");
 
-	auto &fs = FileSystem::GetFileSystem(context);
-	// data_path is empty while a CTAS is being planned, because its table does not have a location yet
-	if (!copy_input.data_path.empty() && !fs.IsRemoteFile(copy_input.data_path)) {
-		// create data path if it does not yet exist
-		try {
-			fs.CreateDirectoriesRecursive(copy_input.data_path);
-		} catch (...) {
-		}
-	}
-
 	// Bind Copy Function
 	CopyFunctionBindInput bind_input(*info);
 
@@ -1155,6 +1145,7 @@ IcebergCopyOptions IcebergInsert::GetCopyOptions(ClientContext &context, const I
 	result.file_path = copy_input.data_path;
 	// A filesystem can throw if it has been disabled, so skip if the path is empty (namely for CTAS)
 	if (!result.file_path.empty()) {
+		auto &fs = FileSystem::GetFileSystem(context);
 		StripTrailingSeparator(fs, result.file_path);
 	}
 	result.file_extension = file_format;
