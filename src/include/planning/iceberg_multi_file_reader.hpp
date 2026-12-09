@@ -105,6 +105,10 @@ public:
 	static bool SupportsDataFileFormat(const string &file_format);
 	static OpenFileInfo FileInfo(const IcebergDataFileDescriptor &file);
 	static vector<PartitionStatistics> IcebergGetPartitionStats(ClientContext &context, GetPartitionStatsInput &input);
+	//! Prepare one file's columns for projection by field ID, applying the table's name mapping to ID-less files.
+	static void ResolveFieldIds(ClientContext &context, vector<MultiFileColumnDefinition> &columns,
+	                            const vector<IcebergFieldMapping> &mappings,
+	                            optional_ptr<unordered_set<int32_t>> local_ids = nullptr);
 
 public:
 	shared_ptr<MultiFileList> CreateFileList(ClientContext &context, const vector<string> &paths,
