@@ -115,10 +115,60 @@ struct LoadTableCacheTest {
 	string root;
 	DuckDB database;
 	Connection connection;
-	const string key = "default.t";
+	const string key = IcebergTable::GetTableKey({"default"}, "t");
 };
 
 } // namespace
+
+TEST_CASE("Iceberg table keys preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
+	auto dotted_table = IcebergTable::GetTableKey({"sales"}, "eu.orders");
+	auto dotted_namespace = IcebergTable::GetTableKey({"sales.eu"}, "orders");
+	CHECK(dotted_table != dotted_namespace);
+	CHECK(dotted_table == IcebergTable::GetTableKey({"sales"}, "eu.orders"));
+	CHECK(IcebergTable::GetTableKey({}, "sales.orders") != IcebergTable::GetTableKey({"sales"}, "orders"));
+	CHECK(IcebergTable::GetTableKey({}, "orders") != IcebergTable::GetTableKey({""}, "orders"));
+
+	auto nested = IcebergTable::GetTableKey({"sales", "eu"}, "orders");
+	CHECK(nested != dotted_namespace);
+	auto separator = IcebergAttachOptions().namespace_separator;
+	CHECK(nested != IcebergTable::GetTableKey({"sales" + separator + "eu"}, "orders"));
+	CHECK(IcebergTable::GetTableKey({"sales.eu", "west.co"}, "orders") !=
+	      IcebergTable::GetTableKey({"sales.eu\".\"west.co"}, "orders"));
+}
+
+TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[iceberg_cache][iceberg_table_key]") {
+	LoadTableCacheTest test;
+	auto &catalog = test.Catalog();
+	auto &context = *test.connection.context;
+	auto &cache = catalog.table_request_cache;
+	catalog.attach_options.max_table_staleness_micros = 3600000000ULL;
+	auto first = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(first);
+	auto wire = first->result.Copy();
+	wire.metadata.table_uuid = UUID::ToString(UUID::GenerateRandomUUID());
+	auto second = make_shared_ptr<const IcebergLoadTableResponse>(std::move(wire));
+
+	auto sales = catalog.GetSchemas().MakeEntry(context, {"sales"});
+	IcebergTable table(catalog, *sales, "eu.orders", first);
+	auto table_key = table.GetTableKey();
+	auto other_key = IcebergTable::GetTableKey({"sales.eu"}, "orders");
+	auto load = cache.BeginLoad(table_key);
+	auto other_load = cache.BeginLoad(other_key);
+	REQUIRE(load->TryPublish(first, "\"A\""));
+	REQUIRE(other_load->TryPublish(second, "\"B\""));
+	auto lookup = [&](const string &key) {
+		shared_ptr<const IcebergLoadTableResponse> response;
+		cache.Get(context, key,
+		          [&](shared_ptr<const IcebergLoadTableResponse> cached) { response = std::move(cached); });
+		return response;
+	};
+	REQUIRE(lookup(table_key) == first);
+	REQUIRE(lookup(other_key) == second);
+
+	cache.EvictIfCurrent(table);
+	CHECK_FALSE(lookup(table_key));
+	CHECK(lookup(other_key) == second);
+}
 
 TEST_CASE("LoadTable revalidation retains its response when the cache is replaced", "[iceberg_cache]") {
 	LoadTableCacheTest test;
