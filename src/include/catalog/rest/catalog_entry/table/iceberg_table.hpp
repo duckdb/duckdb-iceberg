@@ -79,8 +79,8 @@ public:
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);
 
-	static string GetTableKey(const IcebergCatalog &catalog, const vector<string> &namespace_items,
-	                          const string &table_name);
+	//! Catalog-local identity shared by table and view lookups.
+	static string GetTableKey(const vector<string> &namespace_items, const string &table_name);
 	string GetTableKey() const;
 	IcebergTableMetadata CreateMetadataFromLog(ClientContext &context, timestamp_ms_t transaction_start_ms,
 	                                           timestamp_ms_t metadata_cutoff_ms) const;

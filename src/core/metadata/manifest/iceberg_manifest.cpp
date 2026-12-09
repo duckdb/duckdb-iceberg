@@ -655,7 +655,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 	if (entry_metadata.format_version < 2) {
 		throw NotImplementedException("Writing Iceberg V%d manifests is not supported", entry_metadata.format_version);
 	}
-	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.schema_id);
+	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.GetSchemaIdForWrite());
 	auto manifest_metadata = GetManifestMetadataMap(table_metadata, entry_metadata);
 	auto manifest_format_version = entry_metadata.format_version;
 	D_ASSERT(!manifest_entries.empty());
