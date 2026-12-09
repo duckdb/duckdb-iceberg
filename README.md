@@ -30,6 +30,13 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
+## V4 appends
+
+On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
+or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
+publishes a Parquet root that tracks the new data files directly. An upgraded
+table retains its earlier snapshots, data manifests and delete manifests.
+
 ## Tracking written data files
 
 Set `iceberg_store_written_files = true` before a write to collect the data files it

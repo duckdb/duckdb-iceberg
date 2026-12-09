@@ -56,8 +56,8 @@ void IcebergTable::VerifyReadEncryptionSupported() const {
 	}
 }
 
-void IcebergTable::VerifyWriteSupported() const {
-	GetMetadata().RequireWritableVersion();
+void IcebergTable::VerifyWriteSupported(int32_t max_version) const {
+	GetMetadata().RequireWritableVersion(max_version);
 	for (auto &sse_type : GetS3EncryptionTypes()) {
 		if (!StringUtil::CIEquals(sse_type, "none")) {
 			throw NotImplementedException("Cannot write to Iceberg table '%s': the catalog requests S3 server-side "
@@ -830,7 +830,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 	const char *scope_source;
 	auto data_path = GetMetadata().table_properties.find("write.data.path");
 	if (data_path != GetMetadata().table_properties.end()) {
-		storage_scope = data_path->second;
+		storage_scope = GetMetadata().GetDataPath(fs);
 		scope_source = "write.data.path";
 	} else {
 		storage_scope = GetMetadata().GetLocation();

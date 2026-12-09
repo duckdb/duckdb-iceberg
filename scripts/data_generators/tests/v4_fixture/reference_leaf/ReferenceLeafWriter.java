@@ -143,7 +143,7 @@ public class ReferenceLeafWriter {
         commit(root, snapshotId, DataOperations.OVERWRITE, Map.of("removed-equality-delete-files", "1"));
     }
 
-    private List<TrackedFile> readRoot(Snapshot snapshot) throws IOException {
+    public List<TrackedFile> readRoot(Snapshot snapshot) throws IOException {
         TableMetadata base = ops.current();
         ManifestFile root = RootManifestFile.from(snapshot, base.location(), ops.io());
         List<TrackedFile> files = new ArrayList<>();

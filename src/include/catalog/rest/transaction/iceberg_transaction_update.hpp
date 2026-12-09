@@ -19,7 +19,7 @@ public:
 
 public:
 	IcebergTable &CreateTable(const string &table_key, IcebergTable &&table);
-	IcebergTable &GetOrInitializeTable(const IcebergTable &table);
+	IcebergTable &GetOrInitializeTable(const IcebergTable &table, int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 	bool HasUpdates() const;
 
 public:

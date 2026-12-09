@@ -2,7 +2,9 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/database.hpp"
 
@@ -17,9 +19,21 @@ static IcebergSnapshot CreateSnapshot(ClientContext &context, const IcebergTable
 	snapshot.timestamp_ms = Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp());
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto uuid = UUID::ToString(UUID::GenerateRandomUUID());
-	snapshot.manifest_list = fs.JoinPath(metadata.GetMetadataPath(fs),
-	                                     "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid + ".avro");
+	auto base = fs.JoinPath(metadata.GetMetadataPath(fs), "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid);
+	if (metadata.iceberg_version >= 4) {
+		if (operation != IcebergSnapshotOperationType::APPEND) {
+			throw NotImplementedException("Only append snapshots can be written to Iceberg V4 tables");
+		}
+		snapshot.root_manifest = IcebergRootManifestRef {
+		    IcebergUtils::RelativizeLocation(metadata.location, base + ".parquet"), nullopt, nullopt};
+	} else {
+		snapshot.manifest_list = base + ".avro";
+	}
 	if (parent) {
+		if (snapshot.root_manifest && snapshot.timestamp_ms.value <= parent->timestamp_ms.value &&
+		    !TryAddOperator::Operation(parent->timestamp_ms.value, int64_t(1), snapshot.timestamp_ms.value)) {
+			throw InvalidConfigurationException("Iceberg parent snapshot timestamp cannot be advanced");
+		}
 		snapshot.parent_snapshot_id = parent->snapshot_id;
 		snapshot.metrics = IcebergSnapshotMetrics(*parent);
 	}
@@ -32,10 +46,14 @@ IcebergSnapshotWriter::IcebergSnapshotWriter(ClientContext &context, const Icebe
                                              vector<string> &created_metadata_files,
                                              optional_ptr<const IcebergSnapshot> parent)
     : context(context), table_metadata(table_metadata), db(DatabaseInstance::GetDatabase(context)),
-      avro_copy(IcebergUtils::GetCopyFunction(context, "avro").function),
+      metadata_copy(
+          IcebergUtils::GetCopyFunction(context, table_metadata.iceberg_version >= 4 ? "parquet" : "avro").function),
       created_metadata_files(created_metadata_files),
       snapshot(CreateSnapshot(context, table_metadata, schema_id, operation, sequence_number, parent)),
       manifest_list(snapshot.manifest_list), row_ids(row_ids) {
+	if (parent) {
+		parent_root = parent->root_manifest;
+	}
 }
 
 void IcebergSnapshotWriter::AddExistingManifest(IcebergManifestListEntry manifest) {
@@ -66,12 +84,44 @@ IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergM
 		manifest.min_sequence_number = manifest.sequence_number;
 	}
 	created_metadata_files.push_back(path);
-	auto length = manifest_file::WriteToFile(table_metadata, metadata, entries, path, avro_copy, db, context);
+	auto length = manifest_file::WriteToFile(table_metadata, metadata, entries, path, metadata_copy, db, context);
 	IcebergManifestFile file(std::move(path), length, snapshot.snapshot_id, std::move(manifest));
 	return IcebergManifestListEntry(std::move(file), std::move(metadata), std::move(entries));
 }
 
 void IcebergSnapshotWriter::WriteManifest(const IcebergPendingManifest &pending) {
+	if (snapshot.root_manifest) {
+		snapshot.metrics.AddManifestEntries(pending.GetMetadata().content, pending.GetEntries());
+		const auto spec = table_metadata.FindPartitionSpecById(pending.GetMetadata().partition_spec_id);
+		if (!spec) {
+			throw InvalidConfigurationException("Missing partition spec %d for V4 append",
+			                                    pending.GetMetadata().partition_spec_id);
+		}
+		for (const auto &entry : pending.GetEntries()) {
+			if (entry.status != IcebergManifestEntryStatusType::ADDED ||
+			    entry.data_file.content != IcebergManifestEntryContentType::DATA) {
+				throw InternalException("V4 appends require added data files");
+			}
+			const auto &file = entry.data_file;
+			IcebergTrackedDataFile tracked;
+			tracked.location = IcebergUtils::RelativizeLocation(table_metadata.location, file.file_path);
+			tracked.file_format = file.file_format;
+			tracked.file_size_in_bytes = file.file_size_in_bytes;
+			tracked.record_count = file.record_count;
+			tracked.sort_order_id = file.sort_order_id;
+			if (spec->IsPartitioned()) {
+				tracked.spec_id = spec->spec_id;
+				tracked.partition = file.partition_info;
+			}
+			tracked.tracking.status = IcebergTrackingStatus::ADDED;
+			tracked.tracking.snapshot_id = snapshot.snapshot_id;
+			tracked.tracking.sequence_number = snapshot.sequence_number;
+			tracked.tracking.file_sequence_number = snapshot.sequence_number;
+			tracked.tracking.first_row_id = row_ids.AllocateDataFile(file.record_count);
+			direct_files.push_back(std::move(tracked));
+		}
+		return;
+	}
 	optional<int64_t> first_row_id;
 	if (table_metadata.iceberg_version >= 3) {
 		first_row_id = row_ids.AllocateManifest(pending);
@@ -96,13 +146,24 @@ void IcebergSnapshotWriter::SetTotalFilesSize(int64_t total_files_size) {
 }
 
 IcebergWrittenSnapshot IcebergWrittenSnapshot::Create(IcebergSnapshotWriter writer) {
-	writer.created_metadata_files.push_back(writer.snapshot.manifest_list);
-	manifest_list::WriteToFile(writer.table_metadata, writer.manifest_list, writer.avro_copy, writer.db,
-	                           writer.context);
+	vector<IcebergManifestListEntry> manifests;
+	if (writer.snapshot.root_manifest) {
+		auto &ref = *writer.snapshot.root_manifest;
+		auto path = IcebergUtils::ResolveTableRelativeLocation(writer.table_metadata.location, ref.location);
+		writer.created_metadata_files.push_back(path);
+		ref.size_in_bytes = WriteIcebergRootManifest(writer.context, writer.metadata_copy, path, writer.table_metadata,
+		                                             writer.snapshot.GetSchemaId(), writer.parent_root,
+		                                             writer.manifest_list.GetManifestFilesConst(), writer.direct_files);
+	} else {
+		writer.created_metadata_files.push_back(writer.snapshot.manifest_list);
+		manifest_list::WriteToFile(writer.table_metadata, writer.manifest_list, writer.metadata_copy, writer.db,
+		                           writer.context);
+		manifests = writer.manifest_list.TakeManifestListEntries();
+	}
 	if (writer.table_metadata.iceberg_version >= 3) {
 		writer.row_ids.CompleteSnapshot(writer.snapshot);
 	}
-	return {std::move(writer.snapshot), writer.manifest_list.TakeManifestListEntries()};
+	return {std::move(writer.snapshot), std::move(manifests)};
 }
 
 } // namespace duckdb

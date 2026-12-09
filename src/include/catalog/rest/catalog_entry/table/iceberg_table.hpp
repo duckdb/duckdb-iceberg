@@ -75,7 +75,7 @@ public:
 	//! Verify if the catalog asks for unsupported read side encryption
 	void VerifyReadEncryptionSupported() const;
 	//! Check the table format and catalog encryption requirements before writing files.
-	void VerifyWriteSupported() const;
+	void VerifyWriteSupported(int32_t max_version = MAX_ICEBERG_WRITE_VERSION) const;
 	bool IsRenamed() const;
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);

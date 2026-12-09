@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/metadata/manifest/iceberg_pending_manifest.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/snapshot/iceberg_row_id_allocator.hpp"
 
@@ -10,7 +11,7 @@ class IcebergSnapshotWriter;
 
 //! Metadata files have been written, but publication is still the caller's responsibility.
 struct IcebergWrittenSnapshot {
-	//! Consume the writer and persist its manifest list. Publication remains with the caller.
+	//! Consume the writer and persist its snapshot root file. Publication remains with the caller.
 	static IcebergWrittenSnapshot Create(IcebergSnapshotWriter writer);
 
 	IcebergSnapshot snapshot;
@@ -49,11 +50,13 @@ private:
 	ClientContext &context;
 	const IcebergTableMetadata &table_metadata;
 	DatabaseInstance &db;
-	CopyFunction &avro_copy;
+	CopyFunction &metadata_copy;
 	//! Register paths before writing; the caller decides cleanup based on the publication outcome.
 	vector<string> &created_metadata_files;
 	IcebergSnapshot snapshot;
 	IcebergManifestList manifest_list;
+	optional<IcebergRootManifestRef> parent_root;
+	vector<IcebergTrackedDataFile> direct_files;
 	IcebergRowIdAllocator &row_ids;
 };
 

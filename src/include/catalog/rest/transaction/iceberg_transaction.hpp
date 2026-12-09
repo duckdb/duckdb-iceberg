@@ -224,9 +224,11 @@ private:
 //! Registers 'table_info' as changed in the transaction and applies 'callback' to its transaction-local state, while
 //! holding IcebergTransaction::table_update_lock. The lock is not recursive: 'callback' must not call ApplyTableUpdate
 void ApplyTableUpdate(IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
-                      const std::function<void(IcebergTable &)> &callback);
+                      const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 //! The same for a caller that holds the lock already: 'table_update_guard' has to own table_update_lock
 void ApplyTableUpdate(unique_lock<mutex> &table_update_guard, IcebergTable &table_info,
-                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback);
+                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 
 } // namespace duckdb

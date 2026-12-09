@@ -153,6 +153,10 @@ static vector<MultiFileColumnDefinition> BuildManifestListSchema(const IcebergTa
 		first_row_id.default_expression = ConstantExpression::FromValue(Value(first_row_id.type));
 		schema.push_back(first_row_id);
 	}
+	MultiFileColumnDefinition key_metadata("key_metadata", LogicalType::BLOB);
+	key_metadata.identifier = Value::INTEGER(KEY_METADATA);
+	key_metadata.default_expression = ConstantExpression::FromValue(Value(key_metadata.type));
+	schema.push_back(std::move(key_metadata));
 	return schema;
 }
 

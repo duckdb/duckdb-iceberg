@@ -40,10 +40,10 @@ namespace duckdb {
 static void SetDefaultFormatVersion(ClientContext &context, SetScope scope, Value &parameter) {
 	auto version = parameter.GetValue<uint64_t>();
 	if (version == 1) {
-		throw NotImplementedException("Writing Iceberg tables with format-version 1 is not supported, use 2 or 3");
+		throw NotImplementedException("Writing Iceberg tables with format-version 1 is not supported, use 2, 3 or 4");
 	}
-	if (version < 2 || version > 3) {
-		throw InvalidConfigurationException("'%s' must be 2 or 3, got %llu", DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
+	if (version < 2 || version > MAX_ICEBERG_APPEND_VERSION) {
+		throw InvalidConfigurationException("'%s' must be 2, 3 or 4, got %llu", DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
 		                                    version);
 	}
 }
@@ -138,7 +138,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	config.AddExtensionOption(
 	    DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
 	    "The Iceberg format version used when creating a new table without an explicit 'format-version' property. "
-	    "Valid values are 2 and 3.",
+	    "Valid values are 2, 3 and 4.",
 	    LogicalType::UBIGINT, Value::UBIGINT(DEFAULT_ICEBERG_FORMAT_VERSION), SetDefaultFormatVersion);
 	config.AddExtensionOption(
 	    "iceberg_use_metadata_log",

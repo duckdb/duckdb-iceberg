@@ -67,6 +67,9 @@ static optional<int64_t> LoadExistingManifestList(ClientContext &context, const 
 		return {};
 	}
 	optional<int64_t> base_snapshot_id = current_snapshot->snapshot_id;
+	if (current_snapshot->root_manifest) {
+		return base_snapshot_id;
+	}
 
 	IcebergSnapshotScanInfo snapshot_info;
 	snapshot_info.snapshot = current_snapshot;

@@ -107,10 +107,17 @@ IcebergTrackedManifestHeader ReadHeader(ClientContext &context, const OpenFileIn
 } // namespace
 
 struct ParquetManifestScan {
-	ParquetManifestScan(ClientContext &context, const OpenFileInfo &file)
+	ParquetManifestScan(ClientContext &context, const OpenFileInfo &file,
+	                    optional_ptr<vector<MultiFileColumnDefinition>> projected_columns)
 	    : context(context), path(file.path), scan(context, "parquet_scan", file, ScanOptions()),
 	      decoder(scan.bind->Cast<MultiFileBindData>().initial_reader->GetColumns()) {
 		auto projection = decoder.column_ids;
+		if (projected_columns) {
+			auto &columns = scan.bind->Cast<MultiFileBindData>().initial_reader->GetColumns();
+			for (auto id : projection) {
+				projected_columns->push_back(columns[id]);
+			}
+		}
 		projection.push_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
 		scan.Initialize(context, projection);
 	}
@@ -145,8 +152,9 @@ struct ParquetManifestScan {
 	idx_t position = 0;
 };
 
-ParquetManifestReader::ParquetManifestReader(ClientContext &context, const OpenFileInfo &file)
-    : header(ReadHeader(context, file)), scan(make_uniq<ParquetManifestScan>(context, file)) {
+ParquetManifestReader::ParquetManifestReader(ClientContext &context, const OpenFileInfo &file,
+                                             optional_ptr<vector<MultiFileColumnDefinition>> projected_columns)
+    : header(ReadHeader(context, file)), scan(make_uniq<ParquetManifestScan>(context, file, projected_columns)) {
 }
 
 ParquetManifestReader::~ParquetManifestReader() = default;
@@ -157,6 +165,11 @@ idx_t ParquetManifestReader::RowsRead() const {
 
 bool ParquetManifestReader::ReadEntries(vector<IcebergTrackedDataFile> &entries) {
 	return scan->Read(entries);
+}
+
+optional_ptr<DataChunk> ParquetManifestReader::ReadRootChunk(vector<IcebergTrackedFile> &entries) {
+	entries.clear();
+	return scan->Read(entries) ? &scan->scan.chunk : nullptr;
 }
 
 IcebergRootManifest ParquetManifestReader::ReadRoot(ClientContext &context, const OpenFileInfo &file) {

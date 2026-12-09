@@ -452,12 +452,15 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
 		if (!written_files.empty() ||
 		    (ctas_copy_op && table_info.transaction_data && table_info.transaction_data->replaces_table)) {
-			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
-				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-				IcebergManifestDeletes empty_deletes;
-				transaction_data.AddSnapshot(IcebergSnapshotOperationType::APPEND, std::move(written_files),
-				                             std::move(empty_deletes), merge_action);
-			});
+			ApplyTableUpdate(
+			    table_info, iceberg_transaction,
+			    [&](IcebergTable &tbl) {
+				    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+				    IcebergManifestDeletes empty_deletes;
+				    transaction_data.AddSnapshot(IcebergSnapshotOperationType::APPEND, std::move(written_files),
+				                                 std::move(empty_deletes), merge_action);
+			    },
+			    MAX_ICEBERG_APPEND_VERSION);
 		}
 	}
 	auto operation = IcebergWriteOperation::INSERT;
@@ -1354,13 +1357,13 @@ PhysicalOperator &IcebergCatalog::PlanInsert(ClientContext &context, PhysicalPla
 		plan = planner.ResolveDefaultsProjection(op, *plan);
 	}
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_APPEND_VERSION);
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info, MAX_ICEBERG_APPEND_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	if (table_metadata.iceberg_version < 2) {
 		throw NotImplementedException("Insert into Iceberg V%d tables", table_metadata.iceberg_version);
@@ -1414,8 +1417,8 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
-			if (version > MAX_ICEBERG_WRITE_VERSION) {
-				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_WRITE_VERSION);
+			if (version > MAX_ICEBERG_APPEND_VERSION) {
+				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_APPEND_VERSION);
 			}
 			metadata->iceberg_version = version;
 		} else if (!StringUtil::CIEquals(option.first, "location")) {

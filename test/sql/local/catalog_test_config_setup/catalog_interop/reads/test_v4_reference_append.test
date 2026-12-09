@@ -83,12 +83,10 @@ SELECT * FROM iceberg_metadata(my_datalake.v4_fixture.reference_append);
 ----
 <REGEX>:.*inspection is not supported for a Parquet root manifest.*
 
-statement error
+statement ok
 EXPLAIN INSERT INTO my_datalake.v4_fixture.reference_append (id) VALUES (99);
-----
-<REGEX>:.*Iceberg format-version 4 tables are read-only.*
 
 statement error
 SELECT * FROM iceberg_remove_orphan_files('my_datalake.v4_fixture.reference_append', dry_run => true);
 ----
-<REGEX>:.*Iceberg format-version 4 tables are read-only.*
+<REGEX>:.*This operation is not supported for Iceberg format-version 4 tables.*
