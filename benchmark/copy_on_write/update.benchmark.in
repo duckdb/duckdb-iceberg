@@ -1,0 +1,21 @@
+# name: ${FILE_PATH}
+# description: Copy-on-write UPDATE of ${LOCALITY} rows of a v${FORMAT_VERSION} table
+# group: [copy_on_write]
+
+name Copy-on-write UPDATE - ${LOCALITY} - v${FORMAT_VERSION}
+group copy_on_write
+subgroup update
+
+include benchmark/copy_on_write/load.benchmark.in
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+UPDATE my_datalake.default.${TABLE} SET v = 'updated' WHERE ${PREDICATE};
+
+result_query IIII
+SELECT (SELECT * FROM __answer), count(*), count(*) FILTER (WHERE v = 'updated'),
+    (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
+FROM my_datalake.default.${TABLE};
+----
+${EXPECTED}	2000000	${EXPECTED}	0

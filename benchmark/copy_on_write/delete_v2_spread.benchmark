@@ -1,0 +1,12 @@
+# name: benchmark/copy_on_write/delete_v2_spread.benchmark
+# description: Copy-on-write DELETE of 50% of the rows, spread over every data file, v2
+# group: [copy_on_write]
+
+template benchmark/copy_on_write/delete.benchmark.in
+OPERATION=delete
+FORMAT_VERSION=2
+LOCALITY=spread
+TABLE=cow_delete_v2_spread
+PREDICATE=(id * 7919) % 10007 < 5004
+EXPECTED=1000099
+REMAINING=999901

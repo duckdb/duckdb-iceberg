@@ -1,0 +1,54 @@
+# name: benchmark/copy_on_write/load.benchmark.in
+# description: Shared setup of the copy-on-write benchmarks: one table, its write mode and the rollback after each run
+# group: [copy_on_write]
+
+require avro
+
+require parquet
+
+require iceberg
+
+require httpfs
+
+# 2,000,000 rows in 8 data files of 250,000 rows each, ids in increasing order, so a predicate on a prefix of the
+# ids touches only the leading files. The operation's write mode is copy-on-write, so every run rewrites the data
+# files it touches and writes no delete files. After each run the table is rolled back to the loaded snapshot, so
+# every run changes the same rows in the same files.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.${TABLE};
+CREATE TABLE my_datalake.default.${TABLE} (id BIGINT, k INTEGER, v VARCHAR)
+WITH ('format-version' = '${FORMAT_VERSION}', 'write.${OPERATION}.mode' = 'copy-on-write');
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(0, 250000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(250000, 500000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(500000, 750000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(750000, 1000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1000000, 1250000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1250000, 1500000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1500000, 1750000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1750000, 2000000) t(i);
+DROP TABLE IF EXISTS my_datalake.default.${TABLE}_snapshot;
+CREATE TABLE my_datalake.default.${TABLE}_snapshot AS
+    SELECT snapshot_id::BIGINT snapshot_id
+    FROM iceberg_snapshots('my_datalake.default.${TABLE}')
+    ORDER BY sequence_number DESC
+    LIMIT 1;
+
+cleanup
+SET VARIABLE loaded_snapshot = (SELECT snapshot_id FROM my_datalake.default.${TABLE}_snapshot);
+SELECT * FROM iceberg_rollback_to_snapshot('my_datalake.default.${TABLE}', getvariable('loaded_snapshot'));

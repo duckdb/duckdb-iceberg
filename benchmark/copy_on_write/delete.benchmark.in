@@ -1,0 +1,21 @@
+# name: ${FILE_PATH}
+# description: Copy-on-write DELETE of ${LOCALITY} rows of a v${FORMAT_VERSION} table
+# group: [copy_on_write]
+
+name Copy-on-write DELETE - ${LOCALITY} - v${FORMAT_VERSION}
+group copy_on_write
+subgroup delete
+
+include benchmark/copy_on_write/load.benchmark.in
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+DELETE FROM my_datalake.default.${TABLE} WHERE ${PREDICATE};
+
+result_query III
+SELECT (SELECT * FROM __answer), count(*),
+    (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
+FROM my_datalake.default.${TABLE};
+----
+${EXPECTED}	${REMAINING}	0

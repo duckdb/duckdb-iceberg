@@ -1,0 +1,12 @@
+# name: benchmark/copy_on_write/update_v3_grouped.benchmark
+# description: Copy-on-write UPDATE of 10% of the rows, all in the first data file, v3
+# group: [copy_on_write]
+
+template benchmark/copy_on_write/update.benchmark.in
+OPERATION=update
+FORMAT_VERSION=3
+LOCALITY=grouped
+TABLE=cow_update_v3_grouped
+PREDICATE=id < 200000
+EXPECTED=200000
+REMAINING=1800000
