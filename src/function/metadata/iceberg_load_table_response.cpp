@@ -9,6 +9,7 @@
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
+#include "catalog/rest/api/api_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "catalog/rest/api/url_utils.hpp"
@@ -53,9 +54,7 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(ic_table_entry.name.GetIdentifierName()));
 
 	HTTPHeaders headers(*context.db);
-	if (ic_catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, ic_catalog.attach_options.access_mode);
 	unique_ptr<HTTPResponse> response =
 	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	if (!response->Success()) {

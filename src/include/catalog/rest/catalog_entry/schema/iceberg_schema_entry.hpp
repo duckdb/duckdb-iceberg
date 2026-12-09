@@ -54,9 +54,11 @@ public:
 	bool DoesExist() const {
 		return exists;
 	}
+	//! Delimiter between namespace levels in a DuckDB schema name.
+	static constexpr char NAMESPACE_DELIMITER[] = ".";
 	//! The levels joined with '.': the key of this namespace in the schema set and in transaction state
 	string GetNamespaceKey() const {
-		return StringUtil::Join(namespace_items, ".");
+		return StringUtil::Join(namespace_items, NAMESPACE_DELIMITER);
 	}
 
 private:

@@ -1710,6 +1710,7 @@
         "test/sql/cte/materialized/cte_runtime_filter_modes.test",
         "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
         "test/sql/join/inner/test_join_filter_precedence.test",
+        "test/sql/join/runtime_filter_nested_build_scheduling.test",
         "test/sql/join/runtime_filter_scheduling.test",
         "test/sql/optimizer/instr_zonemap_pruning.test",
         "test/sql/optimizer/late_materialization_table_filters.test",

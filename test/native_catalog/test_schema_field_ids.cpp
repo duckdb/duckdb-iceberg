@@ -58,7 +58,8 @@ TEST_CASE("An ID-less V1 manifest can only be rewritten under its writer schema"
 	header["schema"] = Value(R"({"type":"struct","fields":[{"id":1,"name":"id","required":false,"type":"int"}]})");
 
 	auto read_header = [&]() {
-		return IcebergManifestMetadata::FromAvroMetadata(header, "v1.avro", metadata, 0);
+		return IcebergManifestMetadata::FromAvroMetadata(header, "v1.avro", metadata,
+		                                                 IcebergManifest(0, IcebergManifestContentType::DATA, 0));
 	};
 	REQUIRE_FALSE(read_header().schema_id);
 	REQUIRE_THROWS_WITH(read_header().GetSchemaIdForWrite(), Catch::Contains("writer schema is absent"));

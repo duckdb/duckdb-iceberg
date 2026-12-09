@@ -19,6 +19,7 @@
 namespace duckdb {
 
 struct IcebergPartitionSpec;
+struct IcebergManifest;
 
 using sequence_number_t = int64_t;
 
@@ -89,11 +90,11 @@ public:
 	                                                 IcebergManifestContentType content,
 	                                                 optional<int32_t> partition_spec_id = nullopt);
 	//! The metadata of a manifest file, read from its Avro key-value metadata. 'path' names the manifest in errors.
-	//! 'manifest_list_spec_id' is the partition spec id the manifest list records for the manifest: a v1 manifest
-	//! without 'partition-spec-id' is read with the table's spec whose fields match its own 'partition-spec'.
+	//! A v1 manifest without 'partition-spec-id' uses the table spec matching its own 'partition-spec'.
+	//! The manifest-list descriptor supplies the content type when a v2+ writer omits it from the header.
 	static IcebergManifestMetadata FromAvroMetadata(const InsertionOrderPreservingMap<Value> &metadata,
 	                                                const string &path, const IcebergTableMetadata &table_metadata,
-	                                                int32_t manifest_list_spec_id);
+	                                                const IcebergManifest &descriptor);
 	int32_t GetSchemaIdForWrite() const;
 
 public:

@@ -237,6 +237,29 @@ SELECT 42;
 
 endloop
 
+# An empty schema is only an error when it is used. A table can still list one it no longer uses.
+statement ok
+COPY (SELECT json_merge_patch(getvariable('base_metadata'), '{"current-schema-id": 1, "schemas": [
+	{"schema-id": 0, "type": "struct", "fields": []},
+	{"schema-id": 1, "type": "struct", "fields": [{"id": 1, "name": "i", "type": "int", "required": false}]}]}'))
+TO '{TEST_DIR}/unused_empty_schema.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM iceberg_scan('{TEST_DIR}/unused_empty_schema.json');
+----
+0
+
+statement ok
+COPY (SELECT json_merge_patch(getvariable('base_metadata'), '{"current-schema-id": 0, "schemas": [
+	{"schema-id": 0, "type": "struct", "fields": []},
+	{"schema-id": 1, "type": "struct", "fields": [{"id": 1, "name": "i", "type": "int", "required": false}]}]}'))
+TO '{TEST_DIR}/used_empty_schema.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEST_DIR}/used_empty_schema.json');
+----
+Invalid Configuration Error: Iceberg schema 0 contains no fields
+
 # Name mappings must be validated before accessing untyped JSON values. A
 # non-string name with a nonzero JSON length previously caused a process crash.
 statement ok
