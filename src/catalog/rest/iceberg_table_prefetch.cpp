@@ -239,30 +239,30 @@ void IcebergTablePrefetch::ScheduleTables(ClientContext &context, IcebergCatalog
 			continue;
 		}
 		auto &schema = schema_entry->Cast<IcebergSchemaEntry>();
-		auto table_key = IcebergTable::GetTableKey(schema.namespace_items, table_name);
-		if (transaction.GetLatestTableState(table_key)) {
+		auto table_id = schema.GetEntryId(table_name);
+		if (transaction.GetLatestTableState(table_id)) {
 			continue;
 		}
 		auto existing = transaction.TryGetTablePrefetch();
-		if (existing && existing->pending.count(table_key)) {
+		if (existing && existing->pending.count(table_id)) {
 			continue;
 		}
 		if (catalog.attach_options.max_table_staleness_micros.IsValid() &&
-		    catalog.table_request_cache.Get(context, table_key, [](shared_ptr<const IcebergLoadTableResponse>) {})) {
+		    catalog.table_request_cache.Get(context, table_id, [](shared_ptr<const IcebergLoadTableResponse>) {})) {
 			continue;
 		}
 		auto &prefetch = transaction.GetTablePrefetch(context);
 		PendingLoad load;
-		load.publication = catalog.table_request_cache.BeginLoad(table_key);
+		load.publication = catalog.table_request_cache.BeginLoad(table_id);
 		load.result = prefetch.executor.Schedule(
-		    IcebergLoadTableRequest(schema.namespace_items, table_name, load.publication.get()));
-		prefetch.pending.emplace(std::move(table_key), std::move(load));
+		    IcebergLoadTableRequest(table_id.namespace_items, table_id.name, load.publication.get()));
+		prefetch.pending.emplace(std::move(table_id), std::move(load));
 	}
 }
 
-bool IcebergTablePrefetch::TryTakeResult(const string &table_key, IcebergLoadTableResult &result,
+bool IcebergTablePrefetch::TryTakeResult(const IcebergEntryId &table_id, IcebergLoadTableResult &result,
                                          unique_ptr<LoadTableCachePublication> &publication) {
-	auto entry = pending.find(table_key);
+	auto entry = pending.find(table_id);
 	if (entry == pending.end()) {
 		return false;
 	}

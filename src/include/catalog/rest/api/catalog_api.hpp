@@ -209,7 +209,7 @@ public:
 	                                       const IcebergSchemaEntry &schema);
 	static IcebergLoadViewResult GetView(ClientContext &context, IcebergCatalog &catalog,
 	                                     const IcebergSchemaEntry &schema, const string &view_name);
-	static void CommitNewView(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
+	static void CommitNewView(ClientContext &context, IcebergCatalog &catalog, const vector<string> &namespace_items,
 	                          const string &json_body);
 	static void CommitViewDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
 	                             const string &view_name);
