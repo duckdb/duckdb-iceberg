@@ -892,25 +892,19 @@ bool IcebergTable::HasTransactionUpdates() const {
 }
 
 void IcebergTable::RefreshFromCatalog(ClientContext &context) {
-	auto load = catalog.GetBackend().CreateTableLoad(
-	    context, IcebergEntryId(IcebergNamespace(schema.namespace_items), name), GetTableKey());
+	auto load = catalog.GetBackend().CreateTableLoad(IcebergEntryId(IcebergNamespace(schema.namespace_items), name));
 	auto result = load->Execute(context);
-	ApplyRefreshResult(context, std::move(result), *load);
-}
-
-void IcebergTable::ApplyRefreshResult(ClientContext &context,
-                                      IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> result,
-                                      IcebergTableLoad &load) {
 	if (result.error) {
 		result.error->Throw();
 	}
-	auto load_table_result = result.value;
 	schema_versions.clear();
 	dummy_entry.reset();
-	InitializeFromCatalogResponse(context, load_table_result);
-	initialization_source = nullptr;
-	if (load.Publish(std::move(result.value))) {
-		initialization_source = load_table_result;
+	InitializeFromCatalogResponse(context, std::move(result.value), load.get());
+}
+
+void IcebergTable::InvalidateCachedTable(bool dropped) const {
+	if (auto cache = catalog.GetBackend().GetTableCache()) {
+		cache->OnTableChanged(GetTableKey(), initialization_source.get(), dropped);
 	}
 }
 
@@ -1046,12 +1040,16 @@ IcebergTransactionData &IcebergTable::GetOrCreateTransactionData(IcebergTransact
 }
 
 void IcebergTable::InitializeFromCatalogResponse(ClientContext &context,
-                                                 shared_ptr<const IcebergLoadedTable> load_table_result) {
+                                                 shared_ptr<const IcebergLoadedTable> load_table_result,
+                                                 optional_ptr<IcebergTableLoad> load) {
 	table_metadata = load_table_result->GetMetadata(context, *this);
 	mutable_metadata.reset();
 	SetLoadTableResult(std::move(load_table_result));
 	D_ASSERT(!GetMetadata().GetSchemas().IsEmpty());
 	InitSchemaVersions();
+	if (load) {
+		initialization_source = load->Publish(std::move(initialization_source));
+	}
 }
 
 void IcebergTable::SetLoadTableResult(shared_ptr<const IcebergLoadedTable> response) {

@@ -413,10 +413,8 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		                           REMOVE_ORPHAN_FILES_NAME, name);
 	}
 	auto load_table = [&](optional_ptr<const IcebergTableMetadata> expected) {
-		auto load = catalog.GetBackend().CreateTableLoad(
-		    context, IcebergEntryId(IcebergNamespace(schema.namespace_items), name),
-		    IcebergTable::GetTableKey(catalog, schema.namespace_items, name));
-		auto load_result = load->Execute(context);
+		auto load_result =
+		    catalog.GetBackend().LoadTable(context, IcebergEntryId(IcebergNamespace(schema.namespace_items), name));
 		if (load_result.error) {
 			load_result.error->Throw();
 		}

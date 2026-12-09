@@ -106,6 +106,18 @@ struct IcebergBackendCapabilities {
 //! The type of a catalog backend, for typed access to the functionality of one backend type (Cast<T>())
 enum class IcebergBackendType : uint8_t { REST };
 
+//! Optional cache of loaded table generations. PrepareLoad reserves a place in publication order before a worker
+//! can start the load. The caller publishes only after initializing its table successfully.
+class IcebergTableCache {
+public:
+	virtual ~IcebergTableCache() = default;
+	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key) = 0;
+	virtual unique_ptr<IcebergTableLoad> PrepareLoad(IcebergEntryId id) = 0;
+	virtual void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) = 0;
+	virtual void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
+	                            bool dropped) = 0;
+};
+
 //! The part of an Iceberg catalog that differs per catalog type: the protocol to the catalog service and its state.
 //! An IcebergCatalog owns one backend for as long as it is attached. Backends must be thread-safe: they are called
 //! concurrently by transactions and by the workers of the request executor. A backend never touches catalog entries,
@@ -148,16 +160,15 @@ public:
 	//! FORBIDDEN, and the caller decides whether that is an error
 	virtual IcebergCatalogResult<vector<IcebergListedEntry>>
 	ListEntries(ClientContext &context, const IcebergNamespace &ns, IcebergEntryKind kind) = 0;
-	//! A generation of the table that this transaction may use without loading it (e.g. within a staleness bound)
-	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key);
-	//! Creates the load of a table; IcebergTableLoad::Execute runs it. Executing returns NOT_FOUND for a missing table
-	//! and NOT_ICEBERG for a table that isn't an Iceberg table
-	virtual unique_ptr<IcebergTableLoad> CreateTableLoad(ClientContext &context, IcebergEntryId id,
-	                                                     const string &table_key) = 0;
-	//! A table was created with this initial generation
-	virtual void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table);
-	//! A table that was initialized from 'table' changed or was dropped, or may have
-	virtual void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table, bool dropped);
+	//! Reads the current table generation. Returns NOT_FOUND for a missing table and NOT_ICEBERG for a non-Iceberg
+	//! table.
+	virtual IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> LoadTable(ClientContext &context,
+	                                                                             const IcebergEntryId &id) = 0;
+	//! Prepares a lookup for the caller or a worker. A backend without a cache only implements LoadTable.
+	unique_ptr<IcebergTableLoad> CreateTableLoad(IcebergEntryId id);
+	virtual optional_ptr<IcebergTableCache> GetTableCache() {
+		return nullptr;
+	}
 	virtual IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> LoadView(ClientContext &context,
 	                                                                           const IcebergEntryId &id);
 	//! Table properties the catalog applies to all of its tables, below a table's own configuration

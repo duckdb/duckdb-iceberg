@@ -93,8 +93,10 @@ public:
 	bool HasTransactionUpdates() const;
 	//! Initialize from a generation the catalog backend loaded (for REST, preferring the authoritative metadata file
 	//! referenced by 'metadata-location' over the metadata embedded in the catalog response).
-	void InitializeFromCatalogResponse(ClientContext &context, shared_ptr<const IcebergLoadedTable> load_table_result);
+	void InitializeFromCatalogResponse(ClientContext &context, shared_ptr<const IcebergLoadedTable> load_table_result,
+	                                   optional_ptr<IcebergTableLoad> load = nullptr);
 	void RefreshFromCatalog(ClientContext &context);
+	void InvalidateCachedTable(bool dropped) const;
 
 	const IcebergTableMetadata &GetMetadata() const;
 	shared_ptr<const IcebergTableMetadata> GetMetadataOwner() const;
@@ -116,8 +118,6 @@ public:
 	shared_ptr<const IcebergLoadedTable> initialization_source;
 
 private:
-	void ApplyRefreshResult(ClientContext &context, IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> result,
-	                        IcebergTableLoad &load);
 	void SetLoadTableResult(shared_ptr<const IcebergLoadedTable> load_table_result);
 	vector<string> GetS3EncryptionTypes() const;
 	shared_ptr<const IcebergTableMetadata> table_metadata;

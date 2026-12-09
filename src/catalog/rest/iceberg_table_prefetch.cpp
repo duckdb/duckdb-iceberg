@@ -248,13 +248,13 @@ void IcebergTablePrefetch::ScheduleTables(ClientContext &context, IcebergCatalog
 			continue;
 		}
 		auto &backend = catalog.GetBackend();
-		if (backend.GetCachedTable(context, table_key)) {
+		auto cache = backend.GetTableCache();
+		if (cache && cache->GetCachedTable(context, table_key)) {
 			continue;
 		}
 		auto &prefetch = transaction.GetTablePrefetch(context);
 		PendingLoad load;
-		load.load = backend.CreateTableLoad(
-		    context, IcebergEntryId(IcebergNamespace(schema.namespace_items), table_name), table_key);
+		load.load = backend.CreateTableLoad(IcebergEntryId(IcebergNamespace(schema.namespace_items), table_name));
 		load.result = prefetch.executor.Schedule(IcebergLoadTableOp {load.load});
 		prefetch.pending.emplace(std::move(table_key), std::move(load));
 	}

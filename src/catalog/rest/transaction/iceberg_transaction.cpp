@@ -266,10 +266,8 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 		try {
 			//! The committed metadata decides what is still reachable; the reads use this table's credentials.
 			table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
-			auto load = catalog.GetBackend().CreateTableLoad(
-			    context, IcebergEntryId(IcebergNamespace(table.schema.namespace_items), table.name),
-			    table.GetTableKey());
-			auto load_result = load->Execute(context);
+			auto load_result = catalog.GetBackend().LoadTable(
+			    context, IcebergEntryId(IcebergNamespace(table.schema.namespace_items), table.name));
 			if (load_result.error) {
 				load_result.error->Throw();
 			}
@@ -441,19 +439,15 @@ void IcebergTransaction::CleanupFiles() {
 }
 
 void IcebergTransaction::EvictCachedTables() {
-	auto &backend = catalog.GetBackend();
-	auto evict = [&](const IcebergTable &table) {
-		backend.OnTableChanged(table.GetTableKey(), table.initialization_source.get(), false);
-	};
 	std::visit(
 	    [&](auto &update) {
 		    using T = std::decay_t<decltype(update)>;
 		    if constexpr (std::is_same_v<T, IcebergTransactionAlterUpdate>) {
 			    for (auto &up_table : update.updated_tables) {
-				    evict(up_table.second.get());
+				    up_table.second.get().InvalidateCachedTable(false);
 			    }
 		    } else if constexpr (std::is_same_v<T, IcebergTransactionDeleteUpdate>) {
-			    evict(update.deleted_table.get());
+			    update.deleted_table.get().InvalidateCachedTable(false);
 		    }
 	    },
 	    transaction_update);
@@ -478,8 +472,7 @@ void IcebergTransaction::DropCreatedTables() {
 	for (auto &table : created_tables) {
 		auto state = GetLatestTableState(table.table_key);
 		if (state && state->IsAlive()) {
-			auto &created_table = state->GetInfo();
-			backend.OnTableChanged(created_table.GetTableKey(), created_table.initialization_source.get(), true);
+			state->GetInfo().InvalidateCachedTable(true);
 		}
 	}
 	IcebergCommitPlan plan(*this);

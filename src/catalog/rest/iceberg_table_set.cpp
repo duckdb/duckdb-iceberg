@@ -51,8 +51,7 @@ bool IcebergTableSet::FillEntry(ClientContext &context, IcebergTable &table) {
 			return ApplyLoadResult(context, table, std::move(prefetched), *prefetched_load);
 		}
 	}
-	auto load = backend.CreateTableLoad(context, IcebergEntryId(IcebergNamespace(schema.namespace_items), table.name),
-	                                    table.GetTableKey());
+	auto load = backend.CreateTableLoad(IcebergEntryId(IcebergNamespace(schema.namespace_items), table.name));
 	auto result = load->Execute(context);
 	return ApplyLoadResult(context, table, std::move(result), *load);
 }
@@ -63,8 +62,11 @@ bool IcebergTableSet::TryFillEntryFromCache(ClientContext &context, IcebergTable
 		return true;
 	}
 
-	auto &backend = catalog.Cast<IcebergCatalog>().GetBackend();
-	auto cached_result = backend.GetCachedTable(context, table.GetTableKey());
+	auto cache = catalog.Cast<IcebergCatalog>().GetBackend().GetTableCache();
+	if (!cache) {
+		return false;
+	}
+	auto cached_result = cache->GetCachedTable(context, table.GetTableKey());
 	if (!cached_result) {
 		return false;
 	}
@@ -83,13 +85,7 @@ bool IcebergTableSet::ApplyLoadResult(ClientContext &context, IcebergTable &tabl
 		}
 		result.error->Throw();
 	}
-	auto load_table_result = result.value;
-	table.InitializeFromCatalogResponse(context, load_table_result);
-	// A rejected result must not become the local table's cache identity.
-	table.initialization_source = nullptr;
-	if (load.Publish(std::move(result.value))) {
-		table.initialization_source = load_table_result;
-	}
+	table.InitializeFromCatalogResponse(context, std::move(result.value), load);
 	return true;
 }
 
@@ -152,9 +148,8 @@ void IcebergTableSet::ScanEagerEntries(ClientContext &context, const std::functi
 			WarnTableLoadFailure(context, table, ErrorData(ex));
 		}
 		if (needs_load) {
-			load->load = backend.CreateTableLoad(
-			    context, IcebergEntryId(IcebergNamespace(table.schema.namespace_items), table.name),
-			    table.GetTableKey());
+			load->load =
+			    backend.CreateTableLoad(IcebergEntryId(IcebergNamespace(table.schema.namespace_items), table.name));
 			load->result = executor.Schedule(IcebergLoadTableOp {load->load});
 		}
 		pending.push_back(std::move(load));
@@ -464,7 +459,9 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 		iceberg_transaction.TableCreatedInCatalog(key, id, created.initial);
 	}
 	auto &table_info = alter_update.CreateTable(key, IcebergTable(catalog, schema, table_name, created.initial));
-	backend.OnTableCreated(key, created.initial);
+	if (auto cache = backend.GetTableCache()) {
+		cache->OnTableCreated(key, created.initial);
+	}
 
 	auto &transaction_data = table_info.GetOrCreateTransactionData(iceberg_transaction);
 	if (created.needs_assert_create) {

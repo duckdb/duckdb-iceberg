@@ -41,8 +41,8 @@ IcebergTableLoad::IcebergTableLoad(IcebergEntryId id_p) : id(std::move(id_p)) {
 IcebergTableLoad::~IcebergTableLoad() {
 }
 
-bool IcebergTableLoad::Publish(shared_ptr<const IcebergLoadedTable> table) {
-	return false;
+shared_ptr<const IcebergLoadedTable> IcebergTableLoad::Publish(shared_ptr<const IcebergLoadedTable> table) {
+	return nullptr;
 }
 
 } // namespace duckdb

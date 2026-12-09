@@ -352,9 +352,12 @@ public:
 		return shared_ptr<const IcebergLoadedTable>(std::move(result.result_));
 	}
 
-	bool Publish(shared_ptr<const IcebergLoadedTable> table) override {
-		auto response = shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table));
-		return publication->TryPublish(std::move(response), std::move(etag));
+	shared_ptr<const IcebergLoadedTable> Publish(shared_ptr<const IcebergLoadedTable> table) override {
+		auto response = shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(table);
+		if (publication->TryPublish(std::move(response), std::move(etag))) {
+			return table;
+		}
+		return nullptr;
 	}
 
 private:
@@ -367,9 +370,15 @@ private:
 
 } // namespace
 
-unique_ptr<IcebergTableLoad> IcebergRestBackend::CreateTableLoad(ClientContext &context, IcebergEntryId id,
-                                                                 const string &table_key) {
-	return make_uniq<IcebergRestTableLoad>(*this, std::move(id), table_request_cache.BeginLoad(table_key));
+IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> IcebergRestBackend::LoadTable(ClientContext &context,
+                                                                                         const IcebergEntryId &id) {
+	// A standalone read still revalidates the current generation, without publishing it to the cache.
+	return PrepareLoad(id)->Execute(context);
+}
+
+unique_ptr<IcebergTableLoad> IcebergRestBackend::PrepareLoad(IcebergEntryId id) {
+	auto publication = table_request_cache.BeginLoad(GetEntryKey(id.ns, id.name));
+	return make_uniq<IcebergRestTableLoad>(*this, std::move(id), std::move(publication));
 }
 
 void IcebergRestBackend::OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) {

@@ -433,10 +433,8 @@ bool IcebergCommitPlan::StageTable(ClientContext &context, IcebergStagedCommit &
 
 void IcebergCommitPlan::OnTablesUpdated(ClientContext &context) {
 	transaction.CleanupExpiredSnapshotFiles(*transaction.GetAlterUpdate(), context);
-	auto &backend = transaction.GetCatalog().GetBackend();
 	for (auto &entry : transaction.GetAlterUpdate()->updated_tables) {
-		auto &table = entry.second.get();
-		backend.OnTableChanged(table.GetTableKey(), table.initialization_source.get(), false);
+		entry.second.get().InvalidateCachedTable(false);
 	}
 }
 
@@ -451,7 +449,7 @@ IcebergEntryId IcebergCommitPlan::DroppedTable() const {
 void IcebergCommitPlan::OnTableDropped(ClientContext &context) {
 	auto &table = std::get<IcebergTransactionDeleteUpdate>(transaction.transaction_update).deleted_table.get();
 	// remove the load table result
-	transaction.GetCatalog().GetBackend().OnTableChanged(table.GetTableKey(), table.initialization_source.get(), true);
+	table.InvalidateCachedTable(true);
 	// remove the table entry from the catalog
 	DropInfo drop_info;
 	drop_info.type = CatalogType::TABLE_ENTRY;
@@ -477,9 +475,8 @@ void IcebergCommitPlan::OnTableRenamed() {
 	auto &new_table = rename_update.new_table.get();
 
 	//! The shared cache must only change once the catalog rename is durable.
-	auto &backend = transaction.GetCatalog().GetBackend();
-	backend.OnTableChanged(original_table.GetTableKey(), original_table.initialization_source.get(), false);
-	backend.OnTableChanged(new_table.GetTableKey(), new_table.initialization_source.get(), false);
+	original_table.InvalidateCachedTable(false);
+	new_table.InvalidateCachedTable(false);
 
 	schema.tables.RenameEntry(table_name, new_name, std::move(new_table));
 }
