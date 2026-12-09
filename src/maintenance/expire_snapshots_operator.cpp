@@ -5,7 +5,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/api/catalog_api.hpp"
+#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
@@ -24,13 +24,14 @@ vector<LogicalType> ExpireSnapshotsResultTypes() {
 
 IcebergTable &LoadTransactionVisibleTable(ClientContext &context, const QualifiedName &table_name,
                                           IcebergCatalog &catalog, IcebergTransaction &transaction) {
-	auto namespace_items = IRCAPI::ParseSchemaName(IcebergCatalog::GetNamespaceKey(table_name.SchemaPath()));
-	auto table_key = IcebergTable::GetTableKey(catalog, namespace_items, table_name.Name().GetIdentifierName());
-	auto transaction_state = transaction.GetLatestTableState(table_key);
+	auto &schema = LoadIcebergSchema(context, table_name, EXPIRE_SNAPSHOTS_NAME);
+	auto table_id = schema.GetEntryId(table_name.Name().GetIdentifierName());
+	auto transaction_state = transaction.GetLatestTableState(table_id);
 	if (!transaction_state) {
 		//! The first expiration access bypasses MAX_TABLE_STALENESS. Pin that
 		//! result even for a no-op so later calls do not mix in catalog state.
-		auto catalog_table = ReloadIcebergTableShared(context, table_name, EXPIRE_SNAPSHOTS_NAME, true);
+		auto catalog_table = IcebergTable::CreatePlaceholder(catalog, schema, table_id.name);
+		catalog_table->RefreshFromCatalog(context);
 		transaction_state = transaction.SetCatalogTableState(std::move(catalog_table));
 		//! Materialize the transaction-visible copy before planning. This honors
 		//! metadata-log time travel and guarantees staging reuses the same object.

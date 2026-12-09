@@ -61,14 +61,14 @@ public:
 	IcebergCatalogResult<case_insensitive_map_t<string>> LoadNamespaceProperties(ClientContext &context,
 	                                                                             const IcebergNamespace &ns) override;
 
-	string GetEntryKey(const IcebergNamespace &ns, const string &name) const override;
 	IcebergCatalogResult<vector<IcebergListedEntry>> ListEntries(ClientContext &context, const IcebergNamespace &ns,
 	                                                             IcebergEntryKind kind) override;
-	shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key) override;
-	unique_ptr<IcebergTableLoad> CreateTableLoad(ClientContext &context, IcebergEntryId id,
-	                                             const string &table_key) override;
-	void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) override;
-	void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table, bool dropped) override;
+	shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context,
+	                                                    const IcebergEntryId &table_id) override;
+	unique_ptr<IcebergTableLoad> CreateTableLoad(ClientContext &context, IcebergEntryId id) override;
+	void OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) override;
+	void OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
+	                    bool dropped) override;
 	IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> LoadView(ClientContext &context,
 	                                                                   const IcebergEntryId &id) override;
 	const case_insensitive_map_t<string> &GetCatalogProperties() const override {

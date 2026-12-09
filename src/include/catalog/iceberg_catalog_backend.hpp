@@ -141,23 +141,20 @@ public:
 	//===--------------------------------------------------------------------===//
 	// Tables and views
 	//===--------------------------------------------------------------------===//
-	//! The key that identifies a table or view of this catalog in caches and transactions. It must be unique per
-	//! entry; each backend picks its own encoding
-	virtual string GetEntryKey(const IcebergNamespace &ns, const string &name) const = 0;
 	//! Lists the tables or views of a namespace. A missing namespace has no entries; a refused listing returns
 	//! FORBIDDEN, and the caller decides whether that is an error
 	virtual IcebergCatalogResult<vector<IcebergListedEntry>>
 	ListEntries(ClientContext &context, const IcebergNamespace &ns, IcebergEntryKind kind) = 0;
 	//! A generation of the table that this transaction may use without loading it (e.g. within a staleness bound)
-	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key);
+	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const IcebergEntryId &table_id);
 	//! Creates the load of a table; IcebergTableLoad::Execute runs it. Executing returns NOT_FOUND for a missing table
 	//! and NOT_ICEBERG for a table that isn't an Iceberg table
-	virtual unique_ptr<IcebergTableLoad> CreateTableLoad(ClientContext &context, IcebergEntryId id,
-	                                                     const string &table_key) = 0;
+	virtual unique_ptr<IcebergTableLoad> CreateTableLoad(ClientContext &context, IcebergEntryId id) = 0;
 	//! A table was created with this initial generation
-	virtual void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table);
+	virtual void OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table);
 	//! A table that was initialized from 'table' changed or was dropped, or may have
-	virtual void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table, bool dropped);
+	virtual void OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
+	                            bool dropped);
 	virtual IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> LoadView(ClientContext &context,
 	                                                                           const IcebergEntryId &id);
 	//! Table properties the catalog applies to all of its tables, below a table's own configuration

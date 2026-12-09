@@ -62,8 +62,18 @@ public:
 	}
 
 public:
+	bool operator==(const IcebergEntryId &other) const {
+		return ns.levels == other.ns.levels && name == other.name;
+	}
+	//! Qualified name for diagnostics. Identity uses the individual components.
+	string ToString() const;
+
 	IcebergNamespace ns;
 	string name;
+};
+
+struct IcebergEntryIdHash {
+	size_t operator()(const IcebergEntryId &id) const;
 };
 
 //! An entry reported by a listing

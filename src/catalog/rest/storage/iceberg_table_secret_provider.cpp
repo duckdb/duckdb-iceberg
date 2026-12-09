@@ -183,8 +183,7 @@ static CreateSecretInput ReVendVendedCredentials(ClientContext &context, CreateS
 		throw InvalidInputException("Iceberg %s '%s' does not vend credentials", ic_catalog.GetBackend().Name(),
 		                            catalog_name);
 	}
-	auto refreshed_credentials = vending->LoadCredentials(
-	    context, IcebergEntryId(IcebergNamespace(iceberg_schema.namespace_items), table_name.GetIdentifierName()));
+	auto refreshed_credentials = vending->LoadCredentials(context, table_info.GetEntryId());
 	if (refreshed_credentials.error) {
 		throw HTTPException(StringUtil::Format("Could not refresh Iceberg vended credentials for table '%s': %s",
 		                                       table_name.GetIdentifierName(),

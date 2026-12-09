@@ -190,10 +190,6 @@ DatabaseSize IcebergCatalog::GetDatabaseSize(ClientContext &context) {
 	return size;
 }
 
-string IcebergCatalog::GetEntryKey(const vector<string> &namespace_items, const string &name) const {
-	return GetBackend().GetEntryKey(IcebergNamespace(namespace_items), name);
-}
-
 ErrorData IcebergCatalog::SupportsCreateTable(BoundCreateTableInfo &info) {
 	return ErrorData();
 }

@@ -14,7 +14,7 @@ IcebergSchemaSet::IcebergSchemaSet(Catalog &catalog) : catalog(catalog) {
 }
 
 optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, const string &name,
-                                                      OnEntryNotFound if_not_found) {
+                                                      OnEntryNotFound if_not_found, bool list_if_unpinned) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
@@ -35,6 +35,11 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 	auto created_schema = iceberg_transaction.created_schemas.GetEntry(name);
 	if (created_schema) {
 		return created_schema.get();
+	}
+
+	// Maintenance needs the namespace components reported by the catalog unless this transaction already has them.
+	if (list_if_unpinned && !iceberg_transaction.schemas.count(name)) {
+		LoadEntriesInternal(context);
 	}
 
 	// Track explicit lookups even when a discovery scan already pinned the schema.
@@ -180,11 +185,6 @@ shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransa
 	auto &namespace_oid = namespace_oids[StringUtil::Join(namespace_items, ".")];
 	return make_shared_ptr<IcebergSchemaEntry>(catalog, info, std::move(namespace_items), std::move(parent),
 	                                           namespace_oid);
-}
-
-void IcebergSchemaSet::LoadEntries(ClientContext &context) {
-	annotated_lock_guard<annotated_mutex> l(entry_lock);
-	LoadEntriesInternal(context);
 }
 
 void IcebergSchemaSet::LoadEntriesInternal(ClientContext &context) {

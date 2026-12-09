@@ -239,30 +239,29 @@ void IcebergTablePrefetch::ScheduleTables(ClientContext &context, IcebergCatalog
 			continue;
 		}
 		auto &schema = schema_entry->Cast<IcebergSchemaEntry>();
-		auto table_key = IcebergTable::GetTableKey(catalog, schema.namespace_items, table_name);
-		if (transaction.GetLatestTableState(table_key)) {
+		auto table_id = schema.GetEntryId(table_name);
+		if (transaction.GetLatestTableState(table_id)) {
 			continue;
 		}
 		auto existing = transaction.TryGetTablePrefetch();
-		if (existing && existing->pending.count(table_key)) {
+		if (existing && existing->pending.count(table_id)) {
 			continue;
 		}
 		auto &backend = catalog.GetBackend();
-		if (backend.GetCachedTable(context, table_key)) {
+		if (backend.GetCachedTable(context, table_id)) {
 			continue;
 		}
 		auto &prefetch = transaction.GetTablePrefetch(context);
 		PendingLoad load;
-		load.load = backend.CreateTableLoad(
-		    context, IcebergEntryId(IcebergNamespace(schema.namespace_items), table_name), table_key);
+		load.load = backend.CreateTableLoad(context, table_id);
 		load.result = prefetch.executor.Schedule(IcebergLoadTableOp {load.load});
-		prefetch.pending.emplace(std::move(table_key), std::move(load));
+		prefetch.pending.emplace(std::move(table_id), std::move(load));
 	}
 }
 
-bool IcebergTablePrefetch::TryTakeResult(const string &table_key, IcebergLoadTableOp::Result &result,
+bool IcebergTablePrefetch::TryTakeResult(const IcebergEntryId &table_id, IcebergLoadTableOp::Result &result,
                                          shared_ptr<IcebergTableLoad> &table_load) {
-	auto entry = pending.find(table_key);
+	auto entry = pending.find(table_id);
 	if (entry == pending.end()) {
 		return false;
 	}

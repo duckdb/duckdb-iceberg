@@ -22,14 +22,14 @@ IcebergNamespace IcebergCatalogBackend::ParseNamespace(const string &schema_name
 }
 
 shared_ptr<const IcebergLoadedTable> IcebergCatalogBackend::GetCachedTable(ClientContext &context,
-                                                                           const string &table_key) {
+                                                                           const IcebergEntryId &table_id) {
 	return nullptr;
 }
 
-void IcebergCatalogBackend::OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) {
+void IcebergCatalogBackend::OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) {
 }
 
-void IcebergCatalogBackend::OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
+void IcebergCatalogBackend::OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
                                            bool dropped) {
 }
 

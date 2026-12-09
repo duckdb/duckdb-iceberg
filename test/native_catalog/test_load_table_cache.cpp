@@ -121,10 +121,34 @@ struct LoadTableCacheTest {
 	DuckDB database;
 	string root;
 	Connection connection;
-	const string key = "default.t";
+	const IcebergEntryId key {IcebergNamespace({"default"}), "t"};
 };
 
 } // namespace
+
+TEST_CASE("LoadTable cache entries preserve namespace levels and exact names", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &cache = test.Cache();
+	auto response = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(response);
+	const vector<IcebergEntryId> ids {
+	    {IcebergNamespace({"sales", "west"}), "orders"}, {IcebergNamespace({"sales\x1fwest"}), "orders"},
+	    {IcebergNamespace({"sales.west"}), "orders"},    {IcebergNamespace({"sales"}), "west.orders"},
+	    {IcebergNamespace({"sales"}), "WEST.orders"},    {IcebergNamespace(), "sales.west.orders"}};
+
+	vector<unique_ptr<LoadTableCachePublication>> pending;
+	for (const auto &id : ids) {
+		pending.push_back(cache.BeginLoad(id));
+	}
+	for (idx_t i = 0; i < ids.size(); i++) {
+		REQUIRE(pending[i]->TryPublish(response, std::to_string(i)));
+	}
+	cache.EvictIfCurrent(ids.front(), response.get());
+	CHECK_FALSE(cache.BeginLoad(ids.front())->cached_result);
+	for (idx_t i = 1; i < ids.size(); i++) {
+		CHECK(cache.BeginLoad(ids[i])->etag == std::to_string(i));
+	}
+}
 
 TEST_CASE("LoadTable revalidation retains its response when the cache is replaced", "[iceberg_cache]") {
 	LoadTableCacheTest test;
