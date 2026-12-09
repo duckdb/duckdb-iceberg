@@ -147,21 +147,20 @@ void IcebergSnapshotWriter::SetTotalFilesSize(int64_t total_files_size) {
 
 IcebergWrittenSnapshot IcebergWrittenSnapshot::Create(IcebergSnapshotWriter writer) {
 	vector<IcebergManifestListEntry> manifests;
+	if (writer.table_metadata.iceberg_version >= 3) {
+		writer.row_ids.CompleteSnapshot(writer.snapshot);
+	}
 	if (writer.snapshot.root_manifest) {
 		auto &ref = *writer.snapshot.root_manifest;
 		auto path = IcebergUtils::ResolveTableRelativeLocation(writer.table_metadata.location, ref.location);
-		writer.created_metadata_files.push_back(path);
-		ref.size_in_bytes = WriteIcebergRootManifest(writer.context, writer.metadata_copy, path, writer.table_metadata,
-		                                             writer.snapshot.GetSchemaId(), writer.parent_root,
-		                                             writer.manifest_list.GetManifestFilesConst(), writer.direct_files);
+		ref.size_in_bytes = WriteIcebergRootManifest(
+		    writer.context, writer.metadata_copy, path, writer.table_metadata, writer.snapshot, writer.parent_root,
+		    writer.manifest_list.GetManifestFilesConst(), writer.direct_files, writer.created_metadata_files);
 	} else {
 		writer.created_metadata_files.push_back(writer.snapshot.manifest_list);
 		manifest_list::WriteToFile(writer.table_metadata, writer.manifest_list, writer.metadata_copy, writer.db,
 		                           writer.context);
 		manifests = writer.manifest_list.TakeManifestListEntries();
-	}
-	if (writer.table_metadata.iceberg_version >= 3) {
-		writer.row_ids.CompleteSnapshot(writer.snapshot);
 	}
 	return {std::move(writer.snapshot), std::move(manifests)};
 }

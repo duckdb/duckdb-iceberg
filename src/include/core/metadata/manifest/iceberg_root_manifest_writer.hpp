@@ -5,11 +5,11 @@
 
 namespace duckdb {
 
-//! Write one append attempt's root and return its final Parquet length, including the footer.
+//! Write one append attempt's root and leaves, tracking the metadata files created by this attempt.
 int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, const string &path,
-                                 const IcebergTableMetadata &metadata, int32_t schema_id,
+                                 const IcebergTableMetadata &metadata, const IcebergSnapshot &snapshot,
                                  const optional<IcebergRootManifestRef> &parent,
                                  const vector<IcebergManifestListEntry> &manifests,
-                                 const vector<IcebergTrackedDataFile> &files);
+                                 const vector<IcebergTrackedDataFile> &files, vector<string> &created_metadata_files);
 
 } // namespace duckdb

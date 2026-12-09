@@ -45,7 +45,7 @@ private:
 	unique_ptr<IcebergTableMetadata> format_metadata;
 
 public:
-	IcebergCommitState(const IcebergTable &table_info, ClientContext &context);
+	IcebergCommitState(const IcebergTable &table_info, ClientContext &context, vector<string> &created_metadata_files);
 	~IcebergCommitState();
 	void LoadExistingManifests(DatabaseInstance &db, vector<IcebergManifestListEntry> &&existing_manifests);
 	const IcebergTableMetadata &GetTableMetadata() const;
@@ -61,7 +61,7 @@ public:
 public:
 	const IcebergTable &table_info;
 	ClientContext &context;
-	vector<string> created_metadata_files;
+	vector<string> &created_metadata_files;
 
 	rest_api_objects::CommitTableRequest table_change;
 

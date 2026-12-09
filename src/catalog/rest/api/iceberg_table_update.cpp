@@ -54,9 +54,10 @@ static unique_ptr<IcebergTableMetadata> CreateFormatMetadata(const IcebergTable 
 	return nullptr;
 }
 
-IcebergCommitState::IcebergCommitState(const IcebergTable &table_info, ClientContext &context)
+IcebergCommitState::IcebergCommitState(const IcebergTable &table_info, ClientContext &context,
+                                       vector<string> &created_metadata_files)
     : format_metadata(CreateFormatMetadata(table_info)), table_info(table_info), context(context),
-      last_sequence_number(GetTableMetadata().last_sequence_number),
+      created_metadata_files(created_metadata_files), last_sequence_number(GetTableMetadata().last_sequence_number),
       row_ids(GetTableMetadata().iceberg_version >= 3 ? GetTableMetadata().next_row_id.value_or(0) : 0) {
 	if (GetTableMetadata().iceberg_version >= 4 && !GetTableMetadata().next_row_id) {
 		throw InvalidConfigurationException("Writing an Iceberg V4 table requires next-row-id");
