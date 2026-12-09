@@ -14,7 +14,9 @@
 #include "duckdb/storage/table/row_group_order_options.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/api/iceberg_expression.hpp"
+#include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
@@ -159,6 +161,36 @@ struct PlanningTest {
 };
 
 } // namespace
+
+TEST_CASE("Iceberg server scan planning propagates internal request errors", "[iceberg_planning]") {
+	struct FailingPlanRequest : IcebergAuthorization {
+		using IcebergAuthorization::IcebergAuthorization;
+
+		unique_ptr<HTTPResponse> Request(RequestType, ClientContext &, const IRCEndpointBuilder &endpoint,
+		                                 HTTPHeaders &, const string &) override {
+			// Errors transported through ErrorData keep their type on a generic DuckDB Exception.
+			ErrorData(ExceptionType::INTERNAL, "Injected request failure at " + endpoint.GetURLEncoded()).Throw();
+		}
+	};
+
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t AS SELECT 1 AS id");
+	Query(test.connection, "SET iceberg_use_server_side_scan_planning=true");
+	auto bound = test.Bind();
+	auto &planner = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &catalog = Catalog::GetCatalog(*test.connection.context, Identifier("lake")).Cast<IcebergCatalog>();
+	catalog.supported_urls.insert(IcebergServerSideScanPlanning::PLAN_ENDPOINT);
+	catalog.auth_handler = make_uniq<FailingPlanRequest>(catalog.GetAttached(), IcebergAuthorizationType::NONE);
+
+	try {
+		planner.GetScanTask(0);
+		FAIL("Scan planning swallowed the internal request error");
+	} catch (const Exception &ex) {
+		ErrorData error(ex);
+		REQUIRE(error.Type() == ExceptionType::INTERNAL);
+		REQUIRE(StringUtil::EndsWith(error.RawMessage(), "/namespaces/default/tables/t/plan"));
+	}
+}
 
 TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-point files", "[iceberg_planning]") {
 	DuckDB database(nullptr);

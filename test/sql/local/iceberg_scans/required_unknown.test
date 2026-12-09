@@ -1,0 +1,42 @@
+# name: test/sql/local/iceberg_scans/required_unknown.test
+# description: Iceberg unknown fields must be optional, including inside structs
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE MACRO metadata_with_field(field) AS (
+	SELECT json_merge_patch(content::JSON, json_object('format-version', 3, 'last-column-id', 2,
+		'schemas', [json_object('schema-id', 0, 'type', 'struct', 'fields', [field::JSON])]))
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/invalid_decimal_type/metadata/decimal_max_precision.metadata.json')
+);
+
+statement ok
+COPY (SELECT metadata_with_field('{"id":1,"name":"future","type":"unknown","required":true}'))
+TO '{TEST_DIR}/required_unknown.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/required_unknown.metadata.json');
+----
+Invalid Configuration Error: Iceberg field 'future' of type unknown must be optional
+
+statement ok
+COPY (SELECT metadata_with_field('{"id":1,"name":"parent","required":false,"type":{"type":"struct","fields":[
+	{"id":2,"name":"child","type":"unknown","required":true}]}}'))
+TO '{TEST_DIR}/nested_required_unknown.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/nested_required_unknown.metadata.json');
+----
+Invalid Configuration Error: Iceberg field 'child' of type unknown must be optional
+
+statement ok
+COPY (SELECT metadata_with_field('{"id":1,"name":"future","type":"unknown","required":false}'))
+TO '{TEST_DIR}/optional_unknown.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query TTI
+SELECT name, type, required FROM iceberg_schemas('{TEST_DIR}/optional_unknown.metadata.json');
+----
+future	"NULL"	false
