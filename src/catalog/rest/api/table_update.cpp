@@ -2,6 +2,8 @@
 #include "duckdb/common/exception.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 AddSchemaUpdate::AddSchemaUpdate(shared_ptr<IcebergTableSchema> schema_p, optional_idx last_column_id_p)
@@ -80,7 +82,7 @@ void AssertCurrentSchemaIdRequirement::CreateRequirement(DatabaseInstance &db, C
 	req.assert_current_schema_id->current_schema_id = current_schema_id;
 }
 
-AssertRefSnapshotId::AssertRefSnapshotId(int64_t snapshot_id)
+AssertRefSnapshotId::AssertRefSnapshotId(optional<int64_t> snapshot_id)
     : IcebergTableRequirement(IcebergTableRequirementType::ASSERT_REF_SNAPSHOT_ID), snapshot_id(snapshot_id) {
 }
 
@@ -133,6 +135,20 @@ void AssertDefaultSpecIdRequirement::CreateRequirement(DatabaseInstance &db, Cli
 	req.assert_default_spec_id = rest_api_objects::AssertDefaultSpecId();
 	req.assert_default_spec_id->type = "assert-default-spec-id";
 	req.assert_default_spec_id->default_spec_id = default_spec_id;
+}
+
+AssertDefaultSortOrderIdRequirement::AssertDefaultSortOrderIdRequirement(int32_t default_sort_order_id)
+    : IcebergTableRequirement(IcebergTableRequirementType::ASSERT_DEFAULT_SORT_ORDER_ID),
+      default_sort_order_id(default_sort_order_id) {
+}
+
+void AssertDefaultSortOrderIdRequirement::CreateRequirement(DatabaseInstance &db, ClientContext &context,
+                                                            IcebergCommitState &commit_state) {
+	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
+	auto &req = commit_state.table_change.requirements.back();
+	req.assert_default_sort_order_id = rest_api_objects::AssertDefaultSortOrderId();
+	req.assert_default_sort_order_id->type = "assert-default-sort-order-id";
+	req.assert_default_sort_order_id->default_sort_order_id = default_sort_order_id;
 }
 
 UpgradeFormatVersion::UpgradeFormatVersion(int32_t format_version)
@@ -255,6 +271,30 @@ void RemoveProperties::CreateUpdate(DatabaseInstance &db, ClientContext &context
 	req.remove_properties_update->removals = properties;
 }
 
+static void SortAndRemoveDuplicates(vector<int64_t> &values) {
+	std::sort(values.begin(), values.end());
+	values.erase(std::unique(values.begin(), values.end()), values.end());
+}
+
+RemoveSnapshots::RemoveSnapshots(vector<int64_t> snapshot_ids_p)
+    : IcebergTableUpdate(IcebergTableUpdateType::REMOVE_SNAPSHOTS), snapshot_ids(std::move(snapshot_ids_p)) {
+	SortAndRemoveDuplicates(snapshot_ids);
+}
+
+void RemoveSnapshots::AddSnapshotIds(const vector<int64_t> &snapshot_ids_p) {
+	snapshot_ids.insert(snapshot_ids.end(), snapshot_ids_p.begin(), snapshot_ids_p.end());
+	SortAndRemoveDuplicates(snapshot_ids);
+}
+
+void RemoveSnapshots::CreateUpdate(DatabaseInstance &db, ClientContext &context,
+                                   IcebergCommitState &commit_state) const {
+	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
+	auto &update = commit_state.table_change.updates.back();
+	update.remove_snapshots_update = rest_api_objects::RemoveSnapshotsUpdate();
+	update.remove_snapshots_update->base_update.action = "remove-snapshots";
+	update.remove_snapshots_update->snapshot_ids = snapshot_ids;
+}
+
 SetLocation::SetLocation(string location)
     : IcebergTableUpdate(IcebergTableUpdateType::SET_LOCATION), location(std::move(location)) {
 }
@@ -292,6 +332,18 @@ void SetSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
 		}
 	}
 	snapshot_reference.snapshot_id = snapshot_id;
+}
+
+RemoveSnapshotRef::RemoveSnapshotRef(string ref_name_p) : IcebergTableUpdate(TYPE), ref_name(std::move(ref_name_p)) {
+}
+
+void RemoveSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
+                                     IcebergCommitState &commit_state) const {
+	rest_api_objects::TableUpdate update;
+	update.remove_snapshot_ref_update.emplace();
+	update.remove_snapshot_ref_update->base_update.action = "remove-snapshot-ref";
+	update.remove_snapshot_ref_update->ref_name = ref_name;
+	commit_state.table_change.updates.push_back(std::move(update));
 }
 
 } // namespace duckdb

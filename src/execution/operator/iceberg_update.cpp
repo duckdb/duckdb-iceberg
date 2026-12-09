@@ -8,6 +8,7 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 
 #include "execution/operator/iceberg_delete.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
 #include "execution/operator/iceberg_insert.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -25,7 +26,7 @@ IcebergUpdate::IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVers
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {}, 1), table(table),
       columns(std::move(columns_p)), delete_op(delete_op_p), expressions(std::move(expressions_p)) {
 	children.push_back(child);
-	auto &table_metadata = table.table_info.table_metadata;
+	auto &table_metadata = table.table_info.GetMetadata();
 	if (table_metadata.iceberg_version >= 3) {
 		//! For v3, _row_id is the virtual column appended right after physical columns by DuckDB
 		row_id_index = columns.size();
@@ -46,7 +47,7 @@ IcebergUpdate::IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVers
 IcebergUpdate &IcebergUpdate::PlanUpdateOperator(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  IcebergTableSchemaVersion &table, LogicalUpdate &op,
                                                  PhysicalOperator &child_plan, IcebergCopyInput &copy_input) {
-	auto &table_metadata = table.table_info.table_metadata;
+	auto &table_metadata = table.table_info.GetMetadata();
 	if (table_metadata.iceberg_version < 2) {
 		throw NotImplementedException("Update Iceberg V%d tables", table_metadata.iceberg_version);
 	}
@@ -201,7 +202,8 @@ OperatorFinalResultType IcebergUpdate::OperatorFinalize(Pipeline &pipeline, Even
 	auto &iceberg_delete = delete_op.Cast<IcebergDelete>();
 	auto &delete_global_state = delete_op.sink_state->Cast<IcebergDeleteGlobalState>();
 	if (!delete_global_state.merge_deletes) {
-		iceberg_delete.FlushDeletes(context, delete_global_state);
+		// The insert pipeline consumes these results after the COPY pipeline's events have finished.
+		iceberg_delete.ScheduleDeletes(pipeline, event, delete_global_state, false);
 	}
 	return OperatorFinalResultType::FINISHED;
 }
@@ -219,6 +221,26 @@ InsertionOrderPreservingMap<string> IcebergUpdate::ParamsToString() const {
 	return result;
 }
 
+PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner,
+                                             LogicalUpdate &op) {
+	auto &irc_transaction = IcebergTransaction::Get(context, *this);
+	//! A MERGE plans its update action below, which applies write.merge.mode instead
+	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
+		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
+		auto &alter = irc_transaction.GetOrCreateAlter();
+		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+		auto &table_metadata = updated_table.GetMetadata();
+		//! V1 tables continue below, where an UPDATE is refused
+		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE)) {
+			table_entry.table_info.VerifyWriteEncryptionSupported();
+			table_entry.PrepareIcebergScanFromEntry(context);
+			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
+			return IcebergCopyOnWrite::PlanUpdate(context, planner, op, updated_table_entry);
+		}
+	}
+	return Catalog::PlanUpdate(context, planner, op);
+}
+
 PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
                                              PhysicalOperator &child_plan) {
 	if (op.return_chunk) {
@@ -226,12 +248,13 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	}
 
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
+	table_entry.table_info.VerifyWriteEncryptionSupported();
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
 	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
-	auto &table_metadata = updated_table.table_metadata;
+	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];
 	if (!irc_transaction.planning_merge_into) {

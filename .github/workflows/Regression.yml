@@ -127,6 +127,13 @@ jobs:
             --unittest-binary build/release/test/unittest \
             --test-python-verbosity verbose
 
+      - name: Setup metadata performance benchmark
+        run: |
+          .venv-spark4/bin/python -m pytest -vv \
+            test/python/benchmark/test_metadata_performance.py \
+            --unittest-binary build/release/test/unittest \
+            --test-python-verbosity verbose
+
       - name: Checkout Base Branch
         run: |
           rm -rf base
@@ -142,7 +149,8 @@ jobs:
           ENABLE_EXTENSION_AUTOLOADING: 1
           ENABLE_EXTENSION_AUTOINSTALL: 1
           BUILD_BENCHMARK: 1
-          EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
+          # The baseline benchmark runner uses the fixture catalog and needs only production extensions.
+          EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1 -DSKIP_EXTENSIONS=iceberg_mock
         with:
           build-type: release
           build: python3 duckdb/scripts/ci/retry.py -- make -C base release
@@ -156,10 +164,15 @@ jobs:
         run: |
           python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/metadata_late_materialization.csv --verbose --threads 2
 
+      - name: Regression Test Metadata Performance
+        run: |
+          python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/metadata_performance.csv --verbose --threads 2
+
       - name: Regression Test File Pruning Benchmarks
+        # Fixed sampling makes the geomean use all 100 samples instead of the initial ten adaptive samples.
         run: |
           ls benchmark/file_pruning_benchmarks/*.benchmark > .github/regression/file_pruning_benchmarks.csv
-          python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/file_pruning_benchmarks.csv --verbose --threads 2
+          python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/file_pruning_benchmarks.csv --verbose --threads 2 --samples 100
 
       - name: Regression Test Rewrite Data Files Benchmarks
         run: |

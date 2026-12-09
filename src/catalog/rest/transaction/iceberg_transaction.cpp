@@ -1,9 +1,12 @@
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -23,12 +26,14 @@
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/api/iceberg_retry.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_table_prefetch.hpp"
 #include "catalog/rest/storage/iceberg_authorization.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/iceberg_add_snapshot.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
+#include "maintenance/expire_snapshots_cleanup.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
@@ -50,13 +55,17 @@ IcebergTransactionTableState::IcebergTransactionTableState(shared_ptr<IcebergTab
 
 IcebergTransactionTableState::IcebergTransactionTableState(IcebergTable &&transaction_table_p)
     : transaction_table(make_uniq<IcebergTable>(std::move(transaction_table_p))), status(IcebergTableStatus::ALIVE) {
-	if (!transaction_table->table_metadata.GetSchemas().IsEmpty()) {
+	if (!transaction_table->GetMetadata().GetSchemas().IsEmpty()) {
 		transaction_table->InitSchemaVersions();
 	}
 }
 
 const IcebergTable &IcebergTransactionTableState::GetInfo() const {
 	return const_cast<IcebergTransactionTableState &>(*this).GetInfo();
+}
+
+bool IcebergTransactionTableState::IsUnmodifiedCatalogTable() const {
+	return IsAlive() && catalog_table && !GetInfo().HasTransactionUpdates();
 }
 
 IcebergTable &IcebergTransactionTableState::GetOrCreateTransactionInfo(IcebergTransaction &transaction) {
@@ -72,7 +81,8 @@ IcebergTable &IcebergTransactionTableState::GetOrCreateTransactionInfo(IcebergTr
 }
 
 IcebergTransaction::IcebergTransaction(IcebergCatalog &ic_catalog, TransactionManager &manager, ClientContext &context)
-    : Transaction(manager, context), db(*context.db), catalog(ic_catalog), access_mode(ic_catalog.access_mode) {
+    : Transaction(manager, context), db(*context.db), catalog(ic_catalog), access_mode(ic_catalog.access_mode),
+      scan_serialization_id(UUID::GenerateRandomUUID()) {
 }
 
 IcebergTransaction::~IcebergTransaction() = default;
@@ -84,6 +94,17 @@ IcebergCatalog &IcebergTransaction::GetCatalog() {
 	return catalog;
 }
 
+IcebergTablePrefetch &IcebergTransaction::GetTablePrefetch(ClientContext &context) {
+	if (!table_prefetch) {
+		table_prefetch = make_uniq<IcebergTablePrefetch>(context, catalog);
+	}
+	return *table_prefetch;
+}
+
+optional_ptr<IcebergTablePrefetch> IcebergTransaction::TryGetTablePrefetch() {
+	return table_prefetch.get();
+}
+
 template <class RESTObject>
 static string RESTObjectToJSONString(const RESTObject &object) {
 	JSONWriter writer;
@@ -93,32 +114,6 @@ static string RESTObjectToJSONString(const RESTObject &object) {
 
 static string ConstructTableUpdateJSON(rest_api_objects::CommitTableRequest &table_change) {
 	return RESTObjectToJSONString(table_change);
-}
-
-static rest_api_objects::TableRequirement CreateAssertRefSnapshotIdRequirement(const IcebergSnapshot &old_snapshot) {
-	rest_api_objects::TableRequirement req;
-	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
-
-	auto &res = *req.assert_ref_snapshot_id;
-	res.ref = "main";
-	res.snapshot_id = old_snapshot.snapshot_id;
-	res.type = "assert-ref-snapshot-id";
-	return req;
-}
-
-static rest_api_objects::TableRequirement CreateAssertNoSnapshotRequirement() {
-	rest_api_objects::TableRequirement req;
-	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
-
-	auto &res = *req.assert_ref_snapshot_id;
-	res.ref = "main";
-	res.type = "assert-ref-snapshot-id";
-	return req;
-}
-
-static bool NeedsAssertSchemaId(const IcebergTransactionData &transaction_data, const IcebergTable &table_info) {
-	(void)table_info;
-	return transaction_data.assert_schema_id;
 }
 
 namespace {
@@ -180,26 +175,59 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 	for (auto &requirement : transaction_data.requirements) {
 		requirement->CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create && NeedsAssertSchemaId(transaction_data, commit_state.table_info)) {
+	if (!has_assert_create &&
+	    (transaction_data.assert_schema_id || transaction_data.HasUpdate(IcebergTableUpdateType::SET_CURRENT_SCHEMA))) {
 		AssertCurrentSchemaIdRequirement requirement(transaction_data.initial_schema_id);
+		requirement.CreateRequirement(db, context, commit_state);
+	}
+	//! As in Iceberg's UpdateRequirements: these updates are only valid on top of the table state this transaction
+	//! started from, so the commit asserts that state.
+	if (!has_assert_create && (transaction_data.assert_last_assigned_field_id ||
+	                           transaction_data.HasUpdate(IcebergTableUpdateType::ADD_SCHEMA))) {
+		AssertLastAssignedFieldIdRequirement requirement(
+		    NumericCast<int32_t>(transaction_data.initial_last_column_id.GetIndex()));
+		requirement.CreateRequirement(db, context, commit_state);
+	}
+	if (!has_assert_create && transaction_data.HasUpdate(IcebergTableUpdateType::ADD_PARTITION_SPEC)) {
+		AssertLastAssignedPartitionIdRequirement requirement(transaction_data.initial_last_partition_field_id);
+		requirement.CreateRequirement(db, context, commit_state);
+	}
+	// A concurrent layout change can invalidate the layout IDs chosen for replacement files.
+	const bool assert_both_layouts = transaction_data.drops_field || transaction_data.replaces_table;
+	if (!has_assert_create &&
+	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SPEC))) {
+		AssertDefaultSpecIdRequirement requirement(transaction_data.initial_default_spec_id);
+		requirement.CreateRequirement(db, context, commit_state);
+	}
+	if (!has_assert_create &&
+	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SORT_ORDER))) {
+		//! V1 metadata may omit sort orders; its implicit default is the unsorted order.
+		int32_t default_sort_order_id = UNSORTED_SORT_ORDER_ID;
+		if (transaction_data.initial_default_sort_order_id.IsValid()) {
+			default_sort_order_id = NumericCast<int32_t>(transaction_data.initial_default_sort_order_id.GetIndex());
+		}
+		AssertDefaultSortOrderIdRequirement requirement(default_sort_order_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
 	if (!has_assert_create && commit_state.table_info.HasTransactionUpdates()) {
 		auto uuid_requirement = AssertTableUUIDRequirement(transaction_data.initial_table_uuid);
 		uuid_requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (current_snapshot && !transaction_data.alters.empty()) {
-		commit_state.table_change.requirements.push_back(CreateAssertRefSnapshotIdRequirement(*current_snapshot));
+	if (transaction_data.replaces_table) {
+		AssertRefSnapshotId requirement(transaction_data.initial_snapshot_id);
+		requirement.CreateRequirement(db, context, commit_state);
+	} else if (current_snapshot && !transaction_data.alters.empty()) {
+		AssertRefSnapshotId requirement(current_snapshot->snapshot_id);
+		requirement.CreateRequirement(db, context, commit_state);
 	} else if (!current_snapshot && !transaction_data.alters.empty() && !has_assert_create) {
-		commit_state.table_change.requirements.push_back(CreateAssertNoSnapshotRequirement());
+		AssertRefSnapshotId requirement(nullopt);
+		requirement.CreateRequirement(db, context, commit_state);
 	}
 }
 
 //! Safe to re-apply a DELETE on retry only if every commit in (base, tip] was a
-//! pure append; anything else may have removed/rewritten the target data. Ranges
-//! over sequence numbers (parent links aren't populated on read snapshots). A
-//! scan/tip snapshot the catalog doesn't expose (e.g. no history) can't be
-//! proven safe, so it counts as not reappliable.
+//! pure append and the tip descends from the scanned snapshot. Keep the sequence
+//! range validation, then verify ancestry to reject replacement lineage breaks.
 static bool DeleteCanReapply(const IcebergTableMetadata &metadata, int64_t base_snapshot_id, int64_t tip_snapshot_id) {
 	if (base_snapshot_id == tip_snapshot_id) {
 		return true;
@@ -224,6 +252,19 @@ static bool DeleteCanReapply(const IcebergTableMetadata &metadata, int64_t base_
 			continue;
 		}
 		if (snapshot.operation != IcebergSnapshotOperationType::APPEND) {
+			return false;
+		}
+	}
+	// Replacement can publish a newer append with no parent. Sequence order alone
+	// does not prove that the tip continues the history the DELETE scanned.
+	unordered_set<int64_t> visited;
+	auto ancestor = tip;
+	while (ancestor->snapshot_id != base_snapshot_id) {
+		if (!ancestor->parent_snapshot_id || !visited.insert(ancestor->snapshot_id).second) {
+			return false;
+		}
+		ancestor = metadata.FindSnapshotByIdInternal(*ancestor->parent_snapshot_id);
+		if (!ancestor) {
 			return false;
 		}
 	}
@@ -262,9 +303,9 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 	//! other isolation - unset (Iceberg's default is 'serializable') or an explicit 'serializable' - must
 	//! abort, since a concurrent append can add rows matching the delete predicate that a silent re-apply
 	//! would leave behind.
-	auto isolation_level = table_info.table_metadata.GetTableProperty(WRITE_DELETE_ISOLATION_LEVEL);
+	auto isolation_level = table_info.GetMetadata().GetTableProperty(WRITE_DELETE_ISOLATION_LEVEL);
 	if (StringUtil::CIEquals(isolation_level, "snapshot") &&
-	    DeleteCanReapply(table_info.table_metadata, scan_snapshot_id, tip_snapshot_id)) {
+	    DeleteCanReapply(table_info.GetMetadata(), scan_snapshot_id, tip_snapshot_id)) {
 		return;
 	}
 	throw TransactionException(
@@ -283,10 +324,21 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	table_change.identifier->_namespace.value = schema.namespace_items;
 	table_change.identifier->name = table_info.name;
 
-	auto &metadata = commit_state.table_info.table_metadata;
+	auto &metadata = commit_state.table_info.GetMetadata();
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
+	// Nessie ignores removal of main. Without a new snapshot, it would retain the old rows under the new schema.
+	if (transaction_data.replaces_table && transaction_data.initial_snapshot_id && transaction_data.alters.empty()) {
+		auto &properties = table_info.catalog.catalog_properties;
+		auto nessie = properties.find("nessie.is-nessie-catalog");
+		if (nessie != properties.end() && StringUtil::CIEquals(nessie->second, "true")) {
+			throw NotImplementedException(
+			    "Nessie cannot commit CREATE OR REPLACE TABLE without a new snapshot because it does not support "
+			    "removing the current snapshot. Use CREATE OR REPLACE TABLE AS SELECT (with WHERE false for an "
+			    "empty replacement) or insert into the replacement in the same transaction.");
+		}
+	}
 	info.retryable = transaction_data.SupportsAppendRetry();
 	info.retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
 	if (!transaction_data.alters.empty()) {
@@ -395,6 +447,55 @@ bool IcebergTransaction::HasTableUpdate() const {
 	return !std::holds_alternative<std::monostate>(transaction_update);
 }
 
+idx_t IcebergTransaction::CatalogRequestCount() const {
+	// Compatible table changes share a request, as do property edits to the same namespace.
+	return HasTableUpdate() + created_schemas.Size() + deleted_schemas.size() + schema_property_updates.size() +
+	       created_views.size() + deleted_views.size();
+}
+
+void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
+	if (CatalogRequestCount() == 0) {
+		return;
+	}
+	if (request == RequestType::VIEW || !created_views.empty() || !deleted_views.empty()) {
+		throw TransactionException("Iceberg REST Catalog cannot commit view changes atomically with other catalog "
+		                           "changes. Run each view create or drop in a separate transaction");
+	}
+	if (request == RequestType::TABLE && HasTableUpdate()) {
+		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it mixes "
+		                           "table updates with rename/drop requests");
+	}
+	throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because the namespace "
+	                           "operation requires a separate REST request");
+}
+
+case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
+                                                                        const IcebergSchemaEntry &schema) {
+	auto &info = schema_properties[schema.namespace_items];
+	if (!info.properties_loaded) {
+		auto result = IRCAPI::GetNamespace(context, catalog, schema);
+		if (result.error_) {
+			throw HTTPException(
+			    StringUtil::Format("GetNamespace endpoint returned response code %s with message \"%s\"",
+			                       EnumUtil::ToString(result.status_), result.error_->_error.message));
+		}
+		if (auto &properties = result.result_->properties) {
+			info.properties = *properties;
+		}
+		info.properties_loaded = true;
+	}
+	return info.properties;
+}
+
+SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items) {
+	auto it = schema_property_updates.find(namespace_items);
+	if (it != schema_property_updates.end()) {
+		return it->second;
+	}
+	VerifyCanAddRequest(RequestType::NAMESPACE);
+	return schema_property_updates[namespace_items];
+}
+
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {
 	return std::get_if<IcebergTransactionAlterUpdate>(&transaction_update);
 }
@@ -438,6 +539,54 @@ void IcebergTransaction::CleanupMetadataFiles(ClientContext &context, const vect
 		}
 	}
 	RemoveFilesBestEffort(context, fs, unique_paths, "metadata file");
+}
+
+void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update,
+                                                     ClientContext &context) {
+	for (auto &entry : alter_update.updated_tables) {
+		auto &table = entry.second.get();
+		if (!table.transaction_data || table.transaction_data->expired_snapshots.empty()) {
+			continue;
+		}
+		auto &transaction_data = *table.transaction_data;
+		if (!transaction_data.clean_expired_files) {
+			continue;
+		}
+		if (!catalog.attach_options.remove_files_on_delete) {
+			DUCKDB_LOG(context, IcebergLogType,
+			           "Iceberg Snapshot Expiration, kept the files of %llu expired snapshot(s) of table \"%s\": "
+			           "remove_files_on_delete is off",
+			           static_cast<uint64_t>(transaction_data.expired_snapshots.size()), table.name);
+			continue;
+		}
+		try {
+			//! The committed metadata decides what is still reachable; the reads use this table's credentials.
+			table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
+			auto get_table_result = IRCAPI::GetTable(context, catalog, table.schema, table.name);
+			if (get_table_result.error_) {
+				throw HTTPException(StringUtil::Format(
+				    "GetTableInformation endpoint returned response code %s with message \"%s\"",
+				    EnumUtil::ToString(get_table_result.status_), get_table_result.error_->_error.message));
+			}
+			auto after = get_table_result.result_->GetMetadata(context, table, false);
+			auto &before = table.GetMetadata();
+			if (after->table_uuid != before.table_uuid) {
+				throw InvalidConfigurationException("The table UUID changed after snapshot expiration");
+			}
+			auto files = PlanExpiredSnapshotFiles(context, before, transaction_data.expired_snapshots, *after);
+			auto &fs = FileSystem::GetFileSystem(context);
+			RemoveFilesBestEffort(context, fs, files.data_files, "expired data file");
+			RemoveFilesBestEffort(context, fs, files.manifests, "expired manifest");
+			RemoveFilesBestEffort(context, fs, files.manifest_lists, "expired manifest list");
+			RemoveFilesBestEffort(context, fs, files.statistics_files, "expired statistics file");
+		} catch (std::exception &ex) {
+			//! The catalog already committed. Even an interrupted cleanup must not enter the commit failure path.
+			DUCKDB_LOG(context, IcebergLogType,
+			           "Iceberg Snapshot Expiration, could not determine the files of the expired snapshots of table "
+			           "\"%s\", nothing deleted: %s",
+			           table.name, ex.what());
+		}
+	}
 }
 
 void IcebergTransaction::RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update,
@@ -498,20 +647,15 @@ static bool CommitStateUnknown(const ErrorData &error) {
 }
 
 void IcebergTransaction::Commit() {
-	if (!HasTableUpdate() && created_schemas.Empty() && deleted_schemas.empty() && schema_property_updates.empty() &&
-	    created_views.empty() && deleted_views.empty()) {
-		// Read-only transactions have no catalog commit work; temporary vended storage secrets
-		// are left to transaction/session cleanup.
+	auto requests = CatalogRequestCount();
+	if (requests == 0) {
 		return;
 	}
-	// Views use individual REST endpoints, not the atomic table commit endpoint. Validate
-	// the entire write set before any schema, table, or view request can reach the catalog.
-	auto view_operations = created_views.size() + deleted_views.size();
-	if (view_operations && (view_operations > 1 || HasTableUpdate() || !created_schemas.Empty() ||
-	                        !deleted_schemas.empty() || !schema_property_updates.empty())) {
-		CleanupFiles();
-		throw TransactionException("Iceberg REST Catalog cannot commit view changes atomically with other catalog "
-		                           "changes; commit each view create or drop separately");
+	if (requests > 1) {
+		// Staging checks enforce this invariant. Fail closed before publishing if a write path missed a check.
+		Rollback();
+		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it has "
+		                           "multiple pending catalog write requests");
 	}
 
 	Connection temp_con(db);
@@ -547,6 +691,7 @@ void IcebergTransaction::Commit() {
 		ErrorData error(ex);
 		commit_state_unknown = CommitStateUnknown(error);
 		CleanupFiles();
+		DropCreatedTables();
 		temp_con.Rollback();
 		EvictCachedTables();
 		error.Throw("Failed to commit Iceberg transaction: ");
@@ -564,6 +709,7 @@ void IcebergTransaction::DoTableUpdates(IcebergTransactionAlterUpdate &alter_upd
 	} else {
 		DoSingleTableCommitUpdates(alter_update, context);
 	}
+	CleanupExpiredSnapshotFiles(alter_update, context);
 
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	if (ic_catalog.attach_options.max_table_staleness_micros.IsValid()) {
@@ -709,10 +855,9 @@ void IcebergTransaction::DoSchemaCreates(ClientContext &context) {
 void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &schema_name : deleted_schemas) {
-		vector<string> namespace_items;
 		auto namespace_identifier = IRCAPI::ParseSchemaName(schema_name);
 		IRCAPI::CommitNamespaceDrop(context, ic_catalog, namespace_identifier);
-		ic_catalog.GetSchemas().RemoveEntry(schema_name);
+		ic_catalog.GetSchemas().RemoveEntry(schema_name, true);
 	}
 	deleted_schemas.clear();
 }
@@ -720,13 +865,8 @@ void IcebergTransaction::DoSchemaDeletes(ClientContext &context) {
 void IcebergTransaction::DoSchemaPropertyUpdates(ClientContext &context) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	for (auto &properties_update : this->schema_property_updates) {
-		auto schema_name_with_catalog = properties_update.first;
-		auto catalog_splitter = schema_name_with_catalog.find(".");
-		auto schema_name_no_catalog = schema_name_with_catalog.erase(0, catalog_splitter + 1);
-
-		auto schema_property_updates = properties_update.second;
-		auto namespace_identifiers = IRCAPI::ParseSchemaName(schema_name_no_catalog);
-
+		auto &namespace_identifiers = properties_update.first;
+		auto &schema_property_updates = properties_update.second;
 		rest_api_objects::UpdateNamespacePropertiesRequest request;
 		request.removals = vector<string>();
 		request.removals->assign(schema_property_updates.removals.begin(), schema_property_updates.removals.end());
@@ -773,10 +913,11 @@ void IcebergTransaction::DoViewCreates(ClientContext &context) {
 		auto &view_info = view_entry.second;
 		auto &view_name = view_info->GetViewName().GetIdentifierName();
 		// Look up the schema entry from the catalog by name
-		auto &schema_entry = ic_catalog.schemas
-		                         .GetEntry(context, view_info->GetQualifiedName().Schema().GetIdentifierName(),
-		                                   OnEntryNotFound::THROW_EXCEPTION)
-		                         ->Cast<IcebergSchemaEntry>();
+		auto &schema_entry =
+		    ic_catalog.schemas
+		        .GetEntry(context, IcebergCatalog::GetNamespaceKey(view_info->GetQualifiedName().SchemaPath()),
+		                  OnEntryNotFound::THROW_EXCEPTION)
+		        ->Cast<IcebergSchemaEntry>();
 
 		// query may have been moved by ViewCatalogEntry::Initialize(), so use sql field or reconstruct
 		string view_sql;
@@ -909,6 +1050,7 @@ void IcebergTransaction::CleanupFiles() {
 			//! Batched per table: the keys PrepareIcebergScanFromEntry registers below belong to this table, so
 			//! the files have to be deleted before moving on to the next one.
 			vector<string> data_files;
+			unordered_set<string> seen_paths;
 			for (auto &update : transaction_data->updates) {
 				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
 					continue;
@@ -920,7 +1062,11 @@ void IcebergTransaction::CleanupFiles() {
 				auto &add_snapshot = update->Cast<IcebergAddSnapshot>();
 				for (const auto &manifest : add_snapshot.GetPendingManifests()) {
 					for (const auto &manifest_entry : manifest.GetEntries()) {
-						data_files.push_back(manifest_entry.data_file.file_path);
+						// Several deletion-vector entries can reference the same physical Puffin file.
+						const auto &path = manifest_entry.data_file.file_path;
+						if (seen_paths.insert(path).second) {
+							data_files.push_back(path);
+						}
 					}
 				}
 			}
@@ -947,8 +1093,70 @@ void IcebergTransaction::EvictCachedTables() {
 	    transaction_update);
 }
 
+void IcebergTransaction::TableCreatedInCatalog(const string &table_key, const vector<string> &namespace_items,
+                                               const string &name, shared_ptr<const IcebergLoadTableResponse> created) {
+	created_tables.push_back({table_key, namespace_items, name, std::move(created)});
+}
+
+//! Whether the catalog still holds the table version that the create request returned.
+static bool IsCreatedVersion(const rest_api_objects::LoadTableResult &current,
+                             const rest_api_objects::LoadTableResult &created) {
+	if (!current.metadata_location || !created.metadata_location) {
+		//! Without a metadata location, a commit by another transaction cannot be ruled out.
+		return false;
+	}
+	if (*current.metadata_location != *created.metadata_location) {
+		return false;
+	}
+	return current.metadata.table_uuid == created.metadata.table_uuid;
+}
+
+void IcebergTransaction::DropCreatedTables() {
+	if (created_tables.empty()) {
+		return;
+	}
+	if (commit_state_unknown) {
+		// Commit may have landed (CommitStateUnknownException); keep the tables.
+		return;
+	}
+	ScopedTransaction temp_con(db);
+	auto &temp_context = temp_con.GetContext();
+	for (auto &table : created_tables) {
+		auto state = GetLatestTableState(table.table_key);
+		if (state && state->IsAlive()) {
+			catalog.table_request_cache.EvictIfCurrent(state->GetInfo());
+		}
+		auto table_name = IcebergLogType::Redact(temp_context, table.table_key);
+		try {
+			//! The table has been visible to other transactions since it was created, so it is dropped only while
+			//! the catalog still holds the version that the create request returned.
+			auto current = IcebergLoadTableRequest(table.namespace_items, table.name).Execute(temp_context, catalog);
+			if (current.error_) {
+				DUCKDB_LOG(temp_context, IcebergLogType,
+				           "Iceberg Transaction Cleanup, did not drop table '%s': loading it returned %s", table_name,
+				           EnumUtil::ToString(current.status_));
+				continue;
+			}
+			if (!IsCreatedVersion(current.result_->result, table.created->result)) {
+				DUCKDB_LOG(temp_context, IcebergLogType,
+				           "Iceberg Transaction Cleanup, did not drop table '%s': the catalog does not report the "
+				           "version this transaction created",
+				           table_name);
+				continue;
+			}
+			IRCAPI::CommitTableDelete(temp_context, catalog, table.namespace_items, table.name);
+			DUCKDB_LOG(temp_context, IcebergLogType, "Iceberg Transaction Cleanup, dropped table '%s'", table_name);
+		} catch (std::exception &ex) {
+			DUCKDB_LOG(temp_context, IcebergLogType, "Iceberg Transaction Cleanup, failed to drop table '%s': %s",
+			           table_name, ex.what());
+		}
+	}
+	created_tables.clear();
+}
+
 void IcebergTransaction::Rollback() {
 	CleanupFiles();
+	DropCreatedTables();
 }
 
 IcebergTransaction &IcebergTransaction::Get(ClientContext &context, Catalog &catalog) {
@@ -1012,24 +1220,17 @@ IcebergTransactionTableState &IcebergTransaction::GetOrCreateTransactionTableSta
 }
 
 IcebergTransactionAlterUpdate &IcebergTransaction::GetOrCreateAlter() {
-	if (!HasTableUpdate()) {
-		transaction_update.emplace<IcebergTransactionAlterUpdate>(*this);
+	if (auto alter_update = GetAlterUpdate()) {
+		return *alter_update;
 	}
-	auto alter_update = GetAlterUpdate();
-	if (!alter_update) {
-		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it mixes "
-		                           "table updates with rename/drop requests");
-	}
-	return *alter_update;
+	VerifyCanAddRequest(RequestType::TABLE);
+	return transaction_update.emplace<IcebergTransactionAlterUpdate>(*this);
 }
 
 IcebergTable &IcebergTransaction::DeleteTable(IcebergTable &table) {
+	VerifyCanAddRequest(RequestType::TABLE);
 	auto table_key = table.GetTableKey();
 	auto state = GetLatestTableState(table_key);
-	if (HasTableUpdate()) {
-		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it mixes "
-		                           "table updates with rename/drop requests");
-	}
 
 	if (!state) {
 		state = GetOrCreateTransactionTableState(table);
@@ -1041,12 +1242,9 @@ IcebergTable &IcebergTransaction::DeleteTable(IcebergTable &table) {
 }
 
 IcebergTable &IcebergTransaction::RenameTable(IcebergTable &table, const string &new_name) {
+	VerifyCanAddRequest(RequestType::TABLE);
 	auto table_key = table.GetTableKey();
 	auto state = GetLatestTableState(table_key);
-	if (HasTableUpdate()) {
-		throw TransactionException("Iceberg REST Catalog cannot commit this transaction atomically because it mixes "
-		                           "table updates with rename/drop requests");
-	}
 
 	if (!state) {
 		state = GetOrCreateTransactionTableState(table);
@@ -1063,11 +1261,19 @@ IcebergTable &IcebergTransaction::RenameTable(IcebergTable &table, const string 
 	return state->GetInfo();
 }
 
-void ApplyTableUpdate(IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
-                      const std::function<void(IcebergTable &)> &callback) {
+void ApplyTableUpdate(unique_lock<mutex> &table_update_guard, IcebergTable &table_info,
+                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback) {
+	D_ASSERT(table_update_guard.owns_lock() && table_update_guard.mutex() == &iceberg_transaction.table_update_lock);
 	auto &alter = iceberg_transaction.GetOrCreateAlter();
 	auto &updated_table = alter.GetOrInitializeTable(table_info);
 	callback(updated_table);
+}
+
+void ApplyTableUpdate(IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
+                      const std::function<void(IcebergTable &)> &callback) {
+	//! Several operators or table functions of one statement can change tables of this transaction concurrently
+	unique_lock<mutex> guard(iceberg_transaction.table_update_lock);
+	ApplyTableUpdate(guard, table_info, iceberg_transaction, callback);
 }
 
 } // namespace duckdb

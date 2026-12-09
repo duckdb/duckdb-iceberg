@@ -10,6 +10,7 @@
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "rest_catalog/objects/storage_credential.hpp"
 #include "iceberg_attach.hpp"
+#include "catalog/rest/iceberg_table_metadata_cache.hpp"
 
 namespace duckdb {
 class LoadTableCachePublication;
@@ -29,21 +30,25 @@ public:
 	IcebergTable(IcebergCatalog &catalog, IcebergSchemaEntry &schema, const string &name,
 	             IcebergTableMetadata metadata);
 	IcebergTable(IcebergCatalog &catalog, IcebergSchemaEntry &schema, const string &name,
-	             const rest_api_objects::LoadTableResult &load_table_result);
+	             shared_ptr<const IcebergLoadTableResponse> load_table_result);
+	IcebergTable(IcebergCatalog &catalog, IcebergSchemaEntry &schema, const string &name,
+	             shared_ptr<const IcebergTableMetadata> metadata);
 	//! A listing placeholder has no schemas until FillEntry resolves it.
 	static shared_ptr<IcebergTable> CreatePlaceholder(IcebergCatalog &catalog, IcebergSchemaEntry &schema,
 	                                                  const string &name);
 
 public:
-	void LoadCredentials(ClientContext &context) const;
-	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials) const;
+	//! Resolve credential options in context and register the secrets in destination (defaults to context).
+	void LoadCredentials(ClientContext &context, optional_ptr<ClientContext> destination = nullptr) const;
+	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,
+	                     optional_ptr<ClientContext> destination = nullptr) const;
 	optional_ptr<CatalogEntry> GetLatestSchema();
 	idx_t GetIcebergVersion() const;
 	optional_ptr<CatalogEntry> GetSchemaVersion(optional_ptr<BoundAtClause> at);
 	optional_ptr<CatalogEntry> CreateSchemaVersion(const IcebergTableSchema &table_schema);
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
-	idx_t GetNextPartitionFieldId();
+	idx_t GetNextPartitionFieldId() const;
 	idx_t GetNextSortOrderId();
 	optional<int64_t> GetExistingSpecId(IcebergPartitionSpec &spec);
 	optional<int64_t> GetExistingSortOrderId(IcebergSortOrder &sort_order);
@@ -67,12 +72,16 @@ public:
 	GetVendedCredentials(ClientContext &context, const vector<rest_api_objects::StorageCredential> &storage_credentials,
 	                     optional_ptr<const case_insensitive_map_t<string>> config_override = nullptr) const;
 	const string &BaseFilePath() const;
+	//! Verify if the catalog asks for unsupported read side encryption
+	void VerifyReadEncryptionSupported() const;
+	//! Verify if the catalog asks for unsupported write side encryption
+	void VerifyWriteEncryptionSupported() const;
 	bool IsRenamed() const;
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);
 
-	static string GetTableKey(const IcebergCatalog &catalog, const vector<string> &namespace_items,
-	                          const string &table_name);
+	//! Catalog-local identity shared by table and view lookups.
+	static string GetTableKey(const vector<string> &namespace_items, const string &table_name);
 	string GetTableKey() const;
 	IcebergTableMetadata CreateMetadataFromLog(ClientContext &context, timestamp_ms_t transaction_start_ms,
 	                                           timestamp_ms_t metadata_cutoff_ms) const;
@@ -84,32 +93,38 @@ public:
 	void InitSchemaVersions();
 
 	bool HasTransactionUpdates() const;
-	void InitializeFromLoadTableResult(const rest_api_objects::LoadTableResult &load_table_result,
-	                                   optional_ptr<const rest_api_objects::TableMetadata> metadata_override = nullptr);
 	//! Initialize from a LoadTableResult, preferring the authoritative metadata file referenced by
 	//! 'metadata-location' over the metadata embedded in the catalog response.
 	void InitializeFromCatalogResponse(ClientContext &context,
-	                                   const rest_api_objects::LoadTableResult &load_table_result);
+	                                   shared_ptr<const IcebergLoadTableResponse> load_table_result);
 	void RefreshFromCatalog(ClientContext &context);
+
+	const IcebergTableMetadata &GetMetadata() const;
+	shared_ptr<const IcebergTableMetadata> GetMetadataOwner() const;
+	//! Only transaction-local writers may request mutable metadata. Detaches from cached metadata and
+	//! any outstanding scan/copy before changing it. References obtained from an owner stay valid.
+	IcebergTableMetadata &GetMetadataMutable();
 
 public:
 	IcebergCatalog &catalog;
 	IcebergSchemaEntry &schema;
 	string name;
-	IcebergTableMetadata table_metadata;
 	case_insensitive_map_t<string> config;
 	vector<rest_api_objects::StorageCredential> storage_credentials;
 	unordered_map<int32_t, unique_ptr<IcebergTableSchemaVersion>> schema_versions;
 	// dummy entry to hold existence of a table, but no schema versions
 	unique_ptr<IcebergTableSchemaVersion> dummy_entry;
 	unique_ptr<IcebergTransactionData> transaction_data;
-	//! The cached response this table was initialized from, used as an identity and never dereferenced.
-	optional_ptr<const rest_api_objects::LoadTableResult> initialization_source;
+	//! Owns the validated generation used for identity-based eviction (not a historical metadata identity).
+	shared_ptr<const IcebergLoadTableResponse> initialization_source;
 
 private:
 	void ApplyRefreshResult(ClientContext &context, IcebergLoadTableResult result,
 	                        LoadTableCachePublication &publication);
-	void SetLoadTableResult(const rest_api_objects::LoadTableResult &load_table_result);
+	void SetLoadTableResult(shared_ptr<const IcebergLoadTableResponse> load_table_result);
+	vector<string> GetS3EncryptionTypes() const;
+	shared_ptr<const IcebergTableMetadata> table_metadata;
+	shared_ptr<IcebergTableMetadata> mutable_metadata;
 
 	//! Unchanged by rename, used to check for a rename
 	const string original_name;

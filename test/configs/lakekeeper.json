@@ -15,6 +15,10 @@
 			"env_value": "lakekeeper"
 		},
 		{
+			"env_name": "ETAG_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "FORMAT_V3_SUPPORT",
 			"env_value": "true"
 		},
@@ -93,6 +97,12 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Lakekeeper rejects two void partition fields with the same source ID when a V1 partition field is retired a second time.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test"
+			]
+		},
+		{
 			"reason": "Not yet supported with Lakekeeper",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_interop/insert/test_write_upper_and_lower_bounds.test",
@@ -101,7 +111,6 @@
 				"test/sql/local/catalog_test_config_setup/catalog_interop/insert/test_read_upper_and_lower_bounds.test",
 				"test/sql/local/catalog_test_config_setup/catalog_interop/insert/test_write_decimal_bounds.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_transactional_updates_error_omits_stacktrace.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/iceberg_catalog_eager_refresh.test",
 				"test/sql/local/catalog_test_config_setup/catalog_interop/irc_catalog_read_deletes.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/table_properties/test_many_table_properties.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/delete_table.test",

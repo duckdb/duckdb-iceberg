@@ -28,6 +28,7 @@ struct IcebergDeleteFile {
 	int64_t file_size_in_bytes = 0;
 	int64_t record_count = 0;
 	vector<int32_t> equality_ids;
+	//! The explicit manifest field, required by Puffin deletion vectors.
 	optional<string> referenced_data_file;
 	optional<int64_t> content_offset;
 	optional<int64_t> content_size_in_bytes;

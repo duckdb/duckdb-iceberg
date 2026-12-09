@@ -9,9 +9,9 @@
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
+#include "catalog/rest/api/api_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
-#include "catalog/rest/api/url_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
@@ -44,18 +44,11 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	auto &ic_schema = bind_data.ic_schema;
 	auto &ic_table_entry = bind_data.table_entry;
 
-	auto url_builder = ic_catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(ic_catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(
-	    IRCPathComponent::NamespaceComponent(ic_schema.namespace_items, ic_catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(ic_table_entry.name.GetIdentifierName()));
+	auto url_builder =
+	    IRCAPI::GetTableEndpoint(ic_catalog, ic_schema.namespace_items, ic_table_entry.name.GetIdentifierName());
 
 	HTTPHeaders headers(*context.db);
-	if (ic_catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, ic_catalog.attach_options.access_mode);
 	unique_ptr<HTTPResponse> response =
 	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	if (!response->Success()) {
@@ -69,16 +62,8 @@ static unique_ptr<FunctionData> IcebergLoadTableResponseBind(ClientContext &cont
                                                              vector<LogicalType> &return_types,
                                                              vector<Identifier> &names) {
 	auto input_string = input.inputs[0].ToString();
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-
-	if (qualified_name.size() != 3) {
-		throw InvalidInputException("Expected fully qualified table name (catalog.schema.table), got: %s",
-		                            input_string);
-	}
-
-	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY,
-	                             QualifiedName(qualified_name[0], qualified_name[1], qualified_name[2]));
-	auto catalog_entry = Catalog::GetEntry(context, table_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto catalog_entry = IcebergUtils::GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input_string,
+	                                                   OnEntryNotFound::THROW_EXCEPTION);
 
 	if (catalog_entry->type != CatalogType::TABLE_ENTRY) {
 		throw InvalidInputException("'%s' is not a table", input_string);

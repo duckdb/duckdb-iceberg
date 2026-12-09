@@ -64,18 +64,6 @@ static unique_ptr<FunctionData> IcebergRollbackToSnapshotBind(ClientContext &con
 
 	auto input_string = input.inputs[0].ToString();
 	VerifyInputIsNotAFile(context, input_string);
-	auto parts = QualifiedName::ParseComponents(input_string);
-	if (parts.size() != 3) {
-		throw InvalidInputException(
-		    "iceberg_rollback_to_snapshot: table identifier must be 'catalog.schema.table', got '%s'", input_string);
-	}
-	for (auto &part : parts) {
-		if (part.empty()) {
-			throw InvalidInputException("iceberg_rollback_to_snapshot: table identifier '%s' has an empty component",
-			                            input_string);
-		}
-	}
-
 	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
 	if (!CheckTableIsIcebergTable(iceberg_table)) {
 		throw InvalidInputException("Cannot call iceberg_rollback_to_snapshot on non-iceberg table");
@@ -109,14 +97,15 @@ static void IcebergRollbackToSnapshotFunction(ClientContext &context, TableFunct
 
 	auto iceberg_table = bind_data.iceberg_table;
 	auto &table_info = iceberg_table->table_info;
-	auto previous_snapshot = table_info.table_metadata.GetLatestSnapshot();
 	int64_t previous_snapshot_id = 0;
-	if (previous_snapshot) {
-		previous_snapshot_id = previous_snapshot->snapshot_id;
-	}
 
 	auto &iceberg_transaction = IcebergTransaction::Get(context, iceberg_table->catalog);
 	ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
+		//! Read under the lock: another function of this statement may be changing this table
+		auto previous_snapshot = table_info.GetMetadata().GetLatestSnapshot();
+		if (previous_snapshot) {
+			previous_snapshot_id = previous_snapshot->snapshot_id;
+		}
 		auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 		transaction_data.TableRollbackToSnapshot(bind_data.snapshot_id);
 	});

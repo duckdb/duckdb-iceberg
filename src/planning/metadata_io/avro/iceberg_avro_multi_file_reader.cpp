@@ -1,7 +1,9 @@
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -19,113 +21,11 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "rest_catalog/objects/schema.hpp"
-#include "duckdb/common/json_document.hpp"
 
 namespace duckdb {
 
 unique_ptr<MultiFileReader> IcebergAvroMultiFileReader::CreateInstance(const BoundTableFunction &table) {
 	return make_uniq<IcebergAvroMultiFileReader>(table.function_info);
-}
-
-static optional<int32_t> TryGetMetadataInt(const InsertionOrderPreservingMap<Value> &metadata, const string &key) {
-	auto entry = metadata.find(key);
-	if (entry == metadata.end()) {
-		return nullopt;
-	}
-	try {
-		return std::stoi(entry->second.GetValue<string>());
-	} catch (...) {
-		return nullopt;
-	}
-}
-
-static optional<string> TryGetMetadataString(const InsertionOrderPreservingMap<Value> &metadata, const string &key) {
-	auto entry = metadata.find(key);
-	if (entry == metadata.end()) {
-		return nullopt;
-	}
-	return entry->second.GetValue<string>();
-}
-
-static string ManifestMetadataErrorPrefix(const string &path) {
-	if (path.empty()) {
-		return "Manifest";
-	}
-	return StringUtil::Format("Manifest '%s'", path);
-}
-
-static int32_t GetRequiredMetadataInt(const InsertionOrderPreservingMap<Value> &metadata, const string &key,
-                                      const string &path) {
-	auto value = TryGetMetadataInt(metadata, key);
-	if (!value) {
-		throw InvalidConfigurationException("%s is missing required Avro key-value metadata field '%s'",
-		                                    ManifestMetadataErrorPrefix(path), key);
-	}
-	return *value;
-}
-
-static string GetRequiredMetadataString(const InsertionOrderPreservingMap<Value> &metadata, const string &key,
-                                        const string &path) {
-	auto value = TryGetMetadataString(metadata, key);
-	if (!value) {
-		throw InvalidConfigurationException("%s is missing required Avro key-value metadata field '%s'",
-		                                    ManifestMetadataErrorPrefix(path), key);
-	}
-	return *value;
-}
-
-static optional<int32_t> TryParseSchemaIdFromSchemaJson(const string &schema_json) {
-	JSONParseError error;
-	auto doc = JSONDocument::TryParse(schema_json.c_str(), schema_json.size(), error);
-	if (!doc) {
-		return nullopt;
-	}
-	auto root = doc->GetRoot();
-	if (!root.IsValid()) {
-		return nullopt;
-	}
-	auto schema_id_val = root.GetMember("schema-id");
-	if (!schema_id_val.IsInteger()) {
-		return nullopt;
-	}
-	return static_cast<int32_t>(schema_id_val.GetType() == JSONValueType::SIGNED_INTEGER
-	                                ? schema_id_val.GetSignedInteger()
-	                                : schema_id_val.GetUnsignedInteger());
-}
-
-static IcebergManifestMetadata ParseManifestMetadata(const InsertionOrderPreservingMap<Value> &metadata,
-                                                     const string &path) {
-	auto schema_id = TryGetMetadataInt(metadata, "schema-id");
-	if (!schema_id) {
-		auto schema_json = GetRequiredMetadataString(metadata, "schema", path);
-		schema_id = TryParseSchemaIdFromSchemaJson(schema_json);
-		if (!schema_id) {
-			throw InvalidConfigurationException(
-			    "%s is missing required Avro key-value metadata field 'schema-id' and its 'schema' JSON does not "
-			    "contain one",
-			    ManifestMetadataErrorPrefix(path));
-		}
-	}
-
-	auto partition_spec_id = GetRequiredMetadataInt(metadata, "partition-spec-id", path);
-	auto format_version = GetRequiredMetadataInt(metadata, "format-version", path);
-
-	IcebergManifestContentType content = IcebergManifestContentType::DATA;
-	auto content_str = TryGetMetadataString(metadata, "content");
-	if (content_str) {
-		if (*content_str == "data") {
-			content = IcebergManifestContentType::DATA;
-		} else if (*content_str == "deletes") {
-			content = IcebergManifestContentType::DELETE;
-		} else {
-			throw InvalidConfigurationException("%s has invalid Avro key-value metadata content '%s'",
-			                                    ManifestMetadataErrorPrefix(path), content);
-		}
-	} else if (format_version > 1) {
-		throw InvalidConfigurationException("%s has invalid Avro key-value metadata, content is missing",
-		                                    ManifestMetadataErrorPrefix(path));
-	}
-	return IcebergManifestMetadata(*schema_id, partition_spec_id, format_version, content);
 }
 
 namespace manifest_list {
@@ -505,6 +405,16 @@ BuildManifestSchema(const IcebergSnapshot &snapshot, const IcebergTableMetadata 
 	return schema;
 }
 
+static vector<MultiFileColumnDefinition> BuildManifestFilePathSchema() {
+	MultiFileColumnDefinition status("status", LogicalType::INTEGER);
+	status.identifier = Value::INTEGER(STATUS);
+	MultiFileColumnDefinition data_file("data_file", LogicalType::STRUCT({{"file_path", LogicalType::VARCHAR}}));
+	data_file.identifier = Value::INTEGER(DATA_FILE);
+	data_file.children.emplace_back("file_path", LogicalType::VARCHAR);
+	data_file.children.back().identifier = Value::INTEGER(FILE_PATH);
+	return {std::move(status), std::move(data_file)};
+}
+
 } // namespace manifest_file
 
 bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files,
@@ -516,7 +426,6 @@ bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &
 	auto &scan_info = *iceberg_avro_list.info;
 	auto &type = scan_info.type;
 	auto &metadata = scan_info.metadata;
-	auto &snapshot = *scan_info.snapshot_info.snapshot;
 
 	// Build the expected schema with field IDs
 	vector<MultiFileColumnDefinition> schema;
@@ -524,8 +433,12 @@ bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &
 		schema = manifest_list::BuildManifestListSchema(metadata);
 	} else {
 		auto &manifest_file_scan = scan_info.Cast<IcebergManifestFileScanInfo>();
-		auto &partition_field_id_to_type = manifest_file_scan.partition_field_id_to_type;
-		schema = manifest_file::BuildManifestSchema(snapshot, metadata, partition_field_id_to_type);
+		if (manifest_file_scan.project_file_paths) {
+			schema = manifest_file::BuildManifestFilePathSchema();
+		} else {
+			schema = manifest_file::BuildManifestSchema(*scan_info.snapshot_info.snapshot, metadata,
+			                                            manifest_file_scan.partition_field_id_to_type);
+		}
 	}
 
 	// Populate return_types and names from schema
@@ -603,13 +516,25 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 			auto file_idx = manifest_scan_info.GetManifestIndex(reader_data.reader->file_list_idx.GetIndex());
 			lock_guard<mutex> manifest_guard(manifest_scan_info.GetManifestLock(file_idx));
 			auto &manifest_list_entry = manifest_scan_info.manifest_files[file_idx];
+			auto &descriptor = manifest_list_entry.GetFile();
 			if (!manifest_list_entry.manifest_metadata) {
-				auto manifest_path = manifest_list_entry.GetFile().manifest_path.empty()
-				                         ? reader_data.reader->GetFileName()
-				                         : manifest_list_entry.GetFile().manifest_path;
-				manifest_list_entry.manifest_metadata.emplace(
-				    ParseManifestMetadata(reader_data.reader->GetMetadata(), manifest_path));
+				auto manifest_path =
+				    descriptor.manifest_path.empty() ? reader_data.reader->GetFileName() : descriptor.manifest_path;
+				manifest_scan_info.SetManifestMetadata(file_idx, IcebergManifestMetadata::FromAvroMetadata(
+				                                                     reader_data.reader->GetMetadata(), manifest_path,
+				                                                     avro_scan_info.metadata, descriptor));
 			}
+			auto &header = *manifest_list_entry.manifest_metadata;
+			if (header.content != descriptor.content ||
+			    (header.format_version >= 2 && header.partition_spec_id != descriptor.partition_spec_id)) {
+				throw InvalidConfigurationException(
+				    "Manifest file '%s' header does not match its manifest-list descriptor", descriptor.manifest_path);
+			}
+			manifest_scan_info.manifest_parses++;
+			if (manifest_scan_info.project_file_paths) {
+				return result;
+			}
+			manifest_list_entry.manifest_header = reader_data.reader->GetMetadata();
 		}
 		for (auto &partition_spec : avro_scan_info.metadata.partition_specs) {
 			for (auto &spec_field : partition_spec.second.fields) {
@@ -646,52 +571,9 @@ void IcebergAvroMultiFileReader::FinalizeChunk(ClientContext &context, const Mul
 	auto scan_info = shared_ptr_cast<TableFunctionInfo, IcebergAvroScanInfo>(function_info);
 	auto &metadata = scan_info->metadata;
 	switch (scan_info->type) {
-	case AvroScanInfoType::MANIFEST_FILE: {
-		auto &manifest_scan_info = scan_info->Cast<IcebergManifestFileScanInfo>();
-		auto manifest_file_idx = manifest_scan_info.GetManifestIndex(reader.file_list_idx.GetIndex());
-		auto &manifest_file = manifest_scan_info.manifest_files[manifest_file_idx];
-
-		//! InitializeReader publishes this immutable value under the per-manifest lock
-		//! before this reader can produce chunks.
-		D_ASSERT(manifest_file.manifest_metadata);
-		auto &manifest_metadata = *manifest_file.manifest_metadata;
-		auto spec_id = manifest_metadata.partition_spec_id;
-		auto partition_spec_p = metadata.FindPartitionSpecById(spec_id);
-		if (!partition_spec_p) {
-			throw InvalidConfigurationException("Manifest file '%s' key-value metadata references partition-spec-id: "
-			                                    "%d, but no spec with that ID exists in the metadata",
-			                                    manifest_file.GetFile().manifest_path, spec_id);
-		}
-		auto &partition_spec = *partition_spec_p;
-
-		IcebergManifestReaderInput input(manifest_metadata, partition_spec, metadata.iceberg_version);
-
-		vector<IcebergManifestEntry> decoded_entries;
-		manifest_file::ManifestReader::ReadChunk(output_chunk, manifest_scan_info.partition_field_id_to_type, input,
-		                                         decoded_entries);
-
-		lock_guard<mutex> manifest_guard(manifest_scan_info.GetManifestLock(manifest_file_idx));
-		auto &manifest_entries = manifest_file.GetOrCreateManifestEntries();
-		idx_t start_index = manifest_entries.size();
-		if (manifest_scan_info.read_state) {
-			//! Streaming consumers retain references into this vector after publication. LoadManifestList
-			//! reserves the exact manifest-list file count before it enables this path, so exceeding the
-			//! reserved capacity means the advertised count was wrong; appending would invalidate those
-			//! references.
-			if (decoded_entries.size() > manifest_entries.capacity() - manifest_entries.size()) {
-				throw InvalidConfigurationException("Manifest '%s' contains more entries than its manifest-list counts",
-				                                    manifest_file.GetFile().manifest_path);
-			}
-		}
-		for (auto &entry : decoded_entries) {
-			manifest_entries.push_back(std::move(entry));
-		}
-		if (manifest_scan_info.read_state) {
-			auto &read_state = *manifest_scan_info.read_state;
-			read_state.PushBatch(ManifestReadBatch(manifest_file_idx, start_index, manifest_entries.size()));
-		}
+	case AvroScanInfoType::MANIFEST_FILE:
+		//! Decoded in ManifestReader::Read, which knows the Avro block of the chunk
 		break;
-	}
 	case AvroScanInfoType::MANIFEST_LIST: {
 		auto &manifest_scan_info = scan_info->Cast<IcebergManifestListScanInfo>();
 		manifest_list::ManifestListReader::ReadChunk(output_chunk, metadata.iceberg_version, manifest_scan_info.result);
@@ -701,6 +583,44 @@ void IcebergAvroMultiFileReader::FinalizeChunk(ClientContext &context, const Mul
 		throw InternalException("AvroScanInfoType not implemented");
 	}
 	return;
+}
+
+static bool IsEncryptedFile(ClientContext &context, const IcebergAvroScanInfo &scan_info, const string &path) {
+	static constexpr const char ENCRYPTED_MAGIC[] = "AGS1";
+	static constexpr idx_t MAGIC_SIZE = sizeof(ENCRYPTED_MAGIC) - 1;
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto file = OpenFileInfo(path);
+	scan_info.file_secret.Apply(file);
+	auto handle = fs.OpenFile(file, FileFlags::FILE_FLAGS_READ);
+	if (handle->GetFileSize() < MAGIC_SIZE) {
+		return false;
+	}
+	char magic[MAGIC_SIZE];
+	handle->Read(magic, MAGIC_SIZE, 0);
+	return memcmp(magic, ENCRYPTED_MAGIC, MAGIC_SIZE) == 0;
+}
+
+shared_ptr<BaseFileReader> IcebergAvroMultiFileReader::CreateReader(ClientContext &context,
+                                                                    GlobalTableFunctionState &gstate,
+                                                                    const OpenFileInfo &file, idx_t file_idx,
+                                                                    const MultiFileBindData &bind_data) {
+	try {
+		return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		//! Check for encryption only after the Avro reader rejects the file
+		if (error.Type() != ExceptionType::INVALID_INPUT || !function_info) {
+			throw;
+		}
+		auto &scan_info = function_info->Cast<IcebergAvroScanInfo>();
+		if (!IsEncryptedFile(context, scan_info, file.path)) {
+			throw;
+		}
+		if (scan_info.type == AvroScanInfoType::MANIFEST_LIST) {
+			throw InvalidConfigurationException("Cannot decrypt manifest list: %s", file.path);
+		}
+		throw InvalidConfigurationException("Cannot decrypt manifest: %s", file.path);
+	}
 }
 
 shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientContext &context,
@@ -714,6 +634,7 @@ shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientConte
 		open_files.emplace_back(paths[0]);
 		auto &file_info = open_files.back();
 		file_info.extended_info = make_uniq<ExtendedOpenFileInfo>();
+		scan_info->file_secret.Apply(file_info);
 		file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
 		file_info.extended_info->options["force_full_download"] = Value::BOOLEAN(true);
 		file_info.extended_info->options["etag"] = Value("");
@@ -732,6 +653,7 @@ shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientConte
 			open_files.emplace_back(full_path);
 			auto &file_info = open_files.back();
 			file_info.extended_info = make_uniq<ExtendedOpenFileInfo>();
+			scan_info->file_secret.Apply(file_info);
 			file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
 			file_info.extended_info->options["force_full_download"] = Value::BOOLEAN(true);
 			if (file.manifest_length > 0) {

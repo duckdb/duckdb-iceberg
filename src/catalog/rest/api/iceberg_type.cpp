@@ -1,6 +1,8 @@
 #include "catalog/rest/api/iceberg_type.hpp"
 #include "common/iceberg_constants.hpp"
+#include "common/iceberg_decimal.hpp"
 #include "common/iceberg_fixed_type.hpp"
+#include "common/iceberg_geography_type.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types.hpp"
@@ -56,13 +58,17 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 	case LogicalTypeId::BIGINT:
 		return "long";
 	case LogicalTypeId::HUGEINT:
-		// Iceberg doesnt have native 128bit int, decimal(38,0) covers the range
+		// Iceberg has no native 128-bit integer and its widest decimal is decimal(38, 0), which does not cover
+		// the full HUGEINT range (39 digits): values of 10^38 and beyond are rejected when they are written.
 		return "decimal(38, 0)";
 	case LogicalTypeId::FLOAT:
 		return "float";
 	case LogicalTypeId::DOUBLE:
 		return "double";
 	case LogicalTypeId::DECIMAL: {
+		// Every path that turns a DuckDB type into an Iceberg type (CREATE TABLE, CTAS, ADD COLUMN, ALTER TYPE)
+		// ends up here. DuckDB decimals can be wider than what Iceberg can store.
+		IcebergDecimal::Verify(type);
 		auto width = DecimalType::GetWidth(type);
 		auto scale = DecimalType::GetScale(type);
 		return StringUtil::Format("decimal(%d, %d)", width, scale);
@@ -72,6 +78,9 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 	case LogicalTypeId::BLOB:
 		if (IcebergFixedType::IsFixed(type)) {
 			return StringUtil::Format("fixed[%d]", IcebergFixedType::GetLength(type));
+		}
+		if (IcebergGeographyType::IsGeography(type)) {
+			return IcebergGeographyType::GetIcebergType(type);
 		}
 		return "binary";
 	case LogicalTypeId::STRUCT:
@@ -272,6 +281,8 @@ int32_t IcebergTypeHelper::MinimumFormatVersion(const LogicalType &type) {
 	case LogicalTypeId::GEOMETRY:
 	case LogicalTypeId::SQLNULL:
 		return 3;
+	case LogicalTypeId::BLOB:
+		return IcebergGeographyType::IsGeography(type) ? 3 : 1;
 	case LogicalTypeId::STRUCT: {
 		int32_t result = 1;
 		for (auto &child : StructType::GetChildTypes(type)) {

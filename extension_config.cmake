@@ -3,7 +3,7 @@ if (NOT EMSCRIPTEN)
   duckdb_extension_load(avro
   LOAD_TESTS
   GIT_URL https://github.com/duckdb/duckdb-avro
-  GIT_TAG 758fb6063cbb6da49b2e1c16c4044cfcafefc52f
+  GIT_TAG 4176191c961fe5c0763976b8b869e30ba0e93054
   SUBMODULES "third_party/avro-c"
   APPLY_PATCHES
 )
@@ -31,24 +31,17 @@ if (NOT EMSCRIPTEN)
   #  duckdb_extension_load(ducklake
   #        LOAD_TESTS
   #        GIT_URL https://github.com/duckdb/ducklake
-  #        GIT_TAG a92abf755a7b4e2f3e410f8b89c72b990a0698da
+  #        GIT_TAG 417a9117f590e8141742ac0579d02f6a90162e37
   #)
 
   if (NOT MINGW)
     duckdb_extension_load(aws
             LOAD_TESTS
             GIT_URL https://github.com/duckdb/duckdb-aws
-            GIT_TAG 16ae9c135300f750478d648c2496f2952a6f2827 # main 2026-10-18 pin
+            GIT_TAG 16ae9c135300f750478d648c2496f2952a6f2827
     )
     duckdb_extension_statically_link(aws)
   endif()
 endif()
 
-# The native REST mock is a separate, test-only extension. It is deliberately not
-# linked into Iceberg or the default DuckDB library; SQL tests load it explicitly.
-if (BUILD_UNITTESTS AND NOT EMSCRIPTEN)
-  duckdb_extension_load(iceberg_mock
-      SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/test/native_catalog
-      INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/test/native_catalog
-  )
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/test/native_catalog/extension_config.cmake")

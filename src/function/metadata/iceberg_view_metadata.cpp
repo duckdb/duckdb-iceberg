@@ -7,7 +7,6 @@
 #include "common/iceberg_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
-#include "catalog/rest/api/url_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "rest_catalog/objects/list.hpp"
@@ -44,13 +43,7 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	auto &ic_catalog = bind_data.ic_catalog;
 	auto &ic_schema = bind_data.ic_schema;
 
-	auto url_builder = ic_catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(ic_catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(
-	    IRCPathComponent::NamespaceComponent(ic_schema.namespace_items, ic_catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("views"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(bind_data.view_name));
+	auto url_builder = IRCAPI::GetViewEndpoint(ic_catalog, ic_schema.namespace_items, bind_data.view_name);
 
 	HTTPHeaders headers(*context.db);
 	unique_ptr<HTTPResponse> response =
@@ -65,15 +58,8 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 static unique_ptr<FunctionData> IcebergViewMetadataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto input_string = input.inputs[0].ToString();
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-
-	if (qualified_name.size() != 3) {
-		throw InvalidInputException("Expected fully qualified view name (catalog.schema.view), got: %s", input_string);
-	}
-
-	EntryLookupInfo view_lookup(CatalogType::VIEW_ENTRY,
-	                            QualifiedName(qualified_name[0], qualified_name[1], qualified_name[2]));
-	auto catalog_entry = Catalog::GetEntry(context, view_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto catalog_entry =
+	    IcebergUtils::GetCatalogEntry(context, CatalogType::VIEW_ENTRY, input_string, OnEntryNotFound::THROW_EXCEPTION);
 
 	if (catalog_entry->type != CatalogType::VIEW_ENTRY) {
 		throw InvalidInputException("'%s' is not a view", input_string);
@@ -87,7 +73,7 @@ static unique_ptr<FunctionData> IcebergViewMetadataBind(ClientContext &context, 
 	auto &ic_catalog = view_catalog.Cast<IcebergCatalog>();
 	auto &ic_schema = view_entry.schema.Cast<IcebergSchemaEntry>();
 
-	auto ret = make_uniq<IcebergViewMetadataBindData>(ic_catalog, ic_schema, qualified_name[2].GetIdentifierName());
+	auto ret = make_uniq<IcebergViewMetadataBindData>(ic_catalog, ic_schema, view_entry.name.GetIdentifierName());
 
 	// metadata_location
 	names.push_back("metadata_location");

@@ -1,8 +1,13 @@
 #include "common/iceberg_utils.hpp"
+#include "duckdb/common/path.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -11,15 +16,35 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/common/operator/add.hpp"
 
+#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "catalog/rest/iceberg_file_credentials.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
 
 namespace duckdb {
 
 bool IcebergUtils::IsIcebergCatalog(Catalog &catalog) {
 	return catalog.GetCatalogType() == "iceberg";
+}
+
+unique_ptr<Expression> IcebergUtils::ExtractStructField(ClientContext &context, unique_ptr<Expression> column,
+                                                        const vector<idx_t> &child_indexes) {
+	auto result = std::move(column);
+	for (auto child_index : child_indexes) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(std::move(result));
+		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
+		ErrorData error;
+		FunctionBinder binder(context);
+		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
+		                                   std::move(children), error, false);
+		if (!result) {
+			error.Throw();
+		}
+	}
+	return result;
 }
 
 int64_t IcebergUtils::AddFileSizeChecked(int64_t total, int64_t file_size_in_bytes) {
@@ -90,7 +115,7 @@ idx_t IcebergUtils::CountOccurrences(const string &input, const string &to_find)
 	return count;
 }
 
-string IcebergUtils::FileToString(const string &path, FileSystem &fs) {
+string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
 	// This function is used to read table metadata files (e.g., metadata.json).
 	//
 	// We intentionally avoid calling GetFileSize() to pre-allocate the result buffer because
@@ -103,7 +128,22 @@ string IcebergUtils::FileToString(const string &path, FileSystem &fs) {
 	//
 	// We read directly into the result string's buffer to avoid an intermediate copy,
 	// growing the buffer 2x when space runs out (amortized O(1) per byte).
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+	//
+	// Opening a remote file normally costs a HEAD request (httpfs needs the size for range reads) before the
+	// first GET. These files are read whole, so ask for a full download instead: httpfs then skips the HEAD and
+	// fetches the object with a single GET, serving the reads below from that download. File systems that do not
+	// know the hint ignore it. A caller that already knows the size (or asked otherwise) is left alone.
+	OpenFileInfo to_open = file;
+	to_open.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	if (file.extended_info) {
+		*to_open.extended_info = *file.extended_info;
+	}
+	auto &open_options = to_open.extended_info->options;
+	if (open_options.find("file_size") == open_options.end() &&
+	    open_options.find("force_full_download") == open_options.end()) {
+		open_options["force_full_download"] = Value::BOOLEAN(true);
+	}
+	auto handle = fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
 	string result;
 	idx_t capacity = 32768;
 	idx_t size = 0;
@@ -138,37 +178,88 @@ static string ExtractIcebergScanPath(const string &sql) {
 	return sql.substr(start, end - start);
 }
 
-optional_ptr<CatalogEntry> IcebergUtils::GetTableEntry(ClientContext &context, string &input_string) {
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-	auto default_db = DatabaseManager::GetDefaultDatabase(context);
-	auto &catalog = Catalog::GetCatalog(context, Identifier(default_db));
-	switch (qualified_name.size()) {
-	case 3: {
-		auto lookup_info = EntryLookupInfo(CatalogType::TABLE_ENTRY,
-		                                   QualifiedName(qualified_name[0], qualified_name[1], qualified_name[2]));
-		auto table = Catalog::GetEntry(context, lookup_info, OnEntryNotFound::THROW_EXCEPTION);
-		return table;
+//! File names have dots too, so a longer name is only a nested schema path when it starts with an attached catalog
+static bool IsNestedCatalogPath(ClientContext &context, const string &input, const vector<Identifier> &components) {
+	if (components.size() <= 3 || input.find_first_of("/\\") != string::npos) {
+		return false;
 	}
-	case 2: {
-		// make sure default catalog is iceberg
-		auto table_entry = catalog.GetEntry(context, CatalogType::TABLE_ENTRY, Identifier(qualified_name[0]),
-		                                    Identifier(qualified_name[1]), OnEntryNotFound::THROW_EXCEPTION);
-		return table_entry;
-	}
-	case 1: {
-		auto schema = catalog.GetDefaultSchema();
-		if (!schema) {
-			throw InvalidInputException(
-			    "Cannot resolve table name %s - catalog %s has no default schema, qualify the name with a schema",
-			    input_string, catalog.GetName());
+	for (auto &component : components) {
+		if (component.empty()) {
+			return false;
 		}
-		auto table_entry = catalog.GetEntry(context, CatalogType::TABLE_ENTRY, *schema, Identifier(qualified_name[0]),
-		                                    OnEntryNotFound::THROW_EXCEPTION);
-		return table_entry;
 	}
-	default:
+	return Catalog::GetCatalogEntry(context, components[0]) != nullptr;
+}
+
+QualifiedName IcebergUtils::ParseTableName(ClientContext &context, const string &input_string) {
+	auto components = QualifiedName::ParseComponents(input_string);
+	if (components.empty()) {
+		throw InvalidInputException("Table name is empty");
+	}
+	if (components.size() > 3 && !IsNestedCatalogPath(context, input_string, components)) {
 		throw InvalidInputException("Too many identifiers in table name %s", input_string);
 	}
+	vector<Identifier> path;
+	for (auto &component : components) {
+		if (component.empty()) {
+			throw InvalidInputException("Table name %s has an empty component", input_string);
+		}
+		path.emplace_back(component);
+	}
+	return QualifiedName::FromPath(std::move(path));
+}
+
+optional_ptr<CatalogEntry> IcebergUtils::GetCatalogEntry(ClientContext &context, CatalogType type,
+                                                         const string &input_string, OnEntryNotFound if_not_found) {
+	//! Resolved as a reference in a query is: 'name' and 'schema.name' through the search path, so after
+	//! 'USE catalog.schema' they name entries of that catalog
+	EntryLookupInfo lookup_info(type, ParseTableName(context, input_string));
+	return Catalog::GetEntry(context, lookup_info, if_not_found);
+}
+
+optional_ptr<CatalogEntry> IcebergUtils::GetTableEntry(ClientContext &context, string &input_string) {
+	return GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input_string, OnEntryNotFound::THROW_EXCEPTION);
+}
+
+optional_ptr<CatalogEntry> IcebergUtils::TryGetCatalogTable(ClientContext &context, const string &input) {
+	auto components = QualifiedName::ParseComponents(input);
+	if (components.size() == 3) {
+		EntryLookupInfo table_info(
+		    CatalogType::TABLE_ENTRY,
+		    QualifiedName(Identifier(components[0]), Identifier(components[1]), Identifier(components[2])));
+		return Catalog::GetEntry(context, table_info, OnEntryNotFound::RETURN_NULL);
+	}
+	if (IsNestedCatalogPath(context, input, components)) {
+		return GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input, OnEntryNotFound::RETURN_NULL);
+	}
+	//! A shorter string could also be a table location: anything that looks like a path, or is an existing file or
+	//! directory, stays a location
+	if (components.empty() || components.size() > 3 || input.find_first_of("/\\") != string::npos ||
+	    input.find("://") != string::npos) {
+		return nullptr;
+	}
+	for (auto &component : components) {
+		if (component.empty()) {
+			return nullptr;
+		}
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (fs.FileExists(input) || fs.DirectoryExists(input)) {
+		return nullptr;
+	}
+	try {
+		return GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input, OnEntryNotFound::RETURN_NULL);
+	} catch (CatalogException &) {
+		// e.g. 'a.b' where 'a' is neither a catalog nor a schema
+		return nullptr;
+	} catch (BinderException &) {
+		return nullptr;
+	}
+}
+
+QualifiedName IcebergUtils::GetQualifiedTableName(CatalogEntry &table_entry) {
+	auto &entry = table_entry.Cast<InCatalogEntry>();
+	return entry.ParentSchema().GetQualifiedName(entry.name);
 }
 
 optional_ptr<SchemaCatalogEntry> IcebergUtils::GetSchemaEntry(ClientContext &context, string &input_string) {
@@ -186,7 +277,7 @@ optional_ptr<SchemaCatalogEntry> IcebergUtils::GetSchemaEntry(ClientContext &con
 		// input: catalog.schema (schema may contain dots for nested namespaces)
 		auto catalog_name = qualified_name[0];
 		vector<string> schema_parts(qualified_name.begin() + 1, qualified_name.end());
-		auto schema_name = StringUtil::Join(schema_parts, ".");
+		auto schema_name = StringUtil::Join(schema_parts, IcebergSchemaEntry::NAMESPACE_DELIMITER);
 		auto lookup_info = EntryLookupInfo(CatalogType::SCHEMA_ENTRY,
 		                                   QualifiedName(catalog_name, Identifier(), Identifier(schema_name)));
 		auto retriever = CatalogEntryRetriever(context);
@@ -200,13 +291,11 @@ string IcebergUtils::GetStorageLocation(ClientContext &context, const string &in
 	string storage_location = input;
 
 	do {
-		if (qualified_name.size() != 3) {
+		if (qualified_name.size() != 3 && !IsNestedCatalogPath(context, input, qualified_name)) {
 			break;
 		}
 		//! Fully qualified table reference, let's do a lookup
-		EntryLookupInfo table_info(CatalogType::TABLE_ENTRY,
-		                           QualifiedName(qualified_name[0], qualified_name[1], qualified_name[2]));
-		auto catalog_entry = Catalog::GetEntry(context, table_info, OnEntryNotFound::RETURN_NULL);
+		auto catalog_entry = TryGetCatalogTable(context, input);
 		if (!catalog_entry) {
 			break;
 		}
@@ -224,7 +313,7 @@ string IcebergUtils::GetStorageLocation(ClientContext &context, const string &in
 				throw InvalidInputException("Table %s is not an Iceberg table", input);
 			}
 			auto &table_entry = catalog_entry->Cast<IcebergTableSchemaVersion>();
-			storage_location = table_entry.table_info.table_metadata.GetLocation();
+			storage_location = table_entry.table_info.GetMetadata().GetLocation();
 			// Prepare Iceberg Scan from entry will create the secret needed to access the table
 			table_entry.PrepareIcebergScanFromEntry(context);
 			break;
@@ -235,12 +324,8 @@ string IcebergUtils::GetStorageLocation(ClientContext &context, const string &in
 
 IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &context, const string &input,
                                                            const IcebergOptions &options) {
-	auto qualified_name = QualifiedName::ParseComponents(input);
-	if (qualified_name.size() == 3) {
-		auto table_name =
-		    QualifiedName(Identifier(qualified_name[0]), Identifier(qualified_name[1]), Identifier(qualified_name[2]));
-		EntryLookupInfo table_info(CatalogType::TABLE_ENTRY, std::move(table_name));
-		auto catalog_entry = Catalog::GetEntry(context, table_info, OnEntryNotFound::RETURN_NULL);
+	{
+		auto catalog_entry = TryGetCatalogTable(context, input);
 		if (catalog_entry && catalog_entry->type == CatalogType::TABLE_ENTRY) {
 			auto &table = catalog_entry->Cast<TableCatalogEntry>();
 			if (table.catalog.GetCatalogType() != "iceberg") {
@@ -249,8 +334,11 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 
 			auto &iceberg_table = catalog_entry->Cast<IcebergTableSchemaVersion>();
 			iceberg_table.PrepareIcebergScanFromEntry(context);
-			auto &metadata = iceberg_table.table_info.table_metadata;
-			return IcebergResolvedMetadata(metadata.GetLocation(), metadata.Copy());
+			auto &metadata = iceberg_table.table_info.GetMetadata();
+			return IcebergResolvedMetadata(
+			    metadata.GetLocation(), iceberg_table.table_info.GetMetadataOwner(),
+			    IcebergFileSecret(IcebergFileCredentialsCallback::Get(context, iceberg_table.table_info),
+			                      std::to_string(iceberg_table.table_info.catalog.GetOid())));
 		}
 	}
 
@@ -259,13 +347,32 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 	auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
 	auto table_metadata = IcebergTableMetadata::Parse(metadata_path, *caching_fs, options.metadata_compression_codec);
-	return IcebergResolvedMetadata(std::move(table_location), IcebergTableMetadata::FromTableMetadata(table_metadata));
+	auto metadata =
+	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
+	if (table_location == metadata_path) {
+		table_location = metadata->GetLocation();
+		if (options.allow_moved_paths) {
+			auto parent = Path::FromString(metadata_path).Parent();
+			if (fs.ExtractName(parent.ToString()) == "metadata") {
+				table_location = parent.Parent().ToString();
+			}
+		}
+	}
+	return IcebergResolvedMetadata(std::move(table_location), std::move(metadata));
+}
+
+string IcebergResolvedMetadata::ResolveStatisticsPath(const string &path, const IcebergOptions &options,
+                                                      FileSystem &fs) const {
+	if (!FileSystem::IsRemoteFile(path) && !StringUtil::StartsWith(path, "/") && !fs.IsPathAbsolute(path)) {
+		return fs.JoinPath(table_location, path);
+	}
+	return options.allow_moved_paths ? IcebergUtils::GetFullPath(table_location, path, fs) : path;
 }
 
 // Function to decompress a gz file content string
-string IcebergUtils::GzFileToString(const string &path, FileSystem &fs) {
+string IcebergUtils::GzFileToString(const OpenFileInfo &file, FileSystem &fs) {
 	// Initialize zlib variables
-	string gzipped_string = FileToString(path, fs);
+	string gzipped_string = FileToString(file, fs);
 	return GZipFileSystem::UncompressGZIPString(gzipped_string);
 }
 

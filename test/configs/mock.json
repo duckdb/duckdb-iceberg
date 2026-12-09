@@ -20,6 +20,7 @@
 		{"env_name": "CASE_SENSITIVE_TABLE_NAMES_SUPPORT", "env_value": "true"},
 		{"env_name": "SNAPSHOT_HISTORY_SUPPORT", "env_value": "true"},
 		{"env_name": "NAMESPACE_PROPERTIES_SUPPORT", "env_value": "true"},
+		{"env_name": "NESTED_NAMESPACE_SUPPORT", "env_value": "true"},
 		{"env_name": "METADATA_FILE_READ_SUPPORT", "env_value": "true"},
 		{"env_name": "METADATA_LOG_SUPPORT", "env_value": "true"},
 		{"env_name": "TIMETRAVEL_SUPPORT", "env_value": "true"},
@@ -43,7 +44,8 @@
 		{
 			"reason": "Iceberg V1 tables are not supported in the mock catalog",
 			"paths": [
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/test_v1_unsupported_writes.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/test_v1_unsupported_writes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test"
 			]
 		},
 		{
@@ -57,12 +59,14 @@
 			"reason": "The mock uses a local warehouse, so HTTP file-read assertions do not apply",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_no_head_request_for_deletes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_do_not_read_equality_deletes.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_delete_manifest_filter_pushdown.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads_v3/test_partitioned_reads_v3.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/partitioning/test_partitioning_pushdown_bucket.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_data_manifest_late_materialization.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/test_in_filter_partition_pruning.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_merge_append_no_manifest_reads.test"
 			]
 		}
 	]

@@ -1,0 +1,183 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/test_nested_namespace_transactions.test
+# description: nested namespaces and their tables follow the transaction that creates or drops them
+# group: [nested_namespaces]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env NESTED_NAMESPACE_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+drop table if exists my_datalake.nt_parent.nt_child.t;
+
+statement ok
+drop schema if exists my_datalake.nt_parent.nt_child.nt_leaf;
+
+statement ok
+drop schema if exists my_datalake.nt_parent.nt_child;
+
+statement ok
+drop schema if exists my_datalake.nt_parent;
+
+# The pending parent is visible. Creating its child needs a second REST request.
+statement ok
+begin;
+
+statement ok
+create schema my_datalake.nt_parent;
+
+query II
+select schema_name, parent_schema from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\' order by all;
+----
+nt_parent	NULL
+
+statement error
+create schema my_datalake.nt_parent.nt_child;
+----
+cannot commit this transaction atomically
+
+statement ok
+rollback;
+
+query I
+select count(*) from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\';
+----
+0
+
+statement error
+create table my_datalake.nt_parent.nt_child.t (i INTEGER);
+----
+does not exist
+
+# Create each level in a separate transaction, starting with the parent.
+statement ok
+create schema my_datalake.nt_parent;
+
+statement ok
+create schema my_datalake.nt_parent.nt_child;
+
+statement ok
+begin;
+
+statement ok
+create schema my_datalake.nt_parent.nt_child.nt_leaf;
+
+query II
+select schema_name, parent_schema from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\' order by all;
+----
+nt_child	nt_parent
+nt_leaf	nt_child
+nt_parent	NULL
+
+statement ok
+commit;
+
+# a table in a nested namespace
+statement ok
+begin;
+
+statement ok
+create table my_datalake.nt_parent.nt_child.t (i INTEGER);
+
+statement ok
+insert into my_datalake.nt_parent.nt_child.t values (1), (2);
+
+query I
+select sum(i) from my_datalake.nt_parent.nt_child.t;
+----
+3
+
+statement ok
+rollback;
+
+statement error
+select * from my_datalake.nt_parent.nt_child.t;
+----
+does not exist
+
+statement ok
+begin;
+
+statement ok
+create table my_datalake.nt_parent.nt_child.t (i INTEGER);
+
+statement ok
+insert into my_datalake.nt_parent.nt_child.t values (1), (2);
+
+statement ok
+commit;
+
+statement ok
+begin;
+
+statement ok
+insert into my_datalake.nt_parent.nt_child.t values (3);
+
+statement ok
+delete from my_datalake.nt_parent.nt_child.t where i = 1;
+
+query I
+select sum(i) from my_datalake."nt_parent.nt_child".t;
+----
+5
+
+statement ok
+rollback;
+
+query I
+select sum(i) from my_datalake.nt_parent.nt_child.t;
+----
+3
+
+statement ok
+drop table my_datalake.nt_parent.nt_child.t;
+
+# a rolled back drop keeps the namespace
+statement ok
+begin;
+
+statement ok
+drop schema my_datalake.nt_parent.nt_child.nt_leaf;
+
+query I
+select count(*) from duckdb_schemas() where database_name = 'my_datalake' and schema_name = 'nt_leaf';
+----
+0
+
+statement ok
+rollback;
+
+query I
+select count(*) from duckdb_schemas() where database_name = 'my_datalake' and schema_name = 'nt_leaf';
+----
+1
+
+# A second drop would also require a separate request. Rollback preserves both namespaces.
+statement ok
+begin;
+
+statement ok
+drop schema my_datalake.nt_parent.nt_child.nt_leaf;
+
+statement error
+drop schema my_datalake.nt_parent.nt_child;
+----
+cannot commit this transaction atomically
+
+statement ok
+rollback;
+
+statement ok
+drop schema my_datalake.nt_parent.nt_child.nt_leaf;
+
+statement ok
+drop schema my_datalake.nt_parent.nt_child;
+
+statement ok
+drop schema my_datalake.nt_parent;
+
+query I
+select count(*) from duckdb_schemas() where database_name = 'my_datalake' and schema_name like 'nt\_%' escape '\';
+----
+0

@@ -113,7 +113,11 @@ static void CopyCountMap(const optional<rest_api_objects::CountMap> &source, uno
 		throw InvalidInputException("Iceberg server-side scan-planning returned a malformed CountMap");
 	}
 	for (idx_t i = 0; i < source->keys->size(); i++) {
-		target[(*source->keys)[i].value] = (*source->values)[i].value;
+		auto value = (*source->values)[i].value;
+		if (value < 0) {
+			throw InvalidConfigurationException("Iceberg server-side scan-planning returned a negative count");
+		}
+		target[(*source->keys)[i].value] = value;
 	}
 }
 
@@ -168,6 +172,13 @@ static void CopyValueMap(const optional<rest_api_objects::ValueMap> &source, con
 static IcebergDataFile ConvertContentFile(const rest_api_objects::ContentFile &source,
                                           const IcebergTableMetadata &metadata,
                                           IcebergManifestEntryContentType content) {
+	if (source.file_path.empty()) {
+		throw InvalidConfigurationException("Iceberg server-side scan-planning returned an empty file path");
+	}
+	if (source.record_count < 0 || source.file_size_in_bytes < 0) {
+		throw InvalidConfigurationException(
+		    "Iceberg server-side scan-planning returned a negative record count or file size");
+	}
 	IcebergDataFile result;
 	result.content = content;
 	result.file_path = source.file_path;
@@ -209,7 +220,8 @@ static IcebergDataFile ConvertContentFile(const rest_api_objects::ContentFile &s
 			auto serialized_type = transform.GetSerializedType(column->type);
 			partition_value = IcebergColumnDefinition::ParsePrimitiveValue(serialized_type, partition);
 		}
-		result.partition_info.push_back(IcebergPartitionInfo {field.partition_field_id, partition_value});
+		result.partition_info.push_back(IcebergPartitionInfo {
+		    field.partition_field_id, IcebergValue::NormalizePartitionNaN(std::move(partition_value))});
 	}
 	return result;
 }
@@ -317,7 +329,7 @@ static void FetchPlanTasks(ClientContext &context, IcebergTable &table_info, Pla
 		}
 		auto response_doc = ICUtils::APIResultToDoc(response->body);
 		auto tasks = rest_api_objects::FetchScanTasksResult::FromJSON(response_doc->GetRoot()).scan_tasks;
-		AppendTasks(std::move(tasks), table_info.table_metadata, accumulator);
+		AppendTasks(std::move(tasks), table_info.GetMetadata(), accumulator);
 	}
 }
 
@@ -381,7 +393,7 @@ static void WaitForPoll(ClientContext &context, idx_t delay_ms) {
 	}
 }
 
-static vector<IcebergManifestListEntry> MakeManifests(const IcebergTableMetadata &metadata,
+static vector<IcebergManifestListEntry> MakeManifests(ClientContext &context, const IcebergTableMetadata &metadata,
                                                       vector<PlannedContentFile> &&files,
                                                       IcebergManifestContentType content,
                                                       sequence_number_t sequence_number) {
@@ -398,7 +410,7 @@ static vector<IcebergManifestListEntry> MakeManifests(const IcebergTableMetadata
 	vector<IcebergManifestListEntry> result;
 	for (auto &entry : by_spec) {
 		auto manifest_metadata = IcebergManifestMetadata::FromTableMetadata(metadata, content, entry.first);
-		auto manifest = IcebergManifestListEntry::CreateForScan(sequence_number, metadata, manifest_metadata,
+		auto manifest = IcebergManifestListEntry::CreateForScan(context, sequence_number, metadata, manifest_metadata,
 		                                                        std::move(entry.second));
 		// These entries came from a filtered server plan, not a real manifest. Its
 		// ordering cannot provide row-ID inheritance; only per-file IDs are valid.
@@ -438,7 +450,7 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
 			auto status = GetRequiredString(root, "status");
 			if (status == "completed") {
 				auto completed = rest_api_objects::CompletedPlanningResult::FromJSON(root);
-				AppendTasks(std::move(completed.scan_tasks), table_info.table_metadata, accumulator);
+				AppendTasks(std::move(completed.scan_tasks), table_info.GetMetadata(), accumulator);
 				if (completed.object_10.storage_credentials) {
 					result.storage_credentials = std::move(*completed.object_10.storage_credentials);
 				}
@@ -501,9 +513,9 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
 			data_files.push_back(std::move(task.data_file));
 		}
 
-		result.data_manifests =
-		    MakeManifests(table_info.table_metadata, std::move(data_files), IcebergManifestContentType::DATA, 0);
-		result.delete_manifests = MakeManifests(table_info.table_metadata, std::move(accumulator.delete_files),
+		result.data_manifests = MakeManifests(context, table_info.GetMetadata(), std::move(data_files),
+		                                      IcebergManifestContentType::DATA, 0);
+		result.delete_manifests = MakeManifests(context, table_info.GetMetadata(), std::move(accumulator.delete_files),
 		                                        IcebergManifestContentType::DELETE, 1);
 		return true;
 	} catch (...) {

@@ -31,6 +31,7 @@ private:
 	static TableFunctionSet GetIcebergHistoryFunction();
 	static TableFunctionSet GetIcebergRefsFunction();
 	static TableFunctionSet GetIcebergPartitionSpecsFunction();
+	static TableFunctionSet GetIcebergSchemasFunction();
 	static TableFunctionSet GetIcebergPartitionsFunction();
 	static TableFunctionSet GetIcebergScanFunction(ExtensionLoader &loader);
 	static TableFunctionSet GetIcebergMetadataFunction();
@@ -38,6 +39,8 @@ private:
 	static TableFunctionSet GetIcebergViewMetadataFunction();
 	static TableFunctionSet GetIcebergColumnStatsFunction();
 	static TableFunctionSet GetIcebergPartitionStatsFunction();
+	static TableFunctionSet GetIcebergTableStatsFunction();
+	static TableFunctionSet GetIcebergPartitionStatisticsFunction();
 	static TableFunctionSet GetIcebergManifestsFunction();
 	static TableFunctionSet GetIcebergFilesFunction();
 	static TableFunctionSet GetIcebergToDuckLakeFunction();
@@ -47,8 +50,11 @@ private:
 	static TableFunctionSet GetIcebergSchemaPropertiesFunctions();
 	static TableFunctionSet SetIcebergSchemaPropertiesFunctions();
 	static TableFunctionSet RemoveIcebergSchemaPropertiesFunctions();
+	static TableFunctionSet GetIcebergExpireSnapshotsFunction();
+	static TableFunctionSet GetIcebergRemoveOrphanFilesFunction();
 	static TableFunctionSet GetIcebergRewriteDataFilesFunction();
 	static TableFunctionSet GetIcebergRollbackToSnapshotFunction();
+	static TableFunctionSet GetIcebergMoveColumnFunction();
 };
 
 } // namespace duckdb

@@ -17,6 +17,7 @@ struct DropInfo;
 class IcebergSchemaEntry;
 class IcebergTransaction;
 class LoadTableCachePublication;
+class TableFunctionBinder;
 
 class IcebergTableSet {
 public:
@@ -30,6 +31,9 @@ public:
 	void RenameEntry(const string &name, const string &new_name, IcebergTable &&new_table);
 	static IcebergTable &CreateNewEntry(ClientContext &context, IcebergCatalog &catalog, IcebergSchemaEntry &schema,
 	                                    CreateTableInfo &info);
+	static void ReplaceDefinition(ClientContext &context, IcebergTable &table_info, const CreateTableInfo &info);
+	static Value ParseTableProperty(TableFunctionBinder &binder, ClientContext &context, const ParsedExpression &expr,
+	                                const string &property_name, const LogicalType &type);
 
 private:
 	bool TryFillEntryFromCache(ClientContext &context, IcebergTable &table);

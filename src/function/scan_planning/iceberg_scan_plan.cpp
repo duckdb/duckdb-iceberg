@@ -9,6 +9,7 @@
 #include "planning/scan_plan/iceberg_scan_planner.hpp"
 #include "function/scan_planning/iceberg_scan_task_codec.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
+#include "catalog/rest/iceberg_file_credentials.hpp"
 
 namespace duckdb {
 
@@ -25,6 +26,8 @@ struct IcebergScanPlanBindData : public TableFunctionData {
 	IcebergOptions options;
 	bool produce_sequence_number = false;
 	LogicalType partition_type;
+	//! The partition field id of each field of the partition_values column (IcebergScanTaskCodec::PartitionValueIds)
+	vector<uint64_t> partition_value_ids;
 	Value row_filter = Value(LogicalType::VARCHAR);
 	unique_ptr<Expression> filter_expression;
 };
@@ -101,13 +104,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	// resolves it (version hint, version, options).
 	IcebergTableSchemaVersion *table_entry = nullptr;
 	shared_ptr<IcebergScanInfo> scan_info;
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-	optional_ptr<CatalogEntry> catalog_entry;
-	if (qualified_name.size() == 3) {
-		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY,
-		                             QualifiedName(qualified_name[0], qualified_name[1], qualified_name[2]));
-		catalog_entry = Catalog::GetEntry(context, table_lookup, OnEntryNotFound::RETURN_NULL);
-	}
+	auto catalog_entry = IcebergUtils::TryGetCatalogTable(context, input_string);
 	if (catalog_entry) {
 		if (catalog_entry->type != CatalogType::TABLE_ENTRY) {
 			throw InvalidInputException("'%s' is not a table", input_string);
@@ -117,21 +114,29 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 			throw InvalidInputException("Table '%s' is not an Iceberg REST catalog table", input_string);
 		}
 		table_entry = &table.Cast<IcebergTableSchemaVersion>();
-		auto &metadata = table_entry->table_info.table_metadata;
+		auto &metadata = table_entry->table_info.GetMetadata();
+		if (!IcebergFileCredentialsCallback::Get(context, table_entry->table_info).empty()) {
+			// a scan task names its files by path, so iceberg_scan_tasks would open them with the secret matched to it
+			throw InvalidInputException("iceberg_scan_plan is not supported for table '%s', whose files are read with "
+			                            "file credentials; query the table directly",
+			                            input_string);
+		}
 		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
 		auto &schema = metadata.GetSchemaFromId(snapshot.schema_id);
 		auto &fs = FileSystem::GetFileSystem(context);
-		scan_info = make_shared_ptr<IcebergScanInfo>(metadata.GetMetadataPath(fs), metadata, snapshot, schema);
+		scan_info = make_shared_ptr<IcebergScanInfo>(
+		    metadata.GetMetadataPath(fs), table_entry->table_info.GetMetadataOwner(), snapshot, schema,
+		    IcebergFileSecret("", std::to_string(table_entry->catalog.GetOid())));
 		if (options.snapshot_lookup->IsLatest() && table_entry->table_info.transaction_data) {
 			scan_info->transaction_data = table_entry->table_info.transaction_data.get();
 		}
 	} else {
 		auto resolved = IcebergUtils::ResolveTableMetadata(context, input_string, options);
-		auto temp_data = make_uniq<IcebergScanTemporaryData>(std::move(resolved.metadata));
-		auto &metadata = temp_data->metadata;
+		auto &metadata = *resolved.metadata;
 		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
 		auto &schema = metadata.GetSchemaFromId(snapshot.schema_id);
-		scan_info = make_shared_ptr<IcebergScanInfo>(resolved.table_location, std::move(temp_data), snapshot, schema);
+		scan_info = make_shared_ptr<IcebergScanInfo>(resolved.table_location, std::move(resolved.metadata), snapshot,
+		                                             schema, std::move(resolved.file_secret));
 	}
 	auto &metadata = scan_info->metadata;
 	auto &schema = scan_info->schema;
@@ -153,7 +158,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	map<uint64_t, LogicalType> sources;
 	for (const auto &spec : metadata.partition_specs) {
 		for (const auto &field : spec.second.fields) {
-			auto type = IcebergPartitionConstants::GetType(field.source_id, schema, metadata.GetSchemas());
+			auto type = IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
 			if (field.transform == IcebergTransformType::IDENTITY && type) {
 				sources.emplace(field.source_id, *type);
 			}
@@ -164,8 +169,11 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 		constants.emplace_back(std::to_string(source.first), source.second);
 	}
 	ret->partition_type = LogicalType::STRUCT(std::move(constants));
+	auto partition_values_type = IcebergScanTaskCodec::PartitionValuesType(context, metadata, schema);
+	ret->partition_value_ids = IcebergScanTaskCodec::PartitionValueIds(partition_values_type);
 
-	for (auto &column : IcebergScanTaskCodec::Columns(ret->partition_type, IcebergScanTaskCodec::SchemaType(schema))) {
+	for (auto &column : IcebergScanTaskCodec::Columns(ret->partition_type, IcebergScanTaskCodec::SchemaType(schema),
+	                                                  partition_values_type)) {
 		names.emplace_back(column.first);
 		return_types.push_back(column.second);
 	}
@@ -190,7 +198,7 @@ static void IcebergScanPlanFunction(ClientContext &context, TableFunctionInput &
 		if (!bind.produce_sequence_number) {
 			task->sequence_number = nullopt;
 		}
-		IcebergScanTaskCodec::WriteTask(*task, output, count);
+		IcebergScanTaskCodec::WriteTask(context, *task, bind.partition_value_ids, output, count);
 	}
 	output.data[IcebergScanTaskCodec::ROW_FILTER].Reference(bind.row_filter, count_t(count));
 	auto snapshot = bind.scan_info->snapshot_info.snapshot;

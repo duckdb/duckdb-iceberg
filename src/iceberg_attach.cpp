@@ -5,7 +5,10 @@
 #include "catalog/rest/storage/authorization/oauth2.hpp"
 #include "catalog/rest/storage/authorization/sigv4.hpp"
 #include "catalog/rest/storage/authorization/none.hpp"
+#include "catalog/rest/api/url_utils.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/common/json_document.hpp"
+#include "rest_catalog/objects/list.hpp"
 #include "regex"
 
 namespace duckdb {
@@ -29,6 +32,19 @@ static IcebergEndpointType EndpointTypeFromString(const string &input) {
 	}
 	throw InvalidConfigurationException("Unrecognized 'endpoint_type' (%s), accepted options are: %s", input,
 	                                    StringUtil::Join(options, ", "));
+}
+
+static string GlueRegionFromURI(const string &uri) {
+	auto host = StringUtil::Lower(StripScheme(uri));
+	host = host.substr(0, host.find_first_of("/?#"));
+	// Match the whole authority, not a Glue hostname appearing in a path or a
+	// subdomain of another service. Accept explicit ports and China endpoints.
+	static const std::regex pattern("^glue\\.([a-z0-9-]+)\\.amazonaws\\.com(\\.cn)?(:[0-9]+)?$");
+	std::smatch match;
+	if (!std::regex_match(host, match, pattern)) {
+		return string();
+	}
+	return match[1].str();
 }
 
 static void S3OrGlueAttachInternal(IcebergAttachOptions &input, const string &service, const string &region) {
@@ -171,11 +187,42 @@ static void SetAWSCatalogOptions(IcebergAttachOptions &attach_options, case_inse
 	if (set_by_attach_options.find("purge_requested") == set_by_attach_options.end()) {
 		attach_options.purge_requested = true;
 	}
+	// S3 Tables rejects uppercase namespace and table names, and Glue lowercases them
+	if (set_by_attach_options.find("identifier_case") == set_by_attach_options.end()) {
+		attach_options.identifier_case = IcebergIdentifierCase::LOWERCASE;
+	}
 }
 
 } // namespace
 
 namespace {
+
+template <class T>
+struct AttachOptionValue {
+	const char *spelling;
+	T value;
+};
+
+static constexpr AttachOptionValue<IcebergTableResolution> TABLE_RESOLUTIONS[] = {
+    {"lazy", IcebergTableResolution::LAZY}, {"eager", IcebergTableResolution::EAGER}};
+static constexpr AttachOptionValue<IcebergDefaultSchemaPolicy> DEFAULT_SCHEMA_POLICIES[] = {
+    {"error", IcebergDefaultSchemaPolicy::THROW},
+    {"create", IcebergDefaultSchemaPolicy::CREATE},
+    {"unenforced", IcebergDefaultSchemaPolicy::UNENFORCED}};
+static constexpr AttachOptionValue<IcebergIdentifierCase> IDENTIFIER_CASES[] = {
+    {"preserve_case", IcebergIdentifierCase::PRESERVE_CASE}, {"lowercase", IcebergIdentifierCase::LOWERCASE}};
+
+template <class T, size_t N>
+static T ParseEnumOption(const string &name, const Value &argument, const AttachOptionValue<T> (&options)[N]) {
+	auto value = StringUtil::Lower(argument.ToString());
+	for (auto &option : options) {
+		if (value == option.spelling) {
+			return option.value;
+		}
+	}
+	auto accepted = StringUtil::Join(options, ", ", [](const auto &option) { return option.spelling; });
+	throw InvalidConfigurationException("Unrecognized '%s' (%s), accepted options are: %s", name, value, accepted);
+}
 
 static void ParseAttachOptions(IcebergAttachOptions &attach_options, optional<Identifier> &default_schema,
                                const unordered_map<string, Value> &properties) {
@@ -229,15 +276,7 @@ static void ParseAttachOptions(IcebergAttachOptions &attach_options, optional<Id
 		} else if (lower_name == "use_metadata_location") {
 			attach_options.use_metadata_location = entry.second.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
 		} else if (lower_name == "table_resolution") {
-			auto value = StringUtil::Lower(argument.ToString());
-			if (value == "lazy") {
-				attach_options.table_resolution = IcebergTableResolution::LAZY;
-			} else if (value == "eager") {
-				attach_options.table_resolution = IcebergTableResolution::EAGER;
-			} else {
-				throw InvalidConfigurationException(
-				    "Unrecognized 'table_resolution' (%s), accepted options are: lazy, eager", value);
-			}
+			attach_options.table_resolution = ParseEnumOption(lower_name, argument, TABLE_RESOLUTIONS);
 		} else if (lower_name == "default_schema") {
 			if (argument.IsNull()) {
 				default_schema = std::nullopt;
@@ -249,6 +288,10 @@ static void ParseAttachOptions(IcebergAttachOptions &attach_options, optional<Id
 				continue;
 			}
 			default_schema = Identifier(schema_name);
+		} else if (lower_name == "default_schema_policy") {
+			attach_options.default_schema_policy = ParseEnumOption(lower_name, argument, DEFAULT_SCHEMA_POLICIES);
+		} else if (lower_name == "identifier_case") {
+			attach_options.identifier_case = ParseEnumOption(lower_name, argument, IDENTIFIER_CASES);
 		} else if (lower_name == "encode_entire_prefix") {
 			attach_options.encode_entire_prefix = argument.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
 		} else if (lower_name == "max_table_staleness") {
@@ -358,6 +401,16 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 		client_options["warehouse"] = info.path;
 	}
 	ParseAttachOptions(attach_options, default_schema, client_options);
+	if (client_options.count("default_schema_policy")) {
+		if (!client_options.count("default_schema")) {
+			throw InvalidConfigurationException("DEFAULT_SCHEMA_POLICY requires DEFAULT_SCHEMA");
+		}
+		// an empty DEFAULT_SCHEMA means no default schema, which leaves nothing to check or create
+		if (!default_schema && attach_options.default_schema_policy != IcebergDefaultSchemaPolicy::UNENFORCED) {
+			throw InvalidConfigurationException(
+			    "DEFAULT_SCHEMA_POLICY 'error' or 'create' requires a non-empty DEFAULT_SCHEMA");
+		}
+	}
 	for (auto &entry : info.options) {
 		if (StringUtil::CIEquals(entry.first, "endpoint")) {
 			DUCKDB_LOG_WARNING(context, "The Iceberg attach option 'endpoint' is deprecated; use 'uri' instead");
@@ -374,7 +427,7 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 	}
 	StringUtil::RTrim(attach_options.catalog_uri, "/");
 	IcebergEndpointType endpoint_type = IcebergEndpointType::INVALID;
-	//! Then check any if the 'endpoint_type' is set, for any well known catalogs
+	//! Explicit endpoint types also support custom endpoints.
 	if (!endpoint_type_string.empty()) {
 		endpoint_type = EndpointTypeFromString(endpoint_type_string);
 		switch (endpoint_type) {
@@ -392,6 +445,21 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 		}
 		default:
 			throw InternalException("Endpoint type (%s) not implemented", endpoint_type_string);
+		}
+	} else {
+		auto glue_region = GlueRegionFromURI(attach_options.catalog_uri);
+		if (!glue_region.empty()) {
+			endpoint_type = IcebergEndpointType::AWS_GLUE;
+			SetAWSCatalogOptions(attach_options, set_by_attach_options);
+			// URL-based attaches may already specify authorization and signing
+			// options. Only supply defaults, using the URL's region.
+			if (attach_options.authorization_type == IcebergAuthorizationType::INVALID) {
+				attach_options.authorization_type = IcebergAuthorizationType::SIGV4;
+			}
+			if (attach_options.authorization_type == IcebergAuthorizationType::SIGV4) {
+				attach_options.options.emplace("sigv4_service", Value("glue"));
+				attach_options.options.emplace("sigv4_region", Value(glue_region));
+			}
 		}
 	}
 
@@ -452,14 +520,49 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 		attach_options.options.clear();
 	}
 	catalog->attach_options = attach_options;
+	if (default_schema) {
+		default_schema = Identifier(catalog->FoldIdentifier(default_schema->GetIdentifierName()));
+	}
 	catalog->default_schema = default_schema;
 	catalog->Configure(context, config, endpoint_type);
-	if (default_schema && !IRCAPI::VerifySchemaExistence(context, *catalog, default_schema->GetIdentifierName())) {
-		throw InvalidConfigurationException(
-		    "default_schema '%s' does not exist. ATTACH with no DEFAULT_SCHEMA to successfully attach",
-		    default_schema->GetIdentifierName());
+	auto policy = attach_options.default_schema_policy;
+	if (!default_schema) {
+		return std::move(catalog);
 	}
-	return std::move(catalog);
+	auto &schema_name = default_schema->GetIdentifierName();
+	switch (policy) {
+	case IcebergDefaultSchemaPolicy::UNENFORCED:
+		// no round trip here: IcebergSchemaSet verifies the default schema on its first lookup
+		return std::move(catalog);
+	case IcebergDefaultSchemaPolicy::THROW:
+		if (!IRCAPI::VerifySchemaExistence(context, *catalog, schema_name)) {
+			throw InvalidConfigurationException(
+			    "default_schema '%s' does not exist. ATTACH with no DEFAULT_SCHEMA to successfully attach, or with "
+			    "DEFAULT_SCHEMA_POLICY 'create' to create it",
+			    schema_name);
+		}
+		return std::move(catalog);
+	case IcebergDefaultSchemaPolicy::CREATE: {
+		// check before creating: a create of an existing namespace costs a 409 plus a re-check
+		if (IRCAPI::VerifySchemaExistence(context, *catalog, schema_name)) {
+			return std::move(catalog);
+		}
+		if (options.access_mode == AccessMode::READ_ONLY) {
+			throw InvalidConfigurationException("default_schema '%s' does not exist, and DEFAULT_SCHEMA_POLICY "
+			                                    "'create' cannot create it on a READ_ONLY attach",
+			                                    schema_name);
+		}
+		rest_api_objects::CreateNamespaceRequest request;
+		request._namespace.value = IRCAPI::ParseSchemaName(schema_name);
+		request.properties = case_insensitive_map_t<string>();
+		JSONWriter writer;
+		writer.SetRoot(request.ToJSON(writer));
+		IRCAPI::CommitNamespaceCreate(context, *catalog, schema_name,
+		                              writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN));
+		return std::move(catalog);
+	}
+	}
+	throw InternalException("Unknown IcebergDefaultSchemaPolicy");
 }
 
 } // namespace duckdb

@@ -3,6 +3,7 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/manifest/iceberg_avro_codec.hpp"
 
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -32,15 +33,11 @@ static void WriteBoundsMap(IntStringMapWriter &writer, const unordered_map<int32
 static void WriteInt32List(Int32ListWriter &writer, const vector<int32_t> &values);
 static void WriteInt64List(Int64ListWriter &writer, const vector<int64_t> &values);
 static void WritePartitionStructRow(Vector &partition_vector, idx_t row_idx, const IcebergDataFile &data_file,
-                                    const IcebergTableMetadata &table_metadata, const IcebergTableSchema &target_schema,
                                     const vector<IcebergExtendedPartitionInfo> &schema_partition_info);
 
 struct DataFileVectorWriters {
-	explicit DataFileVectorWriters(Vector &data_file_vector, idx_t row_count,
-	                               const IcebergTableMetadata &table_metadata, const IcebergTableSchema &target_schema,
-	                               int32_t manifest_format_version)
-	    : table_metadata(table_metadata), target_schema(target_schema),
-	      data_file_entries(StructVector::GetEntries(data_file_vector)),
+	explicit DataFileVectorWriters(Vector &data_file_vector, idx_t row_count, int32_t manifest_format_version)
+	    : data_file_entries(StructVector::GetEntries(data_file_vector)),
 	      file_path(data_file_entries[FILE_PATH_INDEX], row_count, 0),
 	      file_format(data_file_entries[FILE_FORMAT_INDEX], row_count, 0),
 	      partition(data_file_entries[PARTITION_INDEX]),
@@ -75,7 +72,7 @@ struct DataFileVectorWriters {
 		file_path.WriteValue(string_t(data_file.file_path));
 		file_format.WriteValue(string_t(data_file.file_format));
 
-		WritePartitionStructRow(partition, row_idx, data_file, table_metadata, target_schema, schema_partition_info);
+		WritePartitionStructRow(partition, row_idx, data_file, schema_partition_info);
 
 		record_count.WriteValue(data_file.record_count);
 		file_size_in_bytes.WriteValue(data_file.file_size_in_bytes);
@@ -161,8 +158,6 @@ private:
 	static constexpr idx_t CONTENT_SIZE_IN_BYTES_INDEX = 18;
 
 public:
-	const IcebergTableMetadata &table_metadata;
-	const IcebergTableSchema &target_schema;
 	vector<Vector> &data_file_entries;
 	VectorWriter<string_t> file_path;
 	VectorWriter<string_t> file_format;
@@ -213,23 +208,30 @@ string IcebergManifestEntryStatusTypeToString(IcebergManifestEntryStatusType typ
 	}
 }
 
-map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(const IcebergSnapshotScanInfo &snapshot_info,
+static optional<LogicalType> GetPartitionSourceType(ClientContext &context, const IcebergPartitionSpecField &field,
+                                                    const IcebergTableSchema &schema,
+                                                    const IcebergTableMetadata &metadata) {
+	auto source_type = IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+	if (source_type) {
+		return *source_type;
+	}
+	// Iceberg allows int for a void field whose source is absent from every retained schema.
+	if (field.transform.Type() == IcebergTransformType::VOID_TRANSFORM) {
+		return LogicalType(LogicalType::INTEGER);
+	}
+	return std::nullopt;
+}
+
+map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &context,
+                                                                 const IcebergSnapshotScanInfo &snapshot_info,
                                                                  const IcebergTableMetadata &metadata,
-                                                                 const unordered_set<int32_t> &partition_spec_ids) {
-	D_ASSERT(!partition_spec_ids.empty());
-	auto &partition_specs = metadata.GetPartitionSpecs();
+                                                                 const IcebergPartitionSpec &spec) {
 	auto &schema = metadata.GetSchemaFromId(snapshot_info.schema_id);
 
 	map<idx_t, LogicalType> partition_field_id_to_type;
-	for (auto &spec_id : partition_spec_ids) {
-		auto &partition_spec = partition_specs.at(spec_id);
-		auto &fields = partition_spec.GetFields();
-
-		for (auto &field : fields) {
-			auto type = IcebergPartitionConstants::GetType(field.source_id, schema, metadata.GetSchemas());
-			if (!type) {
-				continue;
-			}
+	for (auto &field : spec.GetFields()) {
+		auto type = GetPartitionSourceType(context, field, schema, metadata);
+		if (type) {
 			partition_field_id_to_type.emplace(field.partition_field_id, field.transform.GetBoundsType(*type));
 		}
 	}
@@ -249,54 +251,36 @@ LogicalType IcebergDataFile::PartitionStructType(const map<idx_t, LogicalType> &
 }
 
 const vector<IcebergExtendedPartitionInfo>
-IcebergDataFile::GetExtendedPartitionInfo(const IcebergTableMetadata &metadata,
-                                          const IcebergTableSchema &target_schema) const {
-	if (partition_info.empty()) {
-		return {};
-	}
-
-	// Build field_id -> (spec field, source_type) map from all partition specs.
-	// Partition field ids are globally unique across all specs per the Iceberg spec.
-	struct PartitionFieldWithSourceType {
-		const IcebergPartitionSpecField *field;
-		const LogicalType *source_type;
-	};
-
-	unordered_map<uint64_t, PartitionFieldWithSourceType> field_id_to_partition_spec_and_source_type;
-	for (auto &spec_pair : metadata.partition_specs) {
-		for (auto &field : spec_pair.second.fields) {
-			// Resolve promoted columns against the manifest schema; historical schemas are only
-			// a fallback for source columns that have since been dropped.
-			auto source_type =
-			    IcebergPartitionConstants::GetType(field.source_id, target_schema, metadata.GetSchemas());
-			if (!source_type) {
-				throw InvalidConfigurationException(
-				    "Partition %s with field_id %llu in data_file %s with source_id %llu not found in any table schema",
-				    field.GetPartitionSpecFieldName(), field.partition_field_id, file_path, field.source_id);
-			}
-			field_id_to_partition_spec_and_source_type.emplace(
-			    field.partition_field_id, PartitionFieldWithSourceType {&field, source_type.get()});
-		}
-	}
-
+IcebergDataFile::GetExtendedPartitionInfo(ClientContext &context, const IcebergTableMetadata &metadata,
+                                          const IcebergTableSchema &target_schema,
+                                          const IcebergPartitionSpec &spec) const {
+	// The manifest's spec defines the tuple. In v1 an evolved field can retain its ID and become void.
 	vector<IcebergExtendedPartitionInfo> ret;
-	ret.reserve(partition_info.size());
-	for (auto &info : partition_info) {
-		auto it = field_id_to_partition_spec_and_source_type.find(info.field_id);
-		if (it == field_id_to_partition_spec_and_source_type.end()) {
-			throw InvalidConfigurationException("Partition field_id %llu not found in any partition spec",
-			                                    info.field_id);
+	ret.reserve(spec.fields.size());
+	unordered_map<uint64_t, idx_t> position_by_field_id;
+	for (auto &field : spec.fields) {
+		auto source_type = GetPartitionSourceType(context, field, target_schema, metadata);
+		if (!source_type) {
+			throw InvalidConfigurationException(
+			    "Partition %s with field_id %llu in data_file %s with source_id %llu not found in any table schema",
+			    field.GetPartitionSpecFieldName(), field.partition_field_id, file_path, field.source_id);
 		}
-		auto &resolved = it->second;
+		position_by_field_id.emplace(field.partition_field_id, ret.size());
 		IcebergExtendedPartitionInfo extended;
-		extended.name = resolved.field->GetPartitionSpecFieldName();
-		extended.field_id = info.field_id;
-		extended.value = info.value;
-		extended.source_id = resolved.field->source_id;
-		extended.transform = resolved.field->transform;
-		D_ASSERT(resolved.source_type);
-		extended.source_type = *resolved.source_type;
+		extended.name = field.GetPartitionSpecFieldName();
+		extended.field_id = field.partition_field_id;
+		extended.source_id = field.source_id;
+		extended.transform = field.transform;
+		extended.source_type = *source_type;
 		ret.push_back(std::move(extended));
+	}
+	for (auto &info : partition_info) {
+		auto it = position_by_field_id.find(info.field_id);
+		if (it == position_by_field_id.end()) {
+			throw InvalidConfigurationException("Partition field_id %llu not found in partition spec %d", info.field_id,
+			                                    spec.spec_id);
+		}
+		ret[it->second].value = info.value;
 	}
 	return ret;
 }
@@ -312,6 +296,35 @@ bool IcebergDataFile::HasFirstRowId() const {
 int64_t IcebergDataFile::GetFirstRowId() const {
 	D_ASSERT(HasFirstRowId());
 	return *first_row_id;
+}
+
+optional_ptr<const string> IcebergDataFile::SingleReferencedDataFile() const {
+	if (referenced_data_file) {
+		return &*referenced_data_file;
+	}
+	if (content != IcebergManifestEntryContentType::POSITION_DELETES) {
+		return nullptr;
+	}
+	//! SPEC: Lower bounds must be less than or equal to all non-null and non-NaN values and upper bounds must be
+	//! greater than or equal to all non-null and non-NaN values.
+	//! Equal 'file_path' bounds therefore mean that every row of this delete file refers to that one data file.
+	//! Writers may leave 'referenced_data_file' unset and record only these bounds (Spark does), and Iceberg Java
+	//! reads them the same way (ContentFileUtil.referencedDataFile). Missing or unequal bounds prove nothing.
+	//! This relies on the bounds being valid: if a writer truncates both to the same prefix, no data file path
+	//! equals it and the deletes in the file are not applied.
+	auto lower = lower_bounds.find(MultiFileReader::DELETE_FILE_PATH_FIELD_ID);
+	auto upper = upper_bounds.find(MultiFileReader::DELETE_FILE_PATH_FIELD_ID);
+	if (lower == lower_bounds.end() || upper == upper_bounds.end()) {
+		return nullptr;
+	}
+	if (lower->second.IsNull() || upper->second.IsNull()) {
+		return nullptr;
+	}
+	auto &path = StringValue::Get(lower->second);
+	if (path != StringValue::Get(upper->second)) {
+		return nullptr;
+	}
+	return &path;
 }
 
 bool IcebergDataFile::IsDeletionVector() const {
@@ -415,26 +428,43 @@ optional<sequence_number_t> IcebergManifestEntry::ExplicitFileSequenceNumber() c
 	return file_sequence_number;
 }
 
-sequence_number_t IcebergManifestEntry::GetSequenceNumber(const IcebergManifest &manifest_file) const {
-	if (!sequence_number) {
-		if (status != IcebergManifestEntryStatusType::ADDED) {
-			throw InvalidConfigurationException(
-			    "'manifest_entry.sequence_number' is only allowed to be NULL for ADDED entries");
-		}
+static optional<sequence_number_t> InheritSequenceNumber(const optional<sequence_number_t> &explicit_value,
+                                                         IcebergManifestEntryStatusType status,
+                                                         const IcebergManifest &manifest_file) {
+	if (explicit_value) {
+		return explicit_value;
+	}
+	// Only ADDED entries inherit the manifest's sequence number when theirs is NULL
+	if (status == IcebergManifestEntryStatusType::ADDED) {
 		return manifest_file.sequence_number;
 	}
-	return *sequence_number;
+	return nullopt;
+}
+
+optional<sequence_number_t> IcebergManifestEntry::TryGetSequenceNumber(const IcebergManifest &manifest_file) const {
+	return InheritSequenceNumber(sequence_number, status, manifest_file);
+}
+
+optional<sequence_number_t> IcebergManifestEntry::TryGetFileSequenceNumber(const IcebergManifest &manifest_file) const {
+	return InheritSequenceNumber(file_sequence_number, status, manifest_file);
+}
+
+sequence_number_t IcebergManifestEntry::GetSequenceNumber(const IcebergManifest &manifest_file) const {
+	auto result = TryGetSequenceNumber(manifest_file);
+	if (!result) {
+		throw InvalidConfigurationException(
+		    "'manifest_entry.sequence_number' is only allowed to be NULL for ADDED entries");
+	}
+	return *result;
 }
 
 sequence_number_t IcebergManifestEntry::GetFileSequenceNumber(const IcebergManifest &manifest_file) const {
-	if (!file_sequence_number) {
-		if (status != IcebergManifestEntryStatusType::ADDED) {
-			throw InvalidConfigurationException(
-			    "'manifest_entry.file_sequence_number' is only allowed to be NULL for ADDED entries");
-		}
-		return manifest_file.sequence_number;
+	auto result = TryGetFileSequenceNumber(manifest_file);
+	if (!result) {
+		throw InvalidConfigurationException(
+		    "'manifest_entry.file_sequence_number' is only allowed to be NULL for ADDED entries");
 	}
-	return *file_sequence_number;
+	return *result;
 }
 
 void IcebergManifestEntry::SetSnapshotId(optional<int64_t> value) {
@@ -526,7 +556,6 @@ static void WritePartitionValue(Vector &vector, idx_t row_idx, const Value &valu
 }
 
 static void WritePartitionStructRow(Vector &partition_vector, idx_t row_idx, const IcebergDataFile &data_file,
-                                    const IcebergTableMetadata &table_metadata, const IcebergTableSchema &target_schema,
                                     const vector<IcebergExtendedPartitionInfo> &schema_partition_info) {
 	auto &partition_children = StructVector::GetEntries(partition_vector);
 	if (schema_partition_info.empty()) {
@@ -535,9 +564,8 @@ static void WritePartitionStructRow(Vector &partition_vector, idx_t row_idx, con
 		return;
 	}
 
-	auto extended_partition_info = data_file.GetExtendedPartitionInfo(table_metadata, target_schema);
 	unordered_map<uint64_t, const Value *> value_by_field_id;
-	for (auto &entry : extended_partition_info) {
+	for (auto &entry : data_file.partition_info) {
 		value_by_field_id.emplace(entry.field_id, &entry.value);
 	}
 	for (idx_t child_idx = 0; child_idx < schema_partition_info.size(); child_idx++) {
@@ -566,6 +594,7 @@ static LogicalType PartitionStructType(vector<IcebergExtendedPartitionInfo> exte
 			switch (entry.transform.Type()) {
 			case IcebergTransformType::TRUNCATE:
 			case IcebergTransformType::IDENTITY:
+			case IcebergTransformType::VOID_TRANSFORM:
 				children.emplace_back(entry.name, entry.source_type);
 				break;
 			case IcebergTransformType::BUCKET:
@@ -576,7 +605,6 @@ static LogicalType PartitionStructType(vector<IcebergExtendedPartitionInfo> exte
 				children.emplace_back(entry.name, LogicalType::INTEGER);
 				break;
 			case IcebergTransformType::INVALID:
-			case IcebergTransformType::VOID:
 				throw InvalidInputException("Cannot use this transform type");
 				break;
 			default:
@@ -627,7 +655,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 	if (entry_metadata.format_version < 2) {
 		throw NotImplementedException("Writing Iceberg V%d manifests is not supported", entry_metadata.format_version);
 	}
-	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.schema_id);
+	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.GetSchemaIdForWrite());
 	auto manifest_metadata = GetManifestMetadataMap(table_metadata, entry_metadata);
 	auto manifest_format_version = entry_metadata.format_version;
 	D_ASSERT(!manifest_entries.empty());
@@ -675,7 +703,8 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 	auto &first_entry = manifest_entries.front();
 	auto &data_file = first_entry.data_file;
 
-	auto extended_partition_info = data_file.GetExtendedPartitionInfo(table_metadata, target_schema);
+	auto &spec = table_metadata.GetPartitionSpecs().at(entry_metadata.partition_spec_id);
+	auto extended_partition_info = data_file.GetExtendedPartitionInfo(context, table_metadata, target_schema, spec);
 	child_list_t<Value> partition;
 	// partition: struct(...)
 	children.emplace_back("partition", PartitionStructType(extended_partition_info));
@@ -812,7 +841,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 		copy_info.options["codec"].push_back(Value(avro_codec));
 	}
 
-	CopyFunctionBindInput input(copy_info);
+	CopyFunctionBindInput input(copy_info, copy.function_info);
 	input.file_extension = "avro";
 
 	ThreadContext thread_context(context);
@@ -834,8 +863,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 		auto snapshot_id_writer = FlatVector::Writer<int64_t>(chunk.data[1], chunk_count);
 		auto sequence_number_writer = FlatVector::Writer<int64_t>(chunk.data[2], chunk_count);
 		auto file_sequence_number_writer = FlatVector::Writer<int64_t>(chunk.data[3], chunk_count);
-		DataFileVectorWriters data_file_writers(chunk.data[4], chunk_count, table_metadata, target_schema,
-		                                        manifest_format_version);
+		DataFileVectorWriters data_file_writers(chunk.data[4], chunk_count, manifest_format_version);
 
 		for (idx_t i = 0; i < chunk_count; i++) {
 			auto &manifest_entry = manifest_entries[offset + i];

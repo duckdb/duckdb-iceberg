@@ -1,9 +1,11 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "common/iceberg_decimal.hpp"
 
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
@@ -21,19 +23,29 @@
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_view_entry.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/api/iceberg_type.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
 #include "common/iceberg_default.hpp"
+#include "common/iceberg_geography_type.hpp"
+#include "core/metadata/schema/iceberg_field_mapping.hpp"
 #include "iceberg_options.hpp"
-#include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/logging/logger.hpp"
 
 namespace duckdb {
 
-IcebergSchemaEntry::IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info)
-    : SchemaCatalogEntry(catalog, info),
-      namespace_items(IRCAPI::ParseSchemaName(info.SchemaName().GetIdentifierName())), exists(true), tables(*this) {
+IcebergSchemaEntry::IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info, vector<string> namespace_items_p,
+                                       shared_ptr<IcebergSchemaEntry> parent_p, weak_ptr<const idx_t> &cached_oid)
+    : SchemaCatalogEntry(catalog, info, parent_p.get()), namespace_items(std::move(namespace_items_p)), exists(true),
+      parent(std::move(parent_p)), namespace_oid(cached_oid.lock()), tables(*this) {
+	if (namespace_oid) {
+		oid = *namespace_oid;
+	} else {
+		namespace_oid = make_shared_ptr<idx_t>(oid);
+		cached_oid = namespace_oid;
+	}
 }
 
 IcebergSchemaEntry::~IcebergSchemaEntry() {
@@ -47,20 +59,36 @@ IcebergTransaction &GetICTransaction(CatalogTransaction transaction) {
 }
 
 bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, CatalogType catalog_type,
-                                              const string &entry_name, OnCreateConflict on_conflict) {
+                                              const string &entry_name, OnCreateConflict on_conflict,
+                                              optional_ptr<IcebergTable> &replacement_table) {
+	replacement_table = nullptr;
 	auto existing_entry = GetEntry(transaction, catalog_type, Identifier(entry_name));
+	auto &iceberg_transaction = GetICTransaction(transaction);
+	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	auto table_key = IcebergTable::GetTableKey(namespace_items, entry_name);
+	auto latest_state = iceberg_transaction.GetLatestTableState(table_key);
 	if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
-		throw NotImplementedException(
-		    "CREATE OR REPLACE not supported in DuckDB-Iceberg. Please use separate Drop and Create Statements");
+		if (latest_state && latest_state->IsDroppedOrRenamed()) {
+			throw NotImplementedException(
+			    "Cannot replace Iceberg table '%s' that was dropped or renamed in the same transaction", entry_name);
+		}
+		if (!existing_entry) {
+			return true;
+		}
+		if (existing_entry->type != CatalogType::TABLE_ENTRY) {
+			throw CatalogException("Existing object \"%s\" is of type %s, trying to replace with type Table",
+			                       entry_name, CatalogTypeToString(existing_entry->type));
+		}
+		if (latest_state && latest_state->GetInfo().HasTransactionUpdates()) {
+			throw NotImplementedException("Cannot replace Iceberg table '%s' that has pending updates in the same "
+			                              "transaction. Commit or rollback the transaction before replacing the table.",
+			                              entry_name);
+		}
+		replacement_table = existing_entry->Cast<IcebergTableSchemaVersion>().table_info;
+		return true;
 	}
 	if (!existing_entry) {
-		// If there is no existing entry, make sure the entry has not been deleted in this transaction.
-		// We cannot create (or stage create) a table replace within a transaction yet.
-		// FIXME: With Snapshot operation type overwrite, you can handle create or replace for tables.
-		auto &iceberg_transaction = GetICTransaction(transaction);
-		auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-		auto table_key = IcebergTable::GetTableKey(ic_catalog, namespace_items, entry_name);
-		auto latest_state = iceberg_transaction.GetLatestTableState(table_key);
+		// A missing entry can be a pending drop or rename, which cannot be combined with creation.
 		if (latest_state && latest_state->IsDroppedOrRenamed()) {
 			vector<string> qualified_name = {ic_catalog.GetName().GetIdentifierName()};
 			qualified_name.insert(qualified_name.end(), namespace_items.begin(), namespace_items.end());
@@ -88,6 +116,7 @@ bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, C
 optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &transaction, ClientContext &context,
                                                            BoundCreateTableInfo &info) {
 	auto &base_info = info.Base();
+	base_info.SetQualifiedName(catalog.Cast<IcebergCatalog>().FoldName(base_info.GetQualifiedName()));
 	for (auto &constraint : base_info.constraints) {
 		if (constraint->type != ConstraintType::NOT_NULL) {
 			throw NotImplementedException("Only NOT NULL constraints are supported for Iceberg tables");
@@ -108,14 +137,22 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &t
 	}
 
 	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
-	if (!exists && !iceberg_transaction.created_schemas.Contains(name.GetIdentifierName())) {
-		throw InvalidInputException("Schema with name \"%s\" does not exist", name.GetIdentifierName());
+	if (!exists && !iceberg_transaction.created_schemas.Contains(GetNamespaceKey())) {
+		throw InvalidInputException("Schema with name \"%s\" does not exist", GetNamespaceKey());
 	}
 	auto &ir_catalog = catalog.Cast<IcebergCatalog>();
 	// check if we have an existing entry with this name
+	optional_ptr<IcebergTable> replacement_table;
 	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName().GetIdentifierName(),
-	                          base_info.on_conflict)) {
+	                          base_info.on_conflict, replacement_table)) {
 		return nullptr;
+	}
+	if (replacement_table) {
+		auto &table_info = iceberg_transaction.GetOrCreateAlter().GetOrInitializeTable(*replacement_table);
+		IcebergTableSet::ReplaceDefinition(context, table_info, base_info);
+		table_info.GetOrCreateTransactionData(iceberg_transaction)
+		    .TableReplaceContents(table_info.GetMetadataMutable());
+		return table_info.GetLatestSchema();
 	}
 
 	auto &table_info = IcebergTableSet::CreateNewEntry(context, ir_catalog, *this, base_info);
@@ -133,6 +170,7 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 }
 
 void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool delete_entry) {
+	info.SetQualifiedName(catalog.Cast<IcebergCatalog>().FoldName(info.GetQualifiedName()));
 	auto entry_name = info.GetQualifiedName().Name().GetIdentifierName();
 
 	// CASCADE is not part of the Iceberg REST spec — reject before any type-specific handling.
@@ -152,7 +190,7 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &transaction = IcebergTransaction::Get(context, catalog).Cast<IcebergTransaction>();
-		auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items, entry_name);
+		auto view_key = IcebergTable::GetTableKey(namespace_items, entry_name);
 
 		// Check if view was created in this transaction — just remove from created_views
 		if (transaction.created_views.erase(view_key) > 0) {
@@ -175,6 +213,7 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 		if (delete_entry) {
 			transaction.InvalidateViewEntry(view_key);
 		} else {
+			transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
 			IcebergTransaction::DeletedViewInfo info;
 			info.namespace_items = namespace_items;
 			info.view_name = entry_name;
@@ -222,11 +261,12 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 	if (info.sql.empty() && !info.query) {
 		throw BinderException("Cannot create view in Iceberg without a query");
 	}
+	info.SetQualifiedName(catalog.Cast<IcebergCatalog>().FoldName(info.GetQualifiedName()));
 	auto &context = transaction.GetContext();
 
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
-		throw NotImplementedException(
-		    "CREATE OR REPLACE not supported in DuckDB-Iceberg. Please use separate Drop and Create Statements");
+		throw NotImplementedException("CREATE OR REPLACE not supported for Iceberg views. Run DROP VIEW and CREATE "
+		                              "VIEW in separate transactions");
 	}
 
 	auto existing_entry = GetEntry(transaction, CatalogType::TABLE_ENTRY, info.GetViewName());
@@ -250,6 +290,8 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 	if (info.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		throw NotImplementedException("DEFER_BINDING is not supported for Iceberg views: an output schema is required");
 	}
+	// Refuse views that every read would refuse
+	IcebergViewEntry::CheckCreate(info);
 
 	// Generate default column names if the caller gave us types but no names.
 	if (info.names.empty() && !info.types.empty()) {
@@ -264,8 +306,8 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 
 	// Track the view in the transaction
 	auto &iceberg_transaction = GetICTransaction(transaction);
-	auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items,
-	                                          info.GetViewName().GetIdentifierName());
+	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
+	auto view_key = IcebergTable::GetTableKey(namespace_items, info.GetViewName().GetIdentifierName());
 
 	auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info.Copy());
 	// Preserve the SELECT SQL — ViewCatalogEntry::Initialize() will move the query out,
@@ -274,11 +316,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 		view_info->sql = view_info->query->ToString();
 	}
 
-	iceberg_transaction.created_views.erase(view_key);
 	iceberg_transaction.created_views.emplace(view_key, std::move(view_info));
-
-	// A DROP followed by CREATE can replace an entry already bound in this transaction.
-	iceberg_transaction.InvalidateViewEntry(view_key);
 
 	// Return a pointer to an owned entry (avoid dangling pointer)
 	return tables.GetViewEntry(transaction.GetContext(), info.GetViewName().GetIdentifierName());
@@ -343,13 +381,13 @@ static void VerifySchemaEvolution(const IcebergTableMetadata &table_metadata, co
 		if (target_type.id() != LogicalTypeId::DECIMAL) {
 			break;
 		}
-		uint8_t width;
-		uint8_t scale;
-		original_type.GetDecimalProperties(width, scale);
+		// the new type is stored as is: it has to be a decimal that Iceberg can represent
+		IcebergDecimal::Verify(target_type);
+		auto width = DecimalType::GetWidth(original_type);
+		auto scale = DecimalType::GetScale(original_type);
 
-		uint8_t other_width;
-		uint8_t other_scale;
-		target_type.GetDecimalProperties(other_width, other_scale);
+		auto other_width = DecimalType::GetWidth(target_type);
+		auto other_scale = DecimalType::GetScale(target_type);
 
 		if (scale != other_scale) {
 			extra_info = "(DECIMAL evolution has to preserve the original scale, for reference: DECIMAL(width, scale))";
@@ -424,33 +462,255 @@ FindCurrentSortOrderFieldBySourceId(const IcebergTableMetadata &table_metadata, 
 	return nullptr;
 }
 
-static void ThrowIfColumnReferencedBySortOrder(const IcebergTableMetadata &table_metadata, idx_t column_id,
-                                               const string &column_name, const string &action) {
-	int32_t sort_order_id;
-	auto sort_order_field = FindCurrentSortOrderFieldBySourceId(table_metadata, column_id, sort_order_id);
-	if (!sort_order_field) {
+//! Table properties that configure a single column. The key ends with the column's full name: the field names on
+//! the path to it joined with '.' (e.g. 's.sf', 'l.element', 'm.key'), the name used to look the setting up on write.
+static constexpr const char *PER_COLUMN_PROPERTY_PREFIXES[] = {
+    "write.metadata.metrics.column.",         "write.parquet.bloom-filter-enabled.column.",
+    "write.parquet.bloom-filter-fpp.column.", "write.parquet.bloom-filter-ndv.column.",
+    "write.parquet.stats-enabled.column.",    "write.parquet.dict-encoding-enabled.column."};
+
+//! Per-column properties name their column, so they have to follow it: when a field (or the struct, list or map it is
+//! nested in) is renamed, its keys move to the new full name, and when a field is dropped, its keys are removed.
+static void UpdatePerColumnProperties(IcebergTable &updated_table, IcebergTransactionData &transaction_data,
+                                      const IcebergTableSchema &old_schema, const IcebergTableSchema &new_schema) {
+	//! Case-insensitive, like the property lookup on write
+	case_insensitive_map_t<int32_t> old_field_ids;
+	for (auto &field : old_schema.GetFullNames()) {
+		old_field_ids.emplace(field.second, field.first);
+	}
+	unordered_map<int32_t, string> new_full_names;
+	for (auto &field : new_schema.GetFullNames()) {
+		new_full_names.emplace(field.first, field.second);
+	}
+
+	auto &properties = updated_table.GetMetadataMutable().table_properties;
+	vector<string> removed_keys;
+	case_insensitive_map_t<string> moved_properties;
+	for (auto &property : properties) {
+		auto &key = property.first;
+		for (auto prefix_p : PER_COLUMN_PROPERTY_PREFIXES) {
+			const string prefix(prefix_p);
+			if (key.size() <= prefix.size() || !StringUtil::CIEquals(key.substr(0, prefix.size()), prefix)) {
+				continue;
+			}
+			auto old_field = old_field_ids.find(key.substr(prefix.size()));
+			if (old_field == old_field_ids.end()) {
+				break;
+			}
+			auto new_full_name = new_full_names.find(old_field->second);
+			if (new_full_name == new_full_names.end()) {
+				removed_keys.push_back(key);
+			} else if (new_full_name->second != old_field->first) {
+				removed_keys.push_back(key);
+				moved_properties[key.substr(0, prefix.size()) + new_full_name->second] = property.second;
+			}
+			break;
+		}
+	}
+	if (removed_keys.empty()) {
 		return;
 	}
-	throw CatalogException(
-	    "Can't %s column '%s' as it is referenced by sort order %d (transform: %s, direction: %s, null_order: %s)",
-	    action, column_name, sort_order_id, sort_order_field->transform.RawType(), sort_order_field->direction,
-	    sort_order_field->null_order);
+	transaction_data.TableRemoveProperties(removed_keys);
+	for (auto &key : removed_keys) {
+		properties.erase(key);
+	}
+	if (!moved_properties.empty()) {
+		transaction_data.TableSetProperties(moved_properties);
+		for (auto &property : moved_properties) {
+			properties[property.first] = property.second;
+		}
+	}
 }
 
-void IntroduceNewSchema(IcebergTable &updated_table, IcebergTransactionData &transaction_data,
-                        shared_ptr<IcebergTableSchema> new_schema) {
-	auto &schemas = updated_table.table_metadata.GetSchemasMutable();
+//! Compare field ids, including children introduced by UNKNOWN -> nested type promotion. A new subtree is added
+//! once at its root; Update builds the entries for all its descendants.
+static void CollectNameMappingChanges(const IcebergTableSchema &old_schema, const IcebergColumnDefinition &column,
+                                      int32_t parent_id, unordered_map<int32_t, string> &renamed,
+                                      vector<pair<int32_t, reference<const IcebergColumnDefinition>>> &added) {
+	auto old_column = old_schema.TryGetColumnByFieldId(column.id);
+	if (!old_column) {
+		added.emplace_back(parent_id, column);
+		return;
+	}
+	if (column.name != old_column->name) {
+		renamed.emplace(column.id, column.name);
+	}
+	for (auto &child : column.GetChildren()) {
+		CollectNameMappingChanges(old_schema, *child, column.id, renamed, added);
+	}
+}
+
+//! The name mapping names the fields of data files that have no field ids, so it follows the schema the way Iceberg
+//! Java keeps it: a renamed field keeps its old name and gets the new one, an added field gets an entry.
+static void UpdateNameMapping(ClientContext &context, IcebergTable &updated_table,
+                              IcebergTransactionData &transaction_data, const IcebergTableSchema &old_schema,
+                              const IcebergTableSchema &new_schema) {
+	auto &properties = updated_table.GetMetadataMutable().table_properties;
+	auto mapping = properties.find(IcebergFieldMapping::PROPERTY);
+	if (mapping == properties.end()) {
+		return;
+	}
+	unordered_map<int32_t, string> renamed;
+	vector<pair<int32_t, reference<const IcebergColumnDefinition>>> added;
+	for (auto &column : new_schema.columns) {
+		CollectNameMappingChanges(old_schema, *column, IcebergFieldMapping::TABLE_ROOT_ID, renamed, added);
+	}
+	if (renamed.empty() && added.empty()) {
+		return;
+	}
+	auto updated = IcebergFieldMapping::Update(mapping->second, renamed, added);
+	if (!updated) {
+		//! As Iceberg Java, the schema change goes through and the mapping is left as it is
+		DUCKDB_LOG_WARNING(context,
+		                   "Table property '%s' of '%s' is not a valid name mapping, it is not updated for "
+		                   "the schema change: %s",
+		                   IcebergFieldMapping::PROPERTY, updated_table.name, mapping->second);
+		return;
+	}
+	auto updated_mappings = IcebergFieldMapping::Parse(*updated);
+	if (*updated != mapping->second) {
+		transaction_data.TableSetProperties({{IcebergFieldMapping::PROPERTY, *updated}});
+		mapping->second = *updated;
+	}
+	//! Scans in this transaction use the parsed mappings without reloading the table from the catalog.
+	updated_table.GetMetadataMutable().mappings = std::move(updated_mappings);
+}
+
+//! The fields on the way to the field with this id, outermost first. Empty if the schema has no such field.
+static vector<reference<const IcebergColumnDefinition>> GetFieldPath(const IcebergTableSchema &schema, idx_t field_id) {
+	vector<reference<const IcebergColumnDefinition>> path;
+	auto column_index = schema.TryGetColumnIndexByFieldId(field_id);
+	if (!column_index) {
+		return path;
+	}
+	reference<const IcebergColumnDefinition> column = *schema.columns[column_index->GetPrimaryIndex()];
+	path.push_back(column);
+	for (auto &child_index : column_index->GetChildIndexes()) {
+		column = *column.get().GetChild(child_index.GetPrimaryIndex());
+		path.push_back(column);
+	}
+	return path;
+}
+
+//! The current partition spec, the current sort order and the identifier fields name fields of the schema, so a schema
+//! change that drops one of these fields, or makes an identifier field optional, is refused. The fields are looked up
+//! by id in both schemas, which covers a field that is dropped or made optional through the struct that holds it.
+static void VerifyReferencedFieldsKept(const IcebergTableMetadata &table_metadata, const IcebergTableSchema &old_schema,
+                                       const IcebergTableSchema &new_schema) {
+	//! 'changed' is the column that the statement names, 'field' the field in it that the table relies on
+	auto refuse = [&](const string &action, const IcebergColumnDefinition &changed,
+	                  const IcebergColumnDefinition &field, const string &reason) {
+		auto changed_name = old_schema.GetFullColumnName(static_cast<idx_t>(changed.id));
+		if (changed.id == field.id) {
+			throw CatalogException("Can't %s column '%s' as it is %s", action, changed_name, reason);
+		}
+		throw CatalogException("Can't %s column '%s' as it holds '%s', which is %s", action, changed_name,
+		                       old_schema.GetFullColumnName(static_cast<idx_t>(field.id)), reason);
+	};
+	//! 'path' leads to a field that the table relies on. The column that the statement drops is the outermost field
+	//! on it that is gone.
+	auto verify_not_dropped = [&](const vector<reference<const IcebergColumnDefinition>> &path, const string &reason) {
+		for (auto &column : path) {
+			if (!new_schema.TryGetColumnByFieldId(static_cast<idx_t>(column.get().id))) {
+				refuse("drop", column, path.back(), reason);
+			}
+		}
+	};
+
+	for (auto &partition_field : table_metadata.GetLatestPartitionSpec().GetFields()) {
+		// V1 partition evolution leaves a void field behind when a partition key is removed.
+		if (partition_field.transform.Type() == IcebergTransformType::VOID_TRANSFORM) {
+			continue;
+		}
+		verify_not_dropped(GetFieldPath(old_schema, partition_field.source_id),
+		                   StringUtil::Format("referenced by the current partition spec's field: '%s' (field id: %d)",
+		                                      partition_field.GetPartitionSpecFieldName(),
+		                                      partition_field.partition_field_id));
+	}
+	if (table_metadata.HasSortOrder()) {
+		auto &sort_order = table_metadata.GetLatestSortOrder();
+		for (auto &sort_field : sort_order.fields) {
+			verify_not_dropped(
+			    GetFieldPath(old_schema, static_cast<idx_t>(sort_field.source_id)),
+			    StringUtil::Format("referenced by sort order %d (transform: %s, direction: %s, null_order: %s)",
+			                       sort_order.sort_order_id, sort_field.transform.RawType(), sort_field.direction,
+			                       sort_field.null_order));
+		}
+	}
+	for (auto identifier_field_id : old_schema.identifier_field_ids) {
+		const string reason = "an identifier field";
+		auto path = GetFieldPath(old_schema, static_cast<idx_t>(identifier_field_id));
+		verify_not_dropped(path, reason);
+		//! An identifier field is required, and so is every struct that holds it
+		for (auto &column : path) {
+			auto new_column = new_schema.TryGetColumnByFieldId(static_cast<idx_t>(column.get().id));
+			if (column.get().required && !new_column->required) {
+				refuse("drop NOT NULL on", column, path.back(), reason);
+			}
+		}
+	}
+}
+
+void IntroduceNewSchema(ClientContext &context, IcebergTable &updated_table, IcebergTransactionData &transaction_data,
+                        shared_ptr<IcebergTableSchema> new_schema, bool is_alter) {
+	auto &old_schema = updated_table.GetMetadataMutable().GetLatestSchema();
+	//! A replacement brings its own partition spec and sort order, ALTER keeps the ones the table has
+	if (is_alter) {
+		VerifyReferencedFieldsKept(updated_table.GetMetadataMutable(), old_schema, *new_schema);
+	}
+	auto &schemas = updated_table.GetMetadataMutable().GetSchemasMutable();
 	auto new_schema_id = static_cast<int32_t>(updated_table.GetMaxSchemaId() + 1);
 	new_schema->schema_id = new_schema_id;
 	auto &result_schema = schemas.AddSchemaOrGetExisting(std::move(new_schema));
 	if (result_schema.schema_id == new_schema_id) {
-		// Update the Table Metadata to have our new schema
 		updated_table.CreateSchemaVersion(result_schema);
 		transaction_data.TableAddSchema(new_schema_id);
 	} else {
 		transaction_data.TableSetCurrentSchema(result_schema.schema_id);
 	}
-	updated_table.table_metadata.SetCurrentSchemaId(result_schema.schema_id);
+	updated_table.GetMetadataMutable().SetCurrentSchemaId(result_schema.schema_id);
+
+	//! ALTER maintains schema-dependent properties, replacement preserves them unless explicitly supplied.
+	if (is_alter) {
+		UpdatePerColumnProperties(updated_table, transaction_data, old_schema, result_schema);
+		UpdateNameMapping(context, updated_table, transaction_data, old_schema, result_schema);
+	}
+}
+
+//! DuckDB can't read or write geography values, so a change to a geography field, or to a column that holds one, is
+//! refused
+static void ThrowIfGeography(const IcebergTableSchema &schema, const vector<Identifier> &column_path) {
+	auto column = schema.GetFromPath(column_path, nullptr);
+	if (column && IcebergGeographyType::ContainsGeography(column->type)) {
+		throw NotImplementedException("Altering geography column \"%s\" is not supported",
+		                              StringUtil::Join(IdentifiersToStrings(column_path), "."));
+	}
+}
+
+static void ThrowIfGeography(const IcebergTableSchema &schema, const ParsedExpression &expression) {
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    expression, [&](const ColumnRefExpression &colref) { ThrowIfGeography(schema, colref.ColumnNames()); });
+}
+
+//! Iceberg doesn't allow changing a map's key, so a column path through one is refused
+static void ThrowIfMapKey(const IcebergTableSchema &schema, const vector<Identifier> &column_path) {
+	auto column = schema.GetFromPath({column_path[0]}, nullptr);
+	for (idx_t i = 1; column && i < column_path.size(); i++) {
+		if (column->type.id() == LogicalTypeId::VARIANT) {
+			return;
+		}
+		if (column->type.id() == LogicalTypeId::MAP &&
+		    StringUtil::CIEquals(column_path[i].GetIdentifierName(), "key")) {
+			throw CatalogException("Cannot alter '%s': map keys can't be changed",
+			                       StringUtil::Join(IdentifiersToStrings(column_path), "."));
+		}
+		column = column->GetChild(column_path[i].GetIdentifierName());
+	}
+}
+
+static void ThrowIfMapKey(const IcebergTableSchema &schema, const ParsedExpression &expression) {
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    expression, [&](const ColumnRefExpression &colref) { ThrowIfMapKey(schema, colref.ColumnNames()); });
 }
 
 template <typename T>
@@ -473,6 +733,8 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 	}
 	auto &irc_transaction = GetICTransaction(transaction);
 	auto &context = transaction.GetContext();
+	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	info.SetQualifiedName(ic_catalog.FoldName(info.GetQualifiedName()));
 
 	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(info.GetQualifiedName().Name()));
 	auto catalog_entry = tables.GetEntry(context, lookup);
@@ -480,7 +742,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		if (tables.GetViewEntry(context, info.GetQualifiedName().Name().GetIdentifierName())) {
 			throw NotImplementedException("ALTER VIEW is not supported in Iceberg catalogs");
 		}
-		throw CatalogException("Table with name \"%s\" does not exist!", info.GetQualifiedName().Name());
+		throw CatalogException("Table with name %s does not exist!", info.GetQualifiedName().Name());
 	}
 	auto &table_entry = catalog_entry->Cast<IcebergTableSchemaVersion>();
 	auto &catalog_table_info = table_entry.table_info;
@@ -489,6 +751,8 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		auto &alter_table_info = info.Cast<AlterTableInfo>();
 		if (alter_table_info.alter_table_type == AlterTableType::RENAME_TABLE) {
 			auto &rename_table_info = alter_table_info.Cast<RenameTableInfo>();
+			rename_table_info.new_table_name =
+			    Identifier(ic_catalog.FoldIdentifier(rename_table_info.new_table_name.GetIdentifierName()));
 			auto &new_name = rename_table_info.new_table_name;
 
 			EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(new_name));
@@ -512,10 +776,11 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 	auto &alter = irc_transaction.GetOrCreateAlter();
 	auto &updated_table = alter.GetOrInitializeTable(catalog_table_info);
 	auto &transaction_data = updated_table.GetOrCreateTransactionData(irc_transaction);
-	auto &current_schema = updated_table.table_metadata.GetLatestSchema();
+	auto &current_schema = updated_table.GetMetadataMutable().GetLatestSchema();
 
 	if (info.type == AlterType::SET_COLUMN_COMMENT) {
 		auto &comment_info = info.Cast<SetColumnCommentInfo>();
+		ThrowIfGeography(current_schema, {comment_info.column_name});
 
 		auto new_schema = current_schema.Copy();
 
@@ -531,7 +796,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			column.doc = comment_info.comment_value.GetValue<string>();
 		}
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 
@@ -543,26 +808,30 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 	switch (alter_table_info.alter_table_type) {
 	case AlterTableType::SET_PARTITIONED_BY: {
 		auto &partition_info = alter_table_info.Cast<SetPartitionedByInfo>();
-		if (updated_table.table_metadata.iceberg_version < 2) {
+		for (auto &partition_key : partition_info.partition_keys) {
+			ThrowIfGeography(current_schema, *partition_key);
+			ThrowIfMapKey(current_schema, *partition_key);
+		}
+		if (updated_table.GetMetadataMutable().iceberg_version < 2) {
 			throw NotImplementedException("Partition evolution on Iceberg V%d tables",
-			                              updated_table.table_metadata.iceberg_version);
+			                              updated_table.GetMetadataMutable().iceberg_version);
 		}
 
 		// Ensure schema is the same as current
 		transaction_data.TableAddAssertCurrentSchemaId();
-		// Ensure last assigned partition field id is up to date
-		transaction_data.TableAddAssertLastAssignedPartitionId();
 
 		updated_table.SetPartitionedBy(irc_transaction, partition_info.partition_keys, current_schema);
 		return;
 	}
 	case AlterTableType::SET_SORTED_BY: {
 		auto &sort_info = alter_table_info.Cast<SetSortedByInfo>();
+		for (auto &order : sort_info.orders) {
+			ThrowIfGeography(current_schema, *order.expression);
+			ThrowIfMapKey(current_schema, *order.expression);
+		}
 
 		// Ensure schema is the same as current
 		transaction_data.TableAddAssertCurrentSchemaId();
-		// Ensure last assigned partition field id is up to date
-		transaction_data.TableAddAssertLastAssignedPartitionId();
 
 		updated_table.SetSortedBy(irc_transaction, sort_info.orders, current_schema);
 		return;
@@ -570,10 +839,6 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 	case AlterTableType::ADD_COLUMN: {
 		auto &add_column_info = alter_table_info.Cast<AddColumnInfo>();
 		auto &column_definition = add_column_info.new_column;
-		if (column_definition.GetType().IsNested()) {
-			throw NotImplementedException("ADD COLUMN for Nested Types not supported for Iceberg tables");
-		}
-
 		if (add_column_info.if_column_not_exists) {
 			for (auto &col : current_schema.columns) {
 				if (col->name == column_definition.GetName()) {
@@ -582,7 +847,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			}
 		}
 
-		auto &last_column_id = updated_table.table_metadata.last_column_id;
+		auto &last_column_id = updated_table.GetMetadataMutable().last_column_id;
 		if (!last_column_id.IsValid()) {
 			throw InvalidConfigurationException("No last_column_id when trying to ADD COLUMN %s",
 			                                    add_column_info.GetQualifiedName().Name());
@@ -594,19 +859,20 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 
 		IcebergDefaultBinder binder(context);
 		auto new_iceberg_column = IcebergCreateTableRequest::CreateIcebergColumn(
-		    column_definition, binder, false, next_field_id, updated_table.table_metadata.iceberg_version);
+		    column_definition, binder, false, next_field_id, updated_table.GetMetadataMutable().iceberg_version);
 		last_column_id = field_id - 1;
 
 		auto new_schema = current_schema.Copy();
 		new_schema->columns.push_back(std::move(new_iceberg_column));
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 
 		return;
 	}
 	case AlterTableType::REMOVE_COLUMN: {
 		auto &remove_column_info = alter_table_info.Cast<RemoveColumnInfo>();
 		auto &to_remove_column = remove_column_info.removed_column;
+		ThrowIfGeography(current_schema, {to_remove_column});
 
 		if (remove_column_info.cascade) {
 			throw NotImplementedException("CASCADE is not implemented for Iceberg table DROP COLUMN");
@@ -627,28 +893,20 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			return;
 		}
 
-		auto &partition_spec = updated_table.table_metadata.GetLatestPartitionSpec();
-		auto partition_field = partition_spec.TryGetFieldBySourceId(column_id.GetIndex());
-		if (partition_field) {
-			throw CatalogException(
-			    "Can't drop column '%s' as it is referenced by the current partition spec's field: '%s' (field id: %d)",
-			    to_remove_column.GetIdentifierName(), partition_field->GetPartitionSpecFieldName(),
-			    partition_field->partition_field_id);
-		}
-		ThrowIfColumnReferencedBySortOrder(updated_table.table_metadata, column_id.GetIndex(),
-		                                   to_remove_column.GetIdentifierName(), "drop");
-
 		if (new_schema->columns.empty()) {
 			throw CatalogException("Cannot drop column: table '%s' only has one column remaining!",
 			                       table_entry.name.GetIdentifierName());
 		}
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
+		transaction_data.drops_field = true;
 
 		return;
 	}
 	case AlterTableType::ALTER_COLUMN_TYPE: {
 		auto &change_type_info = alter_table_info.Cast<ChangeColumnTypeInfo>();
+		ThrowIfGeography(current_schema, change_type_info.column_path);
+		ThrowIfMapKey(current_schema, change_type_info.column_path);
 
 		auto new_schema = current_schema.Copy();
 
@@ -670,10 +928,10 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			                      StringUtil::Join(IdentifiersToStrings(column_path), "."));
 		}
 		auto &column = *column_p;
-		VerifySchemaEvolution(updated_table.table_metadata, column, change_type_info.target_type);
+		VerifySchemaEvolution(updated_table.GetMetadataMutable(), column, change_type_info.target_type);
 		if (column.type.id() == LogicalTypeId::SQLNULL) {
 			// Preserve the existing field ID, but allocate fresh IDs for any new nested fields.
-			auto &last_column_id = updated_table.table_metadata.last_column_id;
+			auto &last_column_id = updated_table.GetMetadataMutable().last_column_id;
 			if (!last_column_id.IsValid()) {
 				throw InvalidConfigurationException("No last_column_id when evolving UNKNOWN column %s", column.name);
 			}
@@ -686,9 +944,9 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				}
 				return field_id++;
 			};
-			auto rest_field = IcebergTypeHelper::CreateIcebergRestType(column.name, change_type_info.target_type,
-			                                                           column.required, "", Value(), next_field_id,
-			                                                           updated_table.table_metadata.iceberg_version);
+			auto rest_field = IcebergTypeHelper::CreateIcebergRestType(
+			    column.name, change_type_info.target_type, column.required, "", Value(), next_field_id,
+			    updated_table.GetMetadataMutable().iceberg_version);
 			auto new_column = IcebergColumnDefinition::ParseStructField(rest_field);
 			column.type = new_column->type;
 			for (auto &child : new_column->GetChildren()) {
@@ -705,15 +963,18 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		column.type = change_type_info.target_type;
 		column.RewriteType();
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::SET_NOT_NULL: {
+		ThrowIfGeography(current_schema, alter_table_info.Cast<SetNotNullInfo>().column_path);
 		// Column integrity is not transactionally guaranteed by Iceberg catalogs during SET NOT NULL
 		throw InvalidInputException("Cannot change nullable column to non-nullable");
 	}
 	case AlterTableType::DROP_NOT_NULL: {
 		auto &drop_not_null_info = alter_table_info.Cast<DropNotNullInfo>();
+		ThrowIfGeography(current_schema, drop_not_null_info.column_path);
+		ThrowIfMapKey(current_schema, drop_not_null_info.column_path);
 
 		auto new_schema = current_schema.Copy();
 
@@ -721,11 +982,12 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 
 		column.required = false;
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::RENAME_COLUMN: {
 		auto &rename_info = alter_table_info.Cast<RenameColumnInfo>();
+		ThrowIfGeography(current_schema, {rename_info.old_name});
 		auto &column_name = rename_info.old_name;
 		auto &new_name = rename_info.new_name;
 
@@ -745,7 +1007,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		column.name = new_name.GetIdentifierName();
 		column.RewriteType();
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::SET_TABLE_OPTIONS: {
@@ -776,6 +1038,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				}
 				new_format_version = casted_val->GetValue<int32_t>();
 			} else {
+				IcebergTableMetadata::VerifyNotReservedProperty(key, "ALTER TABLE ... SET");
 				auto casted_val = val.DefaultTryCastAs(LogicalType::VARCHAR, nullptr, true);
 				if (!casted_val) {
 					throw InvalidInputException("Can't cast '%s' property (%s) to VARCHAR", key, val.ToString());
@@ -785,7 +1048,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		}
 
 		if (new_format_version.IsValid()) {
-			auto current_version = updated_table.table_metadata.iceberg_version;
+			auto current_version = updated_table.GetMetadataMutable().iceberg_version;
 			if ((int32_t)new_format_version.GetIndex() < current_version) {
 				throw InvalidInputException("Cannot downgrade format-version from %d to %d", current_version,
 				                            new_format_version.GetIndex());
@@ -794,14 +1057,14 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				throw InvalidInputException("Cannot upgrade format-version to %d, the highest supported version is %d",
 				                            new_format_version.GetIndex(), MAX_ICEBERG_FORMAT_VERSION);
 			}
-			updated_table.table_metadata.iceberg_version = (int32_t)new_format_version.GetIndex();
+			updated_table.GetMetadataMutable().iceberg_version = (int32_t)new_format_version.GetIndex();
 			transaction_data.TableAddUpradeFormatVersion();
 		}
 
 		if (!new_properties.empty()) {
 			transaction_data.TableSetProperties(new_properties);
 			for (auto &prop : new_properties) {
-				updated_table.table_metadata.table_properties[prop.first] = prop.second;
+				updated_table.GetMetadataMutable().table_properties[prop.first] = prop.second;
 			}
 		}
 
@@ -815,13 +1078,15 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		if (!properties_to_remove.empty()) {
 			transaction_data.TableRemoveProperties(properties_to_remove);
 			for (auto &key : properties_to_remove) {
-				updated_table.table_metadata.table_properties.erase(key);
+				updated_table.GetMetadataMutable().table_properties.erase(key);
 			}
 		}
 		return;
 	}
 	case AlterTableType::SET_DEFAULT: {
 		auto &set_default_info = alter_table_info.Cast<SetDefaultInfo>();
+		ThrowIfGeography(current_schema, set_default_info.column_path);
+		ThrowIfMapKey(current_schema, set_default_info.column_path);
 		auto &column_path = set_default_info.column_path;
 		auto &expression = set_default_info.expression;
 
@@ -836,13 +1101,15 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 
 		IcebergDefaultBinder binder(context);
 		auto default_constant_value = binder.Evaluate(expression.get(), column.type);
-		column.SetWriteDefault(default_constant_value, updated_table.table_metadata.iceberg_version);
+		column.SetWriteDefault(default_constant_value, updated_table.GetMetadataMutable().iceberg_version);
 
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::ADD_FIELD: {
 		auto &add_field_info = alter_table_info.Cast<AddFieldInfo>();
+		ThrowIfGeography(current_schema, add_field_info.column_path);
+		ThrowIfMapKey(current_schema, add_field_info.column_path);
 		auto &column_path = add_field_info.column_path;
 		auto &new_field = add_field_info.new_field;
 		auto &if_field_not_exists = add_field_info.if_field_not_exists;
@@ -876,7 +1143,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			                       StringUtil::Join(IdentifiersToStrings(parent_path), "."), parent.type.ToString());
 		}
 
-		auto &last_column_id = updated_table.table_metadata.last_column_id;
+		auto &last_column_id = updated_table.GetMetadataMutable().last_column_id;
 		if (!last_column_id.IsValid()) {
 			throw InvalidConfigurationException("No last_column_id when trying to ADD COLUMN %s",
 			                                    StringUtil::Join(IdentifiersToStrings(column_path), "."));
@@ -888,15 +1155,16 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 
 		IcebergDefaultBinder binder(context);
 		auto new_iceberg_column = IcebergCreateTableRequest::CreateIcebergColumn(
-		    new_field, binder, false, next_field_id, updated_table.table_metadata.iceberg_version);
+		    new_field, binder, false, next_field_id, updated_table.GetMetadataMutable().iceberg_version);
 		last_column_id = field_id - 1;
 
 		parent.AddChild(std::move(new_iceberg_column));
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::RENAME_FIELD: {
 		auto &rename_field_info = alter_table_info.Cast<RenameFieldInfo>();
+		ThrowIfGeography(current_schema, rename_field_info.column_path);
 		auto &column_path = rename_field_info.column_path;
 		auto &new_name = rename_field_info.new_name;
 
@@ -916,6 +1184,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			throw CatalogException("Cannot rename field %s from column %s - can only rename fields inside a struct",
 			                       column_path.back(), column_path.front());
 		}
+		ThrowIfMapKey(current_schema, column_path);
 
 		auto new_path = column_path;
 		new_path.pop_back();
@@ -929,11 +1198,12 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		}
 		column_p->name = new_name.GetIdentifierName();
 		column_p->RewriteType();
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
 		return;
 	}
 	case AlterTableType::REMOVE_FIELD: {
 		auto &remove_field_info = alter_table_info.Cast<RemoveFieldInfo>();
+		ThrowIfGeography(current_schema, remove_field_info.column_path);
 		auto &column_path = remove_field_info.column_path;
 		auto &cascade = remove_field_info.cascade;
 		auto &if_column_exists = remove_field_info.if_column_exists;
@@ -971,13 +1241,15 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 			throw CatalogException("Cannot drop field %s from column %s - it's not a struct", column_path.back(),
 			                       column_path.front());
 		}
+		ThrowIfMapKey(current_schema, column_path);
 
 		if (parent.GetChildCount() == 1) {
 			throw CatalogException("Can't drop field '%s' because it's the last field of the STRUCT!",
 			                       StringUtil::Join(IdentifiersToStrings(column_path), "."));
 		}
 		parent.RemoveChild(child->name);
-		IntroduceNewSchema(updated_table, transaction_data, new_schema);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
+		transaction_data.drops_field = true;
 		return;
 	}
 	default: {
@@ -985,6 +1257,35 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 		                              EnumUtil::ToString(alter_table_info.alter_table_type));
 	}
 	}
+}
+
+pair<int32_t, int32_t> IcebergSchemaEntry::MoveColumn(ClientContext &context, IcebergTableSchemaVersion &table,
+                                                      const vector<Identifier> &column_path, IcebergColumnMove move,
+                                                      const vector<Identifier> &reference_path) {
+	auto &irc_transaction = IcebergTransaction::Get(context, catalog);
+	//! Held from reading the table to changing it: several calls in one statement run on different threads
+	unique_lock<mutex> guard(irc_transaction.table_update_lock);
+	//! The table as this transaction sees it; it is registered as changed only once the order does change
+	auto table_state = irc_transaction.GetLatestTableState(table.table_info.GetTableKey());
+	auto &current_table = table_state ? table_state->GetInfo() : table.table_info;
+	auto &current_schema = current_table.GetMetadata().GetLatestSchema();
+	auto previous_schema_id = current_schema.schema_id;
+	ThrowIfGeography(current_schema, column_path);
+	ThrowIfMapKey(current_schema, column_path);
+
+	auto new_schema = current_schema.Copy();
+	new_schema->MoveColumn(column_path, move, reference_path);
+	if (new_schema->Equals(current_schema)) {
+		//! The column stands there already: there is nothing to commit
+		return make_pair(previous_schema_id, previous_schema_id);
+	}
+	auto current_schema_id = previous_schema_id;
+	ApplyTableUpdate(guard, table.table_info, irc_transaction, [&](IcebergTable &updated_table) {
+		auto &transaction_data = updated_table.GetOrCreateTransactionData(irc_transaction);
+		IntroduceNewSchema(context, updated_table, transaction_data, new_schema);
+		current_schema_id = updated_table.GetMetadata().GetCurrentSchemaId();
+	});
+	return make_pair(previous_schema_id, current_schema_id);
 }
 
 static bool CatalogTypeIsSupported(CatalogType type) {
@@ -999,6 +1300,16 @@ static bool CatalogTypeIsSupported(CatalogType type) {
 
 void IcebergSchemaEntry::Scan(ClientContext &context, CatalogType type,
                               const std::function<void(CatalogEntry &)> &callback) {
+	if (type == CatalogType::SCHEMA_ENTRY) {
+		for (auto &entry : catalog.Cast<IcebergCatalog>().GetSchemas().GetEntries(context)) {
+			auto &child_items = entry->namespace_items;
+			if (child_items.size() == namespace_items.size() + 1 &&
+			    std::equal(namespace_items.begin(), namespace_items.end(), child_items.begin())) {
+				callback(*entry);
+			}
+		}
+		return;
+	}
 	if (!CatalogTypeIsSupported(type)) {
 		return;
 	}
@@ -1013,13 +1324,18 @@ void IcebergSchemaEntry::Scan(CatalogType type, const std::function<void(Catalog
 }
 
 optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction transaction,
-                                                           const EntryLookupInfo &lookup_info) {
-	auto type = lookup_info.GetCatalogType();
-	if (!CatalogTypeIsSupported(type)) {
+                                                           const EntryLookupInfo &original_lookup_info) {
+	auto type = original_lookup_info.GetCatalogType();
+	if (type != CatalogType::SCHEMA_ENTRY && !CatalogTypeIsSupported(type)) {
 		return nullptr;
 	}
 	auto &context = transaction.GetContext();
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	EntryLookupInfo lookup_info(original_lookup_info, ic_catalog.FoldName(original_lookup_info.GetQualifiedName()));
+	if (type == CatalogType::SCHEMA_ENTRY) {
+		auto child_key = GetNamespaceKey() + NAMESPACE_DELIMITER + lookup_info.GetEntryName();
+		return ic_catalog.GetSchemas().GetEntry(context, child_key, OnEntryNotFound::RETURN_NULL);
+	}
 
 	// For VIEW_ENTRY, try the view path
 	if (type == CatalogType::VIEW_ENTRY) {
@@ -1046,7 +1362,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 			return nullptr;
 		}
 		// verify the schema exists
-		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, name.GetIdentifierName())) {
+		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, GetNamespaceKey())) {
 			// set exists to false here
 			// we would like to throw an error, but this code is also called when listing schemas,
 			// and throwing an error will abort the listing process.
@@ -1066,26 +1382,5 @@ IcebergTableSet &IcebergSchemaEntry::GetCatalogSet(CatalogType type) {
 		throw InternalException("Type not supported for GetCatalogSet");
 	}
 }
-
-void IcebergSchemaEntry::LoadProperties(ClientContext &context) {
-	if (schema_info.properties_loaded) {
-		// not needed
-		return;
-	}
-	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-
-	auto get_namespace_result = IRCAPI::GetNamespace(context, ic_catalog, *this);
-	if (get_namespace_result.error_) {
-		throw HTTPException(StringUtil::Format("GetNamespace endpoint returned response code %s with message \"%s\"",
-		                                       EnumUtil::ToString(get_namespace_result.status_),
-		                                       get_namespace_result.error_->_error.message));
-	}
-
-	if (auto &properties = get_namespace_result.result_->properties) {
-		schema_info.properties = *properties;
-	}
-	schema_info.properties_loaded = true;
-	// TODO: eventually set up caching for this response?
-};
 
 } // namespace duckdb
