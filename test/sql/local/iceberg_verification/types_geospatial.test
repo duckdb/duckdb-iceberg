@@ -29,10 +29,38 @@ FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"na
 ----
 100	v	NULL	false	GEOMETRY('OGC:CRS84')
 
+# geometry-default-crs-write (advisory)
+query IIIIII
+SELECT field_id, name, parent, required, type, canonical
+FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geometry"}]}', true);
+----
+100	v	NULL	false	GEOMETRY('OGC:CRS84')	geometry(OGC:CRS84)
+
 # geography-crs84-spherical
 query IIIIII
 SELECT field_id, name, parent, required, type, canonical
 FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, spherical)"}]}', true);
+----
+100	v	NULL	false	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
+
+# geography-default
+query IIIII
+SELECT field_id, name, parent, required, type
+FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography"}]}', false);
+----
+100	v	NULL	false	geography(OGC:CRS84, spherical)
+
+# geography-default-write (advisory)
+query IIIIII
+SELECT field_id, name, parent, required, type, canonical
+FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography"}]}', true);
+----
+100	v	NULL	false	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
+
+# geography-crs-only (advisory)
+query IIIIII
+SELECT field_id, name, parent, required, type, canonical
+FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84)"}]}', true);
 ----
 100	v	NULL	false	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
 
@@ -63,3 +91,9 @@ SELECT field_id, name, parent, required, type, canonical
 FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, karney)"}]}', true);
 ----
 100	v	NULL	false	geography(OGC:CRS84, karney)	geography(OGC:CRS84, karney)
+
+# geography-unknown-algorithm
+statement error
+SELECT * FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, bogus)"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*

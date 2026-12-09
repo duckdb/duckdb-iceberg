@@ -15,3 +15,9 @@ FROM iceberg_test_schema('{"type":"struct","schema-id":0,"fields":[{"id":1,"name
 ----
 0	[]	1	id	NULL	true	BIGINT	NULL
 0	[]	2	future	NULL	false	"NULL"	NULL
+
+# reject-unknown-required
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"future","required":true,"type":"unknown"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*

@@ -121,6 +121,54 @@ FROM iceberg_test_schema('{"type":"struct","schema-id":0,"fields":[{"id":1,"name
 0	[]	1	id	NULL	true	BIGINT	NULL
 0	[]	2	amount	NULL	false	DECIMAL(38,10)	NULL
 
+# reject-identifier-field-does-not-exist
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[999],"fields":[{"id":1,"name":"id","required":true,"type":"long"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-optional-field
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[2],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"note","required":false,"type":"string"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-double-field
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[2],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"score","required":true,"type":"double"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-float-field
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[2],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"score","required":true,"type":"float"}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-non-primitive-field
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[2],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"loc","required":true,"type":{"type":"struct","fields":[{"id":3,"name":"x","required":true,"type":"long"}]}}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-nested-in-list
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[4],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"rows","required":true,"type":{"type":"list","element-id":3,"element-required":true,"element":{"type":"struct","fields":[{"id":4,"name":"k","required":true,"type":"string"}]}}}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-nested-in-map-value
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[5],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"rows","required":true,"type":{"type":"map","key-id":3,"key":"string","value-id":4,"value-required":true,"value":{"type":"struct","fields":[{"id":5,"name":"k","required":true,"type":"string"}]}}}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
+# reject-identifier-map-key
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[3],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"props","required":true,"type":{"type":"map","key-id":3,"key":"string","value-id":4,"value-required":true,"value":"string"}}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*
+
 # identifier-nested-in-required-struct
 query IIIIIIII
 SELECT * EXCLUDE (canonical)
@@ -129,3 +177,9 @@ FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":
 0	[3]	1	id	NULL	true	BIGINT	NULL
 0	[3]	2	key	NULL	true	STRUCT	NULL
 0	[3]	3	part	2	true	VARCHAR	NULL
+
+# reject-identifier-nested-in-optional-struct
+statement error
+SELECT * FROM iceberg_test_schema('{"type":"struct","schema-id":0,"identifier-field-ids":[3],"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"loc","required":false,"type":{"type":"struct","fields":[{"id":3,"name":"x","required":true,"type":"long"}]}}]}', false);
+----
+<REGEX>:.*Invalid (Input|Configuration) Error:.*

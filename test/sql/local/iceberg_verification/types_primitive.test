@@ -141,6 +141,13 @@ FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"na
 ----
 100	v	NULL	false	DECIMAL(9,2)	decimal(9, 2)
 
+# decimal-9-2-spaced-params (advisory)
+query IIIII
+SELECT field_id, name, parent, required, type
+FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"decimal( 9 , 2 )"}]}', false);
+----
+100	v	NULL	false	DECIMAL(9,2)
+
 # decimal-38-0
 query IIIII
 SELECT field_id, name, parent, required, type

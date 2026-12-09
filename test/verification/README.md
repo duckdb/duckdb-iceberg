@@ -1,21 +1,17 @@
 # Apache Iceberg verification coverage
 
-At the pinned upstream revision, the corpus contains 155 specification cases and 10 expected snapshot scans from six Java-written tables. DuckDB passed **151 of 165** checks. The local suite already covered **55** behaviors, partially covered **65**, and had **45** for which no equivalent assertion was found. The baseline is duckdb-iceberg `6fed7e91c8`. [Pinned upstream corpus](https://github.com/apache/iceberg-verification/tree/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38)
+DuckDB passes all **165** checks in the default suite, including 155 specification cases and 10 snapshot scans from six Java-written tables. The prior-coverage audit below is pinned to duckdb-iceberg `6fed7e91c8`. At that revision the suite covered **55** behaviors, partially covered **65**, and had **45** for which no equivalent assertion was found. [Pinned upstream corpus](https://github.com/apache/iceberg-verification/tree/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38)
 
 | Surface | Covered before | Partial before | Missing before | Passed | Differed |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | partition-transforms | 23 | 35 | 17 | 75 | 0 |
-| schema | 10 | 3 | 10 | 13 | 10 |
-| types | 20 | 19 | 18 | 53 | 4 |
+| schema | 10 | 3 | 10 | 23 | 0 |
+| types | 20 | 19 | 18 | 57 | 0 |
 | reference-tables | 2 | 8 | 0 | 10 | 0 |
 
-## Where the reader differs
+## Schema validation and geography defaults
 
-* **Nine identifier-field checks.** Schema parsing accepts a nonexistent field, an optional field, a float, a double, a struct, and identifiers inside a list, map value, map key or optional struct. Existing ALTER tests protect identifiers on a table loaded with a valid schema. [Parser](../../src/core/metadata/schema/iceberg_table_schema.cpp) [DDL coverage][identifier DDL]
-* **Required `unknown`.** The schema reader accepts an external field with `type: "unknown"` and `required: true`. The type can contain only null. Existing tests cover optional unknown fields, version restrictions and defaults. [Column decoder](../../src/core/metadata/schema/iceberg_column_definition.cpp) [Existing unknown tests][unknown]
-* **Four geography checks.** The schema stores an opaque alias. It retains a bare `geography`, retains `geography(OGC:CRS84)` without the omitted algorithm, and accepts `bogus`. Upstream requires both defaults on read and rejection of the invalid algorithm. Canonical writing of bare geography and accepting/expanding the one-argument form are advisory. For the five explicit supported algorithm spellings the tests check the metadata alias and its serialization. Geography value I/O is outside these cases. [Type representation](../../src/common/iceberg_geography_type.cpp) [Upstream cases](https://github.com/apache/iceberg-verification/blob/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38/table-spec/types/geospatial/cases.json)
-
-The 11 accepted invalid schemas/types above also loaded through `iceberg_schemas` when placed in otherwise valid v3 table metadata. The 14 differences comprise 12 mandatory cases and two advisory cases.
+The original audit found 12 mandatory and two advisory differences. The reader now rejects nine invalid identifier-field declarations, required `unknown` fields, and unrecognized geography algorithms. Bare `geography` resolves to `geography(OGC:CRS84, spherical)`, and the CRS-only form gains the default algorithm. The SQL cases check the parser errors, decoded types, and serialized spellings. The accompanying public-interface tests read external metadata via `iceberg_schemas` and check the schema written after `ALTER TABLE`. [Identifier fields](../sql/local/iceberg_scans/identifier_field_ids.test) · [Required unknown](../sql/local/iceberg_scans/required_unknown.test) · [Geography algorithms](../sql/local/iceberg_scans/geography_algorithms.test) · [Catalog round trip][geography alias]
 
 ## Coverage gained on passing cases
 
@@ -26,13 +22,14 @@ The 11 accepted invalid schemas/types above also loaded through `iceberg_schemas
 
 ## Running and reseeding
 
-From the extension root, build a unittest binary with Iceberg linked, then run the converted suite. The normal run exercises 149 mandatory cases. `ICEBERG_VERIFY_ALL` adds the 12 known mandatory differences and all four advisory cases. Each gets its own test file so a mismatch in one leaves the others runnable. The full run is expected to return nonzero at this revision.
+From the extension root, build a unittest binary with Iceberg linked, then run the converted suite. The default selection exercises all 161 mandatory cases and all four advisory cases.
 
 ```sh
 make reldebug
 ./build/reldebug/test/unittest --test-dir . 'test/sql/local/iceberg_verification/*'
-ICEBERG_VERIFY_ALL=1 ./build/reldebug/test/unittest --test-dir . --env-passthrough ICEBERG_VERIFY_ALL 'test/sql/local/iceberg_verification/*'
 ```
+
+The fixture CI workflow also runs `python3 -m pytest -q test/verification/test_reference_scans.py` with the PyIceberg and PyArrow versions in `scripts/requirements.txt`. That test independently scans all ten snapshots and compares typed rows to Apache's original `expected/scan.json`, including nested values, deletion vectors, and initial defaults. [PyIceberg cross-check](test_reference_scans.py)
 
 The tests run offline. The reference scans use the committed Parquet, Avro, Puffin and metadata files, the version named by the upstream index, and `allow_moved_paths=true`. Upstream intentionally leaves the first initial-default snapshot without an expected result because its historical projection is unspecified. [Upstream table scope](https://github.com/apache/iceberg-verification/blob/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38/reference-tables/v3/initial-default-parquet-data/README.md)
 
@@ -178,23 +175,23 @@ python3 test/verification/seed.py /tmp/apache-iceberg-verification
 | [`field-doc`](../sql/local/iceberg_verification/schema_core.test#L88) | Covered | Pass | The reader distinguishes a column comment from an absent doc. [column docs] |
 | [`all-primitive-types`](../sql/local/iceberg_verification/schema_core.test#L96) | Partial | Pass | Broad primitive mappings and fixed lengths are checked separately. The new case asserts the ordered IDs, flags and logical types of the complete external schema. [schema reader] [type evolution] [fixed reader] |
 | [`decimal-max-precision`](../sql/local/iceberg_verification/schema_core.test#L116) | Covered | Pass | A precision-38 metadata field is decoded with its scale, including (38,10) in type evolution. [decimal reader] [type evolution] |
-| [`reject-identifier-field-does-not-exist`](../sql/local/iceberg_verification/full/schema_reject_identifier_field_does_not_exist.test#L13) | Missing | **Difference** | The reader accepts an absent ID as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-optional-field`](../sql/local/iceberg_verification/full/schema_reject_identifier_optional_field.test#L13) | Missing | **Difference** | The reader accepts an optional field as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-double-field`](../sql/local/iceberg_verification/full/schema_reject_identifier_double_field.test#L13) | Missing | **Difference** | The reader accepts a double as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-float-field`](../sql/local/iceberg_verification/full/schema_reject_identifier_float_field.test#L13) | Missing | **Difference** | The reader accepts a float as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-non-primitive-field`](../sql/local/iceberg_verification/full/schema_reject_identifier_non_primitive_field.test#L13) | Missing | **Difference** | The reader accepts a struct as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-nested-in-list`](../sql/local/iceberg_verification/full/schema_reject_identifier_nested_in_list.test#L13) | Missing | **Difference** | The reader accepts a field inside a list as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-nested-in-map-value`](../sql/local/iceberg_verification/full/schema_reject_identifier_nested_in_map_value.test#L13) | Missing | **Difference** | The reader accepts a field inside a map value as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`reject-identifier-map-key`](../sql/local/iceberg_verification/full/schema_reject_identifier_map_key.test#L13) | Missing | **Difference** | The reader accepts the key of a map as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
-| [`identifier-nested-in-required-struct`](../sql/local/iceberg_verification/schema_core.test#L124) | Covered | Pass | External identifier fields nested in required structs are loaded and protected during ALTER. [identifier DDL] |
-| [`reject-identifier-nested-in-optional-struct`](../sql/local/iceberg_verification/full/schema_reject_identifier_nested_in_optional_struct.test#L13) | Missing | **Difference** | The reader accepts a required child of an optional struct as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-field-does-not-exist`](../sql/local/iceberg_verification/schema_core.test#L124) | Missing | Pass | The reader rejects an identifier ID absent from the schema. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-optional-field`](../sql/local/iceberg_verification/schema_core.test#L130) | Missing | Pass | The reader rejects an optional identifier field. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-double-field`](../sql/local/iceberg_verification/schema_core.test#L136) | Missing | Pass | The reader rejects a double identifier field. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-float-field`](../sql/local/iceberg_verification/schema_core.test#L142) | Missing | Pass | The reader rejects a float identifier field. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-non-primitive-field`](../sql/local/iceberg_verification/schema_core.test#L148) | Missing | Pass | The reader rejects a struct identifier field. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-nested-in-list`](../sql/local/iceberg_verification/schema_core.test#L154) | Missing | Pass | The reader rejects an identifier nested inside a list. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-nested-in-map-value`](../sql/local/iceberg_verification/schema_core.test#L160) | Missing | Pass | The reader rejects an identifier nested inside a map value. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`reject-identifier-map-key`](../sql/local/iceberg_verification/schema_core.test#L166) | Missing | Pass | The reader rejects a map key selected as an identifier. The earlier DDL checks start with valid identifiers. [identifier DDL] |
+| [`identifier-nested-in-required-struct`](../sql/local/iceberg_verification/schema_core.test#L172) | Covered | Pass | External identifier fields nested in required structs are loaded and protected during ALTER. [identifier DDL] |
+| [`reject-identifier-nested-in-optional-struct`](../sql/local/iceberg_verification/schema_core.test#L181) | Missing | Pass | The reader rejects an identifier with an optional struct ancestor. The earlier DDL checks start with valid identifiers. [identifier DDL] |
 
 ### schema/unknown
 
 | Upstream case | Prior coverage | Full run | Earlier assertion or gap |
 | --- | --- | --- | --- |
 | [`unknown-optional`](../sql/local/iceberg_verification/schema_unknown.test#L11) | Covered | Pass | An optional unknown field survives binding and yields typed NULLs. [unknown] |
-| [`reject-unknown-required`](../sql/local/iceberg_verification/full/schema_reject_unknown_required.test#L13) | Missing | **Difference** | Checked for invalid defaults and version gating. A required unknown in an external schema is accepted. [unknown] |
+| [`reject-unknown-required`](../sql/local/iceberg_verification/schema_unknown.test#L19) | Missing | Pass | The reader rejects a required unknown field. The earlier tests check defaults and version gating. [unknown] |
 
 ### types/geospatial
 
@@ -203,16 +200,16 @@ python3 test/verification/seed.py /tmp/apache-iceberg-verification
 | [`geometry-crs84`](../sql/local/iceberg_verification/types_geospatial.test#L11) | Covered | Pass | Explicit CRS84 is retained by CTAS, and the exact Iceberg spelling is used to locate and replace it in the read-back schema. [geometry CRS] [geography alias] |
 | [`geometry-srid`](../sql/local/iceberg_verification/types_geospatial.test#L18) | Missing | Pass | Earlier CRS cases use OGC identifiers. The Appendix C `srid:4326` spelling now has read and canonical-write assertions. [geometry CRS] |
 | [`geometry-default-crs`](../sql/local/iceberg_verification/types_geospatial.test#L25) | Partial | Pass | CTAS checks the default CRS of a DuckDB geometry. The new input is the bare Iceberg metadata string `geometry`. [geometry CRS] |
-| [`geometry-default-crs-write`](../sql/local/iceberg_verification/full/types_geometry_default_crs_write.test#L13) | Partial | Pass (advisory) | The omitted CRS is already exercised by CTAS. The new advisory case inspects the exact canonical string after reading bare `geometry`. [geometry CRS] |
-| [`geography-crs84-spherical`](../sql/local/iceberg_verification/types_geospatial.test#L32) | Covered | Pass | DESCRIBE and schema read-back assert preservation of the explicit CRS84/spherical alias. [geography alias] |
-| [`geography-default`](../sql/local/iceberg_verification/full/types_geography_default.test#L13) | Missing | **Difference** | Bare `geography` stays bare in the schema. No default CRS or algorithm is exposed. [geography alias] |
-| [`geography-default-write`](../sql/local/iceberg_verification/full/types_geography_default_write.test#L13) | Missing | **Difference** (advisory) | The writer reproduces the bare alias. The advisory oracle expands both defaults. [geography alias] |
-| [`geography-crs-only`](../sql/local/iceberg_verification/full/types_geography_crs_only.test#L13) | Missing | **Difference** (advisory) | The one-argument alias retains the CRS but omits `spherical` on read and write. This case is advisory. [geography alias] |
-| [`geography-vincenty`](../sql/local/iceberg_verification/types_geospatial.test#L39) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-thomas`](../sql/local/iceberg_verification/types_geospatial.test#L46) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-andoyer`](../sql/local/iceberg_verification/types_geospatial.test#L53) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-karney`](../sql/local/iceberg_verification/types_geospatial.test#L60) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-unknown-algorithm`](../sql/local/iceberg_verification/full/types_geography_unknown_algorithm.test#L13) | Missing | **Difference** | The reader accepts `bogus` as an algorithm. The earlier test uses a valid explicit algorithm. [geography alias] |
+| [`geometry-default-crs-write`](../sql/local/iceberg_verification/types_geospatial.test#L32) | Partial | Pass (advisory) | The omitted CRS is already exercised by CTAS. The new advisory case inspects the exact canonical string after reading bare `geometry`. [geometry CRS] |
+| [`geography-crs84-spherical`](../sql/local/iceberg_verification/types_geospatial.test#L39) | Covered | Pass | DESCRIBE and schema read-back assert preservation of the explicit CRS84/spherical alias. [geography alias] |
+| [`geography-default`](../sql/local/iceberg_verification/types_geospatial.test#L46) | Missing | Pass | Bare `geography` reads back with the default CRS and spherical algorithm. [geography alias] |
+| [`geography-default-write`](../sql/local/iceberg_verification/types_geospatial.test#L53) | Missing | Pass (advisory) | The writer emits both defaults for a bare geography field. [geography alias] |
+| [`geography-crs-only`](../sql/local/iceberg_verification/types_geospatial.test#L60) | Missing | Pass (advisory) | Both the reader and writer supply `spherical` when the CRS is the only argument. [geography alias] |
+| [`geography-vincenty`](../sql/local/iceberg_verification/types_geospatial.test#L67) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
+| [`geography-thomas`](../sql/local/iceberg_verification/types_geospatial.test#L74) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
+| [`geography-andoyer`](../sql/local/iceberg_verification/types_geospatial.test#L81) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
+| [`geography-karney`](../sql/local/iceberg_verification/types_geospatial.test#L88) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
+| [`geography-unknown-algorithm`](../sql/local/iceberg_verification/types_geospatial.test#L95) | Missing | Pass | The reader rejects `bogus` as an algorithm. The earlier test uses a valid explicit algorithm. [geography alias] |
 
 ### types/nested
 
@@ -254,17 +251,17 @@ python3 test/verification/seed.py /tmp/apache-iceberg-verification
 | [`fixed-16`](../sql/local/iceberg_verification/types_primitive.test#L123) | Partial | Pass | Length preservation is exercised at several widths. The new assertions pair the decoded length with the exact serialized spelling at this width. [fixed DDL] [external schema] |
 | [`decimal-9-2`](../sql/local/iceberg_verification/types_primitive.test#L130) | Partial | Pass | Conventional decimal spellings are accepted. The exact spaced canonical spelling after parsing each input is new. [metadata validation] [primitive scan] |
 | [`decimal-9-2-spaced`](../sql/local/iceberg_verification/types_primitive.test#L137) | Partial | Pass | Conventional decimal spellings are accepted. The exact spaced canonical spelling after parsing each input is new. [metadata validation] [primitive scan] |
-| [`decimal-9-2-spaced-params`](../sql/local/iceberg_verification/full/types_decimal_9_2_spaced_params.test#L13) | Missing | Pass (advisory) | Whitespace inside both parentheses and on both sides of the comma is an advisory read case. Earlier whitespace coverage uses a space after the comma. [metadata validation] |
-| [`decimal-38-0`](../sql/local/iceberg_verification/types_primitive.test#L144) | Covered | Pass | The zero-scale maximum-precision spelling is read from metadata and the logical type is exercised at that precision. [metadata validation] [decimal reader] |
-| [`decimal-precision-over-38`](../sql/local/iceberg_verification/types_primitive.test#L151) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
-| [`decimal-missing-scale`](../sql/local/iceberg_verification/types_primitive.test#L157) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
-| [`decimal-empty-params`](../sql/local/iceberg_verification/types_primitive.test#L163) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
-| [`decimal-non-numeric`](../sql/local/iceberg_verification/types_primitive.test#L169) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
-| [`fixed-empty-length`](../sql/local/iceberg_verification/types_primitive.test#L175) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
-| [`fixed-unterminated`](../sql/local/iceberg_verification/types_primitive.test#L181) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
-| [`fixed-non-numeric`](../sql/local/iceberg_verification/types_primitive.test#L187) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
-| [`empty-type`](../sql/local/iceberg_verification/types_primitive.test#L193) | Missing | Pass | No prior schema-reader assertion found for this invalid primitive spelling. The converted test rejects it. [metadata validation] |
-| [`unknown-type-name`](../sql/local/iceberg_verification/types_primitive.test#L199) | Missing | Pass | No prior schema-reader assertion found for this invalid primitive spelling. The converted test rejects it. [metadata validation] |
+| [`decimal-9-2-spaced-params`](../sql/local/iceberg_verification/types_primitive.test#L144) | Missing | Pass (advisory) | Whitespace inside both parentheses and on both sides of the comma is an advisory read case. Earlier whitespace coverage uses a space after the comma. [metadata validation] |
+| [`decimal-38-0`](../sql/local/iceberg_verification/types_primitive.test#L151) | Covered | Pass | The zero-scale maximum-precision spelling is read from metadata and the logical type is exercised at that precision. [metadata validation] [decimal reader] |
+| [`decimal-precision-over-38`](../sql/local/iceberg_verification/types_primitive.test#L158) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
+| [`decimal-missing-scale`](../sql/local/iceberg_verification/types_primitive.test#L164) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
+| [`decimal-empty-params`](../sql/local/iceberg_verification/types_primitive.test#L170) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
+| [`decimal-non-numeric`](../sql/local/iceberg_verification/types_primitive.test#L176) | Covered | Pass | An external decimal with the corresponding malformed parameter or parameter count is rejected. [metadata validation] [decimal reader] |
+| [`fixed-empty-length`](../sql/local/iceberg_verification/types_primitive.test#L182) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
+| [`fixed-unterminated`](../sql/local/iceberg_verification/types_primitive.test#L188) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
+| [`fixed-non-numeric`](../sql/local/iceberg_verification/types_primitive.test#L194) | Covered | Pass | The metadata reader rejects empty, unclosed and nonnumeric fixed lengths. [fixed reader] |
+| [`empty-type`](../sql/local/iceberg_verification/types_primitive.test#L200) | Missing | Pass | No prior schema-reader assertion found for this invalid primitive spelling. The converted test rejects it. [metadata validation] |
+| [`unknown-type-name`](../sql/local/iceberg_verification/types_primitive.test#L206) | Missing | Pass | No prior schema-reader assertion found for this invalid primitive spelling. The converted test rejects it. [metadata validation] |
 
 ### types/variant
 
