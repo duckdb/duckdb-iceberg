@@ -159,6 +159,10 @@ public:
 class IRCAPI {
 public:
 	static const string API_VERSION_1;
+	static IRCEndpointBuilder GetTableEndpoint(const IcebergCatalog &catalog, const vector<string> &namespace_items,
+	                                           const string &table_name);
+	static IRCEndpointBuilder GetViewEndpoint(const IcebergCatalog &catalog, const vector<string> &namespace_items,
+	                                          const string &view_name);
 	//! Returns 'nullopt' if the catalog refused the listing, which must not be read as "the schema is empty".
 	static IcebergListTablesResult GetTables(ClientContext &context, IcebergCatalog &catalog,
 	                                         const IcebergSchemaEntry &schema);
