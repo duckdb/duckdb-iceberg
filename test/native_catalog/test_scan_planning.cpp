@@ -1744,6 +1744,12 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 	connection.BeginTransaction();
 	auto schema = make_shared_ptr<IcebergTableSchema>();
 	schema->schema_id = 0;
+	auto id = make_uniq<IcebergColumnDefinition>();
+	id->id = 1;
+	id->name = "id";
+	id->type = LogicalType::INTEGER;
+	id->required = true;
+	schema->columns.push_back(std::move(id));
 	auto metadata = make_shared_ptr<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
 	metadata->iceberg_version = 4;
 	metadata->location = manifest_dir;
@@ -1756,12 +1762,6 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 	auto view = planner.CreateView({});
 	auto &fs = FileSystem::GetFileSystem(*test.database.instance);
 	SECTION("Disjoint filtered views schedule previously skipped leaves and skip each other's batches") {
-		auto id = make_uniq<IcebergColumnDefinition>();
-		id->id = 1;
-		id->name = "id";
-		id->type = LogicalType::INTEGER;
-		id->required = true;
-		schema->columns.push_back(std::move(id));
 		// Give the two references disjoint bounds. The physical leaves have no per-file metrics.
 		auto &context = *connection.context;
 		auto root_path = manifest_dir + "/root.parquet";
