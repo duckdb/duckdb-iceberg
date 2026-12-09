@@ -3,7 +3,8 @@ if (NOT EMSCRIPTEN)
   duckdb_extension_load(avro
   LOAD_TESTS
   GIT_URL https://github.com/duckdb/duckdb-avro
-  GIT_TAG 4176191c961fe5c0763976b8b869e30ba0e93054
+  # Includes the fixed-decimal sign bit and accepts the pinned core's Avro patches.
+  GIT_TAG b7b157f50dd0a3e6cfd30d9dd273a388fc2b9939
   SUBMODULES "third_party/avro-c"
   APPLY_PATCHES
 )
@@ -35,11 +36,7 @@ if (NOT EMSCRIPTEN)
   #)
 
   if (NOT MINGW)
-    duckdb_extension_load(aws
-            LOAD_TESTS
-            GIT_URL https://github.com/duckdb/duckdb-aws
-            GIT_TAG 16ae9c135300f750478d648c2496f2952a6f2827
-    )
+    include("${EXTENSION_CONFIG_BASE_DIR}/aws.cmake")
     duckdb_extension_statically_link(aws)
   endif()
 endif()

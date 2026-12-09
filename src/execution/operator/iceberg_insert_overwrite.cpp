@@ -460,7 +460,7 @@ void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &t
 	}
 	//! The manifest list handed over is the one of the snapshot the transaction reads
 	D_ASSERT(!manifests || manifests->snapshot_id == snapshot->snapshot_id);
-	transaction_data.AddOverwriteSnapshot(std::move(written_files), std::move(collector.replaced_files),
+	transaction_data.AddOverwriteSnapshot(context, std::move(written_files), std::move(collector.replaced_files),
 	                                      mode == IcebergOverwriteMode::DYNAMIC,
 	                                      manifests ? &manifests->manifest_list : nullptr);
 }

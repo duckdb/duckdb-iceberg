@@ -7,7 +7,6 @@
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 #include "http/httpfs_client.hpp"
 
 using namespace duckdb;
@@ -88,8 +87,8 @@ private:
 		auto response = make_uniq<HTTPResponse>(status);
 		response->url = info.url;
 		response->body = entry == state->files.end() ? "missing metadata" : entry->second;
-		response->headers.Insert("ETag", "\"metadata\"");
-		response->headers.Insert("Last-Modified", "Sun, 15 Nov 2026 00:00:00 GMT");
+		response->headers.InsertIfAbsent("ETag", "\"metadata\"");
+		response->headers.InsertIfAbsent("Last-Modified", "Sun, 15 Nov 2026 00:00:00 GMT");
 		if (status == HTTPStatusCode::OK_200 && info.headers.HasHeader("Range")) {
 			auto range = info.headers.GetHeaderValue("Range");
 			REQUIRE(StringUtil::StartsWith(range, "bytes="));
@@ -100,11 +99,11 @@ private:
 			REQUIRE(start <= end);
 			REQUIRE(end < response->body.size());
 			response->status = HTTPStatusCode::PartialContent_206;
-			response->headers.Insert("Content-Range",
-			                         StringUtil::Format("bytes %llu-%llu/%llu", start, end, response->body.size()));
+			response->headers.InsertIfAbsent(
+			    "Content-Range", StringUtil::Format("bytes %llu-%llu/%llu", start, end, response->body.size()));
 			response->body = response->body.substr(start, end - start + 1);
 		}
-		response->headers.Insert("Content-Length", to_string(response->body.size()));
+		response->headers.InsertIfAbsent("Content-Length", to_string(response->body.size()));
 		response->reason = HTTPUtil::GetStatusMessage(response->status);
 		return response;
 	}
@@ -156,17 +155,16 @@ struct MetadataReadTest {
 		// Each read gets a new connection and HTTPFS query state. Only the database's external cache survives.
 		Connection connection(database);
 		connection.BeginTransaction();
-		auto fs = make_shared_ptr<CachingFileSystemWrapper>(FileSystem::GetFileSystem(*connection.context),
-		                                                    *database.instance);
-		auto result = IcebergTableMetadata::Parse(file, *fs, codec);
+		auto result = IcebergTableMetadata::Parse(file, FileSystem::GetFileSystem(*connection.context), codec,
+		                                          connection.context->GetContext());
 		connection.Commit();
 		return result;
 	}
 
-	static string Fixture(const string &path) {
-		auto fs = FileSystem::CreateLocal();
+	string Fixture(const string &path) {
+		auto &fs = FileSystem::GetLocal(*database.instance);
 		return IcebergUtils::FileToString(
-		    fs->JoinPath(FileSystem::GetWorkingDirectory(), "data/persistent/iceberg", path), *fs);
+		    fs.JoinPath(FileSystem::GetWorkingDirectory(), "data/persistent/iceberg", path), fs);
 	}
 
 	shared_ptr<MetadataHTTPState> state;
@@ -179,7 +177,7 @@ TEST_CASE("Metadata downloads preserve shared open options and named credentials
 	MetadataReadTest test;
 	test.Query("CREATE SECRET metadata_token (TYPE HTTP, BEARER_TOKEN 'metadata-test-token', "
 	           "SCOPE 'http://iceberg-metadata.invalid')");
-	auto contents = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v2.metadata.json");
+	auto contents = test.Fixture("lineitem_iceberg/metadata/v2.metadata.json");
 	test.state->files["/metadata.json"] = contents;
 	OpenFileInfo file(string(ORIGIN) + "/metadata.json");
 	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
@@ -274,7 +272,7 @@ TEST_CASE("Versioned metadata reuses the external file cache across connections"
 		fixture = "lineitem_iceberg_gz/metadata/v2.gz.metadata.json";
 		snapshot_id = 4468019210336628573;
 	}
-	test.state->files[path] = MetadataReadTest::Fixture(fixture);
+	test.state->files[path] = test.Fixture(fixture);
 	OpenFileInfo file(string(ORIGIN) + path);
 	for (idx_t i = 0; i < 2; i++) {
 		auto metadata = test.ReadMetadata(file, codec);
@@ -286,7 +284,7 @@ TEST_CASE("Versioned metadata reuses the external file cache across connections"
 	CHECK_FALSE(file.extended_info);
 
 	// A new metadata location must not reuse the previous version's bytes.
-	test.state->files["/v1.metadata.json"] = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v1.metadata.json");
+	test.state->files["/v1.metadata.json"] = test.Fixture("lineitem_iceberg/metadata/v1.metadata.json");
 	auto previous = test.ReadMetadata(string(ORIGIN) + "/v1.metadata.json");
 	REQUIRE(previous.current_snapshot_id);
 	CHECK(*previous.current_snapshot_id == 7817332053627255703);
@@ -296,7 +294,7 @@ TEST_CASE("Versioned metadata reuses the external file cache across connections"
 
 TEST_CASE("Metadata caching respects explicit validation and disabled caching", "[iceberg_metadata]") {
 	MetadataReadTest test;
-	test.state->files["/metadata.json"] = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v2.metadata.json");
+	test.state->files["/metadata.json"] = test.Fixture("lineitem_iceberg/metadata/v2.metadata.json");
 	OpenFileInfo file(string(ORIGIN) + "/metadata.json");
 	SECTION("The caller requires validation") {
 		file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
@@ -321,7 +319,7 @@ TEST_CASE("A failed metadata download is retried by the next read", "[iceberg_me
 	OpenFileInfo file(string(ORIGIN) + "/metadata.json");
 	REQUIRE_THROWS_AS(test.ReadMetadata(file), HTTPException);
 	CHECK(test.state->Count(RequestType::GET_REQUEST) == 1);
-	test.state->files["/metadata.json"] = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v2.metadata.json");
+	test.state->files["/metadata.json"] = test.Fixture("lineitem_iceberg/metadata/v2.metadata.json");
 	auto metadata = test.ReadMetadata(file);
 	REQUIRE(metadata.current_snapshot_id);
 	CHECK(*metadata.current_snapshot_id == 2354745328521181395);

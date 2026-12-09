@@ -9,39 +9,39 @@ statement ok
 COPY (
 	select 42::BIGINT a,
 	'this is a long string' b
-) TO '__TEST_DIR__/iceberg_table' (
+) TO '{TEST_DIR}/iceberg_table' (
 	FORMAT ICEBERG
 )
 
 query II
-select * from iceberg_scan('__TEST_DIR__/iceberg_table')
+select * from iceberg_scan('{TEST_DIR}/iceberg_table')
 ----
 42	this is a long string
 
 query I
-select a from iceberg_scan('__TEST_DIR__/iceberg_table')
+select a from iceberg_scan('{TEST_DIR}/iceberg_table')
 ----
 42
 
 query I
-select b from iceberg_scan('__TEST_DIR__/iceberg_table')
+select b from iceberg_scan('{TEST_DIR}/iceberg_table')
 ----
 this is a long string
 
 query I
-select typeof(a) from iceberg_scan('__TEST_DIR__/iceberg_table')
+select typeof(a) from iceberg_scan('{TEST_DIR}/iceberg_table')
 ----
 BIGINT
 
 query I
-select typeof(b) from iceberg_scan('__TEST_DIR__/iceberg_table')
+select typeof(b) from iceberg_scan('{TEST_DIR}/iceberg_table')
 ----
 VARCHAR
 
 # Snapshot file-size metrics are derived from the content-file size stored in the manifest.
 statement ok
 set variable metadata_file = (
-	select file from glob('__TEST_DIR__/iceberg_table/metadata/*.metadata.json') limit 1
+	select file from glob('{TEST_DIR}/iceberg_table/metadata/*.metadata.json') limit 1
 )
 
 statement ok

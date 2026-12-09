@@ -17,7 +17,6 @@
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -980,6 +979,7 @@ TableFunctionSet IcebergFunctions::GetIcebergToDuckLakeFunction() {
 	fun.GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		options.Add("skip_tables", LogicalType::LIST(LogicalTypeId::VARCHAR));
 	});
+	fun.stability = FunctionStability::VOLATILE;
 	function_set.AddFunction(fun);
 
 	return function_set;

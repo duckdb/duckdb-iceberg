@@ -453,7 +453,8 @@ int32_t IcebergTableMetadata::GetLastPartitionFieldId() const {
 //! ----------- Parse the Metadata JSON -----------
 
 rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &file, FileSystem &fs,
-                                                            const string &metadata_compression_codec) {
+                                                            const string &metadata_compression_codec,
+                                                            optional_ptr<Context> remote_cache_context) {
 	// Metadata files are immutable, unlike version-hint.text. Reuse cached bytes without reopening for validation.
 	// Preserve an explicit per-file validation policy.
 	OpenFileInfo metadata_file = file;
@@ -465,9 +466,9 @@ rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &
 
 	string json_content;
 	if (metadata_compression_codec == "gzip" || StringUtil::EndsWith(file.path, "gz.metadata.json")) {
-		json_content = IcebergUtils::GzFileToString(metadata_file, fs);
+		json_content = IcebergUtils::GzFileToString(metadata_file, fs, remote_cache_context);
 	} else {
-		json_content = IcebergUtils::FileToString(metadata_file, fs);
+		json_content = IcebergUtils::FileToString(metadata_file, fs, remote_cache_context);
 	}
 	auto doc = JSONDocument::Parse(json_content.c_str(), json_content.size());
 	return rest_api_objects::TableMetadata::FromJSON(doc->GetRoot());

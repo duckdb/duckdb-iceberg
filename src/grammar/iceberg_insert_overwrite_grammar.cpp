@@ -1,4 +1,5 @@
 #include "grammar/iceberg_insert_overwrite_grammar.hpp"
+#include "duckdb/main/context.hpp"
 
 #include "execution/operator/iceberg_insert.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
@@ -466,8 +467,8 @@ void PreBindInsertOverwrite(PlannerExtensionInput &input, SQLStatement &statemen
 	auto overwrite = FindOverwriteNode(statement);
 	if (!overwrite) {
 		//! Whatever an earlier bind left behind for a binder at this address does not belong to this statement
-		auto state =
-		    input.context.registered_state->Get<IcebergOverwritePlannerState>(IcebergOverwritePlannerState::NAME);
+		auto state = input.context.GetContext().GetRegisteredState().Get<IcebergOverwritePlannerState>(
+		    IcebergOverwritePlannerState::NAME);
 		if (state) {
 			state->pending.erase(input.binder);
 		}
@@ -484,8 +485,8 @@ void PreBindInsertOverwrite(PlannerExtensionInput &input, SQLStatement &statemen
 	if (has_static_values) {
 		BindStaticValues(input, *overwrite, bound);
 	}
-	auto state =
-	    input.context.registered_state->GetOrCreate<IcebergOverwritePlannerState>(IcebergOverwritePlannerState::NAME);
+	auto state = input.context.GetContext().GetRegisteredState().GetOrCreate<IcebergOverwritePlannerState>(
+	    IcebergOverwritePlannerState::NAME);
 	auto &pending = state->pending[input.binder];
 	pending.bound = std::move(bound);
 	pending.by_name_columns = has_static_values && overwrite->column_order == InsertColumnOrder::INSERT_BY_NAME
@@ -520,7 +521,8 @@ void ApplyStaticValuesByName(Binder &binder, LogicalInsert &insert, const vector
 }
 
 void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &statement) {
-	auto state = input.context.registered_state->Get<IcebergOverwritePlannerState>(IcebergOverwritePlannerState::NAME);
+	auto state = input.context.GetContext().GetRegisteredState().Get<IcebergOverwritePlannerState>(
+	    IcebergOverwritePlannerState::NAME);
 	if (!state) {
 		return;
 	}

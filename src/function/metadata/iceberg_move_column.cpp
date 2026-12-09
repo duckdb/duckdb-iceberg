@@ -132,6 +132,7 @@ TableFunctionSet IcebergFunctions::GetIcebergMoveColumnFunction() {
 		    .Add("after", LogicalType::VARCHAR)
 		    .Add("before", LogicalType::VARCHAR);
 	});
+	function.stability = FunctionStability::VOLATILE;
 	function_set.AddFunction(function);
 	return function_set;
 }

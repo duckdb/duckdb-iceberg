@@ -1,6 +1,8 @@
 .PHONY: mock mock-stop test_mock test_mock_release test_mock_debug test_mock_reldebug test_mock_relassert
 
-MOCK_TEST_BINARY ?= $(PROJ_DIR)build/release/test/unittest
+MOCK_TEST_CONFIG ?= release
+MOCK_TEST_BINARY ?= $(PROJ_DIR)build/$(MOCK_TEST_CONFIG)/test/unittest$(if $(filter Windows_NT,$(OS)),.py)
+MOCK_TEST_RUNNER = $(if $(filter %.py,$(MOCK_TEST_BINARY)),python3 )"$(MOCK_TEST_BINARY)"
 MOCK_TEST_FILTER ?= test/sql/local/catalog_test_config_setup/catalog_agnostic/*
 
 mock: mock-stop
@@ -15,15 +17,15 @@ mock-stop:
 	fi
 
 test_mock_release test_mock_debug test_mock_reldebug test_mock_relassert:
-	$(MAKE) test_mock MOCK_TEST_BINARY="$(PROJ_DIR)build/$(patsubst test_mock_%,%,$@)/test/unittest"
+	$(MAKE) test_mock MOCK_TEST_CONFIG="$(patsubst test_mock_%,%,$@)"
 
 test_mock:
 	@set -e; \
 	if [ "$(SKIP_TESTS)" = "1" ]; then echo "Mock catalog tests are skipped."; exit 0; fi; \
 	trap '$(MAKE) mock-stop' EXIT; \
 	$(MAKE) mock; \
-	"$(MOCK_TEST_BINARY)" --test-config "$$(scripts/catalog_test_config.sh)" \
-		"$(MOCK_TEST_FILTER)" "exclude:*.test_slow"
+	$(MOCK_TEST_RUNNER) --test-config "$$(scripts/catalog_test_config.sh)" \
+		'"$(MOCK_TEST_FILTER)"~"*.test_slow"'
 
 # The native backend owns its state inside each unittest DatabaseInstance.
 # It neither consults nor changes the active service catalog.
@@ -32,14 +34,14 @@ test_mock:
 MOCK_NATIVE_TEST_FILTER ?= test/sql/local/catalog_test_config_setup/catalog_agnostic/*
 .PHONY: test_mock_native test_mock_native_release test_mock_native_debug test_mock_native_reldebug test_mock_native_relassert
 test_mock_native_release test_mock_native_debug test_mock_native_reldebug test_mock_native_relassert:
-	$(MAKE) test_mock_native MOCK_TEST_BINARY="$(PROJ_DIR)build/$(patsubst test_mock_native_%,%,$@)/test/unittest"
+	$(MAKE) test_mock_native MOCK_TEST_CONFIG="$(patsubst test_mock_native_%,%,$@)"
 
 test_mock_native:
 	@if [ "$(SKIP_TESTS)" = "1" ]; then \
 		echo "Native mock catalog tests are skipped."; \
 	else \
-		"$(MOCK_TEST_BINARY)" --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
+		$(MOCK_TEST_RUNNER) --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
 			"test/sql/local/native_catalog/*" && \
-		"$(MOCK_TEST_BINARY)" --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
-			"$(MOCK_NATIVE_TEST_FILTER)" "exclude:*.test_slow"; \
+		$(MOCK_TEST_RUNNER) --test-config "$(PROJ_DIR)test/configs/mock_native.json" \
+			'"$(MOCK_NATIVE_TEST_FILTER)"~"*.test_slow"'; \
 	fi

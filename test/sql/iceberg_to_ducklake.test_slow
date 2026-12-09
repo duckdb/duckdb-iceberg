@@ -17,7 +17,7 @@ statement ok
 set logging_level='debug'
 
 statement ok
-ATTACH 'ducklake:duckdb:__TEST_DIR__/ducklake.duckdb' as my_ducklake (DATA_PATH '__TEST_DIR__/data_path');
+ATTACH 'ducklake:duckdb:{TEST_DIR}/ducklake.duckdb' as my_ducklake (DATA_PATH '{TEST_DIR}/data_path');
 
 statement ok
 call iceberg_to_ducklake(
@@ -60,11 +60,11 @@ foreach table_name lineitem_partitioned_l_shipmode_deletes all_types_table day_t
 
 # Verify current state matches
 query I rowsort expected_res
-select * from my_datalake.default.${table_name}
+select * from my_datalake.default.{table_name}
 ----
 
 query I rowsort expected_res
-select * from my_ducklake.default.${table_name}
+select * from my_ducklake.default.{table_name}
 ----
 
 reset label expected_res

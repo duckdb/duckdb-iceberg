@@ -8,7 +8,7 @@ include test/sql/init_requires
 
 require json
 
-# DuckDB can't create geography fields, so write the table with geometry and switch the field to geography
+# Iceberg writes do not support geography fields, so write the table with geometry and switch the field to geography
 # through REST. The data files then hold the WKB payload that a geography field stores.
 statement ok
 CREATE TABLE my_datalake.default.geography_table (
@@ -262,13 +262,13 @@ ALTER TABLE my_datalake.default.geography_table RENAME COLUMN c TO c2;
 statement ok
 ALTER TABLE my_datalake.default.geography_table SET PARTITIONED BY (id);
 
-# Geography isn't a DuckDB type, so it can't be declared
+# DuckDB binds GEOGRAPHY, then the Iceberg schema writer rejects it.
 statement error
 CREATE TABLE my_datalake.default.declared_geography (g GEOGRAPHY);
 ----
-Catalog Error: Type with name GEOGRAPHY does not exist!
+is not a valid Iceberg Type
 
 statement error
 ALTER TABLE my_datalake.default.geography_table ADD COLUMN g2 GEOGRAPHY('OGC:CRS84');
 ----
-Catalog Error: Type with name GEOGRAPHY does not exist!
+is not a valid Iceberg Type

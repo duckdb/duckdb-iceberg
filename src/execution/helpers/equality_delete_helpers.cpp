@@ -282,13 +282,13 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
 		return false;
 	}
 	auto &scan = *table_scan;
-	if (!scan.table_filters || !scan.table_filters->HasFilters()) {
+	if (!scan.table_filters || scan.table_filters->HasMultiColumnFilters()) {
 		return false;
 	}
 
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &columns = schema.columns;
-	for (auto &filter_entry : *scan.table_filters) {
+	for (auto &filter_entry : scan.table_filters->ColumnFilters()) {
 		auto column_key = filter_entry.GetIndex().GetIndex();
 		auto &table_filter = filter_entry.Filter().Cast<ExpressionFilter>();
 		auto &expr = *table_filter.expr;

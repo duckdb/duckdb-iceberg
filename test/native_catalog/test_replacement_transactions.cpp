@@ -46,9 +46,10 @@ void CheckRows(Connection &connection, const vector<int32_t> &expected, const st
 
 struct ReplacementTest {
 	explicit ReplacementTest(int version = 2, bool populated = true)
-	    : root(FileSystem::CreateLocal()->JoinPath(FileSystem::GetWorkingDirectory(), "duckdb_unittest_tempdir",
-	                                               "replacement-api-" + UUID::ToString(UUID::GenerateRandomUUID()))),
-	      database(nullptr), connection(database) {
+	    : database(nullptr), root(FileSystem::GetLocal(*database.instance)
+	                                  .JoinPath(FileSystem::GetWorkingDirectory(), "duckdb_unittest_tempdir",
+	                                            "replacement-api-" + UUID::ToString(UUID::GenerateRandomUUID()))),
+	      connection(database) {
 		Query(connection, "CALL iceberg_test_catalog_init('" + root + "')");
 		Query(connection, "ATTACH '' AS lake (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', "
 		                  "AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', STAGE_CREATE_TABLES true)");
@@ -66,7 +67,7 @@ struct ReplacementTest {
 
 	~ReplacementTest() {
 		connection.Query("ROLLBACK");
-		FileSystem::CreateLocal()->RemoveDirectory(root);
+		FileSystem::GetLocal(*database.instance).RemoveDirectory(root);
 	}
 
 	IcebergCatalog &Catalog() {
@@ -79,7 +80,7 @@ struct ReplacementTest {
 		auto &table =
 		    duckdb::Catalog::GetEntry(*connection.context, lookup).Cast<IcebergTableSchemaVersion>().table_info;
 		auto &transaction = IcebergTransaction::Get(*connection.context, Catalog());
-		auto &updated_table = transaction.GetOrCreateAlter().GetOrInitializeTable(table);
+		auto &updated_table = transaction.GetOrCreateAlter().GetOrInitializeTable(*connection.context, table);
 		updated_table.GetOrCreateTransactionData(transaction);
 		return updated_table;
 	}
@@ -98,8 +99,8 @@ struct ReplacementTest {
 		IcebergTableSet::ReplaceDefinition(*connection.context, WritableTable(), info->Base());
 	}
 
-	string root;
 	DuckDB database;
+	string root;
 	Connection connection;
 };
 

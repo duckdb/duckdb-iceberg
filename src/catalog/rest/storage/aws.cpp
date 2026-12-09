@@ -168,7 +168,7 @@ HTTPHeaders AWSInput::SignRequest(RequestType request_type, ClientContext &conte
 			signed_header_names += ";";
 		}
 		signed_header_names += canonical_name;
-		result[header.first] = header.second;
+		result.Set(header.first, header.second);
 	}
 
 	// it's unclear to be why we need to transform %2F into %252F, see
@@ -189,8 +189,8 @@ HTTPHeaders AWSInput::SignRequest(RequestType request_type, ClientContext &conte
 	signature_params.datetime_now = datetime_now;
 	auto signature = HTTPUtil::CreateSignatureV4(*encryption_util, signature_params);
 
-	result["Authorization"] = "AWS4-HMAC-SHA256 Credential=" + key_id + "/" + signature_params.credential_scope +
-	                          ", SignedHeaders=" + signed_header_names + ", Signature=" + signature;
+	result.Set("Authorization", "AWS4-HMAC-SHA256 Credential=" + key_id + "/" + signature_params.credential_scope +
+	                                ", SignedHeaders=" + signed_header_names + ", Signature=" + signature);
 	return result;
 }
 

@@ -50,7 +50,8 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
 
 	if (response.HasRequestError()) {
 		//! Request error - this means something went wrong performing the request
-		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url, response.GetRequestError());
+		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
+		                  response.GetRequestError().ToString());
 	}
 	unique_ptr<JSONDocument> error_doc;
 	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
@@ -178,7 +179,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 	HTTPHeaders headers(*context.db);
 	bool can_revalidate = cached_result && !etag.empty();
 	if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 		if (can_revalidate) {
 			// ETags validate metadata, not credential lifetime. Storage without an Iceberg refresh
 			// provider (e.g. Azure SAS) needs newly vended credentials from a full LoadTable response.
@@ -187,7 +188,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		}
 	}
 	if (can_revalidate) {
-		headers.Insert("If-None-Match", etag);
+		headers.InsertIfAbsent("If-None-Match", etag);
 	}
 	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	IcebergLoadTableResult ret;
@@ -234,7 +235,7 @@ static unique_ptr<HTTPResponse> LoadCredentials(ClientContext &context, IcebergR
 
 	HTTPHeaders headers(*context.db);
 	if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 	}
 	return catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 }
@@ -304,7 +305,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergRestBackend &catalog, const 
 
 	HTTPHeaders headers(*context.db);
 	if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 	}
 	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 
@@ -360,7 +361,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
 
 		HTTPHeaders headers(*context.db);
 		if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-			headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+			headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 		}
 		auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 		if (!response->Success()) {
@@ -509,11 +510,11 @@ CommitResult IRCAPI::CommitMultiTableUpdate(ClientContext &context, IcebergRestB
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("transactions"));
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("commit"));
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
 	if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 	}
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
@@ -529,11 +530,11 @@ CommitResult IRCAPI::CommitTableUpdate(ClientContext &context, IcebergRestBacken
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(table));
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
 	if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 	}
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
@@ -569,7 +570,7 @@ void IRCAPI::CommitTableRename(ClientContext &context, IcebergRestBackend &catal
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("rename"));
 
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
@@ -586,7 +587,7 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergRestBackend &c
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
 	// some catalogs also answer other conflicts with a 409
@@ -641,7 +642,7 @@ void IRCAPI::CommitNamespacePropertiesUpdate(ClientContext &context, IcebergRest
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("properties"));
 
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
 	if (response->status != HTTPStatusCode::OK_200) {
 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
@@ -664,10 +665,10 @@ rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context,
 
 	try {
 		HTTPHeaders headers(*context.db);
-		headers.Insert("Content-Type", "application/json");
+		headers.InsertIfAbsent("Content-Type", "application/json");
 		// if you are creating a table with stage create, you need vended credentials
 		if (catalog.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-			headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
+			headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
 		}
 		ICUtils::LogPostBody(context, url_builder, create_table_json);
 		auto response =
@@ -802,7 +803,7 @@ void IRCAPI::CommitNewView(ClientContext &context, IcebergRestBackend &catalog, 
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("views"));
 
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, json_body);
 	if (response->status != HTTPStatusCode::OK_200) {
 		throw InvalidConfigurationException(

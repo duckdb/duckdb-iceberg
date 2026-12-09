@@ -30,7 +30,7 @@ jobs:
   build:
     name: Build extension
     needs: prepare
-    uses: duckdb/extension-ci-tools/.github/workflows/build.yml@main
+    uses: duckdb/extension-ci-tools/.github/workflows/build.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
     with:
       groups: |
         main:
@@ -43,7 +43,7 @@ jobs:
   deploy:
     name: Deploy extension
     needs: build
-    uses: duckdb/extension-ci-tools/.github/workflows/deploy.yml@main
+    uses: duckdb/extension-ci-tools/.github/workflows/deploy.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
     secrets: inherit
     with:
       duckdb_version: ${{ needs.build.outputs.duckdb_version }}
@@ -54,8 +54,8 @@ jobs:
 
   code-quality-check:
     name: Code Quality Check
-    uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@c286b12cee2aa16b714e76d0b46e530fcdb6dc05 # v2.0-cyanoptera 2026-11-11 pin
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
     with:
       extension_name: iceberg
-      ci_tools_version: c286b12cee2aa16b714e76d0b46e530fcdb6dc05 # v2.0-cyanoptera 2026-11-11 pin
+      ci_tools_version: 7ab636a59975d063a324b1b3b97ffaf39304fe8c
       format_checks: 'format'

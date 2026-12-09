@@ -150,9 +150,9 @@ jobs:
           ICEBERG_AWS_REMOTE_AVAILABLE: 1
           ICEBERG_SNOWFLAKE_REMOTE_AVAILABLE: 1
         run: |
-          ./build/release/test/unittest --order lex "test/sql/cloud/gcloud/*" "exclude:*.test_slow"
-          ./build/release/test/unittest --order lex "test/sql/cloud/r2_catalog/*" "exclude:*.test_slow"
-          ./build/release/test/unittest --order lex "test/sql/cloud/snowflake/*" "exclude:*.test_slow"
+          ./build/release/test/unittest '"test/sql/cloud/gcloud/*"~"*.test_slow"'
+          ./build/release/test/unittest '"test/sql/cloud/r2_catalog/*"~"*.test_slow"'
+          ./build/release/test/unittest '"test/sql/cloud/snowflake/*"~"*.test_slow"'
 
       - name: Test python cloud tests
         env:
@@ -178,7 +178,7 @@ jobs:
           SNOWFLAKE_CATALOG_URI_GCS: ${{secrets.SNOWFLAKE_CATALOG_URI_GCS}}
           NO_REGION_SET: 1
         run: |
-          ./build/release/test/unittest --order lex test/sql/cloud/snowflake/no_vended_credentials_region.test
+          ./build/release/test/unittest test/sql/cloud/snowflake/no_vended_credentials_region.test
 
   file-issue:
     name: File an issue on failure

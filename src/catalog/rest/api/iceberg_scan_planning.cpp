@@ -88,7 +88,7 @@ static IRCEndpointBuilder TableEndpoint(IcebergTable &table_info) {
 
 static HTTPHeaders PlanningHeaders(ClientContext &context) {
 	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
+	headers.InsertIfAbsent("Content-Type", "application/json");
 	return headers;
 }
 
@@ -322,7 +322,7 @@ static void FetchPlanTasks(ClientContext &context, IcebergTable &table_info, Pla
 		auto body = writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN);
 		ICUtils::LogPostBody(context, endpoint, body);
 		auto headers = PlanningHeaders(context);
-		headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
+		headers.InsertIfAbsent("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
 		auto response = IcebergRestBackend::Get(table_info.catalog)
 		                    .auth_handler->Request(RequestType::POST_REQUEST, context, endpoint, headers, body);
 		if (response->status != HTTPStatusCode::OK_200) {
@@ -430,7 +430,7 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
 	endpoint.AddPathComponent(IRCPathComponent::RegularComponent("plan"));
 	auto headers = PlanningHeaders(context);
 	// A fresh key makes retries of each logical planning operation idempotent on servers that support it.
-	headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
+	headers.InsertIfAbsent("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
 	auto body = SerializePlanRequest(request);
 	ICUtils::LogPostBody(context, endpoint, body);
 	auto response = IcebergRestBackend::Get(table_info.catalog)
@@ -528,7 +528,7 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
 				cancel_endpoint.AddPathComponent(IRCPathComponent::RegularComponent("plan"));
 				cancel_endpoint.AddPathComponent(IRCPathComponent::RegularComponent(*active_plan_id));
 				auto cancel_headers = PlanningHeaders(context);
-				cancel_headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
+				cancel_headers.InsertIfAbsent("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
 				IcebergRestBackend::Get(table_info.catalog)
 				    .auth_handler->Request(RequestType::DELETE_REQUEST, context, cancel_endpoint, cancel_headers);
 			} catch (std::exception &e) {

@@ -247,6 +247,7 @@ TableFunctionSet IcebergFunctions::SetIcebergSchemaPropertiesFunctions() {
 	                             .AddPositionalOnly("properties", LogicalType::ANY),
 	                         SetIcebergSchemaPropertiesFunction, SetIcebergSchemaPropertiesBind,
 	                         IcebergSchemaPropertiesGlobalTableFunctionState::Init);
+	fun.stability = FunctionStability::VOLATILE;
 	function_set.AddFunction(fun);
 
 	return function_set;
@@ -260,6 +261,7 @@ TableFunctionSet IcebergFunctions::RemoveIcebergSchemaPropertiesFunctions() {
 	                             .AddPositionalOnly("property_names", LogicalType::LIST(LogicalType::VARCHAR)),
 	                         RemoveIcebergSchemaPropertiesFunction, RemoveIcebergSchemaPropertiesBind,
 	                         IcebergSchemaPropertiesGlobalTableFunctionState::Init);
+	fun.stability = FunctionStability::VOLATILE;
 	function_set.AddFunction(fun);
 
 	return function_set;

@@ -184,8 +184,8 @@ idx_t IcebergPuffinFileLayout::AddBlob(idx_t size, IcebergPuffinBlobMetadata met
 	return data_size + footer_size;
 }
 
-IcebergPuffinWriter::IcebergPuffinWriter(FileSystem &fs, const string &path, QueryContext context)
-    : writer(fs, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE, context) {
+IcebergPuffinWriter::IcebergPuffinWriter(FileSystem &fs, const string &path, Context &context)
+    : writer(fs, context, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE) {
 	writer.WriteData(PUFFIN_MAGIC, sizeof(PUFFIN_MAGIC));
 }
 

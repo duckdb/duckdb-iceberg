@@ -60,9 +60,8 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 	if (metadata_file) {
 		try {
 			auto &fs = FileSystem::GetFileSystem(context);
-			auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
-			    IcebergTableMetadata::Parse(*metadata_file, *caching_fs, "none"));
+			    IcebergTableMetadata::Parse(*metadata_file, fs, "none", context.GetContext()));
 		} catch (std::exception &ex) {
 			handle_file_error(ex);
 		}
