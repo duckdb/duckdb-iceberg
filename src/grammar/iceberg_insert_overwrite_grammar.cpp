@@ -284,6 +284,7 @@ struct IcebergLogicalInsertOverwrite : public LogicalExtensionOperator {
 		//! Checked on the table as the transaction sees it: an earlier statement can have changed its partition spec
 		auto &table = insert.table->Cast<IcebergTableSchemaVersion>();
 		auto &metadata = table.table_info.GetMetadata();
+		metadata.RequireWritableVersion();
 		auto table_name = table.name.GetIdentifierName();
 		IcebergOverwriteSpec spec;
 		for (auto &column : overwrite.partition_columns) {

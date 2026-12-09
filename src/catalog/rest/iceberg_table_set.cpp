@@ -401,8 +401,8 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 		if (iceberg_version.GetIndex() < 1) {
 			throw InvalidInputException("The lowest supported iceberg version is 1!");
 		}
-		if (iceberg_version.GetIndex() > MAX_ICEBERG_WRITE_VERSION) {
-			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_WRITE_VERSION);
+		if (iceberg_version.GetIndex() > MAX_ICEBERG_APPEND_VERSION) {
+			throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_APPEND_VERSION);
 		}
 	} else {
 		Value default_version_value;

@@ -156,6 +156,8 @@ struct IcebergManifestFile : public IcebergManifest {
 	string manifest_path;
 	int64_t manifest_length;
 	int64_t added_snapshot_id;
+	//! The Avro manifest's encryption metadata, retained when carrying its reference into a V4 root.
+	Value key_metadata;
 	//! For an Avro child of a Parquet root, the entry count and visibility bitmap belong to this snapshot.
 	shared_ptr<const IcebergManifestRef> root_reference;
 };

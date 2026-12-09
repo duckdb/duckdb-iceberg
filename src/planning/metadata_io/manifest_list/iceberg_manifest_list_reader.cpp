@@ -121,6 +121,8 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 		first_row_id_entries.emplace(first_row_id->Values<int64_t>());
 	}
 
+	auto key_metadata_entries = chunk.data[vector_index].Values<string_t>();
+
 	//! Conversion logic
 	for (idx_t i = 0; i < count; i++) {
 		auto manifest_path = ReadRequiredField<string_t>("manifest_path", manifest_path_entries[i]).GetString();
@@ -193,8 +195,13 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 				summaries.push_back(summary);
 			}
 		}
-		result.emplace_back(
-		    IcebergManifestFile(std::move(manifest_path), manifest_length, snapshot_id, std::move(manifest)));
+		IcebergManifestFile file(std::move(manifest_path), manifest_length, snapshot_id, std::move(manifest));
+		auto key = key_metadata_entries[i];
+		if (key.IsValid()) {
+			auto &bytes = key.GetValueUnsafe();
+			file.key_metadata = Value::BLOB(const_data_ptr_cast(bytes.GetData()), bytes.GetSize());
+		}
+		result.emplace_back(std::move(file));
 	}
 }
 

@@ -2,6 +2,7 @@
 
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/common/multi_file/multi_file_data.hpp"
 
 namespace duckdb {
 
@@ -11,12 +12,15 @@ struct ParquetManifestScan;
 //! Locations and inheritable tracking fields are returned as stored in the file.
 class ParquetManifestReader {
 public:
-	ParquetManifestReader(ClientContext &context, const OpenFileInfo &file);
+	ParquetManifestReader(ClientContext &context, const OpenFileInfo &file,
+	                      optional_ptr<vector<MultiFileColumnDefinition>> projected_columns = nullptr);
 	~ParquetManifestReader();
 	const IcebergTrackedManifestHeader header;
 	//! Append the next physical Parquet chunk. Returns false at EOF.
 	bool ReadEntries(vector<IcebergTrackedDataFile> &entries);
 	idx_t RowsRead() const;
+	//! The append writer copies live rows in their physical schema, including nested optional metadata.
+	optional_ptr<DataChunk> ReadRootChunk(vector<IcebergTrackedFile> &entries);
 
 	static IcebergRootManifest ReadRoot(ClientContext &context, const OpenFileInfo &file);
 	static IcebergLeafManifest ReadLeaf(ClientContext &context, const OpenFileInfo &file);

@@ -105,7 +105,7 @@ public:
 	                                             const string &metadata_compression_codec);
 	static IcebergTableMetadata FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata,
 	                                              const string &fallback_location = "");
-	void RequireWritableVersion() const;
+	void RequireWritableVersion(int32_t max_version = MAX_ICEBERG_WRITE_VERSION) const;
 	IcebergTableMetadata Copy() const;
 	static string GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,
 	                              const IcebergOptions &options);

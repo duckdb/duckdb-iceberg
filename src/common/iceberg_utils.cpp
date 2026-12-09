@@ -410,6 +410,12 @@ string IcebergUtils::ResolveTableRelativeLocation(const string &table_location, 
 	return table_location + "/" + location;
 }
 
+string IcebergUtils::RelativizeLocation(const string &table_location, const string &path) {
+	auto prefix = DeletePathKey(table_location) + "/";
+	auto qualified = DeletePathKey(path);
+	return StringUtil::StartsWith(qualified, prefix) ? qualified.substr(prefix.size()) : qualified;
+}
+
 string IcebergUtils::DeletePathKey(string path, bool qualify) {
 	if (!qualify || path.empty()) {
 		return path;

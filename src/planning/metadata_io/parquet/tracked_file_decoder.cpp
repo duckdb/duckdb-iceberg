@@ -24,26 +24,7 @@ void TrackedFileSchema::Add(const MultiFileColumnDefinition &column) {
 
 namespace {
 
-enum TrackedFileField : int32_t {
-	CONTENT_TYPE = 134,
-	TRACKING = 147,
-	LOCATION = 100,
-	FILE_FORMAT = 101,
-	FILE_SIZE = 104,
-	RECORD_COUNT = 103,
-	KEY_METADATA = 131,
-	SPLIT_OFFSETS = 132,
-	SPEC_ID = 141,
-	PARTITION = 102,
-	SORT_ORDER_ID = 140,
-	CONTENT_STATS = 146,
-	TIGHT_STATS = 151,
-	MANIFEST_INFO = 150,
-	DELETION_VECTOR = 148,
-	COLUMN_FILES = 158
-};
-
-enum TrackedFileContent : int32_t { DATA = 0, DATA_MANIFEST = 3, DELETE_MANIFEST = 4 };
+using namespace tracked_file;
 
 // A struct and its physical schema. All accesses, including nested stats and list elements, use Iceberg field IDs.
 struct Record {

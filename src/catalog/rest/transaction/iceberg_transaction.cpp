@@ -344,7 +344,7 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	table_change.identifier->name = table_info.name;
 
 	auto &metadata = commit_state.table_info.GetMetadata();
-	metadata.RequireWritableVersion();
+	metadata.RequireWritableVersion(MAX_ICEBERG_APPEND_VERSION);
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
@@ -784,11 +784,13 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 		if (result.Success()) {
 			return;
 		}
+		if (result.IsDefiniteRejection()) {
+			CleanupMetadataFiles(context, transaction_info.created_metadata_files);
+		}
 		if (!CommitIsRetryable(transaction_info.retryable, transaction_info.retry_config.num_retries, result,
 		                       attempt)) {
 			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
 		}
-		CleanupMetadataFiles(context, transaction_info.created_metadata_files);
 		RefreshRetryTables(alter_update, transaction_info.table_keys, context);
 		//! Back off before the next attempt to de-synchronize concurrent writers; stop if the
 		//! cumulative retry budget (commit.retry.total-timeout-ms) would be exceeded.
@@ -824,11 +826,13 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 			return;
 		}
 
+		if (result.IsDefiniteRejection()) {
+			CleanupMetadataFiles(context, table_transaction_info.created_metadata_files);
+		}
 		if (!CommitIsRetryable(table_transaction_info.retryable, table_transaction_info.retry_config.num_retries,
 		                       result, attempt)) {
 			result.Throw(catalog.GetBaseUrl().GetURLEncoded());
 		}
-		CleanupMetadataFiles(context, table_transaction_info.created_metadata_files);
 		unordered_set<string> retry_tables;
 		retry_tables.insert(table_key);
 		RefreshRetryTables(alter_update, retry_tables, context);
@@ -1284,18 +1288,19 @@ IcebergTable &IcebergTransaction::RenameTable(IcebergTable &table, const string 
 }
 
 void ApplyTableUpdate(unique_lock<mutex> &table_update_guard, IcebergTable &table_info,
-                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback) {
+                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version) {
 	D_ASSERT(table_update_guard.owns_lock() && table_update_guard.mutex() == &iceberg_transaction.table_update_lock);
 	auto &alter = iceberg_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(table_info);
+	auto &updated_table = alter.GetOrInitializeTable(table_info, max_version);
 	callback(updated_table);
 }
 
 void ApplyTableUpdate(IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
-                      const std::function<void(IcebergTable &)> &callback) {
+                      const std::function<void(IcebergTable &)> &callback, int32_t max_version) {
 	//! Several operators or table functions of one statement can change tables of this transaction concurrently
 	unique_lock<mutex> guard(iceberg_transaction.table_update_lock);
-	ApplyTableUpdate(guard, table_info, iceberg_transaction, callback);
+	ApplyTableUpdate(guard, table_info, iceberg_transaction, callback, max_version);
 }
 
 } // namespace duckdb

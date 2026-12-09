@@ -484,9 +484,10 @@ rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &
 IcebergTableMetadata::IcebergTableMetadata(IcebergTableMetadataSchemas schemas) : schemas(std::move(schemas)) {
 }
 
-void IcebergTableMetadata::RequireWritableVersion() const {
-	if (iceberg_version > MAX_ICEBERG_WRITE_VERSION) {
-		throw NotImplementedException("Iceberg format-version %d tables are read-only", iceberg_version);
+void IcebergTableMetadata::RequireWritableVersion(int32_t max_version) const {
+	if (iceberg_version > max_version) {
+		throw NotImplementedException("This operation is not supported for Iceberg format-version %d tables",
+		                              iceberg_version);
 	}
 }
 
@@ -754,7 +755,8 @@ const string IcebergTableMetadata::GetDataPath(FileSystem &fs) const {
 	auto write_path = table_properties.find("write.data.path");
 	// If write.data.path property is set, use it; otherwise use default location + "/data"
 	if (write_path != table_properties.end()) {
-		return write_path->second;
+		return iceberg_version >= 4 ? IcebergUtils::ResolveTableRelativeLocation(location, write_path->second)
+		                            : write_path->second;
 	}
 	return fs.JoinPath(location, "data");
 }
@@ -764,7 +766,8 @@ const string IcebergTableMetadata::GetMetadataPath(FileSystem &fs) const {
 	auto metadata_path = table_properties.find("write.metadata.path");
 	// If write.data.path property is set, use it; otherwise use default location + "/metadata"
 	if (metadata_path != table_properties.end()) {
-		return metadata_path->second;
+		return iceberg_version >= 4 ? IcebergUtils::ResolveTableRelativeLocation(location, metadata_path->second)
+		                            : metadata_path->second;
 	}
 	return fs.JoinPath(location, "metadata");
 }

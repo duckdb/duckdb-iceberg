@@ -15,6 +15,30 @@
 
 namespace duckdb {
 
+namespace tracked_file {
+enum TrackedFileField : int32_t {
+	CONTENT_TYPE = 134,
+	TRACKING = 147,
+	LOCATION = 100,
+	FILE_FORMAT = 101,
+	FILE_SIZE = 104,
+	RECORD_COUNT = 103,
+	KEY_METADATA = 131,
+	SPLIT_OFFSETS = 132,
+	SPEC_ID = 141,
+	PARTITION = 102,
+	SORT_ORDER_ID = 140,
+	CONTENT_STATS = 146,
+	TIGHT_STATS = 151,
+	MANIFEST_INFO = 150,
+	DELETION_VECTOR = 148,
+	COLUMN_FILES = 158
+};
+
+enum TrackedFileContent : int32_t { DATA = 0, DATA_MANIFEST = 3, DELETE_MANIFEST = 4 };
+
+} // namespace tracked_file
+
 enum class IcebergTrackingStatus : uint8_t { EXISTING = 0, ADDED = 1, DELETED = 2, REPLACED = 3, MODIFIED = 4 };
 
 //! Root entries carry explicit identities. Leaf entries may inherit them from the manifest reference.
@@ -80,6 +104,8 @@ struct IcebergColumnFile {
 };
 
 struct IcebergTrackedDataFile : public IcebergTrackedFileFields {
+	static constexpr auto CONTENT = tracked_file::DATA;
+
 	IcebergTracking tracking;
 	optional<IcebergDeletionVectorRef> deletion_vector;
 	optional<vector<IcebergColumnFile>> column_files;
@@ -129,6 +155,8 @@ struct IcebergLeafManifestRef {
 };
 
 struct IcebergDataManifestRef : public IcebergManifestRef {
+	static constexpr auto CONTENT = tracked_file::DATA_MANIFEST;
+
 	//! The target selects the encoding even when its manifest pointer is still null.
 	std::variant<shared_ptr<const IcebergAvroDataManifest>, IcebergLeafManifestRef> target;
 
@@ -140,6 +168,8 @@ struct IcebergDataManifestRef : public IcebergManifestRef {
 };
 
 struct IcebergDeleteManifestRef : public IcebergManifestRef {
+	static constexpr auto CONTENT = tracked_file::DELETE_MANIFEST;
+
 	//! Delete manifests can only be carried forward from an Avro manifest.
 	shared_ptr<const IcebergAvroDeleteManifest> target;
 

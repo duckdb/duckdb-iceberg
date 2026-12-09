@@ -18,6 +18,8 @@ public:
 
 	//! Preserve an assigned range, or allocate one for an older data manifest.
 	void AssignExistingManifest(IcebergManifest &manifest);
+	//! Allocate a direct root data file.
+	int64_t AllocateDataFile(int64_t record_count);
 	//! Allocate the upper bound for newly written data. Delete manifests allocate nothing.
 	optional<int64_t> AllocateManifest(const IcebergPendingManifest &manifest);
 	//! Attach the complete allocation range and start the next snapshot at its end.
