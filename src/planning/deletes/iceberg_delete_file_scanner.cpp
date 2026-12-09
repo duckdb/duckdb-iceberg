@@ -108,54 +108,24 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	    {data_file.file_path, data_file.content_offset}, local_buffer.get(), length);
 }
 
-static optional_ptr<IcebergPositionalDeleteData> TryGetOrCreatePositionDeletes(position_delete_map_t &deletes,
-                                                                               const IcebergDeleteFile &delete_file,
-                                                                               const string &file_path) {
-	auto it = deletes.find(file_path);
-	if (it == deletes.end()) {
-		it = deletes.emplace(file_path, make_shared_ptr<IcebergPositionalDeleteData>()).first;
-	}
-	if (it->second->type != IcebergDeleteType::POSITIONAL_DELETE) {
-		return nullptr;
-	}
-	// A deletion vector written for this data file supersedes a file-scoped delete file. A partition-scoped one
-	// may still apply to other data files and stays live.
-	if (delete_file.single_referenced_data_file == file_path) {
-		it->second->source_files.push_back(delete_file.file_path);
-	}
-	return reinterpret_cast<IcebergPositionalDeleteData &>(*it->second);
-}
-
 static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &context,
                                      const IcebergDeleteScanEntry &scan_entry, DataChunk &result) {
-	auto &data_file = scan_entry.file;
 	auto names = FlatVector::GetData<string_t>(result.data[0]);
 	auto row_ids = FlatVector::GetData<int64_t>(result.data[1]);
-	if (result.size() == 0) {
-		return;
-	}
-
-	reference<const string_t> current_file_path = names[0];
-	auto initial_key = current_file_path.get().GetString();
-	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, initial_key);
-	DUCKDB_LOG(context.context, IcebergLogType,
-	           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-	           data_file.file_path, initial_key);
-
-	for (idx_t i = 0; i < result.size(); i++) {
+	for (idx_t i = 0; i < result.size();) {
 		auto &name = names[i];
-		if (name != current_file_path.get()) {
-			current_file_path = name;
-			auto key = current_file_path.get().GetString();
-			DUCKDB_LOG(context.context, IcebergLogType,
-			           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-			           data_file.file_path, key);
-			deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key);
+		auto path = name.GetString();
+		auto &deletes = scan_entry.load->positional_deletes[path];
+		if (!deletes) {
+			deletes = make_shared_ptr<IcebergPositionalDeleteData>();
 		}
-		if (deletes) {
-			deletes->AddRow(row_ids[i]);
-		}
+		DUCKDB_LOG(context.context, IcebergLogType,
+		           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
+		           scan_entry.file.file_path, path);
+		auto &positions = static_cast<IcebergPositionalDeleteData &>(*deletes);
+		do {
+			positions.AddRow(row_ids[i++]);
+		} while (i < result.size() && names[i] == name);
 	}
 }
 
@@ -358,7 +328,8 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 	vector<LogicalType> input_types;
 	vector<Identifier> input_names;
 	TableFunctionRef empty;
-	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema));
+	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema),
+	                                                          context.metadata.mappings);
 	delete_scan_function.function_info = delete_info;
 
 	// the bind sees the function as a bound call would; nothing is read back off it afterwards
@@ -481,6 +452,15 @@ IcebergDeleteScanResult IcebergDeleteFileScanner::ScanFiles(const IcebergDeleteE
 	}
 	ScanParquetDeleteFiles(context, positional_delete_entries, IcebergManifestEntryContentType::POSITION_DELETES,
 	                       result, verify_position_rewrite_inputs);
+	// A filtered server plan can mention just one target of a shared delete file. Only after reading the
+	// whole Parquet file do we know whether replacing one data file supersedes every position in it.
+	for (auto &entry_ref : positional_delete_entries) {
+		auto &entry = entry_ref.get();
+		auto &targets = entry.load->positional_deletes;
+		if (targets.size() == 1) {
+			targets.begin()->second->source_files.emplace_back(entry.file.file_path);
+		}
+	}
 	ScanParquetDeleteFiles(context, equality_delete_entries, IcebergManifestEntryContentType::EQUALITY_DELETES, result);
 	return result;
 }
