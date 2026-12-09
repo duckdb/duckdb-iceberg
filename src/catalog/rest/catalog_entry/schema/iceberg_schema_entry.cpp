@@ -1356,13 +1356,11 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 		if (view_entry) {
 			return view_entry;
 		}
-		// a schema created in this transaction is not on the server until commit
+		auto namespace_key = GetNamespaceKey();
 		auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
-		if (iceberg_transaction.created_schemas.Contains(name.GetIdentifierName())) {
-			return nullptr;
-		}
-		// verify the schema exists
-		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, GetNamespaceKey())) {
+		// A pending namespace is only published to the server at commit.
+		if (!iceberg_transaction.created_schemas.Contains(namespace_key) &&
+		    !IRCAPI::VerifySchemaExistence(context, ic_catalog, namespace_key)) {
 			// set exists to false here
 			// we would like to throw an error, but this code is also called when listing schemas,
 			// and throwing an error will abort the listing process.
