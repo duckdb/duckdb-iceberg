@@ -23,6 +23,11 @@ public:
 	vector<string> namespace_items;
 
 public:
+	//! Fold the name, check columns/constraints and resolve conflicts without staging a create or replacement.
+	//! This does not validate table properties or reserve the name. False means IGNORE_ON_CONFLICT.
+	//! CreateTable repeats these checks before staging changes.
+	bool CheckCreateTable(CatalogTransaction &transaction, ClientContext &context, BoundCreateTableInfo &info,
+	                      optional_ptr<IcebergTable> &replacement_table);
 	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) override;
 	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction &transaction, ClientContext &context,
 	                                       BoundCreateTableInfo &info);

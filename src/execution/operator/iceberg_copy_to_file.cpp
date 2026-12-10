@@ -1,5 +1,6 @@
 #include "execution/operator/iceberg_copy_to_file.hpp"
 
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -52,6 +53,15 @@ unique_ptr<GlobalSinkState> IcebergCopyToFile::GetGlobalSinkState(ClientContext 
 	// PhysicalCopyToFile reads file_path here to schedule the output directory setup, so for a CTAS the
 	// table has to exist - and its copy options have to be installed - before we hand over to the base class.
 	EnsureTableCreated(context);
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (!file_path.empty() && !fs.IsRemoteFile(file_path)) {
+		// COPY creates the output directory, but its parents may not exist yet.
+		try {
+			fs.CreateDirectoriesRecursive(file_path);
+		} catch (...) {
+			// Let COPY report failures when it opens the destination.
+		}
+	}
 	return PhysicalCopyToFile::GetGlobalSinkState(context);
 }
 
