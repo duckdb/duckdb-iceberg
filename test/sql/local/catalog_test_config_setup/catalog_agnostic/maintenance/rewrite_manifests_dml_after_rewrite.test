@@ -1,0 +1,91 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_manifests_dml_after_rewrite.test
+# description: V2 DELETE, UPDATE and MERGE following a manifest rewrite in the same transaction build on the rewritten manifests.
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_manifests_dml;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_manifests_dml (id INTEGER, part VARCHAR, v INTEGER)
+PARTITIONED BY (part)
+WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false,
+      'write.delete.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.merge.mode' = '{mode}');
+
+loop i 0 3
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifests_dml VALUES ({i} * 2 + 1, 'a', 0), ({i} * 2 + 2, 'b', 0);
+
+endloop
+
+statement ok
+BEGIN;
+
+# One manifest per data file, so the later snapshots build on several manifests that only exist at commit.
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_dml', target_manifest_size_bytes => 1);
+----
+3	6
+
+query I
+DELETE FROM my_datalake.default.rewrite_manifests_dml WHERE id = 1;
+----
+1
+
+query I
+UPDATE my_datalake.default.rewrite_manifests_dml SET v = v + 10 WHERE id IN (3, 4);
+----
+2
+
+query I
+MERGE INTO my_datalake.default.rewrite_manifests_dml t
+USING (VALUES (5, 'a', 500), (7, 'b', 700)) s(id, part, v)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = s.v
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.part, s.v);
+----
+2
+
+query III
+SELECT id, part, v FROM my_datalake.default.rewrite_manifests_dml ORDER BY id;
+----
+2	b	0
+3	a	10
+4	b	10
+5	a	500
+6	b	0
+7	b	700
+
+statement ok
+COMMIT;
+
+query III
+SELECT id, part, v FROM my_datalake.default.rewrite_manifests_dml ORDER BY id;
+----
+2	b	0
+3	a	10
+4	b	10
+5	a	500
+6	b	0
+7	b	700
+
+# No data file is live in two manifests.
+query I
+SELECT count(*) FROM (
+    SELECT file_path FROM iceberg_metadata(my_datalake.default.rewrite_manifests_dml)
+    WHERE content = 'DATA' AND status <> 'DELETED'
+    GROUP BY file_path HAVING count(*) > 1
+);
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_manifests_dml;
+
+endloop

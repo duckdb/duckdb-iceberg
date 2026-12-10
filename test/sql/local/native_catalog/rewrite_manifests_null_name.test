@@ -1,0 +1,30 @@
+# name: test/sql/local/native_catalog/rewrite_manifests_null_name.test
+# description: A SQL NULL table argument cannot rewrite an Iceberg table literally named NULL.
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+CREATE TABLE "NULL" (id INTEGER) WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false);
+
+statement ok
+INSERT INTO "NULL" VALUES (1);
+
+statement ok
+INSERT INTO "NULL" VALUES (2);
+
+statement error
+CALL iceberg_rewrite_manifests(NULL);
+----
+table_name cannot be NULL
+
+# The quoted identifier still resolves to the untouched pair of manifests.
+query II
+CALL iceberg_rewrite_manifests('"NULL"');
+----
+2	1
