@@ -910,27 +910,8 @@ optional_ptr<CatalogEntry> IcebergTable::GetLatestSchema() {
 	return GetSchemaVersion(nullptr);
 }
 
-string IcebergTable::GetTableKey(const vector<string> &namespace_items, const string &table_name) {
-	string key;
-	// Quote components containing key syntax and double embedded quotes. This keeps boundaries unambiguous
-	// and leaves qualified names readable in transaction errors and logs.
-	auto append_component = [&](const string &component) {
-		if (component.empty() || component.find_first_of(".\"") != string::npos) {
-			key += SQLQuotedIdentifier::ToString(component);
-		} else {
-			key += component;
-		}
-	};
-	for (auto &item : namespace_items) {
-		append_component(item);
-		key += '.';
-	}
-	append_component(table_name);
-	return key;
-}
-
-string IcebergTable::GetTableKey() const {
-	return GetTableKey(schema.namespace_items, name);
+IcebergEntryId IcebergTable::GetEntryId() const {
+	return schema.GetEntryId(name);
 }
 
 bool IcebergTable::HasTransactionUpdates() const {
@@ -951,7 +932,7 @@ bool IcebergTable::HasTransactionUpdates() const {
 }
 
 void IcebergTable::RefreshFromCatalog(ClientContext &context) {
-	auto publication = catalog.table_request_cache.BeginLoad(GetTableKey());
+	auto publication = catalog.table_request_cache.BeginLoad(GetEntryId());
 	ApplyRefreshResult(context, IRCAPI::GetTable(context, catalog, schema, name, publication.get()), *publication);
 }
 
@@ -999,7 +980,7 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 		    "Cannot reconstruct table '%s' at the transaction start (%s) because its metadata-log has no entry from "
 		    "that time or earlier, including the clock-skew allowance. Set iceberg_use_metadata_log = false to accept "
 		    "the latest table state resolved by this transaction instead",
-		    GetTableKey(), Timestamp::ToString(timestamp));
+		    GetEntryId().ToString(), Timestamp::ToString(timestamp));
 	}
 
 	auto fs = make_shared_ptr<CachingFileSystemWrapper>(FileSystem::GetFileSystem(context), *context.db);
@@ -1044,7 +1025,7 @@ IcebergTable IcebergTable::Copy(IcebergTransaction &iceberg_transaction) const {
 		    "Cannot reconstruct table '%s' at the transaction start because iceberg_use_metadata_log is enabled, "
 		    "but the table metadata does not contain a metadata-log. Set iceberg_use_metadata_log = false to "
 		    "accept the latest table state resolved by this transaction instead",
-		    GetTableKey());
+		    GetEntryId().ToString());
 	}
 
 	LoadCredentials(context);

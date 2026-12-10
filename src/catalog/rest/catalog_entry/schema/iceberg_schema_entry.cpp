@@ -65,8 +65,8 @@ bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, C
 	auto existing_entry = GetEntry(transaction, catalog_type, Identifier(entry_name));
 	auto &iceberg_transaction = GetICTransaction(transaction);
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-	auto table_key = IcebergTable::GetTableKey(namespace_items, entry_name);
-	auto latest_state = iceberg_transaction.GetLatestTableState(table_key);
+	auto table_id = GetEntryId(entry_name);
+	auto latest_state = iceberg_transaction.GetLatestTableState(table_id);
 	if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		if (latest_state && latest_state->IsDroppedOrRenamed()) {
 			throw NotImplementedException(
@@ -190,11 +190,11 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &transaction = IcebergTransaction::Get(context, catalog).Cast<IcebergTransaction>();
-		auto view_key = IcebergTable::GetTableKey(namespace_items, entry_name);
+		auto view_id = GetEntryId(entry_name);
 
 		// Check if view was created in this transaction — just remove from created_views
-		if (transaction.created_views.erase(view_key) > 0) {
-			transaction.InvalidateViewEntry(view_key);
+		if (transaction.created_views.erase(view_id) > 0) {
+			transaction.InvalidateViewEntry(view_id);
 			return;
 		}
 
@@ -211,13 +211,10 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 		}
 
 		if (delete_entry) {
-			transaction.InvalidateViewEntry(view_key);
+			transaction.InvalidateViewEntry(view_id);
 		} else {
 			transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
-			IcebergTransaction::DeletedViewInfo info;
-			info.namespace_items = namespace_items;
-			info.view_name = entry_name;
-			transaction.deleted_views.emplace(view_key, std::move(info));
+			transaction.deleted_views.insert(std::move(view_id));
 		}
 		return;
 	}
@@ -307,7 +304,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 	// Track the view in the transaction
 	auto &iceberg_transaction = GetICTransaction(transaction);
 	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
-	auto view_key = IcebergTable::GetTableKey(namespace_items, info.GetViewName().GetIdentifierName());
+	auto view_id = GetEntryId(info.GetViewName().GetIdentifierName());
 
 	auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info.Copy());
 	// Preserve the SELECT SQL — ViewCatalogEntry::Initialize() will move the query out,
@@ -316,7 +313,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 		view_info->sql = view_info->query->ToString();
 	}
 
-	iceberg_transaction.created_views.emplace(view_key, std::move(view_info));
+	iceberg_transaction.created_views.emplace(view_id, std::move(view_info));
 
 	// Return a pointer to an owned entry (avoid dangling pointer)
 	return tables.GetViewEntry(transaction.GetContext(), info.GetViewName().GetIdentifierName());
@@ -761,8 +758,8 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				//! The table exists at this point, check if it was deleted/renamed in the transaction
 				auto &other_table_entry = other_catalog_entry->Cast<IcebergTableSchemaVersion>();
 				auto &other_table_info = other_table_entry.table_info;
-				auto other_table_key = other_table_info.GetTableKey();
-				auto state = irc_transaction.GetLatestTableState(other_table_key);
+				auto other_table_id = other_table_info.GetEntryId();
+				auto state = irc_transaction.GetLatestTableState(other_table_id);
 				if (!state || state->IsAlive()) {
 					throw CatalogException("Table with name \"%s\" already exists!", new_name.GetIdentifierName());
 				}
@@ -1266,7 +1263,7 @@ pair<int32_t, int32_t> IcebergSchemaEntry::MoveColumn(ClientContext &context, Ic
 	//! Held from reading the table to changing it: several calls in one statement run on different threads
 	unique_lock<mutex> guard(irc_transaction.table_update_lock);
 	//! The table as this transaction sees it; it is registered as changed only once the order does change
-	auto table_state = irc_transaction.GetLatestTableState(table.table_info.GetTableKey());
+	auto table_state = irc_transaction.GetLatestTableState(table.table_info.GetEntryId());
 	auto &current_table = table_state ? table_state->GetInfo() : table.table_info;
 	auto &current_schema = current_table.GetMetadata().GetLatestSchema();
 	auto previous_schema_id = current_schema.schema_id;

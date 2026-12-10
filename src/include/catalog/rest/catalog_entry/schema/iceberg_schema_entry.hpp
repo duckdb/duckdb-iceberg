@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -59,6 +60,10 @@ public:
 	//! The levels joined with '.': the key of this namespace in the schema set and in transaction state
 	string GetNamespaceKey() const {
 		return StringUtil::Join(namespace_items, NAMESPACE_DELIMITER);
+	}
+
+	IcebergEntryId GetEntryId(const string &name) const {
+		return {namespace_items, name};
 	}
 
 private:
