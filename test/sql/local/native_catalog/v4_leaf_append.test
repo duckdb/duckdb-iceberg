@@ -1,0 +1,288 @@
+# name: test/sql/local/native_catalog/v4_leaf_append.test
+# description: V4 appends spill only live direct data files, preserve leaf identities, and clean up rejected leaves
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 2;
+
+statement ok
+CREATE TABLE my_datalake.default.leaf_append (id INT, p INT) PARTITIONED BY (p) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.leaf_append VALUES (10, 1), (11, 1);
+
+# Another writer evolves the partition spec before our second append.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/leaf_append', json_object(
+	'requirements', [], 'updates', [
+		json_object('action', 'add-spec', 'spec', json_object('spec-id', 1, 'fields', [
+			json_object('source-id', 1, 'field-id', 1001, 'name', 'id', 'transform', 'identity')])),
+		json_object('action', 'set-default-spec', 'spec-id', 1)]));
+----
+200
+
+statement ok
+INSERT INTO my_datalake.default.leaf_append VALUES (20, 2);
+
+# Both writers start with two direct files written under different specs. Both first attempts spill them.
+statement ok loser
+SET iceberg_root_manifest_max_inlined_data_files = 2;
+
+statement ok loser
+BEGIN;
+
+statement ok loser
+INSERT INTO my_datalake.default.leaf_append VALUES (40, 4);
+
+statement ok
+INSERT INTO my_datalake.default.leaf_append VALUES (30, 3);
+
+statement ok loser
+COMMIT;
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.leaf_append ORDER BY id;
+----
+10	0	1
+11	1	1
+20	2	2
+30	3	3
+40	4	4
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.leaf_append));
+
+statement ok
+CREATE TEMP TABLE history AS SELECT (s->>'sequence-number')::BIGINT AS seq, (s->>'snapshot-id')::BIGINT AS snap,
+	getvariable('base') || '/' || (s->>'root-manifest') AS path
+FROM iceberg_load_table_response(my_datalake.default.leaf_append), unnest(metadata.snapshots::JSON[]) AS t(s);
+
+statement ok
+SET VARIABLE roots = (SELECT list(path) FROM history);
+
+statement ok
+CREATE TEMP TABLE entries AS SELECT h.seq, r.* FROM read_parquet(getvariable('roots')) r JOIN history h ON h.path=r.filename;
+
+query III
+SELECT seq, count(*) FILTER (WHERE content_type=0), count(*) FILTER (WHERE content_type=3) FROM entries GROUP BY seq ORDER BY seq;
+----
+1	1	0
+2	2	0
+3	1	1
+4	2	1
+
+query IIIIIIIII
+SELECT seq, tracking.status, tracking.sequence_number, tracking.first_row_id, spec_id, record_count,
+	manifest_info.format_version, manifest_info.existing_rows_count, manifest_info.min_sequence_number
+FROM entries WHERE content_type=3 ORDER BY seq;
+----
+3	1	3	3	NULL	2	4	3	1
+4	0	3	3	NULL	2	4	3	1
+
+statement ok
+SET VARIABLE leaf = (SELECT DISTINCT getvariable('base') || '/' || location FROM entries WHERE content_type=3);
+
+query IIIIII
+SELECT tracking.status, tracking.snapshot_id=h.snap, tracking.sequence_number, tracking.file_sequence_number,
+	tracking.first_row_id, spec_id FROM read_parquet(getvariable('leaf')) JOIN history h ON h.seq=tracking.sequence_number
+ORDER BY tracking.first_row_id;
+----
+0	true	1	1	0	0
+0	true	2	2	2	1
+
+query II
+SELECT file_size_in_bytes=(SELECT size FROM read_blob(getvariable('leaf'))),
+	[manifest_info.added_files_count, manifest_info.existing_files_count, manifest_info.modified_files_count,
+	 manifest_info.deleted_files_count, manifest_info.replaced_files_count]
+FROM entries WHERE seq=3 AND content_type=3;
+----
+true	[0, 2, 0, 0, 0]
+
+query I
+SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet');
+----
+5
+
+statement ok
+SET VARIABLE before_spill = (SELECT snap FROM history WHERE seq=2);
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.leaf_append
+AT (VERSION => getvariable('before_spill')) ORDER BY id;
+----
+10	0	1
+11	1	1
+20	2	2
+
+statement ok
+COMMIT;
+
+# At the limit again. Reject a commit that creates both a root and a new leaf beside the reused one.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json_object('method','POST',
+	'path','/v1/transactions/commit','status',400,'body',json_object('error',json_object('message','rejected','type','BadRequestException','code',400))));
+----
+204
+
+statement error
+INSERT INTO my_datalake.default.leaf_append VALUES (50, 5);
+----
+rejected
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.leaf_append));
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet')), sum(id) FROM my_datalake.default.leaf_append;
+----
+5	111
+
+statement ok
+COMMIT;
+
+# With zero inlining the next root keeps the old leaf and puts both existing and new direct files into one new leaf.
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 0;
+
+statement ok
+INSERT INTO my_datalake.default.leaf_append VALUES (50, 5), (60, 6);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+	FROM iceberg_load_table_response(my_datalake.default.leaf_append));
+
+query IIIIIIII
+SELECT content_type, tracking.status, tracking.first_row_id, spec_id, manifest_info.added_files_count,
+	manifest_info.existing_files_count, manifest_info.added_rows_count, manifest_info.min_sequence_number
+FROM read_parquet(getvariable('root')) ORDER BY tracking.sequence_number;
+----
+3	0	3	NULL	0	2	0	1
+3	1	5	1	2	2	2	3
+
+statement ok
+SET VARIABLE new_leaf = (SELECT getvariable('base') || '/' || location FROM read_parquet(getvariable('root')) WHERE tracking.status=1);
+
+query IIIII
+SELECT tracking.status, tracking.snapshot_id IS NOT NULL, tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id
+FROM read_parquet(getvariable('new_leaf')) ORDER BY tracking.status, tracking.first_row_id;
+----
+0	true	3	3	3
+0	true	4	4	4
+1	true	NULL	NULL	NULL
+1	true	NULL	NULL	NULL
+
+query III
+SELECT list(id ORDER BY id), list(_row_id ORDER BY _row_id), min(_last_updated_sequence_number)
+FROM my_datalake.default.leaf_append WHERE id>=50;
+----
+[50, 60]	[5, 6]	5
+
+statement ok
+COMMIT;
+
+# Leave just one row ID available. The first staged append writes a root and leaf, then the
+# second append fails before a REST request. Only the published metadata should survive.
+statement ok
+SET VARIABLE exhausted = (SELECT json_merge_patch(body::JSON, '{"metadata":{"next-row-id":9223372036854775806}}')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/leaf_append', NULL));
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json_object('method', 'GET',
+	'path', '/v1/namespaces/default/tables/leaf_append', 'status', 200, 'body', getvariable('exhausted')));
+----
+204
+
+statement ok
+ATTACH '' AS limited (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO limited.default.leaf_append VALUES (70, 7);
+
+statement ok
+INSERT INTO limited.default.leaf_append VALUES (80, 8);
+
+statement error
+COMMIT;
+----
+row ID allocation exceeds
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.leaf_append));
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet')), sum(id) FROM my_datalake.default.leaf_append;
+----
+7	221
+
+statement ok
+COMMIT;
+
+# A single bulk append can produce multiple leaves. Each assigns its own contiguous range of row IDs.
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 2;
+
+statement ok
+CREATE TABLE my_datalake.default.leaf_ctas PARTITIONED BY (p) WITH ('format-version'=4, 'write.metadata.path'='tree')
+AS SELECT i AS p FROM range(5) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[1]->>'root-manifest')
+	FROM iceberg_load_table_response(my_datalake.default.leaf_ctas));
+
+query IIIII
+SELECT content_type, tracking.first_row_id, record_count, manifest_info.added_rows_count, starts_with(location, 'tree/')
+FROM read_parquet(getvariable('root')) ORDER BY tracking.first_row_id;
+----
+3	0	2	2	true
+3	2	2	2	true
+0	4	1	NULL	false
+
+query II
+SELECT list(_row_id ORDER BY _row_id), list(p ORDER BY p) FROM my_datalake.default.leaf_ctas;
+----
+[0, 1, 2, 3, 4]	[0, 1, 2, 3, 4]
+
+statement ok
+COMMIT;
+
+statement ok
+RESET iceberg_root_manifest_max_inlined_data_files;
+
+query I
+SELECT current_setting('iceberg_root_manifest_max_inlined_data_files');
+----
+1000

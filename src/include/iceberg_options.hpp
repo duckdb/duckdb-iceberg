@@ -18,6 +18,9 @@ static constexpr int32_t MAX_ICEBERG_READ_VERSION = 4;
 static constexpr int32_t MAX_ICEBERG_WRITE_VERSION = 3;
 static constexpr int32_t MAX_ICEBERG_APPEND_VERSION = 4;
 
+static constexpr const char *ROOT_MANIFEST_MAX_INLINED_DATA_FILES = "iceberg_root_manifest_max_inlined_data_files";
+static constexpr uint64_t DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES = 1000;
+
 static constexpr const char *METADATA_LOG_CLOCK_SKEW_CONFIG_VARIABLE = "iceberg_metadata_log_clock_skew_ms";
 static constexpr int64_t DEFAULT_METADATA_LOG_CLOCK_SKEW_MS = 0;
 
