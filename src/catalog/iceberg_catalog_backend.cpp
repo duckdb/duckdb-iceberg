@@ -21,16 +21,29 @@ IcebergNamespace IcebergCatalogBackend::ParseNamespace(const string &schema_name
 	return IcebergNamespace::Parse(schema_name);
 }
 
-shared_ptr<const IcebergLoadedTable> IcebergCatalogBackend::GetCachedTable(ClientContext &context,
-                                                                           const string &table_key) {
-	return nullptr;
-}
+namespace {
 
-void IcebergCatalogBackend::OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) {
-}
+class DirectTableLoad : public IcebergTableLoad {
+public:
+	DirectTableLoad(IcebergCatalogBackend &backend, IcebergEntryId id)
+	    : IcebergTableLoad(std::move(id)), backend(backend) {
+	}
 
-void IcebergCatalogBackend::OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
-                                           bool dropped) {
+	IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> Execute(ClientContext &context) override {
+		return backend.LoadTable(context, id);
+	}
+
+private:
+	IcebergCatalogBackend &backend;
+};
+
+} // namespace
+
+unique_ptr<IcebergTableLoad> IcebergCatalogBackend::CreateTableLoad(IcebergEntryId id) {
+	if (auto cache = GetTableCache()) {
+		return cache->PrepareLoad(std::move(id));
+	}
+	return make_uniq<DirectTableLoad>(*this, std::move(id));
 }
 
 IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> IcebergCatalogBackend::LoadView(ClientContext &context,

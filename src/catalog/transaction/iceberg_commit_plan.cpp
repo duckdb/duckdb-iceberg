@@ -272,7 +272,7 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 
 	info.written_files = std::move(commit_state.created_metadata_files);
 	info.changes.push_back(std::move(table_change));
-	info.table_keys.insert(table_info.GetTableKey());
+	info.table_ids.insert(table_info.GetEntryId());
 }
 
 static void StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterUpdate &alter_update,
@@ -290,7 +290,7 @@ static void StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterU
 		StageSingleTableCommit(db, table_info, context, table_transaction_info);
 		info.written_files.insert(info.written_files.end(), table_transaction_info.written_files.begin(),
 		                          table_transaction_info.written_files.end());
-		info.table_keys.insert(updated_table.first);
+		info.table_ids.insert(updated_table.first);
 		info.changes.push_back(std::move(table_transaction_info.changes[0]));
 		//! Tables in one atomic transaction share a single retry loop, so fold their retry policies
 		//! into the most lenient one (first table seeds it, the rest are merged in).
@@ -433,25 +433,19 @@ bool IcebergCommitPlan::StageTable(ClientContext &context, IcebergStagedCommit &
 
 void IcebergCommitPlan::OnTablesUpdated(ClientContext &context) {
 	transaction.CleanupExpiredSnapshotFiles(*transaction.GetAlterUpdate(), context);
-	auto &backend = transaction.GetCatalog().GetBackend();
 	for (auto &entry : transaction.GetAlterUpdate()->updated_tables) {
-		auto &table = entry.second.get();
-		backend.OnTableChanged(table.GetTableKey(), table.initialization_source.get(), false);
+		entry.second.get().InvalidateCachedTable(false);
 	}
 }
 
-static IcebergEntryId GetEntryId(const IcebergTable &table) {
-	return IcebergEntryId(IcebergNamespace(table.schema.namespace_items), table.name);
-}
-
 IcebergEntryId IcebergCommitPlan::DroppedTable() const {
-	return GetEntryId(std::get<IcebergTransactionDeleteUpdate>(transaction.transaction_update).deleted_table.get());
+	return std::get<IcebergTransactionDeleteUpdate>(transaction.transaction_update).deleted_table.get().GetEntryId();
 }
 
 void IcebergCommitPlan::OnTableDropped(ClientContext &context) {
 	auto &table = std::get<IcebergTransactionDeleteUpdate>(transaction.transaction_update).deleted_table.get();
 	// remove the load table result
-	transaction.GetCatalog().GetBackend().OnTableChanged(table.GetTableKey(), table.initialization_source.get(), true);
+	table.InvalidateCachedTable(true);
 	// remove the table entry from the catalog
 	DropInfo drop_info;
 	drop_info.type = CatalogType::TABLE_ENTRY;
@@ -461,7 +455,7 @@ void IcebergCommitPlan::OnTableDropped(ClientContext &context) {
 }
 
 IcebergEntryId IcebergCommitPlan::RenamedTable() const {
-	return GetEntryId(std::get<IcebergTransactionRenameUpdate>(transaction.transaction_update).table.get());
+	return std::get<IcebergTransactionRenameUpdate>(transaction.transaction_update).table.get().GetEntryId();
 }
 
 string IcebergCommitPlan::NewTableName() const {
@@ -477,9 +471,8 @@ void IcebergCommitPlan::OnTableRenamed() {
 	auto &new_table = rename_update.new_table.get();
 
 	//! The shared cache must only change once the catalog rename is durable.
-	auto &backend = transaction.GetCatalog().GetBackend();
-	backend.OnTableChanged(original_table.GetTableKey(), original_table.initialization_source.get(), false);
-	backend.OnTableChanged(new_table.GetTableKey(), new_table.initialization_source.get(), false);
+	original_table.InvalidateCachedTable(false);
+	new_table.InvalidateCachedTable(false);
 
 	schema.tables.RenameEntry(table_name, new_name, std::move(new_table));
 }
@@ -489,30 +482,18 @@ const vector<IcebergCreatedTableRecord> &IcebergCommitPlan::CreatedTables() cons
 }
 
 vector<IcebergEntryId> IcebergCommitPlan::DroppedViews() const {
-	vector<IcebergEntryId> result;
-	for (auto &deleted_view : transaction.deleted_views) {
-		auto &info = deleted_view.second;
-		result.emplace_back(IcebergNamespace(info.namespace_items), info.view_name);
-	}
-	return result;
+	return vector<IcebergEntryId>(transaction.deleted_views.begin(), transaction.deleted_views.end());
 }
 
 void IcebergCommitPlan::OnViewsDropped() {
 	transaction.deleted_views.clear();
 }
 
-vector<IcebergNewView> IcebergCommitPlan::CreatedViews(ClientContext &context) const {
+vector<IcebergNewView> IcebergCommitPlan::CreatedViews() const {
 	vector<IcebergNewView> result;
-	auto &ic_catalog = transaction.GetCatalog();
 	for (auto &view_entry : transaction.created_views) {
+		auto &id = view_entry.first;
 		auto &view_info = view_entry.second;
-		auto &view_name = view_info->GetViewName().GetIdentifierName();
-		// Look up the schema entry from the catalog by name
-		auto &schema_entry =
-		    ic_catalog.schemas
-		        .GetEntry(context, IcebergCatalog::GetNamespaceKey(view_info->GetQualifiedName().SchemaPath()),
-		                  OnEntryNotFound::THROW_EXCEPTION)
-		        ->Cast<IcebergSchemaEntry>();
 
 		// query may have been moved by ViewCatalogEntry::Initialize(), so use sql field or reconstruct
 		string view_sql;
@@ -521,7 +502,7 @@ vector<IcebergNewView> IcebergCommitPlan::CreatedViews(ClientContext &context) c
 		} else if (view_info->query) {
 			view_sql = view_info->query->ToString();
 		} else {
-			throw InternalException("Cannot commit view '%s': no SQL representation available", view_name);
+			throw InternalException("Cannot commit view '%s': no SQL representation available", id.name);
 		}
 
 		// the view's output columns
@@ -534,8 +515,7 @@ vector<IcebergNewView> IcebergCommitPlan::CreatedViews(ClientContext &context) c
 		// Iceberg schemas require unique field names, just like a bound DuckDB view.
 		QueryResult::DeduplicateColumns(column_names);
 
-		IcebergNamespace ns(schema_entry.namespace_items);
-		IcebergNewView new_view {IcebergEntryId(ns, view_name), std::move(view_sql), {}, view_info->types, ns};
+		IcebergNewView new_view {id, std::move(view_sql), {}, view_info->types, id.ns};
 		for (idx_t i = 0; i < view_info->types.size(); i++) {
 			new_view.column_names.push_back(column_names[i].GetIdentifierName());
 		}
@@ -552,8 +532,9 @@ void IcebergCommitPlan::RemoveWrittenFiles(ClientContext &context, const vector<
 	transaction.CleanupMetadataFiles(context, paths);
 }
 
-void IcebergCommitPlan::RefreshForRetry(ClientContext &context, const unordered_set<string> &table_keys) {
-	transaction.RefreshRetryTables(*transaction.GetAlterUpdate(), table_keys, context);
+void IcebergCommitPlan::RefreshForRetry(ClientContext &context,
+                                        const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids) {
+	transaction.RefreshRetryTables(*transaction.GetAlterUpdate(), table_ids, context);
 }
 
 void IcebergCommitPlan::MarkOutcomeUnknown() {
@@ -601,7 +582,7 @@ void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan
 			error->Throw();
 		}
 		plan.RemoveWrittenFiles(context, staged.written_files);
-		plan.RefreshForRetry(context, staged.table_keys);
+		plan.RefreshForRetry(context, staged.table_ids);
 		//! Back off before the next attempt to de-synchronize concurrent writers; stop if the
 		//! cumulative retry budget (commit.retry.total-timeout-ms) would be exceeded.
 		if (!backoff->WaitBeforeRetry(attempt)) {

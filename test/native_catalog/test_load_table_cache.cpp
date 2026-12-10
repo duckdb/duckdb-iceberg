@@ -8,6 +8,7 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_request_executor.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
@@ -121,10 +122,100 @@ struct LoadTableCacheTest {
 	DuckDB database;
 	string root;
 	Connection connection;
-	const string key = "default.t";
+	const IcebergEntryId key {IcebergNamespace({"default"}), "t"};
 };
 
 } // namespace
+
+TEST_CASE("An uncached table lookup runs LoadTable on the request executor", "[iceberg_cache]") {
+	// Reuse the REST implementations of unrelated catalog operations. The table read itself only consults this value.
+	struct UncachedBackend : IcebergRestBackend {
+		explicit UncachedBackend(shared_ptr<const IcebergLoadedTable> table)
+		    : IcebergRestBackend(Identifier("uncached")), table(std::move(table)) {
+		}
+		optional_ptr<IcebergTableCache> GetTableCache() override {
+			return nullptr;
+		}
+		IcebergLoadTableOp::Result LoadTable(ClientContext &context, const IcebergEntryId &id) override {
+			if (id.ns.levels == vector<string> {"nested", "schema"} && id.name == "t") {
+				return table;
+			}
+			return IcebergCatalogError(IcebergCatalogStatus::NOT_FOUND, ErrorData(CatalogException("Missing table")));
+		}
+		shared_ptr<const IcebergLoadedTable> table;
+	};
+
+	LoadTableCacheTest test;
+	auto &context = *test.connection.context;
+	auto &table = test.Table();
+	UncachedBackend backend(table.initialization_source);
+	IcebergRequestExecutor executor(context, backend);
+	shared_ptr<IcebergTableLoad> pending =
+	    backend.CreateTableLoad(IcebergEntryId(IcebergNamespace({"nested", "schema"}), "t"));
+	auto scheduled = executor.Schedule(IcebergLoadTableOp {pending});
+	auto result = executor.WaitAndTakeResult(*scheduled);
+	REQUIRE(result.Ok());
+	REQUIRE(result.value == backend.table);
+	auto reader = IcebergTable::CreatePlaceholder(test.Catalog(), table.schema, table.name);
+	reader->InitializeFromCatalogResponse(context, std::move(result.value), pending.get());
+	CHECK(reader->GetMetadataOwner() == table.GetMetadataOwner());
+	CHECK_FALSE(reader->initialization_source);
+
+	auto missing = backend.CreateTableLoad(IcebergEntryId(IcebergNamespace({"nested", "schema"}), "missing"));
+	CHECK(missing->Execute(context).Status() == IcebergCatalogStatus::NOT_FOUND);
+}
+
+TEST_CASE("A REST lookup publishes only a successfully initialized, current generation", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &context = *test.connection.context;
+	auto &table = test.Table();
+	auto reader = IcebergTable::CreatePlaceholder(test.Catalog(), table.schema, table.name);
+	auto load = test.Rest().CreateTableLoad(IcebergEntryId(IcebergNamespace({"default"}), "t"));
+	SECTION("The validator belongs to the load scheduled before the newer refresh") {
+		test.Respond("\"B\"", 200, R"({"config":{"test-version":"new"}})");
+		table.RefreshFromCatalog(context);
+		test.Respond("\"A\"", 304);
+		auto result = load->Execute(context);
+		REQUIRE(result.Ok());
+		REQUIRE(test.LastValidator().ToString() == "\"A\"");
+		reader->InitializeFromCatalogResponse(context, std::move(result.value), load.get());
+		CHECK(reader->config.at("test-version") == "old");
+		CHECK_FALSE(reader->initialization_source);
+	}
+	SECTION("An HTTP success can still fail to initialize the table") {
+		test.Respond("\"bad\"", 200, R"({"metadata":{"format-version":999}})");
+		auto result = load->Execute(context);
+		REQUIRE(result.Ok());
+		REQUIRE_THROWS_WITH(reader->InitializeFromCatalogResponse(context, std::move(result.value), load.get()),
+		                    Catch::Contains("format-version 999 is not supported"));
+	}
+	REQUIRE(table.initialization_source);
+	CHECK(test.Cache().BeginLoad(test.key)->cached_result.get() == table.initialization_source.get());
+}
+
+TEST_CASE("LoadTable cache entries preserve namespace levels and exact names", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &cache = test.Cache();
+	auto response = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(response);
+	const vector<IcebergEntryId> ids {
+	    {IcebergNamespace({"sales", "west"}), "orders"}, {IcebergNamespace({"sales\x1fwest"}), "orders"},
+	    {IcebergNamespace({"sales.west"}), "orders"},    {IcebergNamespace({"sales"}), "west.orders"},
+	    {IcebergNamespace({"sales"}), "WEST.orders"},    {IcebergNamespace(), "sales.west.orders"}};
+
+	vector<unique_ptr<LoadTableCachePublication>> pending;
+	for (const auto &id : ids) {
+		pending.push_back(cache.BeginLoad(id));
+	}
+	for (idx_t i = 0; i < ids.size(); i++) {
+		REQUIRE(pending[i]->TryPublish(response, std::to_string(i)));
+	}
+	cache.EvictIfCurrent(ids.front(), response.get());
+	CHECK_FALSE(cache.BeginLoad(ids.front())->cached_result);
+	for (idx_t i = 1; i < ids.size(); i++) {
+		CHECK(cache.BeginLoad(ids[i])->etag == std::to_string(i));
+	}
+}
 
 TEST_CASE("LoadTable revalidation retains its response when the cache is replaced", "[iceberg_cache]") {
 	LoadTableCacheTest test;

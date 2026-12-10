@@ -235,7 +235,7 @@ static string CreateViewRequestJSON(const IcebergNewView &view) {
 }
 
 void IcebergRestCommit::CreateViews() {
-	auto views = plan.CreatedViews(context);
+	auto views = plan.CreatedViews();
 	if (views.empty()) {
 		return;
 	}
@@ -285,7 +285,7 @@ static bool IsCreatedVersion(const rest_api_objects::LoadTableResult &current,
 void IcebergRestCommit::DropCreatedTables(IcebergRestBackend &backend, ClientContext &context,
                                           IcebergCommitPlan &plan) {
 	for (auto &table : plan.CreatedTables()) {
-		auto table_name = IcebergLogType::Redact(context, table.table_key);
+		auto table_name = IcebergLogType::Redact(context, table.id.ToString());
 		try {
 			//! The table has been visible to other transactions since it was created, so it is dropped only while
 			//! the catalog still holds the version that the create request returned.

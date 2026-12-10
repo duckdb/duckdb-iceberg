@@ -57,6 +57,9 @@ public:
 	string GetNamespaceKey() const {
 		return StringUtil::Join(namespace_items, ".");
 	}
+	IcebergEntryId GetEntryId(const string &name) const {
+		return IcebergEntryId(IcebergNamespace(namespace_items), name);
+	}
 
 private:
 	IcebergTableSet &GetCatalogSet(CatalogType type);

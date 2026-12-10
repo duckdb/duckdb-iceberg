@@ -62,8 +62,18 @@ public:
 	}
 
 public:
+	bool operator==(const IcebergEntryId &other) const {
+		return ns.levels == other.ns.levels && name == other.name;
+	}
+	//! Qualified name for diagnostics. Identity uses the individual components.
+	string ToString() const;
+
 	IcebergNamespace ns;
 	string name;
+};
+
+struct IcebergEntryIdHash {
+	size_t operator()(const IcebergEntryId &id) const;
 };
 
 //! An entry reported by a listing
@@ -200,8 +210,8 @@ public:
 	//! and the (thread-safe) backend
 	virtual IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> Execute(ClientContext &context) = 0;
 	//! Called on the creating thread after Execute succeeded: offers 'table' as the shared generation of the table.
-	//! Returns whether it is, i.e. whether a later change of the table must invalidate it
-	virtual bool Publish(shared_ptr<const IcebergLoadedTable> table);
+	//! Returns the generation to invalidate on a later write, or nullptr if it was not cached.
+	virtual shared_ptr<const IcebergLoadedTable> Publish(shared_ptr<const IcebergLoadedTable> table);
 
 public:
 	const IcebergEntryId id;

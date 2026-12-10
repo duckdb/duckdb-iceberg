@@ -281,14 +281,6 @@ IcebergRestBackend::LoadNamespaceProperties(ClientContext &context, const Iceber
 // Tables and views
 //===--------------------------------------------------------------------===//
 
-string IcebergRestBackend::GetEntryKey(const IcebergNamespace &ns, const string &name) const {
-	if (ns.levels.empty()) {
-		return name;
-	}
-	auto schema_component = IRCPathComponent::NamespaceComponent(ns.levels, namespace_separator);
-	return schema_component.encoded + "." + name;
-}
-
 IcebergCatalogResult<vector<IcebergListedEntry>>
 IcebergRestBackend::ListEntries(ClientContext &context, const IcebergNamespace &ns, IcebergEntryKind kind) {
 	IcebergListTablesResult listing;
@@ -312,13 +304,13 @@ IcebergRestBackend::ListEntries(ClientContext &context, const IcebergNamespace &
 }
 
 shared_ptr<const IcebergLoadedTable> IcebergRestBackend::GetCachedTable(ClientContext &context,
-                                                                        const string &table_key) {
+                                                                        const IcebergEntryId &table_id) {
 	// Only check cache if MAX_TABLE_STALENESS option is set
 	if (!options.max_table_staleness_micros.IsValid()) {
 		return nullptr;
 	}
 	shared_ptr<const IcebergLoadedTable> result;
-	table_request_cache.Get(context, table_key,
+	table_request_cache.Get(context, table_id,
 	                        [&](shared_ptr<const IcebergLoadTableResponse> cached) { result = std::move(cached); });
 	return result;
 }
@@ -352,9 +344,12 @@ public:
 		return shared_ptr<const IcebergLoadedTable>(std::move(result.result_));
 	}
 
-	bool Publish(shared_ptr<const IcebergLoadedTable> table) override {
-		auto response = shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table));
-		return publication->TryPublish(std::move(response), std::move(etag));
+	shared_ptr<const IcebergLoadedTable> Publish(shared_ptr<const IcebergLoadedTable> table) override {
+		auto response = shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(table);
+		if (publication->TryPublish(std::move(response), std::move(etag))) {
+			return table;
+		}
+		return nullptr;
 	}
 
 private:
@@ -367,23 +362,29 @@ private:
 
 } // namespace
 
-unique_ptr<IcebergTableLoad> IcebergRestBackend::CreateTableLoad(ClientContext &context, IcebergEntryId id,
-                                                                 const string &table_key) {
-	return make_uniq<IcebergRestTableLoad>(*this, std::move(id), table_request_cache.BeginLoad(table_key));
+IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> IcebergRestBackend::LoadTable(ClientContext &context,
+                                                                                         const IcebergEntryId &id) {
+	// A standalone read still revalidates the current generation, without publishing it to the cache.
+	return PrepareLoad(id)->Execute(context);
 }
 
-void IcebergRestBackend::OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) {
+unique_ptr<IcebergTableLoad> IcebergRestBackend::PrepareLoad(IcebergEntryId id) {
+	auto publication = table_request_cache.BeginLoad(id);
+	return make_uniq<IcebergRestTableLoad>(*this, std::move(id), std::move(publication));
+}
+
+void IcebergRestBackend::OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) {
 	table_request_cache.SetOrOverwrite(
-	    table_key, shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table)));
+	    table_id, shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table)));
 }
 
-void IcebergRestBackend::OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
+void IcebergRestBackend::OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
                                         bool dropped) {
 	// Without MAX_TABLE_STALENESS a changed table is revalidated on its next load anyway
 	if (!dropped && !options.max_table_staleness_micros.IsValid()) {
 		return;
 	}
-	table_request_cache.EvictIfCurrent(table_key, table);
+	table_request_cache.EvictIfCurrent(table_id, table);
 }
 
 IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> IcebergRestBackend::LoadView(ClientContext &context,
