@@ -6,6 +6,10 @@ include test/sql/init_requires
 
 require json
 
+# Load iceberg explicitly: with --autoloading available, its functions and settings do not exist until it is loaded.
+statement ok
+LOAD iceberg;
+
 statement ok
 CREATE MACRO metadata_with_field(field) AS (
 	SELECT json_merge_patch(content::JSON, json_object('format-version', 3, 'last-column-id', 2,
