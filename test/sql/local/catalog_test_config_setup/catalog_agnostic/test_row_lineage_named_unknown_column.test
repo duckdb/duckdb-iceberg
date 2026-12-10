@@ -24,14 +24,14 @@ statement ok
 INSERT INTO my_datalake.default.lineage_named_unknown VALUES (1, NULL), (2, NULL), (3, NULL);
 
 statement error
-UPDATE my_datalake.default.lineage_named_unknown SET id = 22 WHERE id = 2;
+UPDATE my_datalake.default.lineage_named_unknown SET id = 22, _row_id = NULL WHERE id = 2;
 ----
-Not implemented Error: Cannot write row lineage for this table: its column "_row_id" has the name of a row lineage column. Rename the column with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
 
-query I
+statement error
 SELECT count(*) FROM my_datalake.default.lineage_named_unknown WHERE _row_id IS NULL;
 ----
-3
+Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
 
 # after the rename the UPDATE runs, and every row is still found by a filter on the unknown column
 

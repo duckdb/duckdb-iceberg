@@ -876,35 +876,12 @@ static bool NeedsProjection(const IcebergWriteLayout &layout, const IcebergCopyI
 	return false;
 }
 
-//! The Parquet writer takes field ids by column name, and the statistics of a data file are matched to the table
-//! schema by name, so a lineage column cannot be told apart from a table column that has its name.
-static void VerifyLineageNamesAreFree(const IcebergTableSchema &schema,
-                                      const vector<IcebergWriteColumn> &lineage_columns) {
-	vector<string> clashing;
-	for (auto &lineage_column : lineage_columns) {
-		auto column = schema.GetFromPath({Identifier(lineage_column.name)}, nullptr);
-		if (column) {
-			clashing.push_back("\"" + column->name + "\"");
-		}
-	}
-	if (clashing.empty()) {
-		return;
-	}
-	if (clashing.size() == 1) {
-		throw NotImplementedException(
-		    "Cannot write row lineage for this table: its column %s has the name of a row lineage column. "
-		    "Rename the column with ALTER TABLE ... RENAME COLUMN %s TO ...",
-		    clashing[0], clashing[0]);
-	}
-	throw NotImplementedException(
-	    "Cannot write row lineage for this table: its columns %s have the names of row lineage columns. "
-	    "Rename the columns with ALTER TABLE ... RENAME COLUMN ... TO ...",
-	    StringUtil::Join(clashing, " and "));
-}
-
 static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const IcebergCopyInput &copy_input) {
 	IcebergWriteLayout layout;
 	auto &schema = copy_input.schema;
+	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
+	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
+	                             WriteSequenceNumber(copy_input.virtual_columns));
 	for (auto &column : schema.columns) {
 		if (IcebergGeographyType::ContainsGeography(column->type)) {
 			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");
@@ -934,14 +911,13 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 
 	// Virtual columns follow the schema columns in the child plan output.
 	idx_t child_idx = schema.columns.size();
-	vector<IcebergWriteColumn> lineage_columns;
 	if (WriteRowId(copy_input.virtual_columns)) {
 		IcebergWriteColumn write_column;
 		write_column.name = "_row_id";
 		write_column.type = LogicalType::BIGINT;
 		write_column.source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, child_idx++);
 		write_column.field_id = Value::BIGINT(MultiFileReader::ROW_ID_FIELD_ID);
-		lineage_columns.push_back(std::move(write_column));
+		layout.columns.push_back(std::move(write_column));
 	}
 	if (WriteSequenceNumber(copy_input.virtual_columns)) {
 		IcebergWriteColumn write_column;
@@ -949,13 +925,9 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 		write_column.type = LogicalType::BIGINT;
 		write_column.source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, child_idx++);
 		write_column.field_id = Value::BIGINT(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
-		lineage_columns.push_back(std::move(write_column));
+		layout.columns.push_back(std::move(write_column));
 	}
 	D_ASSERT(child_idx == ChildColumnCount(copy_input));
-	VerifyLineageNamesAreFree(schema, lineage_columns);
-	for (auto &lineage_column : lineage_columns) {
-		layout.columns.push_back(std::move(lineage_column));
-	}
 
 	if (!copy_input.partition_spec) {
 		return layout;
