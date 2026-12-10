@@ -6,6 +6,10 @@ include test/sql/init_requires
 
 require json
 
+# Load iceberg explicitly: with --autoloading available, its settings do not exist until it is loaded.
+statement ok
+LOAD iceberg;
+
 statement ok
 SET VARIABLE content_schema = '{"schema-id":0,"type":"struct","fields":[{"id":1,"name":"id","type":"int","required":true}]}';
 

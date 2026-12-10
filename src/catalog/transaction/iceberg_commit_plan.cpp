@@ -23,27 +23,6 @@
 
 namespace duckdb {
 
-static rest_api_objects::TableRequirement CreateAssertRefSnapshotIdRequirement(const IcebergSnapshot &old_snapshot) {
-	rest_api_objects::TableRequirement req;
-	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
-
-	auto &res = *req.assert_ref_snapshot_id;
-	res.ref = "main";
-	res.snapshot_id = old_snapshot.snapshot_id;
-	res.type = "assert-ref-snapshot-id";
-	return req;
-}
-
-static rest_api_objects::TableRequirement CreateAssertNoSnapshotRequirement() {
-	rest_api_objects::TableRequirement req;
-	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
-
-	auto &res = *req.assert_ref_snapshot_id;
-	res.ref = "main";
-	res.type = "assert-ref-snapshot-id";
-	return req;
-}
-
 namespace {
 
 //! Per-retry-loop backoff state: decorrelated jitter (de-synchronizes a thundering herd of
@@ -130,9 +109,11 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		AssertRefSnapshotId requirement(transaction_data.initial_snapshot_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	} else if (current_snapshot && !transaction_data.alters.empty()) {
-		commit_state.table_change.requirements.push_back(CreateAssertRefSnapshotIdRequirement(*current_snapshot));
+		AssertRefSnapshotId requirement(current_snapshot->snapshot_id);
+		requirement.CreateRequirement(db, context, commit_state);
 	} else if (!current_snapshot && !transaction_data.alters.empty() && !has_assert_create) {
-		commit_state.table_change.requirements.push_back(CreateAssertNoSnapshotRequirement());
+		AssertRefSnapshotId requirement(nullopt);
+		requirement.CreateRequirement(db, context, commit_state);
 	}
 }
 

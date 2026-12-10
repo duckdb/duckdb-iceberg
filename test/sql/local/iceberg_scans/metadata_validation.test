@@ -68,6 +68,29 @@ SELECT count(*) FROM iceberg_scan('{TEST_DIR}/valid_metadata.json');
 ----
 0
 
+# A CRS-only geography keeps the supplied CRS and defaults the algorithm.
+foreach crs OGC:CRS84 srid:4326
+
+statement ok
+COPY (SELECT json_merge_patch(metadata_with_field(metadata_field('geography( {crs} )')), '{"format-version":3,"next-row-id":0}'))
+TO '{TEST_DIR}/geography_metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT type = 'geography({crs}, spherical)' FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
+----
+true
+
+endloop
+
+statement ok
+COPY (SELECT json_merge_patch(metadata_with_field(metadata_field('geography()')), '{"format-version":3,"next-row-id":0}'))
+TO '{TEST_DIR}/geography_metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
+----
+Invalid Configuration Error: Invalid geography type format: geography()
+
 # The transform parser is shared by partition specs and sort orders.
 foreach transform bucket bucket[] bucket[0] bucket[-1] bucket[1.5] bucket[1junk] bucket[1]junk bucket[2147483648] truncate truncate[] truncate[0] truncate[-1] truncate[1junk] truncate[999999999999999999999]
 
