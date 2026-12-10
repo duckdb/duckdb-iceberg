@@ -88,6 +88,7 @@ public:
 	//! Account for newly written content. Existing entries are not changes to the snapshot.
 	void AddManifestEntries(IcebergManifestContentType content, const vector<IcebergManifestEntry> &entries);
 	void RemoveManifestEntry(const IcebergManifestEntry &manifest_entry);
+	void RemoveDeletionVector(int64_t size, int64_t cardinality);
 	bool HasTotalFilesSize() const;
 	void SetTotalFilesSize(int64_t total_files_size);
 	const metrics_map_t &GetMetrics() const;
