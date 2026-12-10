@@ -24,6 +24,33 @@ static Value GetFieldIdValue(const IcebergColumnDefinition &column) {
 	return Value::STRUCT(std::move(values));
 }
 
+static void ValidateIdentifierField(const IcebergTableSchema &schema, int32_t field_id) {
+	auto index = schema.TryGetColumnIndexByFieldId(static_cast<idx_t>(field_id));
+	if (!index) {
+		throw InvalidConfigurationException("Iceberg identifier field %d does not exist in schema %d", field_id,
+		                                    schema.schema_id);
+	}
+	optional_ptr<const IcebergColumnDefinition> field = schema.columns[index->GetPrimaryIndex()].get();
+	for (auto &child_index : index->GetChildIndexes()) {
+		if (!field->required || field->type.id() != LogicalTypeId::STRUCT) {
+			throw InvalidConfigurationException("Iceberg identifier field %d has ancestor '%s' (field %d), "
+			                                    "which must be a required struct",
+			                                    field_id, field->name, field->id);
+		}
+		field = field->GetChild(child_index.GetPrimaryIndex());
+	}
+	if (!field->required) {
+		throw InvalidConfigurationException("Iceberg identifier field %d ('%s') must be required", field_id,
+		                                    field->name);
+	}
+	auto &type = field->type;
+	if (type.IsNested() || type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE ||
+	    type.id() == LogicalTypeId::SQLNULL) {
+		throw InvalidConfigurationException("Iceberg identifier field %d ('%s') cannot have type %s", field_id,
+		                                    field->name, type.ToString());
+	}
+}
+
 } // namespace
 
 shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_objects::Schema &schema) {
@@ -32,9 +59,6 @@ shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_ob
 		throw InvalidConfigurationException("Iceberg schema must have a non-negative 'schema-id'");
 	}
 	res->schema_id = *schema.object_1.schema_id;
-	if (schema.struct_type.fields.empty()) {
-		throw InvalidConfigurationException("Iceberg schema %d contains no fields", res->schema_id);
-	}
 	for (auto &field : schema.struct_type.fields) {
 		res->columns.push_back(IcebergColumnDefinition::ParseStructField(*field));
 	}
@@ -43,6 +67,9 @@ shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_ob
 	}
 	// Reject duplicate IDs before any reader or writer can build an ambiguous field mapping.
 	res->GetSourceIdMap();
+	for (auto field_id : res->identifier_field_ids) {
+		ValidateIdentifierField(*res, field_id);
+	}
 	return res;
 }
 

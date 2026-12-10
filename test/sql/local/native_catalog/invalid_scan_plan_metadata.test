@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/invalid_scan_plan_metadata.test
-# description: Reject corrupt server-planned file metadata before falling back to validated manifests
+# description: Fall back on recoverable server scan failures and propagate cancellation and server-only errors
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -54,6 +54,12 @@ statement ok
 CALL enable_logging(level=debug);
 
 statement ok
+CREATE MACRO plan_response(payload, status_code := 200) AS TABLE
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'POST', 'path', '/v1/namespaces/default/tables/invalid_scan_plan_metadata/plan',
+		'status', status_code, 'body', payload::JSON));
+
+statement ok
 CREATE TABLE scan_plan_patches (patch JSON);
 
 statement ok
@@ -73,9 +79,7 @@ SET VARIABLE planned_response = (
 );
 
 query I
-SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
-	json_object('method', 'POST', 'path', '/v1/namespaces/default/tables/invalid_scan_plan_metadata/plan',
-		'status', 200, 'body', getvariable('planned_response')));
+SELECT * FROM plan_response(getvariable('planned_response'));
 ----
 204
 
@@ -91,7 +95,7 @@ SELECT list(id ORDER BY id) FROM planned_catalog.default.invalid_scan_plan_metad
 
 query I
 SELECT count(*) > 0 FROM duckdb_logs()
-WHERE message.contains('Scan planning failed')
+WHERE log_level = 'WARNING' AND message.contains('Scan planning failed')
 	AND message.contains('Iceberg server-side scan-planning returned');
 ----
 true
@@ -111,10 +115,8 @@ endloop
 
 # A valid response is consumed successfully, proving the test reached server planning.
 query I
-SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
-	json_object('method', 'POST', 'path', '/v1/namespaces/default/tables/invalid_scan_plan_metadata/plan',
-		'status', 200, 'body', json_object('status', 'completed', 'file-scan-tasks',
-			[json_object('data-file', getvariable('planned_file'))])));
+SELECT * FROM plan_response(json_object('status', 'completed', 'file-scan-tasks',
+	[json_object('data-file', getvariable('planned_file'))]));
 ----
 204
 
@@ -140,6 +142,98 @@ true
 
 query I
 SELECT count(*) FROM duckdb_logs() WHERE message.contains('Scan planning failed');
+----
+0
+
+# A server cancellation reaches the query even though its local manifests are readable.
+query I
+SELECT * FROM plan_response('{"status":"cancelled"}');
+----
+204
+
+statement error
+SELECT id FROM planned_catalog.default.invalid_scan_plan_metadata;
+----
+INTERRUPT Error: Iceberg server-side scan planning was cancelled by the server
+
+# HTTP 406 explicitly delegates planning to the client and needs no warning.
+query I
+SELECT * FROM plan_response(NULL, 406);
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT list(id ORDER BY id) FROM planned_catalog.default.invalid_scan_plan_metadata;
+----
+[1, 2]
+
+query I
+SELECT count(*) FROM duckdb_logs() WHERE log_level = 'WARNING' AND message.contains('Scan planning failed');
+----
+0
+
+statement ok
+SET VARIABLE server_only_table = (
+	SELECT json_merge_patch(body::JSON, '{"config":{"scan-planning-mode":"server"}}')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/invalid_scan_plan_metadata', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'GET', 'path', '/v1/namespaces/default/tables/invalid_scan_plan_metadata',
+		'status', 200, 'body', getvariable('server_only_table')));
+----
+204
+
+statement error
+SELECT id FROM planned_catalog.default.invalid_scan_plan_metadata;
+----
+requires server-side scan planning, but the server declined the plan request (HTTP 406)
+
+# A failed POST on a server-only table preserves the error from the planner.
+query I
+SELECT * FROM plan_response('{"status":"failed","error":{"type":"PlanningError","code":500,"message":"catalog could not plan this snapshot"}}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SELECT id FROM planned_catalog.default.invalid_scan_plan_metadata;
+----
+Invalid Input Error: catalog could not plan this snapshot
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'POST' AND request.url LIKE '%/tables/invalid_scan_plan_metadata/plan';
+----
+true
+
+# The same response stays installed. Pending changes must prevent the POST entirely.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO planned_catalog.default.invalid_scan_plan_metadata VALUES (3, 0.0);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SELECT id FROM planned_catalog.default.invalid_scan_plan_metadata;
+----
+requires server-side scan planning, but the table has pending changes in this transaction
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'POST' AND request.url LIKE '%/tables/invalid_scan_plan_metadata/plan';
 ----
 0
 

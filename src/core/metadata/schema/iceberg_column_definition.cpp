@@ -260,6 +260,9 @@ IcebergColumnDefinition::ParseStructField(const rest_api_objects::StructField &f
 		res->type = LogicalType::VARIANT();
 	} else if (type.primitive_type) {
 		res->type = ParsePrimitiveType(*type.primitive_type);
+		if (field.required && res->type.id() == LogicalTypeId::SQLNULL) {
+			throw InvalidConfigurationException("Iceberg field '%s' of type unknown must be optional", field.name);
+		}
 	} else if (type.struct_type) {
 		auto &struct_type = *type.struct_type;
 		child_list_t<LogicalType> struct_children;
