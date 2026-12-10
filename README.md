@@ -106,7 +106,7 @@ Catalog-backed tests and test-data generation have additional requirements:
 - Python 3 and the packages in `scripts/requirements.txt`
 - Java compatible with the selected PySpark runtime
 - Docker and Docker Compose for the local REST catalogs
-- Git for catalog repositories cloned under `.catalogs/`
+- Git for the Lakekeeper, Nessie, and Polaris repositories
 
 The catalog data targets create `.venv-spark4` and install the pinned Python requirements automatically. `make install_requirements` installs those requirements into the currently active Python environment instead.
 
@@ -186,10 +186,14 @@ The catalog targets start local services, generate compatible Iceberg test data,
 | Apache Gravitino | `make gravitino` | `make gravitino-data` | Uses the standalone Gravitino REST server and SeaweedFS Compose setup in `scripts/gravitino/`; may add `seaweedfs` to `/etc/hosts` with `sudo` |
 | Lakekeeper | `make lakekeeper` | `make lakekeeper-data` | Clones a pinned revision, applies the repository patch, and may add `seaweedfs` to `/etc/hosts` with `sudo` |
 | Nessie | `make nessie` | `make nessie-data` | Uses Nessie's `catalog-auth-s3` Compose setup |
-| Apache Polaris | `make polaris` | `make polaris-data` | Clones the `release/1.4.x` branch and uses its RustFS quickstart |
+| Apache Polaris | `make polaris` | `make polaris-data` | Uses the RustFS quickstart from a pinned revision |
 | Test-only v2/v3 mock | `make mock` | Not required | Python standard library and local warehouse; [SQL testing and skip policy](scripts/mock_rest_catalog/README.md) |
 
-Starting a catalog stops the catalog currently named in `.catalogs/.active_catalog`. To stop one explicitly, use `make <catalog>-stop`. Catalog clones, runtime state, and generated data are kept in ignored directories.
+Lakekeeper, Nessie, and Polaris checkouts live under `~/.duckdb-iceberg/catalogs/`. Worktrees share a checkout when they use the same upstream commit and Compose patch. Use `make -s <catalog>-repo-dir` to print its path, or set `CATALOG_REPOS_DIR` to choose another root.
+
+`make <catalog>-clone` creates the shared checkout on first use. To reuse an existing `.catalogs/<catalog>` clone, move it to the printed path while its services are stopped and after verifying that its commit and patch match.
+
+Each worktree keeps its active-catalog marker, mock runs, and generated test data locally. Starting a catalog stops the one named in that worktree's `.catalogs/.active_catalog`. The Docker services use fixed host ports, so stop the running catalog with `make <catalog>-stop` before switching to another worktree's catalog.
 
 To generate only the data needed by one registered generator, pass a pytest `-k` expression through `TEST`:
 

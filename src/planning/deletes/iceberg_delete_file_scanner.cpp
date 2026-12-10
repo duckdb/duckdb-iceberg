@@ -7,6 +7,7 @@
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -199,6 +200,22 @@ private:
 	DataChunk result;
 };
 
+//! A DATE promoted to a timestamp is read as UNION(date, timestamp) (BuildEqualityDeleteSchema). Every row of one
+//! delete file has the same member, including typed NULLs, and an absent column is entirely NULL, so the member of
+//! the first row supplies the file's keys in the type the file wrote them in.
+static void UnionMembersAsKeys(DataChunk &fields, DataChunk &result) {
+	for (auto &values : fields.data) {
+		if (values.GetType().id() == LogicalTypeId::UNION) {
+			union_tag_t tag = 0;
+			UnionVector::TryGetTag(values, 0, tag);
+			result.data.emplace_back(Vector::Ref(UnionVector::GetMember(values, tag)));
+		} else {
+			result.data.emplace_back(Vector::Ref(values));
+		}
+	}
+	result.SetCardinalityUnsafe(fields.size());
+}
+
 static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
                                    const IcebergDeleteScanEntry &scan_entry, IcebergEqualityDeleteFile &delete_file,
                                    DataChunk &source, EqualityDeleteFieldReader &field_reader) {
@@ -208,7 +225,8 @@ static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
 		return;
 	}
 
-	auto &result = field_reader.Read(source);
+	DataChunk result;
+	UnionMembersAsKeys(field_reader.Read(source), result);
 	auto &equality_values = delete_file.equality_values;
 	if (data_file.record_count < 0) {
 		throw InvalidConfigurationException("Equality delete file '%s' has a negative record count",
@@ -235,6 +253,35 @@ static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
 		}
 	}
 	equality_values.Append(result, VectorAppendMode::ERROR_ON_NO_SPACE);
+}
+
+//! A field promoted from DATE to a timestamp is read as UNION(date, timestamp): the two types have different ranges,
+//! so each delete file's keys keep the type it wrote them in and a historical date need never be converted to
+//! nanoseconds
+static void MarkDatePromotedFields(const IcebergTableMetadataSchemas &schemas,
+                                   vector<MultiFileColumnDefinition> &columns) {
+	for (auto &column : columns) {
+		if (!column.children.empty()) {
+			MarkDatePromotedFields(schemas, column.children);
+			continue;
+		}
+		if (column.identifier.IsNull()) {
+			continue;
+		}
+		auto type_id = column.type.id();
+		if (type_id != LogicalTypeId::TIMESTAMP && type_id != LogicalTypeId::TIMESTAMP_NS) {
+			continue;
+		}
+		auto field_id = column.GetIdentifierFieldId();
+		bool had_date = false;
+		schemas.ForEachSchema([&](const IcebergTableSchema &schema) {
+			auto field = schema.TryGetColumnByFieldId(field_id);
+			had_date |= field && field->type.id() == LogicalTypeId::DATE;
+		});
+		if (had_date) {
+			column.type = LogicalType::UNION({{"date", LogicalType::DATE}, {"timestamp", column.type}});
+		}
+	}
 }
 
 static vector<MultiFileColumnDefinition>
@@ -267,6 +314,7 @@ BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
 			}
 		}
 	}
+	MarkDatePromotedFields(schemas, schema);
 	for (auto &column : schema) {
 		IcebergEqualityDeleteColumns::FinalizeColumn(column);
 	}

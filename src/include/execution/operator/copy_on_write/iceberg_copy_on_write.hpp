@@ -62,6 +62,11 @@ class PhysicalPlanGenerator;
 //! The cross products with `merged` make the MERGE run, and stage its own files, before the collections are read.
 //! The rewrite writes only the kept rows; more positions than touched - kept means a row was matched more than once.
 struct IcebergCopyOnWrite {
+	//! Whether the plan of a DELETE or UPDATE is the scan of its table alone: no filter and no join. Every file with a
+	//! live row is then replaced whole, without reading the table again: a DELETE drops the files, an UPDATE writes
+	//! the new version of every row from its own scan. That is cheaper than merge-on-read too, which would write a
+	//! delete file covering every row, so a merge-on-read table plans such a statement here as well.
+	static bool RewritesWholeFiles(LogicalOperator &match_plan);
 	static PhysicalOperator &PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
 	                                    IcebergTableSchemaVersion &table);
 	static PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,

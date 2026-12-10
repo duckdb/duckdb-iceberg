@@ -45,7 +45,7 @@ void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data, 
 void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergTable &table_info, const char *function_name,
                                    bool allow_format_upgrade) {
 	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
-	auto state = transaction.GetLatestTableState(table_info.GetTableKey());
+	auto state = transaction.GetLatestTableState(table_info.GetEntryId());
 	if (!state || state->IsMissing() || !state->GetInfo().transaction_data) {
 		return;
 	}

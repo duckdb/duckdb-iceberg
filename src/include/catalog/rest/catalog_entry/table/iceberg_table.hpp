@@ -1,5 +1,6 @@
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
@@ -80,9 +81,7 @@ public:
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);
 
-	//! Catalog-local identity shared by table and view lookups.
-	static string GetTableKey(const vector<string> &namespace_items, const string &table_name);
-	string GetTableKey() const;
+	IcebergEntryId GetEntryId() const;
 	IcebergTableMetadata CreateMetadataFromLog(ClientContext &context, timestamp_ms_t transaction_start_ms,
 	                                           timestamp_ms_t metadata_cutoff_ms) const;
 	// With metadata-log enabled, reconstruct table state at transaction start plus the clock-skew allowance.

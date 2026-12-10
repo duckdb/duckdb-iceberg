@@ -662,8 +662,10 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 		auto &alter = irc_transaction.GetOrCreateAlter();
 		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where a DELETE is refused
-		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
+		//! V1 tables continue below, where a DELETE is refused. Without a predicate, merge-on-read drops the files too.
+		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
+		                                            (table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
+		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
 			table_entry.table_info.VerifyWriteEncryptionSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];

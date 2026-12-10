@@ -50,6 +50,19 @@ CALL iceberg_rewrite_data_files('my_datalake.default.written_files_operations');
 statement ok
 DELETE FROM my_datalake.default.written_files_operations WHERE id = 3;
 
+# Whole-file updates report their replacement files as UPDATE in either write mode.
+foreach mode merge-on-read copy-on-write
+
+statement ok
+ALTER TABLE my_datalake.default.written_files_operations SET ('write.update.mode' = '{mode}');
+
+query I
+UPDATE my_datalake.default.written_files_operations SET v = v + 1;
+----
+4
+
+endloop
+
 query TII
 SELECT operation, sum(record_count), count(DISTINCT query_id)
 FROM temp.main.iceberg_written_files GROUP BY operation ORDER BY operation;
@@ -60,7 +73,7 @@ INSERT	3	1
 MERGE_INSERT	1	1
 MERGE_UPDATE	1	1
 REWRITE_DATA_FILES	5	1
-UPDATE	1	1
+UPDATE	9	3
 
 query TT
 SELECT DISTINCT typeof(operation), typeof(written_at) FROM temp.main.iceberg_written_files;
@@ -106,10 +119,10 @@ SELECT count(*) FROM (
 query II
 SELECT id, v FROM my_datalake.default.written_files_operations ORDER BY id;
 ----
-0	0
-1	11
-2	22
-5	55
+0	2
+1	13
+2	24
+5	57
 
 statement ok
 DELETE FROM temp.main.iceberg_written_files;

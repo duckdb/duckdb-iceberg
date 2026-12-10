@@ -100,19 +100,19 @@ public:
 	void DoSchemaPropertyUpdates(ClientContext &context);
 	void DoViewCreates(ClientContext &context);
 	void DoViewDeletes(ClientContext &context);
-	void InvalidateViewEntry(const string &view_key);
+	void InvalidateViewEntry(const IcebergEntryId &view_id);
 	IcebergCatalog &GetCatalog();
 	//! LoadTable requests scheduled ahead of binding for the tables a query references, created on first use
 	IcebergTablePrefetch &GetTablePrefetch(ClientContext &context);
 	optional_ptr<IcebergTablePrefetch> TryGetTablePrefetch();
 	void DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void DoSingleTableCommitUpdates(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
-	optional_ptr<IcebergTransactionTableState> GetLatestTableState(const string &table_key);
+	optional_ptr<IcebergTransactionTableState> GetLatestTableState(const IcebergEntryId &table_id);
 	IcebergTransactionTableState &SetCatalogTableState(shared_ptr<IcebergTable> table);
-	IcebergTransactionTableState &SetTransactionTableState(const string &table_key, IcebergTable &&table,
+	IcebergTransactionTableState &SetTransactionTableState(const IcebergEntryId &table_id, IcebergTable &&table,
 	                                                       IcebergTableStatus status);
 	IcebergTransactionTableState &GetOrCreateTransactionTableState(const IcebergTable &table);
-	IcebergTransactionTableState &SetLatestTableState(const string &table_key, IcebergTableStatus status);
+	IcebergTransactionTableState &SetLatestTableState(const IcebergEntryId &table_id, IcebergTableStatus status);
 	bool StartedBefore(timestamp_ms_t timestamp_ms) const;
 	IcebergTransactionAlterUpdate &GetOrCreateAlter();
 	IcebergTable &DeleteTable(IcebergTable &table);
@@ -124,8 +124,7 @@ public:
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
 	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
 	//! Register a table the catalog created without stage-create, which exists there ahead of the commit.
-	void TableCreatedInCatalog(const string &table_key, const vector<string> &namespace_items, const string &name,
-	                           shared_ptr<const IcebergLoadTableResponse> created);
+	void TableCreatedInCatalog(IcebergEntryId id, shared_ptr<const IcebergLoadTableResponse> created);
 
 public:
 	//! Set while a MERGE INTO is planned: its UPDATE and DELETE actions are governed by write.merge.mode, not by
@@ -142,8 +141,8 @@ private:
 	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
 	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
 	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
-	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update, const unordered_set<string> &table_keys,
-	                        ClientContext &context);
+	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update,
+	                        const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids, ClientContext &context);
 	void CleanupFiles();
 	//! Drop the tables registered through TableCreatedInCatalog, when the transaction does not commit.
 	void DropCreatedTables();
@@ -154,9 +153,7 @@ private:
 	bool commit_state_unknown = false;
 
 	struct CreatedTable {
-		string table_key;
-		vector<string> namespace_items;
-		string name;
+		IcebergEntryId id;
 		//! The catalog's response to the create request
 		shared_ptr<const IcebergLoadTableResponse> created;
 	};
@@ -178,27 +175,22 @@ public:
 	//! alive when a transaction creates a schema after referencing a stale entry with the same name.
 	IcebergPendingSchemaCreates created_schemas;
 	//! Tables referenced by this transaction that have to stay alive for the duration of the transaction.
-	unordered_map<string, shared_ptr<IcebergTable>> tables;
+	unordered_map<IcebergEntryId, shared_ptr<IcebergTable>, IcebergEntryIdHash> tables;
 	//! The visible state of every resolved table in this transaction.
-	unordered_map<string, IcebergTransactionTableState> current_table_data;
+	unordered_map<IcebergEntryId, IcebergTransactionTableState, IcebergEntryIdHash> current_table_data;
 	//! Declared after the schema and table states so update references are destroyed before the referenced states.
 	IcebergTransactionUpdate transaction_update;
 
 	//! views that have been created in this transaction, to be committed on commit.
-	//! keyed by view_key (schema_namespace + view_name)
-	unordered_map<string, unique_ptr<CreateViewInfo>> created_views;
+	unordered_map<IcebergEntryId, unique_ptr<CreateViewInfo>, IcebergEntryIdHash> created_views;
 	//! Resolved views belong to this transaction, never to the shared schema cache.
-	unordered_map<string, unique_ptr<ViewCatalogEntry>> views;
+	unordered_map<IcebergEntryId, unique_ptr<ViewCatalogEntry>, IcebergEntryIdHash> views;
 	//! Keep replaced entries alive for statements already bound in this transaction.
 	vector<unique_ptr<ViewCatalogEntry>> retired_views;
 	//! Catalog view listings, keyed by schema name, with transaction-local lifetime.
 	unordered_map<string, unordered_set<string>> listed_views;
 	//! views that have been deleted in this transaction, to be deleted on commit.
-	struct DeletedViewInfo {
-		vector<string> namespace_items;
-		string view_name;
-	};
-	unordered_map<string, DeletedViewInfo> deleted_views;
+	unordered_set<IcebergEntryId, IcebergEntryIdHash> deleted_views;
 
 	unordered_set<string> deleted_schemas;
 
