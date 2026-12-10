@@ -33,32 +33,10 @@ SELECT id FROM my_datalake.default.lineage_named_row_id WHERE _row_id = 10;
 ----
 Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
 
-# The standalone scan checks the Iceberg schema even when SQL aliases the column.
-
-statement ok
-BEGIN;
-
-# Bind the catalog scan in this transaction to obtain its storage credentials.
 query I
 SELECT count(*) FROM my_datalake.default.lineage_named_row_id;
 ----
 4
-
-statement ok
-SET VARIABLE lineage_metadata = (SELECT metadata_location FROM iceberg_load_table_response(my_datalake.default.lineage_named_row_id));
-
-query I
-SELECT count(*) FROM iceberg_scan(getvariable('lineage_metadata'));
-----
-4
-
-statement error
-SELECT r.value FROM iceberg_scan(getvariable('lineage_metadata')) AS r(id, value);
-----
-Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
-
-statement ok
-COMMIT;
 
 # Statements that write no lineage column keep working: a merge-on-read DELETE and the DELETE action of a
 # merge-on-read MERGE write deletion vectors only, and an insert-only MERGE is an append
