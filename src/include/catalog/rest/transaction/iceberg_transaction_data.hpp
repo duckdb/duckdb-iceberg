@@ -47,6 +47,10 @@ public:
 	                       bool merge_action = false);
 	void AddUpdateSnapshot(partitioned_manifest_entry_map_t &&delete_files, vector<IcebergManifestEntry> &&data_files,
 	                       IcebergManifestDeletes &&altered_manifests, bool merge_action = false);
+	//! A REPLACE snapshot that removes 'replaced_files' (delete files) and adds 'delete_files', whose entries carry
+	//! explicit data sequence numbers. 'delete_files' may be empty: then the snapshot only removes files.
+	void AddRewriteDeletesSnapshot(partitioned_manifest_entry_map_t &&delete_files,
+	                               IcebergManifestDeletes &&replaced_files);
 	//! INSERT OVERWRITE: one snapshot that removes 'replaced_files' and adds 'data_files', a DELETE without data
 	//! files. 'replace_partitions' marks the snapshot of a dynamic overwrite. 'manifest_list' is the manifest list of
 	//! the table's snapshot, which the caller read to find the replaced files: it is not read again.
@@ -80,6 +84,8 @@ private:
 	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
 	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
+	void AddDeleteFileSnapshot(IcebergSnapshotOperationType operation, partitioned_manifest_entry_map_t &&delete_files,
+	                           IcebergManifestDeletes &&altered_manifests, bool merge_action);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
 	void AddSnapshotUpdate(unique_ptr<IcebergAddSnapshot> add_snapshot, IcebergManifestDeletes &&altered_manifests,
 	                       bool merge_action);
@@ -139,7 +145,8 @@ public:
 	//! Whether this transaction rolls main back (TableRollbackToSnapshot)
 	bool rolls_back = false;
 	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
-	bool has_maintenance_rewrite = false;
+	//! What a maintenance rewrite staged in this transaction rewrote ("data files", "delete files"); empty if none
+	string maintenance_rewrite;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.
 	bool contains_merge = false;
 	//! An INSERT OVERWRITE chose the files it replaces against the snapshot it read: its commit can't be re-applied.

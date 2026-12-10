@@ -2,6 +2,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "maintenance/maintenance_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/rewrite_data_files_operator.hpp"
@@ -31,22 +33,7 @@ namespace duckdb {
 
 namespace {
 
-constexpr int64_t MIN_TARGET_FILE_SIZE_BYTES = 100;
-
-static int64_t ParseByteSizeNamedParameter(const Value &value, const char *parameter_name) {
-	if (value.type().id() == LogicalTypeId::VARCHAR) {
-		idx_t parsed_value;
-		auto error = StringUtil::TryParseFormattedBytes(StringValue::Get(value), parsed_value);
-		if (!error.empty()) {
-			throw InvalidInputException("iceberg_rewrite_data_files: invalid '%s': %s", parameter_name, error);
-		}
-		if (parsed_value > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
-			throw InvalidInputException("iceberg_rewrite_data_files: '%s' is too large", parameter_name);
-		}
-		return static_cast<int64_t>(parsed_value);
-	}
-	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-}
+constexpr const char *REWRITE_DATA_FILES_NAME = "iceberg_rewrite_data_files";
 
 //! A count bound as BIGINT would round a fractional argument (e.g. -0.4 becomes 0), so the original value is checked
 //! for a finite whole number before it is narrowed.
@@ -77,21 +64,21 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 		auto opt = StringUtil::Lower(kv.first.GetIdentifierName());
 		auto &val = kv.second;
 		if (opt == "target_file_size_bytes") {
-			auto target = ParseByteSizeNamedParameter(val, "target_file_size_bytes");
+			auto target = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "target_file_size_bytes");
 			if (target <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'target_file_size_bytes' must be > 0 bytes, got %lld", target);
 			}
 			result.target_file_size_bytes = target;
 		} else if (opt == "min_file_size_bytes") {
-			auto min_size = ParseByteSizeNamedParameter(val, "min_file_size_bytes");
+			auto min_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "min_file_size_bytes");
 			if (min_size < 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'min_file_size_bytes' must be >= 0 bytes, got %lld", min_size);
 			}
 			result.min_file_size_bytes = min_size;
 		} else if (opt == "max_file_size_bytes") {
-			auto max_size = ParseByteSizeNamedParameter(val, "max_file_size_bytes");
+			auto max_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "max_file_size_bytes");
 			if (max_size <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'max_file_size_bytes' must be > 0 bytes, got %lld", max_size);
@@ -145,29 +132,8 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			result.output_spec_id = val.GetValue<int32_t>();
 		}
 	}
-	if (result.min_file_size_bytes && result.max_file_size_bytes &&
-	    result.min_file_size_bytes.value() > result.max_file_size_bytes.value()) {
-		throw InvalidInputException(
-		    "iceberg_rewrite_data_files: 'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
-		    result.min_file_size_bytes.value(), result.max_file_size_bytes.value());
-	}
-	//! When the caller sets the target, compare it with any explicit threshold. Defaults are 75% and 180%
-	//! of the target, so an omitted threshold cannot violate the Spark ordering.
-	if (result.target_file_size_bytes) {
-		auto target = result.target_file_size_bytes.value();
-		auto min_size = result.min_file_size_bytes ? result.min_file_size_bytes.value() : (target * 3) / 4;
-		auto max_size = result.max_file_size_bytes ? result.max_file_size_bytes.value() : (target * 9) / 5;
-		if (target <= min_size) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be > "
-			                            "'min_file_size_bytes' (%lld)",
-			                            target, min_size);
-		}
-		if (target >= max_size) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be < "
-			                            "'max_file_size_bytes' (%lld)",
-			                            target, max_size);
-		}
-	}
+	RewriteFileSizeBounds::Validate(REWRITE_DATA_FILES_NAME, result.target_file_size_bytes, result.min_file_size_bytes,
+	                                result.max_file_size_bytes, false);
 	return result;
 }
 

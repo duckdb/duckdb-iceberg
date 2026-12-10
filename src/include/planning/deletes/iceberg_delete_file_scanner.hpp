@@ -40,6 +40,10 @@ struct IcebergDeleteFileLoadState {
 	ErrorData error;
 	shared_ptr<IcebergEqualityDeleteFile> equality_delete;
 	position_delete_map_t positional_deletes;
+	//! Set when a Parquet position delete file is read: its rows, duplicates included, and whether it has the optional
+	//! 'row' column with the values of the deleted rows.
+	idx_t rows_read = 0;
+	bool has_row_column = false;
 	//! The read tasks of the claim this delete file is part of, until the file was read. Set by the claiming
 	//! worker before the load is visible to other workers, guarded by lock afterwards.
 	shared_ptr<TaskExecutor> read_tasks;

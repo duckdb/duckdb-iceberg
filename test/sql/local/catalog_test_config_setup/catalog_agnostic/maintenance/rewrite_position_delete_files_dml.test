@@ -1,0 +1,96 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_dml.test
+# description: iceberg_rewrite_position_delete_files rewrites the delete files of DELETE, UPDATE and MERGE, on a table with a bucket partition and NULL partition values
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_dml;
+
+statement ok
+create table my_datalake.default.rewrite_pd_dml (id INTEGER, p VARCHAR, v VARCHAR) with ('format-version' = 2);
+
+statement ok
+alter table my_datalake.default.rewrite_pd_dml set partitioned by (bucket(2, id), p);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_dml
+select i, case when i % 2 = 0 then 'x' else NULL end, 'v' || i from range(1, 21) t(i);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_dml where id in (1, 2);
+
+statement ok
+update my_datalake.default.rewrite_pd_dml set v = 'u' || id where id in (3, 4, 5, 6);
+
+statement ok
+merge into my_datalake.default.rewrite_pd_dml t using (select range::INTEGER as id from range(7, 11)) s on t.id = s.id
+when matched and t.id % 4 = 0 then delete
+when matched then update set v = 'm' || t.id;
+
+statement ok
+delete from my_datalake.default.rewrite_pd_dml where id in (11, 12, 13, 14);
+
+statement ok
+set variable pd_rows = (select list((id, p, v) order by id) from my_datalake.default.rewrite_pd_dml);
+
+query II
+select count(*), count(*) filter (where p is null) from my_datalake.default.rewrite_pd_dml;
+----
+13	7
+
+# Every statement wrote file-scoped delete files, so several of them can hold deletes for one data file.
+statement ok
+set variable pd_before = (
+    select {files: count(*), bytes: sum(file_size_in_bytes), records: sum(record_count),
+            data_files: count(distinct referenced_data_file)}
+    from iceberg_files(my_datalake.default.rewrite_pd_dml) where content = 1
+);
+
+query I
+select getvariable('pd_before').files > getvariable('pd_before').data_files;
+----
+true
+
+statement ok
+set variable pd_result = (
+    select {rewritten_files: rewritten_delete_files_count, added_files: added_delete_files_count,
+            rewritten_bytes: rewritten_bytes_count, added_bytes: added_bytes_count}
+    from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_dml', rewrite_all => true)
+);
+
+# Every delete file is rewritten into one file per data file. No record is dangling, so all are kept.
+query IIII
+select getvariable('pd_result').rewritten_files = getvariable('pd_before').files,
+       getvariable('pd_result').rewritten_bytes = getvariable('pd_before').bytes,
+       getvariable('pd_result').added_files = getvariable('pd_before').data_files,
+       getvariable('pd_result').added_bytes = (
+           select sum(file_size_in_bytes) from iceberg_files(my_datalake.default.rewrite_pd_dml) where content = 1);
+----
+true	true	true	true
+
+query III
+select count(*) = count(distinct referenced_data_file), bool_and(referenced_data_file is not null),
+       sum(record_count) = getvariable('pd_before').records
+from iceberg_files(my_datalake.default.rewrite_pd_dml) where content = 1;
+----
+true	true	true
+
+# Each output is in the partition of its data file, the NULL values of p included.
+query II
+select bool_and(d.partition is not distinct from f.partition), count(*) filter (where d.partition.p is null) > 0
+from iceberg_files(my_datalake.default.rewrite_pd_dml) d
+join iceberg_files(my_datalake.default.rewrite_pd_dml) f on f.content = 0 and f.file_path = d.referenced_data_file
+where d.content = 1;
+----
+true	true
+
+query I
+select list((id, p, v) order by id) = getvariable('pd_rows') from my_datalake.default.rewrite_pd_dml;
+----
+true
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_dml;

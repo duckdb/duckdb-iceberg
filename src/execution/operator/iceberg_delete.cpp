@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"
+#include "execution/helpers/iceberg_position_delete_writer.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
 
@@ -214,80 +215,10 @@ vector<data_t> IcebergDelete::SerializeDeletionVector(const set<idx_t> &sorted_d
 IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &context, const string &filename,
                                                                IcebergDeleteFileInfo delete_file,
                                                                const set<idx_t> &sorted_deletes) const {
-	auto delete_file_path = delete_file.file_name;
-	auto info = make_uniq<CopyInfo>();
-	info->file_path = delete_file_path;
-	info->format = "parquet";
-	info->is_from = false;
+	IcebergPositionDeleteWriter writer(context, table.table_info.GetMetadata(), delete_file.file_name);
+	writer.AddDeletes(filename, sorted_deletes);
+	auto &stats = writer.Finalize();
 
-	// generate the field ids to be written by the parquet writer
-	// these field ids follow icebergs ids and names for the delete files
-	child_list_t<Value> values;
-	values.emplace_back("file_path", Value::INTEGER(MultiFileReader::DELETE_FILE_PATH_FIELD_ID));
-	values.emplace_back("pos", Value::INTEGER(MultiFileReader::DELETE_POS_FIELD_ID));
-	auto field_ids = Value::STRUCT(std::move(values));
-	vector<Value> field_input;
-	field_input.push_back(std::move(field_ids));
-	info->options["field_ids"] = std::move(field_input);
-
-	auto codec = table.table_info.GetMetadata().GetDeleteCompressionCodec();
-	if (!codec.empty()) {
-		info->options["codec"].emplace_back(codec);
-	}
-
-	vector<string> names_to_write {"file_path", "pos"};
-	vector<LogicalType> types_to_write {LogicalType::VARCHAR, LogicalType::BIGINT};
-
-	auto &copy_fun = IcebergUtils::GetCopyFunction(context, "parquet");
-	CopyFunctionBindInput bind_input(*info);
-
-	auto function_data =
-	    copy_fun.function.copy_to_bind(context, bind_input, StringsToIdentifiers(names_to_write), types_to_write);
-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
-
-	// generate the physical copy to file
-	auto copy_return_types = GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);
-	PhysicalPlan plan(Allocator::Get(context));
-
-	ThreadContext thread_context(context);
-	ExecutionContext execution_context(context, thread_context, nullptr);
-	auto copy_local_state = copy_fun.function.copy_to_initialize_local(execution_context, *function_data);
-
-	CopyFunctionFileStatistics stats;
-	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
-
-	// run the copy to file
-	vector<LogicalType> write_types;
-	write_types.push_back(LogicalType::VARCHAR);
-	write_types.push_back(LogicalType::BIGINT);
-
-	DataChunk write_chunk;
-	write_chunk.Initialize(context, write_types);
-	// the first vector is constant (the file name)
-	Value filename_val(filename);
-	write_chunk.data[0].Reference(filename_val, count_t(STANDARD_VECTOR_SIZE));
-
-	idx_t row_count = 0;
-	auto row_data = FlatVector::GetDataMutable<int64_t>(write_chunk.data[1]);
-	for (auto &row_idx : sorted_deletes) {
-		row_data[row_count++] = NumericCast<int64_t>(row_idx);
-		if (row_count >= STANDARD_VECTOR_SIZE) {
-			write_chunk.SetChildCardinality(row_count);
-			copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
-			                               write_chunk);
-			row_count = 0;
-		}
-	}
-	if (row_count > 0) {
-		write_chunk.SetChildCardinality(row_count);
-		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
-		                               write_chunk);
-	}
-
-	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
-	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
-
-	delete_file.file_name = delete_file_path;
 	delete_file.file_format = "parquet";
 	delete_file.delete_count = stats.row_count;
 	delete_file.file_size_bytes = stats.file_size_bytes;
@@ -302,7 +233,7 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg DELETE, wrote positional_delete_file '%s' for data_file '%s', delete_count=%llu, "
 	           "file_size=%llu bytes",
-	           delete_file_path, filename, stats.row_count, stats.file_size_bytes);
+	           delete_file.file_name, filename, stats.row_count, stats.file_size_bytes);
 	return delete_file;
 }
 
@@ -313,34 +244,6 @@ static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergD
 }
 
 namespace {
-
-string DeleteFilePath(FileSystem &fs, const string &filename, const string &format) {
-	// External writers can use forward slashes for Windows paths. Normalize only
-	// the output directory; delete matching must retain the original data-file path.
-	auto normalized_filename = fs.ConvertSeparators(filename);
-	auto last_sep = normalized_filename.rfind(fs.PathSeparator(normalized_filename));
-	if (last_sep == string::npos) {
-		throw InvalidConfigurationException("Cannot create valid file path for delete file");
-	}
-	// A shared Puffin file lives beside its first data file. Each blob retains its own partition in the manifest.
-	return fs.JoinPath(normalized_filename.substr(0, last_sep + 1),
-	                   UUID::ToString(UUID::GenerateRandomUUID()) + "-deletes." + format);
-}
-
-idx_t DeleteTargetFileSize(const IcebergTableMetadata &metadata) {
-	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
-	auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find(PROPERTY);
-	if (entry == properties.end()) {
-		return 64ULL * 1024 * 1024;
-	}
-	int64_t size;
-	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
-		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
-		                            entry->second);
-	}
-	return static_cast<idx_t>(size);
-}
 
 IcebergPuffinBlobMetadata DeletionVectorMetadata(const IcebergDeleteFileInfo &file) {
 	IcebergPuffinBlobMetadata metadata;
@@ -383,8 +286,9 @@ public:
 		auto &context = event->GetClientContext();
 		context.InterruptCheck();
 		auto &fs = FileSystem::GetFileSystem(context);
-		IcebergPuffinWriter writer(fs, DeleteFilePath(fs, inputs[0].get().delete_file.data_file_path, "puffin"),
-		                           context);
+		IcebergPuffinWriter writer(
+		    fs, IcebergPositionDeleteWriter::DeleteFilePath(fs, inputs[0].get().delete_file.data_file_path, "puffin"),
+		    context);
 		for (auto &entry : inputs) {
 			context.InterruptCheck();
 			auto &input = entry.get();
@@ -498,7 +402,7 @@ public:
 
 	void Schedule() override {
 		if (op.table.table_info.GetMetadata().iceberg_version >= 3) {
-			target_file_size = DeleteTargetFileSize(op.table.table_info.GetMetadata());
+			target_file_size = op.table.table_info.GetMetadata().GetDeleteTargetFileSize();
 		}
 		vector<shared_ptr<Task>> tasks;
 		idx_t index = 0;
@@ -585,7 +489,8 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 	delete_file.partition_info = multi_file_list->GetScanPlanner().GetPartitionForDataFile(filename);
 
 	if (!write_deletion_vector) {
-		delete_file.file_name = DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
+		delete_file.file_name =
+		    IcebergPositionDeleteWriter::DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
 		result.delete_file = WritePositionalDeleteFile(context, filename, std::move(delete_file), sorted_deletes);
 	} else {
 		result.deletion_vector = SerializeDeletionVector(sorted_deletes);

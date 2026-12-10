@@ -321,6 +321,10 @@ BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
 	return schema;
 }
 
+//! The reserved field id of the 'row' column a position delete file can have, next to 'file_path'
+//! (MultiFileReader::DELETE_FILE_PATH_FIELD_ID) and 'pos' (MultiFileReader::DELETE_POS_FIELD_ID).
+constexpr int32_t DELETE_ROW_FIELD_ID = 2147483544;
+
 static vector<MultiFileColumnDefinition> BuildPositionalDeleteSchema() {
 	vector<MultiFileColumnDefinition> schema;
 	MultiFileColumnDefinition file_path("file_path", LogicalType::VARCHAR);
@@ -433,6 +437,15 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		}
 		auto &scan_entry = scan_entries[file_idx].get();
 		if (content == IcebergManifestEntryContentType::POSITION_DELETES) {
+			auto &load = *scan_entry.load;
+			if (load.rows_read == 0) {
+				for (const auto &column : multi_file_local_state.job->reader->GetColumns()) {
+					if (!column.identifier.IsNull() && column.GetIdentifierFieldId() == DELETE_ROW_FIELD_ID) {
+						load.has_row_column = true;
+					}
+				}
+			}
+			load.rows_read += result.size();
 			ScanPositionalDeleteFile(context, scan_entry, result);
 		} else {
 			ScanEqualityDeleteFile(context, scan_entry, equality_delete_files[file_idx].get(), result,

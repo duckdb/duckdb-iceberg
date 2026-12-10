@@ -53,6 +53,7 @@ private:
 	static TableFunctionSet GetIcebergExpireSnapshotsFunction();
 	static TableFunctionSet GetIcebergRemoveOrphanFilesFunction();
 	static TableFunctionSet GetIcebergRewriteDataFilesFunction();
+	static TableFunctionSet GetIcebergRewritePositionDeleteFilesFunction();
 	static TableFunctionSet GetIcebergRollbackToSnapshotFunction();
 	static TableFunctionSet GetIcebergMoveColumnFunction();
 };
