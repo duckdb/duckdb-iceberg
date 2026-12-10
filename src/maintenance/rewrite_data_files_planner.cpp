@@ -382,32 +382,6 @@ void CollectUnpartitionedCandidates(RewriteBucket &bucket, const vector<IcebergM
 	}
 }
 
-//! Canonical partition key used by the bin-packer.
-string PartitionBucketKey(const vector<IcebergPartitionInfo> &partition_info) {
-	if (partition_info.empty()) {
-		return "";
-	}
-	vector<IcebergPartitionInfo> sorted = partition_info;
-	std::sort(sorted.begin(), sorted.end(),
-	          [](const IcebergPartitionInfo &a, const IcebergPartitionInfo &b) { return a.field_id < b.field_id; });
-	//! Length-prefix values so partition keys cannot collide on delimiters.
-	string out;
-	for (auto &p : sorted) {
-		out += std::to_string(p.field_id);
-		out += ":";
-		if (p.value.IsNull()) {
-			out += "NULL";
-		} else {
-			auto val_str = p.value.ToString();
-			out += std::to_string(val_str.size());
-			out += ":";
-			out += val_str;
-		}
-		out += ";";
-	}
-	return out;
-}
-
 void CollectPartitionedCandidates(std::map<string, RewriteBucket> &per_partition, RewriteBucket &other_specs,
                                   const vector<IcebergManifestListEntry> &manifest_files,
                                   const RewriteDataFilesPlanInput &input, int32_t output_spec_id,
@@ -429,7 +403,7 @@ void CollectPartitionedCandidates(std::map<string, RewriteBucket> &per_partition
 				ConsiderCandidate(other_specs, std::move(*cand), input, too_many_deletes);
 				continue;
 			}
-			auto &bucket = per_partition[PartitionBucketKey(cand->partition_info)];
+			auto &bucket = per_partition[IcebergPartition::ValuesKey(cand->partition_info)];
 			ConsiderCandidate(bucket, std::move(*cand), input, too_many_deletes);
 		}
 	}
@@ -444,18 +418,13 @@ const Value *PartitionFieldValue(const vector<IcebergPartitionInfo> &partition_i
 	return nullptr;
 }
 
-enum class DeleteApplyMatch { NO, YES, AMBIGUOUS };
+} // namespace
 
-using LiveDataFiles = unordered_map<string, std::pair<const IcebergManifest *, const IcebergManifestEntry *>>;
-
-//! Apply the partition and sequence rules from IcebergFilePruner::DeleteFileMatchesDataFile.
-//! A missing spec or partition value is ambiguous, so the caller leaves the delete file in place.
-DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, const IcebergManifest &delete_manifest,
-                                       const IcebergManifestEntry &delete_entry, const IcebergManifest &data_manifest,
-                                       const IcebergManifestEntry &data_entry) {
-	if (delete_entry.GetSequenceNumber(delete_manifest) < data_entry.GetSequenceNumber(data_manifest)) {
-		return DeleteApplyMatch::NO;
-	}
+DeleteApplyMatch PositionDeletePartitionMatch(const IcebergTableMetadata &metadata,
+                                              const IcebergManifest &delete_manifest,
+                                              const IcebergManifestEntry &delete_entry,
+                                              const IcebergManifest &data_manifest,
+                                              const IcebergManifestEntry &data_entry) {
 	auto spec_it = metadata.GetPartitionSpecs().find(delete_manifest.partition_spec_id);
 	if (spec_it == metadata.GetPartitionSpecs().end()) {
 		return DeleteApplyMatch::AMBIGUOUS;
@@ -476,6 +445,21 @@ DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, con
 	return DeleteApplyMatch::YES;
 }
 
+namespace {
+
+//! Apply the partition and sequence rules from IcebergFilePruner::DeleteFileMatchesDataFile.
+//! A missing spec or partition value is ambiguous, so the caller leaves the delete file in place.
+DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, const IcebergManifest &delete_manifest,
+                                       const IcebergManifestEntry &delete_entry, const IcebergManifest &data_manifest,
+                                       const IcebergManifestEntry &data_entry) {
+	if (delete_entry.GetSequenceNumber(delete_manifest) < data_entry.GetSequenceNumber(data_manifest)) {
+		return DeleteApplyMatch::NO;
+	}
+	return PositionDeletePartitionMatch(metadata, delete_manifest, delete_entry, data_manifest, data_entry);
+}
+
+} // namespace
+
 LiveDataFiles CollectLiveDataFiles(const vector<IcebergManifestListEntry> &manifest_files) {
 	LiveDataFiles live_data;
 	for (const auto &list_entry : manifest_files) {
@@ -492,6 +476,8 @@ LiveDataFiles CollectLiveDataFiles(const vector<IcebergManifestListEntry> &manif
 	}
 	return live_data;
 }
+
+namespace {
 
 //! Drop a delete file only when every data file it references is in the rewritten set.
 //! referenced_data_file names that file directly. Otherwise a position delete is removed only when every
@@ -675,7 +661,7 @@ static void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergT
 		return;
 	}
 	auto &transaction_data = *state->GetInfo().transaction_data;
-	ValidateRewriteTransaction(transaction_data);
+	ValidateRewriteTransaction(transaction_data, "iceberg_rewrite_data_files", true);
 }
 
 RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input) {

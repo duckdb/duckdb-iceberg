@@ -314,9 +314,9 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 		throw InvalidInputException("Cannot change table \"%s\" after rolling it back in the same transaction",
 		                            table_info.name);
 	}
-	if (has_maintenance_rewrite) {
-		throw InvalidInputException("Cannot change table \"%s\" after rewriting its data files in the same transaction",
-		                            table_info.name);
+	if (!maintenance_rewrite.empty()) {
+		throw InvalidInputException("Cannot change table \"%s\" after rewriting its %s in the same transaction",
+		                            table_info.name, maintenance_rewrite);
 	}
 }
 
@@ -368,6 +368,22 @@ void IcebergTransactionData::AddDeleteSnapshot(partitioned_manifest_entry_map_t 
 		TableAddAssertCurrentSchemaId();
 	}
 	AddSnapshotUpdate(std::move(add_snapshot), std::move(altered_manifests), merge_action);
+}
+
+void IcebergTransactionData::AddRewriteDeletesSnapshot(partitioned_manifest_entry_map_t &&delete_files,
+                                                       IcebergManifestDeletes &&replaced_files) {
+	//! Serialize snapshot operations so transaction scans retain their insertion order.
+	lock_guard<mutex> guard(lock);
+	VerifyNoSnapshotExpiration(updates, "Data changes");
+	auto &table_metadata = table_info.GetMetadata();
+	CacheExistingManifestList(guard, table_metadata);
+	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, IcebergSnapshotOperationType::REPLACE);
+	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
+	// make sure we are still inserting into the current schema
+	if (table_metadata.current_snapshot_id) {
+		TableAddAssertCurrentSchemaId();
+	}
+	AddSnapshotUpdate(std::move(add_snapshot), std::move(replaced_files), false);
 }
 
 void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &&data_files,

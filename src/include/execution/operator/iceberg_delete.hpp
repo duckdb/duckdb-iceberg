@@ -241,7 +241,6 @@ private:
 	IcebergDeleteFileInfo WritePositionalDeleteFile(ClientContext &context, const string &filename,
 	                                                IcebergDeleteFileInfo delete_file,
 	                                                const set<idx_t> &sorted_deletes) const;
-	vector<data_t> SerializeDeletionVector(const set<idx_t> &sorted_deletes) const;
 	//! Writes the Iceberg equality-delete parquet file (one column per equality field, one row of
 	//! constants) and records it in `global_state.write_result`.
 	void WriteEqualityDeleteFile(ClientContext &context, IcebergDeleteGlobalState &global_state) const;

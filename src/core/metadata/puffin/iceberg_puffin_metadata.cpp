@@ -2,6 +2,7 @@
 
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -182,6 +183,37 @@ idx_t IcebergPuffinFileLayout::AddBlob(idx_t size, IcebergPuffinBlobMetadata met
 	footer_size += json.ToString().size() + (blob_count++ > 0 ? 1 : 0);
 	data_size += size;
 	return data_size + footer_size;
+}
+
+vector<idx_t> IcebergPuffinFileLayout::FileStarts(const vector<idx_t> &blob_sizes,
+                                                  const vector<IcebergPuffinBlobMetadata> &metadata,
+                                                  idx_t target_file_size) {
+	D_ASSERT(blob_sizes.size() == metadata.size());
+	vector<idx_t> starts;
+	IcebergPuffinFileLayout layout;
+	for (idx_t i = 0; i < blob_sizes.size(); i++) {
+		auto next_layout = layout;
+		auto size = next_layout.AddBlob(blob_sizes[i], metadata[i]);
+		if (starts.empty() || size > target_file_size) {
+			starts.push_back(i);
+			next_layout = IcebergPuffinFileLayout();
+			next_layout.AddBlob(blob_sizes[i], metadata[i]);
+		}
+		layout = next_layout;
+	}
+	return starts;
+}
+
+IcebergPuffinBlobMetadata IcebergPuffinBlobMetadata::DeletionVector(const string &referenced_data_file,
+                                                                    idx_t cardinality) {
+	IcebergPuffinBlobMetadata metadata;
+	metadata.type = "deletion-vector-v1";
+	metadata.fields.push_back(MultiFileReader::DELETE_POS_FIELD_ID);
+	metadata.snapshot_id = -1;
+	metadata.sequence_number = -1;
+	metadata.properties = unordered_map<string, string> {{"referenced-data-file", referenced_data_file},
+	                                                     {"cardinality", std::to_string(cardinality)}};
+	return metadata;
 }
 
 IcebergPuffinWriter::IcebergPuffinWriter(FileSystem &fs, const string &path, QueryContext context)

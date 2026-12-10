@@ -14,9 +14,37 @@
 #include "core/expression/iceberg_value.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 
+#include <algorithm>
+
 #include <optional>
 
 namespace duckdb {
+
+string IcebergPartition::ValuesKey(const vector<IcebergPartitionInfo> &fields) {
+	vector<IcebergPartitionInfo> sorted = fields;
+	std::sort(sorted.begin(), sorted.end(),
+	          [](const IcebergPartitionInfo &a, const IcebergPartitionInfo &b) { return a.field_id < b.field_id; });
+	//! Length-prefix values so partition keys cannot collide on delimiters.
+	string out;
+	for (auto &p : sorted) {
+		out += std::to_string(p.field_id);
+		out += ":";
+		if (p.value.IsNull()) {
+			out += "NULL";
+		} else {
+			auto val_str = p.value.ToString();
+			out += std::to_string(val_str.size());
+			out += ":";
+			out += val_str;
+		}
+		out += ";";
+	}
+	return out;
+}
+
+string IcebergPartition::GroupKey() const {
+	return std::to_string(partition_spec_id) + "/" + ValuesKey(fields);
+}
 
 namespace {
 
