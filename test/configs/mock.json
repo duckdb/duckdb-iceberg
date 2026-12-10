@@ -13,6 +13,7 @@
 		{"env_name": "UNKNOWN_SUPPORT", "env_value": "true"},
 		{"env_name": "VARIANT_SUPPORT", "env_value": "true"},
 		{"env_name": "GEOMETRY_SUPPORT", "env_value": "true"},
+		{"env_name": "GEOGRAPHY_SUPPORT", "env_value": "true"},
 		{"env_name": "TIMESTAMP_NS_SUPPORT", "env_value": "true"},
 		{"env_name": "TIMESTAMP_NS_DEFAULT_SUPPORT", "env_value": "true"},
 		{"env_name": "TIMESTAMPTZ_NS_DEFAULT_SUPPORT", "env_value": "true"},

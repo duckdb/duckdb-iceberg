@@ -9,7 +9,6 @@
 
 #include "utf8proc_wrapper.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "common/iceberg_geography_type.hpp"
 #include "core/expression/iceberg_hash.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
@@ -176,8 +175,7 @@ IcebergTransform::IcebergTransform(const string &transform) : raw_transform(tran
 bool IcebergTransform::CanTransform(const LogicalType &source) const {
 	switch (type) {
 	case IcebergTransformType::IDENTITY:
-		return !source.IsNested() && source.id() != LogicalTypeId::GEOMETRY &&
-		       !IcebergGeographyType::IsGeography(source);
+		return !source.IsNested() && source.id() != LogicalTypeId::GEOMETRY && source.id() != LogicalTypeId::GEOGRAPHY;
 	case IcebergTransformType::BUCKET:
 		switch (source.id()) {
 		case LogicalTypeId::INTEGER:
@@ -191,10 +189,9 @@ bool IcebergTransform::CanTransform(const LogicalType &source) const {
 		case LogicalTypeId::TIMESTAMP_TZ_NS:
 		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::UUID:
-			return true;
 		case LogicalTypeId::BLOB:
-			// binary and fixed
-			return !IcebergGeographyType::IsGeography(source);
+			// BLOB: binary and fixed
+			return true;
 		default:
 			return false;
 		}
@@ -207,7 +204,7 @@ bool IcebergTransform::CanTransform(const LogicalType &source) const {
 			return true;
 		case LogicalTypeId::BLOB:
 			// binary only
-			return !IcebergFixedType::IsFixed(source) && !IcebergGeographyType::IsGeography(source);
+			return !IcebergFixedType::IsFixed(source);
 		default:
 			return false;
 		}

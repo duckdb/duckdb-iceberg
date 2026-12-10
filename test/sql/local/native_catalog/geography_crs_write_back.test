@@ -1,0 +1,129 @@
+# name: test/sql/local/native_catalog/geography_crs_write_back.test
+# description: A geography field keeps the CRS text the catalog has for it in everything DuckDB commits to the table
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Replaces the schema of a table by (id long, g <type_str>) through REST
+statement ok
+CREATE MACRO set_geography_type(tbl, schema_id, type_str) AS TABLE
+	SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/' || tbl,
+		'{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","schema-id":' || schema_id ||
+		',"fields":[{"id":1,"name":"id","required":false,"type":"long"},{"id":2,"name":"g","required":false,"type":"' ||
+		type_str || '"}]}},{"action":"set-current-schema","schema-id":' || schema_id || '}]}');
+
+# The type of the second field in the table's latest schema as the catalog holds it
+statement ok
+CREATE MACRO geography_type(tbl) AS (
+	SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/' || tbl, NULL)
+);
+
+# DuckDB names a CRS given as a WKT2 definition by the name inside it, here NAD83(HARN Corrected). The field keeps the
+# definition, as it does in Iceberg Java, which keeps a provided CRS as it is written.
+# source: Types.java (GeographyType)
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_definition (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_crs_definition', 1,
+	'geography(GEOGCRS[\"NAD83(HARN Corrected)\"], spherical)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_crs_definition) WHERE column_name = 'g';
+----
+GEOGRAPHY('GEOGCRS["NAD83(HARN Corrected)"]')
+
+statement ok
+INSERT INTO my_datalake.default.geography_crs_definition VALUES (1, 'POINT (1 2)'), (2, 'POINT (3 4)');
+
+# The data file carries the definition, so its values are values of the column
+query IT
+SELECT id, g::VARCHAR FROM my_datalake.default.geography_crs_definition ORDER BY id;
+----
+1	POINT (1 2)
+2	POINT (3 4)
+
+statement ok
+DELETE FROM my_datalake.default.geography_crs_definition WHERE id = 2;
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_crs_definition.id IS 'the id';
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_definition ADD COLUMN x INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_definition RENAME COLUMN g TO g2;
+
+query I
+SELECT geography_type('geography_crs_definition');
+----
+geography(GEOGCRS["NAD83(HARN Corrected)"], spherical)
+
+query IIT
+SELECT id, x, g2::VARCHAR FROM my_datalake.default.geography_crs_definition;
+----
+1	NULL	POINT (1 2)
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_definition;
+
+# A schema change carries the field along with the CRS and the algorithm it has
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_definition_karney (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_crs_definition_karney', 1, 'geography(GEOGCRS[\"x\"], karney)');
+----
+200
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_definition_karney ADD COLUMN x INTEGER;
+
+query I
+SELECT geography_type('geography_crs_definition_karney');
+----
+geography(GEOGCRS["x"], karney)
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_definition_karney;
+
+# A CRS that DuckDB ships is that CRS in any letter case, and the field keeps the letter case it has
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_spelling (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_crs_spelling', 1, 'geography(ogc:crs84)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_crs_spelling) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+INSERT INTO my_datalake.default.geography_crs_spelling VALUES (1, 'POINT (1 2)');
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_crs_spelling.id IS 'the id';
+
+query I
+SELECT geography_type('geography_crs_spelling');
+----
+geography(ogc:crs84, spherical)
+
+query IT
+SELECT id, g::VARCHAR FROM my_datalake.default.geography_crs_spelling;
+----
+1	POINT (1 2)
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_spelling;

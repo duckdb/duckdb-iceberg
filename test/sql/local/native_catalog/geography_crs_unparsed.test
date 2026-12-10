@@ -1,0 +1,244 @@
+# name: test/sql/local/native_catalog/geography_crs_unparsed.test
+# description: A geography field whose CRS DuckDB's CRS parser rejects: the table loads and its schema can be changed, but no data file is written
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Iceberg takes any string as a CRS, and DuckDB's CRS parser rejects some: text that starts like a WKT2 definition
+# and is not one. Such a field is a GEOGRAPHY without a CRS, and keeps the CRS it has in the catalog.
+# source: SELECT 'POINT (0 0)'::GEOGRAPHY('NAD83(HARN Corrected)') in DuckDB fails with
+#         Invalid Input Error: Expected ')' but got 'C' at position 11
+
+# The geography types in the table's latest schema as the catalog holds it, in field order
+statement ok
+CREATE MACRO geography_types(tbl) AS (
+	SELECT array_to_string(
+		regexp_extract_all(json_extract(body, '$.metadata.schemas[-1]')::VARCHAR, 'geography\(.*?, spherical\)'), ' | ')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/' || tbl, NULL)
+);
+
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_unparsed (
+	id BIGINT,
+	g GEOGRAPHY NOT NULL,
+	s STRUCT(a INTEGER, g GEOGRAPHY),
+	l GEOGRAPHY[],
+	m MAP(VARCHAR, GEOGRAPHY),
+	note VARCHAR
+) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.geography_crs_unparsed VALUES
+	(1, 'POINT (1 2)', {'a': 10, 'g': 'POINT (1 2)'}, ['POINT (1 2)'], MAP {'k': 'POINT (1 2)'}, 'n'),
+	(2, 'POINT (3 4)', NULL, NULL, NULL, 'n');
+
+# Give every geography field that CRS through REST
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_crs_unparsed', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_crs_unparsed',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(
+				json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'geography(OGC:CRS84, spherical)', 'geography(NAD83(HARN Corrected), spherical)'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+query III
+SELECT column_name, column_type, "null" FROM (DESCRIBE my_datalake.default.geography_crs_unparsed);
+----
+id	BIGINT	YES
+g	GEOGRAPHY	NO
+s	STRUCT(a INTEGER, g GEOGRAPHY)	YES
+l	GEOGRAPHY[]	YES
+m	MAP(VARCHAR, GEOGRAPHY)	YES
+note	VARCHAR	YES
+
+# The rows are read here because their data file was written before the fields got this CRS: its Parquet footer says
+# OGC:CRS84. A data file that carries this CRS in its footer cannot be scanned, DuckDB's Parquet reader fails on it.
+query IIIII
+SELECT id, g::VARCHAR, s.g::VARCHAR, l[1]::VARCHAR, m['k']::VARCHAR
+FROM my_datalake.default.geography_crs_unparsed ORDER BY id;
+----
+1	POINT (1 2)	POINT (1 2)	POINT (1 2)	POINT (1 2)
+2	POINT (3 4)	NULL	NULL	NULL
+
+# A data file written by DuckDB would not carry that CRS, so none is written. The error names the first such field.
+statement error
+INSERT INTO my_datalake.default.geography_crs_unparsed (id, g) VALUES (3, 'POINT (5 6)');
+----
+Not implemented Error: Writing to Iceberg tables with geography columns in a CRS that DuckDB cannot represent is not supported: column "g" has the CRS "NAD83(HARN Corrected)"
+
+statement error
+UPDATE my_datalake.default.geography_crs_unparsed SET note = 'x' WHERE id = 1;
+----
+Not implemented Error: Writing to Iceberg tables with geography columns in a CRS that DuckDB cannot represent is not supported: column "g" has the CRS "NAD83(HARN Corrected)"
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.geography_crs_unparsed');
+----
+1
+
+# A DELETE that writes only delete files is not affected
+statement ok
+DELETE FROM my_datalake.default.geography_crs_unparsed WHERE id = 2;
+
+query I
+SELECT id FROM my_datalake.default.geography_crs_unparsed;
+----
+1
+
+# Schema changes, on these fields and on others, send every field back with the CRS it has
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed RENAME COLUMN g TO g2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed RENAME COLUMN s.g TO g2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed RENAME COLUMN m TO m2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed ADD COLUMN s.b INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed ALTER COLUMN g2 DROP NOT NULL;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed ALTER COLUMN g2 SET DEFAULT NULL;
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_crs_unparsed.g2 IS 'location';
+
+statement ok
+CALL iceberg_move_column('my_datalake.default.geography_crs_unparsed', 'g2', after => 'note');
+
+statement ok
+CALL iceberg_move_column('my_datalake.default.geography_crs_unparsed', 's.g2', first => true);
+
+query I
+SELECT geography_types('geography_crs_unparsed');
+----
+geography(NAD83(HARN Corrected), spherical) | geography(NAD83(HARN Corrected), spherical) | geography(NAD83(HARN Corrected), spherical) | geography(NAD83(HARN Corrected), spherical)
+
+query III
+SELECT column_name, column_type, "null" FROM (DESCRIBE my_datalake.default.geography_crs_unparsed);
+----
+id	BIGINT	YES
+s	STRUCT(g2 GEOGRAPHY, a INTEGER, b INTEGER)	YES
+l	GEOGRAPHY[]	YES
+m2	MAP(VARCHAR, GEOGRAPHY)	YES
+note	VARCHAR	YES
+g2	GEOGRAPHY	YES
+
+query IIIII
+SELECT id, g2::VARCHAR, s.g2::VARCHAR, l[1]::VARCHAR, m2['k']::VARCHAR FROM my_datalake.default.geography_crs_unparsed;
+----
+1	POINT (1 2)	POINT (1 2)	POINT (1 2)	POINT (1 2)
+
+# The type of a geography field cannot be changed, so the field cannot be given a CRS that DuckDB can write
+statement error
+ALTER TABLE my_datalake.default.geography_crs_unparsed ALTER COLUMN g2 TYPE GEOGRAPHY('OGC:CRS84');
+----
+Catalog Error: Column 'g2' of type 'GEOGRAPHY' can't be altered to type 'GEOGRAPHY('OGC:CRS84')'
+
+# Dropping the fields one by one: the write error names the next one, at any depth
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed DROP COLUMN g2;
+
+statement error
+INSERT INTO my_datalake.default.geography_crs_unparsed (id) VALUES (3);
+----
+Not implemented Error: Writing to Iceberg tables with geography columns in a CRS that DuckDB cannot represent is not supported: column "s.g2" has the CRS "NAD83(HARN Corrected)"
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed DROP COLUMN s.g2;
+
+statement error
+INSERT INTO my_datalake.default.geography_crs_unparsed (id) VALUES (3);
+----
+Not implemented Error: Writing to Iceberg tables with geography columns in a CRS that DuckDB cannot represent is not supported: column "l.element" has the CRS "NAD83(HARN Corrected)"
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed DROP COLUMN l;
+
+statement error
+INSERT INTO my_datalake.default.geography_crs_unparsed (id) VALUES (3);
+----
+Not implemented Error: Writing to Iceberg tables with geography columns in a CRS that DuckDB cannot represent is not supported: column "m2.value" has the CRS "NAD83(HARN Corrected)"
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed DROP COLUMN m2;
+
+# No such field is left: the table is written again
+statement ok
+INSERT INTO my_datalake.default.geography_crs_unparsed (id) VALUES (3);
+
+query I
+SELECT id FROM my_datalake.default.geography_crs_unparsed ORDER BY id;
+----
+1
+3
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_unparsed;
+
+# Two such fields have the same DuckDB type, and are different fields: a schema with one CRS is not taken for an
+# earlier schema of the table that has another. Schema 1 is (id, g) with the CRS A(B C), schema 2 is (id, g, x) with
+# the CRS D(E F). Dropping x gives (id, g) with D(E F), which is a new schema.
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_unparsed_schemas (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_crs_unparsed_schemas',
+	'{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","schema-id":1,"fields":[
+		{"id":1,"name":"id","required":false,"type":"long"},
+		{"id":2,"name":"g","required":false,"type":"geography(A(B C), spherical)"}]}},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_crs_unparsed_schemas',
+	'{"requirements":[],"updates":[{"action":"add-schema","last-column-id":3,"schema":{"type":"struct","schema-id":2,"fields":[
+		{"id":1,"name":"id","required":false,"type":"long"},
+		{"id":2,"name":"g","required":false,"type":"geography(D(E F), spherical)"},
+		{"id":3,"name":"x","required":false,"type":"int"}]}},
+		{"action":"set-current-schema","schema-id":2}]}');
+----
+200
+
+statement ok
+ALTER TABLE my_datalake.default.geography_crs_unparsed_schemas DROP COLUMN x;
+
+query II
+SELECT s->>'schema-id', s->'fields'->1->>'type'
+FROM (
+	SELECT unnest(json_extract(body, '$.metadata.schemas')::JSON[]) AS s
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_crs_unparsed_schemas', NULL)
+)
+ORDER BY ALL;
+----
+0	geography(OGC:CRS84, spherical)
+1	geography(A(B C), spherical)
+2	geography(D(E F), spherical)
+3	geography(D(E F), spherical)
+
+query I
+SELECT json_extract(body, '$.metadata.current-schema-id')::VARCHAR
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_crs_unparsed_schemas', NULL);
+----
+3
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_unparsed_schemas;

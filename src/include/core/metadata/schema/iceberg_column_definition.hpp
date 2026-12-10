@@ -8,6 +8,7 @@
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 
+#include "common/iceberg_geography_type.hpp"
 #include "rest_catalog/objects/struct_field.hpp"
 #include "rest_catalog/objects/primitive_type.hpp"
 #include "rest_catalog/objects/type.hpp"
@@ -62,6 +63,11 @@ public:
 	unique_ptr<Value> initial_default;
 	unique_ptr<Value> write_default;
 	bool required;
+	//! The edge-interpolation algorithm of a geography field, which DuckDB's GEOGRAPHY type does not hold
+	IcebergEdgeAlgorithm edge_algorithm = IcebergEdgeAlgorithm::SPHERICAL;
+	//! The CRS of a geography field as the catalog spells it, when the GEOGRAPHY type names it differently or has no
+	//! CRS (see IcebergGeographyType::Parse). The field is written back with it.
+	string catalog_crs;
 
 private:
 	optional_ptr<IcebergColumnDefinition> parent;

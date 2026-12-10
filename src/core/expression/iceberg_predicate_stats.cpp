@@ -134,6 +134,11 @@ IcebergPredicateStats IcebergPredicateStats::DeserializeBounds(ClientContext &co
 		}
 		return result;
 	}
+	if (type.id() == LogicalTypeId::GEOGRAPHY) {
+		//! The bounds of a geography column are a bounding box as well, one that can cross the antimeridian
+		//! (xmin > xmax). They are not used: no file is skipped because of them.
+		return result;
+	}
 
 	if (!lower_bound.IsNull()) {
 		D_ASSERT(lower_bound.type().id() == LogicalTypeId::BLOB);

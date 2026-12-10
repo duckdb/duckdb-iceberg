@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/geography_column.test
-# description: A geography field only fails the statements that read or write it
+# description: Geography fields keep their CRS and edge-interpolation algorithm, data files are written for spherical ones only
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -8,16 +8,55 @@ include test/sql/init_requires
 
 require json
 
-# Iceberg writes do not support geography fields, so write the table with geometry and switch the field to geography
-# through REST. The data files then hold the WKB payload that a geography field stores.
+# The geography types in the table's latest schema as the catalog holds it, in field order
+statement ok
+CREATE MACRO geography_types(tbl) AS (
+	SELECT array_to_string(
+		regexp_extract_all(json_extract(body, '$.metadata.schemas[-1]')::VARCHAR, 'geography\([^)]*\)'), ' | ')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/' || tbl, NULL)
+);
+
+# CREATE TABLE, CREATE TABLE AS and ADD COLUMN declare geography(<crs>, spherical), with OGC:CRS84 when the GEOGRAPHY
+# has no CRS: the type as Iceberg Java writes it.
+# source: "type": "geography(OGC:CRS84, spherical)" in data/persistent/geography_spark/metadata/v2.metadata.json
 statement ok
 CREATE TABLE my_datalake.default.geography_table (
 	id BIGINT,
-	g GEOMETRY('OGC:CRS84'),
-	s STRUCT(a INTEGER, g GEOMETRY('OGC:CRS84')),
-	l GEOMETRY('OGC:CRS84')[],
-	m MAP(VARCHAR, GEOMETRY('OGC:CRS84'))
+	g GEOGRAPHY,
+	s STRUCT(a INTEGER, g GEOGRAPHY('OGC:CRS84')),
+	l GEOGRAPHY[],
+	m MAP(VARCHAR, GEOGRAPHY)
 ) WITH ('format-version' = '3');
+
+query I
+SELECT geography_types('geography_table');
+----
+geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical)
+
+statement ok
+CREATE TABLE my_datalake.default.geography_ctas WITH ('format-version' = '3') AS
+SELECT 1 AS id, 'POINT (1 2)'::GEOGRAPHY AS g;
+
+query I
+SELECT geography_types('geography_ctas');
+----
+geography(OGC:CRS84, spherical)
+
+query III
+SELECT id, g::VARCHAR, typeof(g) FROM my_datalake.default.geography_ctas;
+----
+1	POINT (1 2)	GEOGRAPHY('OGC:CRS84')
+
+statement ok
+ALTER TABLE my_datalake.default.geography_ctas ADD COLUMN g2 GEOGRAPHY;
+
+query I
+SELECT geography_types('geography_ctas');
+----
+geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical)
+
+statement ok
+DROP TABLE my_datalake.default.geography_ctas;
 
 statement ok
 INSERT INTO my_datalake.default.geography_table VALUES
@@ -25,6 +64,8 @@ INSERT INTO my_datalake.default.geography_table VALUES
 	(2, 'POINT (3 4)', {'a': 20, 'g': 'POINT (3 4)'}, [], MAP {}),
 	(3, NULL, NULL, NULL, NULL);
 
+# DuckDB declares spherical fields only. Give g, s.g and the values of m the other algorithms through REST, and add
+# a field with another CRS.
 statement ok
 SET VARIABLE table_metadata = (
 	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL)
@@ -34,118 +75,122 @@ query I
 SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_table',
 	'{"requirements":[],"updates":[
 		{"action":"add-schema","schema":' ||
-			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
-				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
-				'"schema-id":0', '"schema-id":1') || '},
+			replace(replace(replace(replace(
+				json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'{"id":2,"name":"g","required":false,"type":"geography(OGC:CRS84, spherical)"}',
+				'{"id":2,"name":"g","required":false,"type":"geography(OGC:CRS84, karney)"}'),
+				'{"id":5,"name":"g","required":false,"type":"geography(OGC:CRS84, spherical)"}',
+				'{"id":5,"name":"g","required":false,"type":"geography(OGC:CRS84, vincenty)"}'),
+				'"value":"geography(OGC:CRS84, spherical)"',
+				'"value":"geography(OGC:CRS84, andoyer)"'),
+				'],"schema-id":0,',
+				',{"id":11,"name":"c","required":false,"type":"geography(srid:4269, thomas)"}],"schema-id":1,') || '},
 		{"action":"set-current-schema","schema-id":1}]}');
 ----
 200
 
+query I
+SELECT geography_types('geography_table');
+----
+geography(OGC:CRS84, karney) | geography(OGC:CRS84, vincenty) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, andoyer) | geography(srid:4269, thomas)
+
+# DuckDB's GEOGRAPHY has a CRS and no algorithm
 query II
 SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_table);
 ----
 id	BIGINT
-g	geography(OGC:CRS84, spherical)
-s	STRUCT(a INTEGER, g geography(OGC:CRS84, spherical))
-l	geography(OGC:CRS84, spherical)[]
-m	MAP(VARCHAR, geography(OGC:CRS84, spherical))
+g	GEOGRAPHY('OGC:CRS84')
+s	STRUCT(a INTEGER, g GEOGRAPHY('OGC:CRS84'))
+l	GEOGRAPHY('OGC:CRS84')[]
+m	MAP(VARCHAR, GEOGRAPHY('OGC:CRS84'))
+c	GEOGRAPHY('srid:4269')
 
-query I
-SELECT count(*) FROM my_datalake.default.geography_table;
+# The values are read whatever the algorithm: the rows inserted above
+query IIIIII
+SELECT id, g::VARCHAR, s.a, s.g::VARCHAR, l[1]::VARCHAR, m['k']::VARCHAR
+FROM my_datalake.default.geography_table ORDER BY id;
 ----
-3
+1	POINT (1 2)	10	POINT (1 2)	POINT (1 2)	POINT (1 2)
+2	POINT (3 4)	20	POINT (3 4)	NULL	NULL
+3	NULL	NULL	NULL	NULL	NULL
 
 query II
-SELECT id, s.a FROM my_datalake.default.geography_table ORDER BY id;
+SELECT count(*), count(c) FROM my_datalake.default.geography_table;
 ----
-1	10
-2	20
-3	NULL
+3	0
 
 query I
-SELECT id FROM my_datalake.default.geography_table WHERE id > 1 ORDER BY id;
+SELECT id FROM my_datalake.default.geography_table WHERE g IS NULL;
 ----
-2
 3
 
 query I
-SELECT count(*) FROM iceberg_snapshots(my_datalake.default.geography_table);
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.geography_table');
 ----
 1
 
 query I
-SELECT count(*) FROM iceberg_metadata(my_datalake.default.geography_table);
-----
-1
-
-query I
-SELECT count(*) > 0 FROM iceberg_column_stats(my_datalake.default.geography_table);
+SELECT count(*) > 0 FROM iceberg_column_stats('my_datalake.default.geography_table');
 ----
 true
 
 query I
-SELECT count(*) FROM iceberg_files(my_datalake.default.geography_table);
+SELECT count(*) FROM iceberg_files('my_datalake.default.geography_table');
 ----
 1
 
-statement error
-SELECT g FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "g" is not supported
-
-statement error
-SELECT * FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "g" is not supported
-
-statement error
-SELECT id FROM my_datalake.default.geography_table WHERE g IS NULL;
-----
-Not implemented Error: Reading geography column "g" is not supported
-
-statement error
-SELECT s FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "s" is not supported
-
-statement error
-SELECT s.g FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "s.g" is not supported
-
-# CTAS of the other columns works
+# DuckDB writes spherical edges, so no data file is written while a geography field has another algorithm. The
+# error names the first such field.
+# The files of the table, without the metadata.json files that the catalog writes for the property changes below
 statement ok
-CREATE TABLE my_datalake.default.geography_table_copy AS SELECT id, s.a FROM my_datalake.default.geography_table;
+CREATE MACRO table_file_count() AS (
+	SELECT count(*)
+	FROM glob(json_extract_string(getvariable('table_metadata'), '$.metadata.location') || '/**')
+	WHERE file NOT LIKE '%.metadata.json'
+);
 
-query II
-SELECT * FROM my_datalake.default.geography_table_copy ORDER BY id;
-----
-1	10
-2	20
-3	NULL
-
-# Lists and maps that hold geography can't be read at all
-statement error
-SELECT len(l) FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "l" is not supported
-
-statement error
-SELECT map_keys(m) FROM my_datalake.default.geography_table;
-----
-Not implemented Error: Reading geography column "m" is not supported
+statement ok
+SET VARIABLE files_before = table_file_count();
 
 statement error
 INSERT INTO my_datalake.default.geography_table (id) VALUES (4);
 ----
-Not implemented Error: Writing to Iceberg tables with geography columns is not supported
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "g" uses the karney edge-interpolation algorithm
 
 statement error
 UPDATE my_datalake.default.geography_table SET id = 5 WHERE id = 1;
 ----
-Not implemented Error: Writing to Iceberg tables with geography columns is not supported
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "g" uses the karney edge-interpolation algorithm
 
-# DELETE writes only delete files
+statement error
+MERGE INTO my_datalake.default.geography_table AS dst
+USING (SELECT 6 AS id) AS src ON dst.id = src.id
+WHEN NOT MATCHED THEN INSERT (id) VALUES (src.id);
+----
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "g" uses the karney edge-interpolation algorithm
+
+# A copy-on-write DELETE rewrites the data file
+statement ok
+ALTER TABLE my_datalake.default.geography_table SET ('write.delete.mode' = 'copy-on-write');
+
+statement error
+DELETE FROM my_datalake.default.geography_table WHERE id = 3;
+----
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "g" uses the karney edge-interpolation algorithm
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table SET ('write.delete.mode' = 'merge-on-read');
+
+# The refused statements wrote no file and no snapshot
+query III
+SELECT
+	getvariable('files_before'),
+	table_file_count(),
+	(SELECT count(*) FROM iceberg_snapshots('my_datalake.default.geography_table'));
+----
+3	3	1
+
+# A DELETE that writes only delete files is not affected
 statement ok
 DELETE FROM my_datalake.default.geography_table WHERE id = 3;
 
@@ -155,120 +200,205 @@ SELECT id FROM my_datalake.default.geography_table ORDER BY id;
 1
 2
 
-# Schema changes keep the geography type as the catalog sent it
+# Reading into another table works; the new table's fields are declared by DuckDB, so they are spherical
 statement ok
-ALTER TABLE my_datalake.default.geography_table ADD COLUMN c INTEGER;
+CREATE TABLE my_datalake.default.geography_table_copy WITH ('format-version' = '3') AS
+SELECT id, g, s FROM my_datalake.default.geography_table;
 
-query IIII
+query I
+SELECT geography_types('geography_table_copy');
+----
+geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical)
+
+query III
+SELECT id, g::VARCHAR, s.g::VARCHAR FROM my_datalake.default.geography_table_copy ORDER BY id;
+----
+1	POINT (1 2)	POINT (1 2)
+2	POINT (3 4)	POINT (3 4)
+
+statement ok
+DROP TABLE my_datalake.default.geography_table_copy;
+
+# Schema changes send every geography field back with its CRS and its algorithm, the changed fields included
+statement ok
+ALTER TABLE my_datalake.default.geography_table ADD COLUMN n INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table RENAME COLUMN g TO g2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table RENAME COLUMN s.g TO g2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table RENAME COLUMN m TO m2;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table ADD COLUMN s.b INTEGER;
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_table.g2 IS 'location';
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_table.c IS 'another CRS';
+
+query I
+SELECT geography_types('geography_table');
+----
+geography(OGC:CRS84, karney) | geography(OGC:CRS84, vincenty) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, andoyer) | geography(srid:4269, thomas)
+
+query IIIII
 SELECT
-	json_extract_string(body, '$.metadata.schemas[-1].fields[1].type'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type.fields[1].type'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[3].type.element'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[4].type.value')
+	json_extract_string(body, '$.metadata.schemas[-1].fields[1].name'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[1].doc'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type.fields[1].name'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[4].name'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[5].doc')
 FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL);
 ----
-geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
+g2	location	g2	m2	another CRS
 
-# Changes to a geography field, or to a column that holds one, are refused
-statement error
-ALTER TABLE my_datalake.default.geography_table RENAME COLUMN g TO g2;
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_table);
 ----
-Not implemented Error: Altering geography column "g" is not supported
+id	BIGINT
+g2	GEOGRAPHY('OGC:CRS84')
+s	STRUCT(a INTEGER, g2 GEOGRAPHY('OGC:CRS84'), b INTEGER)
+l	GEOGRAPHY('OGC:CRS84')[]
+m2	MAP(VARCHAR, GEOGRAPHY('OGC:CRS84'))
+c	GEOGRAPHY('srid:4269')
+n	INTEGER
 
-statement error
-ALTER TABLE my_datalake.default.geography_table DROP COLUMN g;
+query IIII
+SELECT id, g2::VARCHAR, s.g2::VARCHAR, m2['k']::VARCHAR FROM my_datalake.default.geography_table ORDER BY id;
 ----
-Not implemented Error: Altering geography column "g" is not supported
+1	POINT (1 2)	POINT (1 2)	POINT (1 2)
+2	POINT (3 4)	POINT (3 4)	NULL
 
-statement error
-ALTER TABLE my_datalake.default.geography_table ALTER COLUMN g TYPE BLOB;
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ALTER COLUMN g SET DEFAULT NULL;
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ALTER COLUMN g DROP DEFAULT;
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ALTER COLUMN g SET NOT NULL;
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ALTER COLUMN g DROP NOT NULL;
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-COMMENT ON COLUMN my_datalake.default.geography_table.g IS 'location';
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table SET PARTITIONED BY (g);
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table SET PARTITIONED BY (bucket(4, g));
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table SET SORTED BY (id, g);
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table RENAME COLUMN s.g TO g2;
-----
-Not implemented Error: Altering geography column "s.g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table DROP COLUMN s.g;
-----
-Not implemented Error: Altering geography column "s.g" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ADD COLUMN s.b INTEGER;
-----
-Not implemented Error: Altering geography column "s" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table DROP COLUMN s;
-----
-Not implemented Error: Altering geography column "s" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table DROP COLUMN l;
-----
-Not implemented Error: Altering geography column "l" is not supported
-
-statement error
-ALTER TABLE my_datalake.default.geography_table RENAME COLUMN m TO m2;
-----
-Not implemented Error: Altering geography column "m" is not supported
-
-# Changes to other columns still work
+# Dropping the non-spherical fields one by one: the others keep their types, and the write error names the next one
 statement ok
-ALTER TABLE my_datalake.default.geography_table RENAME COLUMN c TO c2;
+ALTER TABLE my_datalake.default.geography_table DROP COLUMN g2;
+
+query I
+SELECT geography_types('geography_table');
+----
+geography(OGC:CRS84, vincenty) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, andoyer) | geography(srid:4269, thomas)
+
+statement error
+INSERT INTO my_datalake.default.geography_table (id) VALUES (4);
+----
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "s.g2" uses the vincenty edge-interpolation algorithm
 
 statement ok
-ALTER TABLE my_datalake.default.geography_table SET PARTITIONED BY (id);
+ALTER TABLE my_datalake.default.geography_table DROP COLUMN s.g2;
 
-# DuckDB binds GEOGRAPHY, then the Iceberg schema writer rejects it.
-statement error
-CREATE TABLE my_datalake.default.declared_geography (g GEOGRAPHY);
+query I
+SELECT geography_types('geography_table');
 ----
-is not a valid Iceberg Type
+geography(OGC:CRS84, spherical) | geography(OGC:CRS84, andoyer) | geography(srid:4269, thomas)
 
 statement error
-ALTER TABLE my_datalake.default.geography_table ADD COLUMN g2 GEOGRAPHY('OGC:CRS84');
+INSERT INTO my_datalake.default.geography_table (id) VALUES (4);
 ----
-is not a valid Iceberg Type
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "m2.value" uses the andoyer edge-interpolation algorithm
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table DROP COLUMN m2;
+
+statement error
+INSERT INTO my_datalake.default.geography_table (id) VALUES (4);
+----
+Not implemented Error: Writing to Iceberg tables with non-spherical geography columns is not supported: column "c" uses the thomas edge-interpolation algorithm
+
+statement ok
+ALTER TABLE my_datalake.default.geography_table DROP COLUMN c;
+
+query I
+SELECT geography_types('geography_table');
+----
+geography(OGC:CRS84, spherical)
+
+# Every remaining geography field is spherical: the table is written again
+statement ok
+INSERT INTO my_datalake.default.geography_table (id, l) VALUES (4, ['POINT (5 6)']);
+
+query II
+SELECT id, l[1]::VARCHAR FROM my_datalake.default.geography_table ORDER BY id;
+----
+1	POINT (1 2)
+2	NULL
+4	POINT (5 6)
+
+statement ok
+DROP TABLE my_datalake.default.geography_table;
+
+# A required field with another algorithm is made optional
+statement ok
+CREATE TABLE my_datalake.default.geography_required (id BIGINT, g GEOGRAPHY NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_required', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_required',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geography(OGC:CRS84, spherical)"', '"geography(OGC:CRS84, karney)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+query II
+SELECT geography_types('geography_required'), json_extract(body, '$.metadata.schemas[-1].fields[1].required')::VARCHAR
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_required', NULL);
+----
+geography(OGC:CRS84, karney)	true
+
+statement ok
+ALTER TABLE my_datalake.default.geography_required ALTER COLUMN g DROP NOT NULL;
+
+query II
+SELECT geography_types('geography_required'), json_extract(body, '$.metadata.schemas[-1].fields[1].required')::VARCHAR
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_required', NULL);
+----
+geography(OGC:CRS84, karney)	false
+
+statement ok
+DROP TABLE my_datalake.default.geography_required;
+
+# A geography type string gives its CRS up to the first comma, so a CRS whose identifier has a comma cannot be
+# declared. The PROJJSON definition below is identified by its name.
+statement error
+CREATE TABLE my_datalake.default.geography_crs_comma (
+	id BIGINT,
+	g GEOGRAPHY('{"type":"GeographicCRS","name":"My CRS, v2"}')
+) WITH ('format-version' = '3');
+----
+Invalid Input Error: CRS "My CRS, v2" cannot be declared for an Iceberg geography column: its identifier has a comma
+
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_comma (id BIGINT) WITH ('format-version' = '3');
+
+statement error
+ALTER TABLE my_datalake.default.geography_crs_comma
+ADD COLUMN g GEOGRAPHY('{"type":"GeographicCRS","name":"My CRS, v2"}');
+----
+Invalid Input Error: CRS "My CRS, v2" cannot be declared for an Iceberg geography column: its identifier has a comma
+
+# Nor can a CRS whose identifier DuckDB's CRS parser rejects: the field would not be read back with that CRS
+statement error
+ALTER TABLE my_datalake.default.geography_crs_comma
+ADD COLUMN g GEOGRAPHY('{"type":"GeographicCRS","name":"NAD83(HARN Corrected)"}');
+----
+Invalid Input Error: CRS "NAD83(HARN Corrected)" cannot be declared for an Iceberg geography column: DuckDB cannot read this identifier back as a CRS
+
+query I
+SELECT column_name FROM (DESCRIBE my_datalake.default.geography_crs_comma);
+----
+id
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_comma;

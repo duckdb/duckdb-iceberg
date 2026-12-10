@@ -1,0 +1,457 @@
+# name: test/sql/local/native_catalog/geography_type_strings.test
+# description: Every form of the Iceberg geography type string is parsed, and malformed ones fail to load
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# The grammar is the one of Iceberg Java, matched against the whole string:
+#   geography\s*(?:\(\s*([^,]*?)\s*(?:,\s*(\w*)\s*)?\))?
+# with a non-empty CRS, OGC:CRS84 by default, and an algorithm that is one of spherical (the default), vincenty,
+# thomas, andoyer, karney in any letter case.
+# source: Types.java (GEOGRAPHY_PARAMETERS, GeographyType), EdgeAlgorithm.fromName
+
+# Replaces the schema of a table by (id long, g <type_str>) through REST
+statement ok
+CREATE MACRO set_geography_type(tbl, schema_id, type_str) AS TABLE
+	SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/' || tbl,
+		'{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","schema-id":' || schema_id ||
+		',"fields":[{"id":1,"name":"id","required":false,"type":"long"},{"id":2,"name":"g","required":false,"type":"' ||
+		type_str || '"}]}},{"action":"set-current-schema","schema-id":' || schema_id || '}]}');
+
+# The geography type in the table's latest schema as the catalog holds it
+statement ok
+CREATE MACRO geography_types(tbl) AS (
+	SELECT array_to_string(
+		regexp_extract_all(json_extract(body, '$.metadata.schemas[-1]')::VARCHAR, 'geography\([^)]*\)'), ' | ')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/' || tbl, NULL)
+);
+
+statement ok
+CREATE TABLE my_datalake.default.geography_type_strings (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+# For each form: the DuckDB type shows the CRS, and the type that a schema change sends back shows the CRS and the
+# algorithm that were read. The schema change takes the schema id after the one set through REST.
+
+# No parameters: the default CRS and algorithm
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 1, 'geography');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 1';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(OGC:CRS84, spherical)
+
+# A CRS only
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 3, 'geography(OGC:CRS84)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 2';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(OGC:CRS84, spherical)
+
+# The default CRS in another letter case is the default CRS, and the field keeps its letter case
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 5, 'geography(ogc:crs84)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 3';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(ogc:crs84, spherical)
+
+# Another CRS is kept as it is written
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 7, 'geography(srid:4269)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('srid:4269')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 4';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(srid:4269, spherical)
+
+# A CRS and an algorithm
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 9, 'geography(srid:4269, karney)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('srid:4269')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 5';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(srid:4269, karney)
+
+# Whitespace around the parameters, and an algorithm in mixed case
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 11, 'geography  (  OGC:CRS84  ,  Vincenty  )');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 6';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(OGC:CRS84, vincenty)
+
+# No whitespace, and an algorithm in upper case
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 13, 'geography(EPSG:4326,THOMAS)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('EPSG:4326')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 7';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(EPSG:4326, thomas)
+
+# Tabs count as whitespace (\t is a tab in the JSON string)
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 15, 'geography(\tOGC:CRS84 ,\tandoyer )');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 8';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(OGC:CRS84, andoyer)
+
+# The default algorithm, spelled out
+query I
+SELECT status FROM set_geography_type('geography_type_strings', 17, 'geography(OGC:CRS84,SPHERICAL)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_type_strings) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_type_strings.id IS 'form 9';
+
+query I
+SELECT geography_types('geography_type_strings');
+----
+geography(OGC:CRS84, spherical)
+
+statement ok
+DROP TABLE my_datalake.default.geography_type_strings;
+
+# A CRS that DuckDB knows is that CRS in any letter case, as it is for Iceberg Java (GeographyType.equals). The column
+# has the type DuckDB gives the CRS, so the values in its data files and GEOGRAPHY('OGC:CRS83') values are its values.
+# source: SELECT typeof('POINT (0 0)'::GEOGRAPHY('ogc:crs83')) in DuckDB is GEOGRAPHY('OGC:CRS83')
+statement ok
+CREATE TABLE my_datalake.default.geography_crs_case (id BIGINT, g GEOGRAPHY('OGC:CRS83')) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.geography_crs_case VALUES (1, 'POINT (1 2)');
+
+query I
+SELECT status FROM set_geography_type('geography_crs_case', 1, 'geography(ogc:crs83, spherical)');
+----
+200
+
+query I
+SELECT column_type FROM (DESCRIBE my_datalake.default.geography_crs_case) WHERE column_name = 'g';
+----
+GEOGRAPHY('OGC:CRS83')
+
+statement ok
+INSERT INTO my_datalake.default.geography_crs_case VALUES (2, 'POINT (3 4)'::GEOGRAPHY('OGC:CRS83'));
+
+query IT
+SELECT id, g::VARCHAR FROM my_datalake.default.geography_crs_case ORDER BY id;
+----
+1	POINT (1 2)
+2	POINT (3 4)
+
+# A schema change sends the field back in the letter case the catalog has, as Iceberg Java does
+# source: Types.java (GeographyType: "a provided CRS is kept as-is (case preserved)")
+statement ok
+COMMENT ON COLUMN my_datalake.default.geography_crs_case.id IS 'letter case';
+
+query I
+SELECT geography_types('geography_crs_case');
+----
+geography(ogc:crs83, spherical)
+
+statement ok
+DROP TABLE my_datalake.default.geography_crs_case;
+
+# A table with a malformed geography type fails to load, with an error that quotes the type or the algorithm. The
+# schema stays in the table metadata, so each form gets its own table, which is dropped through REST.
+# An empty CRS
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_1 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_1', 1, 'geography()');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_1;
+----
+Invalid Configuration Error: Invalid geography type format: geography()
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_1', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_2 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_2', 1, 'geography( , spherical)');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_2;
+----
+Invalid Configuration Error: Invalid geography type format: geography( , spherical)
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_2', NULL);
+----
+204
+
+# An algorithm that is not one of spherical, vincenty, thomas, andoyer, karney
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_3 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_3', 1, 'geography(OGC:CRS84, planar)');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_3;
+----
+Invalid Configuration Error: Unknown Iceberg geography edge-interpolation algorithm: planar
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_3', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_4 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_4', 1, 'geography(OGC:CRS84, )');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_4;
+----
+Invalid Configuration Error: Unknown Iceberg geography edge-interpolation algorithm:
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_4', NULL);
+----
+204
+
+# The CRS ends at the first comma, and there is no third parameter
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_5 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_5', 1, 'geography(OGC:CRS84, karney, x)');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_5;
+----
+Invalid Configuration Error: Unknown Iceberg geography edge-interpolation algorithm: karney, x
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_5', NULL);
+----
+204
+
+# Malformed parentheses
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_6 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_6', 1, 'geography(OGC:CRS84');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_6;
+----
+Invalid Configuration Error: Invalid geography type format: geography(OGC:CRS84
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_6', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_7 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_7', 1, 'geography OGC:CRS84');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_7;
+----
+Invalid Configuration Error: Invalid geography type format: geography OGC:CRS84
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_7', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_8 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_8', 1, 'geography(OGC:CRS84) x');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_8;
+----
+Invalid Configuration Error: Invalid geography type format: geography(OGC:CRS84) x
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_8', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_9 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_9', 1, 'geographyx');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_9;
+----
+Invalid Configuration Error: Invalid geography type format: geographyx
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_9', NULL);
+----
+204
+
+# Type names are lower case, as for every other type
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_10 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_10', 1, 'Geography');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_10;
+----
+Invalid Configuration Error: Unrecognized primitive type: Geography
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_10', NULL);
+----
+204
+
+statement ok
+CREATE TABLE my_datalake.default.geography_malformed_11 (id BIGINT, g GEOGRAPHY) WITH ('format-version' = '3');
+
+query I
+SELECT status FROM set_geography_type('geography_malformed_11', 1, 'GEOGRAPHY(OGC:CRS84)');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_malformed_11;
+----
+Invalid Configuration Error: Unrecognized primitive type: GEOGRAPHY(OGC:CRS84)
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_malformed_11', NULL);
+----
+204
