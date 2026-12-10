@@ -1,5 +1,3 @@
-#include <algorithm>
-
 #include "duckdb/main/client_context.hpp"
 
 #include "function/iceberg_functions.hpp"
@@ -26,22 +24,16 @@ struct IcebergSchemaFieldEntry {
 
 //! One entry per top-level field of every schema, ordered by schema id and then by field order
 static vector<IcebergSchemaFieldEntry> GetSchemaFields(const IcebergTableMetadata &metadata) {
-	vector<reference<const IcebergTableSchema>> schemas;
-	metadata.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) { schemas.push_back(schema); });
-	std::sort(schemas.begin(), schemas.end(),
-	          [](const IcebergTableSchema &a, const IcebergTableSchema &b) { return a.schema_id < b.schema_id; });
-
 	auto current_schema_id = metadata.GetCurrentSchemaId();
 	vector<IcebergSchemaFieldEntry> result;
-	for (auto &schema_ref : schemas) {
-		auto &schema = schema_ref.get();
+	metadata.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) {
 		bool is_current = schema.schema_id == current_schema_id;
 		for (auto &column : schema.columns) {
 			result.push_back(IcebergSchemaFieldEntry {
 			    schema.schema_id, column->name, column->id, column->type.ToString(), column->required,
 			    column->doc ? Value(*column->doc) : Value(LogicalType::VARCHAR), is_current});
 		}
-	}
+	});
 	return result;
 }
 
