@@ -23,7 +23,7 @@ Keep existing user changes intact. Runtime directories such as `.catalogs/`, `.v
 `v2.0-cyanoptera` is the default branch and the default merge target. It tracks the v2.0.x bug-fix releases. `main` tracks the unreleased v2.1 release.
 
 - Open PRs against `v2.0-cyanoptera` unless told otherwise: bug fixes, test fixes, CI, docs, and anything that should ship in a v2.0.x release. Maintainers carry these changes forward to `main`.
-- Target `main` only for new features or breaking changes that must not ship in v2.0.x, or when the user explicitly asks for it.
+- Target `main` only for new features or breaking changes that must not ship in v2.0.x, or when the user explicitly asks for it, or when the PR relies on duckdb core functionality that is not available in v2.0-cyanoptera
 - If unsure, target `v2.0-cyanoptera` and say so in the PR description.
 
 Create the working branch from the branch you are targeting. A PR built on `main` but opened against `v2.0-cyanoptera` pulls in unreleased v2.1 commits. Pass the base explicitly, because forks and older clones may still treat `main` as the default. In the commands below, `upstream` is whichever remote points at `duckdb/duckdb-iceberg` (often `origin` in a direct clone):
