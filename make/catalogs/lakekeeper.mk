@@ -1,4 +1,8 @@
 LAKEKEEPER_ENV_FILE ?= scripts/envs/lakekeeper.env
+LAKEKEEPER_REVISION := 0648c99789dbaf42c23a45753f53f67db38fddd2
+LAKEKEEPER_PATCH := $(CURDIR)/.github/patches/lakekeeper_docker_compose.patch
+LAKEKEEPER_REPO = $(call catalog_repo_dir,lakekeeper,$(LAKEKEEPER_REVISION),$(LAKEKEEPER_PATCH))
+LAKEKEEPER_COMPOSE_DIR = $(LAKEKEEPER_REPO)/examples/access-control-simple
 LAKEKEEPER_SPARK_LOCAL_DIR ?= /home/jovyan/.spark-local
 # v0.14.1 persists removal of the last snapshot reference (lakekeeper/lakekeeper#2117).
 LAKEKEEPER_IMAGE ?= quay.io/lakekeeper/catalog:v0.14.1
@@ -8,22 +12,20 @@ LAKEKEEPER_IMAGE ?= quay.io/lakekeeper/catalog:v0.14.1
 # EXISTS, createOrReplace), so it is retried; the jars already downloaded stay in the container's Ivy cache.
 LAKEKEEPER_SPARK_ATTEMPTS ?= 3
 
+.PHONY: lakekeeper-clone lakekeeper-repo-dir
+lakekeeper-repo-dir:
+	@printf '%s\n' "$(LAKEKEEPER_REPO)"
+
 lakekeeper-clone:
-	@if [ ! -d ".catalogs/lakekeeper" ]; then \
-		echo "Cloning Lakekeeper repository..."; \
-		mkdir -p .catalogs && git clone https://github.com/lakekeeper/lakekeeper.git .catalogs/lakekeeper; \
-		cd .catalogs/lakekeeper && git checkout 0648c99789dbaf42c23a45753f53f67db38fddd2 && git apply ../../.github/patches/lakekeeper_docker_compose.patch; \
-	else \
-		echo "Lakekeeper repository exists."; \
-	fi
+	python3 scripts/clone_catalog.py "$(LAKEKEEPER_REPO)" https://github.com/lakekeeper/lakekeeper.git $(LAKEKEEPER_REVISION) "$(LAKEKEEPER_PATCH)"
 
 lakekeeper-stop:
 	@echo "Stopping Lakekeeper catalog..."
-	(cd .catalogs/lakekeeper/examples/access-control-simple && docker compose down -v)
+	$(call stop_catalog_compose,lakekeeper,$(LAKEKEEPER_COMPOSE_DIR))
 
 lakekeeper-configure-auth:
 	@echo "Allowing local HTTP OAuth for Lakekeeper Keycloak realm..."
-	(cd .catalogs/lakekeeper/examples/access-control-simple && \
+	(cd "$(LAKEKEEPER_COMPOSE_DIR)" && \
 	docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh config credentials \
 		--server http://localhost:8080 \
 		--realm master \
@@ -32,14 +34,15 @@ lakekeeper-configure-auth:
 	docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh update realms/iceberg \
 		-s sslRequired=NONE)
 
-lakekeeper: lakekeeper-clone lakekeeper-stop
+lakekeeper: lakekeeper-clone
+	$(MAKE) lakekeeper-stop
 	$(call stop_active_catalog)
 	@echo "Starting Lakekeeper catalog..."
 	@grep -q '127.0.0.1 silo' /etc/hosts || (echo "Adding silo host entry..." && echo "127.0.0.1 silo" | sudo tee -a /etc/hosts)
-	(cd .catalogs/lakekeeper/examples/access-control-simple && LAKEKEEPER_TEST__SERVER_IMAGE=$(LAKEKEEPER_IMAGE) docker compose up -d)
+	(cd "$(LAKEKEEPER_COMPOSE_DIR)" && LAKEKEEPER_TEST__SERVER_IMAGE=$(LAKEKEEPER_IMAGE) docker compose up -d)
 	$(MAKE) lakekeeper-configure-auth
 	@echo "Bootstrapping Lakekeeper..."
-	cd .catalogs/lakekeeper/examples/access-control-simple && \
+	cd "$(LAKEKEEPER_COMPOSE_DIR)" && \
 	docker compose run --rm --no-deps \
 		-e SPARK_LOCAL_DIRS='$(LAKEKEEPER_SPARK_LOCAL_DIR)' \
 		jupyter bash -lc '\
