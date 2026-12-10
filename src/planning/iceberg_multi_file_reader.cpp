@@ -155,8 +155,8 @@ void IcebergMultiFileReader::BindOptions(MultiFileOptions &options, MultiFileLis
 	MultiFileReader::BindOptions(options, files, return_types, names, bind_data);
 }
 
-//! Whether the scan reads a geography field, which has no DuckDB type. Struct fields the scan doesn't select are
-//! skipped, so other fields of the same struct stay readable.
+//! Whether the scan reads a geography field with non-spherical edges, which has no DuckDB type. Struct fields the scan
+//! doesn't select are skipped, so other fields of the same struct stay readable.
 static bool ReadsGeography(const MultiFileColumnDefinition &column, const ColumnIndex &index, string &path) {
 	if (!IcebergGeographyType::ContainsGeography(column.type)) {
 		return false;
@@ -190,7 +190,9 @@ IcebergMultiFileReader::InitializeGlobalState(ClientContext &context, const Mult
 		}
 		string path;
 		if (ReadsGeography(global_columns[column_id.GetPrimaryIndex()], column_id, path)) {
-			throw NotImplementedException("Reading geography column \"%s\" is not supported", path);
+			throw NotImplementedException(
+			    "Reading geography column \"%s\" is not supported: DuckDB only supports geography with spherical edges",
+			    path);
 		}
 	}
 	return make_uniq<IcebergMultiFileReaderGlobalState>(file_list);

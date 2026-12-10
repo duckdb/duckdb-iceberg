@@ -4,6 +4,7 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/geometry.hpp"
+#include "common/iceberg_geography_type.hpp"
 
 #include "core/expression/iceberg_metrics.hpp"
 #include "core/expression/iceberg_value.hpp"
@@ -165,8 +166,9 @@ void IcebergDataFileStats::PopulateFromReturnStats(ClientContext &context, Icebe
 				data_file.upper_bounds[column_info.id] = serialized_value.GetValue();
 			}
 		}
-		//! Iceberg v3 Appendix D geometry bounding-box encoding.
-		if (write_bounds && column_info.type.id() == LogicalTypeId::GEOMETRY && stats.has_bbox_xy) {
+		//! Iceberg v3 Appendix D geometry and geography bounding-box encoding. A geography box that crosses the
+		//! antimeridian has x min > x max, which is how DuckDB's geography extents wrap too.
+		if (write_bounds && IcebergGeographyType::IsSpatial(column_info.type) && stats.has_bbox_xy) {
 			vector<double> lower {stats.bbox_xmin, stats.bbox_ymin};
 			vector<double> upper {stats.bbox_xmax, stats.bbox_ymax};
 			if (stats.has_bbox_z) {

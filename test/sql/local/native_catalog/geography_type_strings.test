@@ -1,0 +1,137 @@
+# name: test/sql/local/native_catalog/geography_type_strings.test
+# description: The Iceberg geography type strings DuckDB writes, and the spellings it reads as GEOGRAPHY
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.geography_strings (
+	g GEOGRAPHY,
+	g_crs84 GEOGRAPHY('OGC:CRS84'),
+	g_83 GEOGRAPHY('OGC:CRS83')
+) WITH ('format-version' = '3');
+
+# Spherical edges, the only ones DuckDB supports, are Iceberg's default, so no algorithm is written
+query III
+SELECT
+	json_extract_string(body, '$.metadata.schemas[-1].fields[0].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[1].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type')
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_strings', NULL);
+----
+geography(OGC:CRS84)	geography(OGC:CRS84)	geography(OGC:CRS83)
+
+statement ok
+INSERT INTO my_datalake.default.geography_strings VALUES ('POINT (1 2)', 'POINT (3 4)', 'POINT (5 6)');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_strings', NULL)
+);
+
+# Other spellings of a spherical geography: no parameters, a CRS in any letter case, an explicit algorithm in any
+# letter case, and spaces around the parameters
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_strings',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(replace(replace(
+				json_extract(getvariable('table_metadata'), '$.metadata.schemas[-1]')::VARCHAR,
+				'"name":"g","required":false,"type":"geography(OGC:CRS84)"', '"name":"g","required":false,"type":"geography"'),
+				'"name":"g_crs84","required":false,"type":"geography(OGC:CRS84)"',
+				'"name":"g_crs84","required":false,"type":"geography(ogc:crs84, SPHERICAL)"'),
+				'"geography(OGC:CRS83)"', '"geography( ogc:crs83 , spherical )"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+query III
+SELECT
+	json_extract_string(body, '$.metadata.schemas[-1].fields[0].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[1].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type')
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_strings', NULL);
+----
+geography	geography(ogc:crs84, SPHERICAL)	geography( ogc:crs83 , spherical )
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_strings);
+----
+g	GEOGRAPHY('OGC:CRS84')
+g_crs84	GEOGRAPHY('OGC:CRS84')
+g_83	GEOGRAPHY('OGC:CRS83')
+
+query III
+SELECT * FROM my_datalake.default.geography_strings;
+----
+POINT (1 2)	POINT (3 4)	POINT (5 6)
+
+statement ok
+INSERT INTO my_datalake.default.geography_strings VALUES ('POINT (7 8)', NULL, NULL);
+
+query I
+SELECT count(*) FROM my_datalake.default.geography_strings;
+----
+2
+
+# A schema change writes the fields back in DuckDB's spelling
+statement ok
+ALTER TABLE my_datalake.default.geography_strings ADD COLUMN c INTEGER;
+
+query III
+SELECT
+	json_extract_string(body, '$.metadata.schemas[-1].fields[0].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[1].type'),
+	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type')
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_strings', NULL);
+----
+geography(OGC:CRS84)	geography(OGC:CRS84)	geography(OGC:CRS83)
+
+# A spherical geography field can be moved
+statement ok
+CALL iceberg_move_column('my_datalake.default.geography_strings', 'g_83', first => true);
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_strings) LIMIT 2;
+----
+g_83	GEOGRAPHY('OGC:CRS83')
+g	GEOGRAPHY('OGC:CRS84')
+
+# Malformed geography types are refused
+foreach bad_type geography(OGC:CRS84,spherical,x) geography() geography(OGC:CRS84,) geography(,spherical) geographyx
+
+statement ok
+CREATE TABLE my_datalake.default.geography_bad (g GEOGRAPHY) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_bad', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_bad',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geography(OGC:CRS84)"', '"{bad_type}"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+statement error
+SELECT * FROM my_datalake.default.geography_bad;
+----
+Invalid geography type format
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/geography_bad', NULL);
+----
+204
+
+endloop

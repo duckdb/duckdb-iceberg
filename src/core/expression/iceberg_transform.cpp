@@ -177,7 +177,7 @@ bool IcebergTransform::CanTransform(const LogicalType &source) const {
 	switch (type) {
 	case IcebergTransformType::IDENTITY:
 		return !source.IsNested() && source.id() != LogicalTypeId::GEOMETRY &&
-		       !IcebergGeographyType::IsGeography(source);
+		       source.id() != LogicalTypeId::GEOGRAPHY && !IcebergGeographyType::IsGeography(source);
 	case IcebergTransformType::BUCKET:
 		switch (source.id()) {
 		case LogicalTypeId::INTEGER:

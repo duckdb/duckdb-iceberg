@@ -1,0 +1,165 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/iceberg_types/test_geography_type.test
+# description: Create, write, read, update and delete geography columns
+# group: [iceberg_types]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env GEOGRAPHY_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+drop table if exists my_datalake.default.geography_type;
+
+statement ok
+create table my_datalake.default.geography_type (
+	id INTEGER,
+	g GEOGRAPHY,
+	g_crs84 GEOGRAPHY('OGC:CRS84'),
+	g_83 GEOGRAPHY('OGC:CRS83'),
+	l GEOGRAPHY[],
+	s STRUCT(label VARCHAR, g GEOGRAPHY),
+	m MAP(VARCHAR, GEOGRAPHY)
+) with ('format-version'='3');
+
+# An Iceberg geography without a CRS is OGC:CRS84
+query II
+select column_name, column_type from (describe my_datalake.default.geography_type);
+----
+id	INTEGER
+g	GEOGRAPHY('OGC:CRS84')
+g_crs84	GEOGRAPHY('OGC:CRS84')
+g_83	GEOGRAPHY('OGC:CRS83')
+l	GEOGRAPHY('OGC:CRS84')[]
+s	STRUCT("label" VARCHAR, g GEOGRAPHY('OGC:CRS84'))
+m	MAP(VARCHAR, GEOGRAPHY('OGC:CRS84'))
+
+statement ok
+insert into my_datalake.default.geography_type values
+	(1, 'POINT (1 2)', 'POINT (3 4)', 'POINT (5 6)', ['POINT (1 2)', 'LINESTRING (0 0, 1 1)'],
+		{'label': 'point', 'g': 'POINT (1 2)'}, MAP {'k': 'POINT (1 2)'}),
+	(2, 'LINESTRING Z (5 5 5, 10 10 10)', NULL, NULL, [], {'label': 'line', 'g': 'LINESTRING (0 0, 1 1)'}, MAP {}),
+	(3, NULL, NULL, NULL, NULL, NULL, NULL);
+
+query IIIIIII
+select * from my_datalake.default.geography_type order by id;
+----
+1	POINT (1 2)	POINT (3 4)	POINT (5 6)	['POINT (1 2)', 'LINESTRING (0 0, 1 1)']	{'label': point, 'g': 'POINT (1 2)'}	{k='POINT (1 2)'}
+2	LINESTRING Z (5 5 5, 10 10 10)	NULL	NULL	[]	{'label': line, 'g': 'LINESTRING (0 0, 1 1)'}	{}
+3	NULL	NULL	NULL	NULL	NULL	NULL
+
+query I
+select id from my_datalake.default.geography_type where g is null;
+----
+3
+
+statement ok
+update my_datalake.default.geography_type set g = 'POINT (7 8)' where id = 1;
+
+statement ok
+delete from my_datalake.default.geography_type where id = 3;
+
+query II
+select id, g from my_datalake.default.geography_type order by id;
+----
+1	POINT (7 8)
+2	LINESTRING Z (5 5 5, 10 10 10)
+
+statement ok
+alter table my_datalake.default.geography_type rename column g_83 to g2;
+
+statement ok
+alter table my_datalake.default.geography_type add column g3 GEOGRAPHY;
+
+query II
+select id, g3 from my_datalake.default.geography_type order by id;
+----
+1	NULL
+2	NULL
+
+statement ok
+alter table my_datalake.default.geography_type drop column g2;
+
+statement ok
+create table my_datalake.default.geography_ctas with ('format-version'='3') as
+select id, g from my_datalake.default.geography_type;
+
+query II
+select id, g from my_datalake.default.geography_ctas order by id;
+----
+1	POINT (7 8)
+2	LINESTRING Z (5 5 5, 10 10 10)
+
+statement ok
+drop table my_datalake.default.geography_ctas;
+
+# Iceberg geography defaults must be null
+statement error
+create table my_datalake.default.geography_default (g GEOGRAPHY DEFAULT 'POINT (1 2)') with ('format-version'='3');
+----
+Non-null DEFAULT values are not accepted for columns of type geography(ogc:crs84)
+
+# Geography can't be a partition source
+statement error
+alter table my_datalake.default.geography_type set partitioned by (g);
+----
+the identity transform doesn't accept GEOGRAPHY
+
+statement error
+create table my_datalake.default.geography_v2 (g GEOGRAPHY) with ('format-version'='2');
+----
+format-version 3
+
+# Bounds are the geography's bounding box, in Iceberg's geography encoding: a box that crosses the antimeridian has
+# a lower x greater than its upper x
+statement ok
+drop table if exists my_datalake.default.geography_bounds;
+
+statement ok
+create table my_datalake.default.geography_bounds (id INTEGER, g GEOGRAPHY) with ('format-version'='3');
+
+statement ok
+insert into my_datalake.default.geography_bounds values (1, 'POINT (1 2)'), (2, 'POINT (5 -7)');
+
+statement ok
+insert into my_datalake.default.geography_bounds values (3, 'LINESTRING (170 0, -170 0)');
+
+query III
+select lower_bound::JSON->>'$.bbox_x', upper_bound::JSON->>'$.bbox_x', lower_bound::JSON->>'$.bbox_y'
+from iceberg_column_stats(my_datalake.default.geography_bounds)
+where column_name = 'g'
+order by 1;
+----
+1.0	5.0	-7.0
+170.0	-170.0	0.0
+
+# File pruning on the bounding box must treat a box that crosses the antimeridian as wrapping
+query I
+select id from my_datalake.default.geography_bounds where g && 'POINT (179 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select id from my_datalake.default.geography_bounds where g && 'POINT (-175 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select id from my_datalake.default.geography_bounds where g && 'POINT (1 2)'::GEOGRAPHY;
+----
+1
+
+query I
+select count(*) from my_datalake.default.geography_bounds where g && 'POINT (0 0)'::GEOGRAPHY;
+----
+0
+
+statement ok
+drop table my_datalake.default.geography_bounds;
+
+statement ok
+drop table my_datalake.default.geography_type;

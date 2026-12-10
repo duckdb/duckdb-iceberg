@@ -27,4 +27,8 @@ string IcebergGeographyType::GetIcebergType(const LogicalType &type) {
 	return type.GetAlias();
 }
 
+bool IcebergGeographyType::IsSpatial(const LogicalType &type) {
+	return type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY;
+}
+
 } // namespace duckdb

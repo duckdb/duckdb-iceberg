@@ -110,6 +110,13 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 		// use default coordinate system
 		return "geometry(" + StringUtil::Lower(IcebergConstants::DefaultGeometryCRS) + ")";
 	}
+	case LogicalTypeId::GEOGRAPHY: {
+		// Spherical, the only edge algorithm DuckDB supports, is Iceberg's default, so it's left out
+		if (GeoType::HasCRS(type)) {
+			return StringUtil::Format("geography(%s)", GeoType::GetCRS(type).GetIdentifier());
+		}
+		return "geography(" + StringUtil::Lower(IcebergConstants::DefaultGeometryCRS) + ")";
+	}
 	case LogicalTypeId::SQLNULL: {
 		return "unknown";
 	}
@@ -279,6 +286,7 @@ int32_t IcebergTypeHelper::MinimumFormatVersion(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::VARIANT:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::SQLNULL:
 		return 3;
 	case LogicalTypeId::BLOB:
