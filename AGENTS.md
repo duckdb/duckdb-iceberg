@@ -18,6 +18,22 @@ This file applies to the repository root. `duckdb/` is an upstream submodule wit
 
 Keep existing user changes intact. Runtime directories such as `.catalogs/`, `.venv-spark4/`, `build/`, `data/generated/`, `.cache/`, and test temp directories are generated or ignored and should not be committed.
 
+## Branches and pull requests
+
+`v2.0-cyanoptera` is the default branch and the default merge target. It tracks the v2.0.x bug-fix releases. `main` tracks the unreleased v2.1 release.
+
+- Open PRs against `v2.0-cyanoptera` unless told otherwise: bug fixes, test fixes, CI, docs, and anything that should ship in a v2.0.x release. Maintainers carry these changes forward to `main`.
+- Target `main` only for new features or breaking changes that must not ship in v2.0.x, or when the user explicitly asks for it.
+- If unsure, target `v2.0-cyanoptera` and say so in the PR description.
+
+Create the working branch from the branch you are targeting. A PR built on `main` but opened against `v2.0-cyanoptera` pulls in unreleased v2.1 commits. Pass the base explicitly, because forks and older clones may still treat `main` as the default. In the commands below, `upstream` is whichever remote points at `duckdb/duckdb-iceberg` (often `origin` in a direct clone):
+
+```shell
+git fetch upstream
+git switch -c my-fix upstream/v2.0-cyanoptera
+gh pr create --repo duckdb/duckdb-iceberg --base v2.0-cyanoptera
+```
+
 ## Sources of truth
 
 Read these before changing build or catalog behavior:
