@@ -13,10 +13,6 @@
 namespace duckdb {
 namespace {
 
-bool IsLive(IcebergTrackingStatus status) {
-	return status != IcebergTrackingStatus::DELETED && status != IcebergTrackingStatus::REPLACED;
-}
-
 OpenFileInfo ManifestFileInfo(const IcebergScanPlanContext &context, const string &location, optional<int64_t> size) {
 	OpenFileInfo file(IcebergUtils::ResolveTableRelativeLocation(context.path, location));
 	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
@@ -30,21 +26,11 @@ OpenFileInfo ManifestFileInfo(const IcebergScanPlanContext &context, const strin
 
 IcebergResolvedDataFile ResolveDataFile(const IcebergScanPlanContext &context,
                                         const IcebergParsedParquetManifest &parsed, idx_t position,
-                                        const IcebergTrackedDataFile &entry, int64_t first_row_id,
-                                        optional<int64_t> inherited_sequence = nullopt) {
-	auto sequence = entry.tracking.sequence_number;
-	auto file_sequence = entry.tracking.file_sequence_number;
-	if (entry.tracking.status == IcebergTrackingStatus::ADDED && inherited_sequence) {
-		sequence = sequence.value_or(*inherited_sequence);
-		file_sequence = file_sequence.value_or(*inherited_sequence);
-	}
-	if (!sequence || !file_sequence) {
-		throw InvalidInputException("Missing sequence number for V4 data file '%s'", entry.location);
-	}
+                                        const IcebergTrackedDataFile &entry, const IcebergTracking &tracking) {
 	IcebergResolvedDataFile result {parsed.DataFile(context, position, entry),
 	                                entry.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
-	                                sequence,
-	                                first_row_id,
+	                                tracking.sequence_number,
+	                                tracking.first_row_id,
 	                                IcebergRowLineageMode::COMMITTED,
 	                                true};
 	if (entry.deletion_vector) {
@@ -177,18 +163,9 @@ private:
 		auto &ref = leaf->ref.get();
 		for (idx_t i = start; i < end; i++, position++) {
 			auto &entry = entries[i];
-			if (!IsLive(entry.tracking.status)) {
-				continue;
-			}
-			// A masked file still consumes its inherited row IDs in this root.
-			auto first_row_id = entry.tracking.first_row_id.value_or(next_row_id);
-			if (!entry.tracking.first_row_id &&
-			    !TryAddOperator::Operation(next_row_id, entry.record_count, next_row_id)) {
-				throw InvalidInputException("Inherited row ID overflows in leaf manifest '%s'", ref.location);
-			}
-			if (!ref.manifest_info.IsMasked(position)) {
-				files.push_back(ResolveDataFile(context, *leaf->parsed, position, entry, first_row_id,
-				                                ref.tracking.sequence_number));
+			if (auto tracking = ref.ResolveLiveTracking(entry, position, next_row_id)) {
+				files.push_back(ResolveDataFile(context, *leaf->parsed, position, entry, *tracking));
+				files.back().leaf_location = &ref.location;
 			}
 		}
 		batches->PushParquetFiles(index + 1, std::move(files));
@@ -257,11 +234,11 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 		auto &tracked = root.entries[i];
 		auto &tracking =
 		    std::visit([](const auto &entry) -> const IcebergTracking & { return entry.tracking; }, tracked);
-		if (!IsLive(tracking.status)) {
+		if (!tracking.IsLive()) {
 			continue;
 		}
 		if (auto entry = std::get_if<IcebergTrackedDataFile>(&tracked)) {
-			files.push_back(ResolveDataFile(context, *parsed, i, *entry, *tracking.first_row_id));
+			files.push_back(ResolveDataFile(context, *parsed, i, *entry, tracking));
 			continue;
 		}
 		if (auto manifest = std::get_if<IcebergDeleteManifestRef>(&tracked)) {
@@ -318,7 +295,7 @@ optional<idx_t> IcebergManifestStore::EstimateParquetRows(const IcebergTableFilt
 	for (idx_t i = 0; i < entries.size(); i++) {
 		context.context.InterruptCheck();
 		auto data = std::get_if<IcebergTrackedDataFile>(&entries[i]);
-		if (!data || !IsLive(data->tracking.status)) {
+		if (!data || !data->tracking.IsLive()) {
 			continue;
 		}
 		if (filters.HasFilters()) {
