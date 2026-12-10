@@ -1,6 +1,7 @@
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 
 #include "common/iceberg_utils.hpp"
+#include "duckdb/common/path.hpp"
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
 
 namespace duckdb {
@@ -84,7 +85,7 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	                ? IcebergUtils::GetFullPath(scan.iceberg_path, file.manifest_path, scan.fs)
 	                : file.manifest_path;
 	path = scan.fs.ExpandPath(path);
-	if (!FileSystem::IsRemoteFile(path) && !scan.fs.IsPathAbsolute(path)) {
+	if (Path::FromString(path).IsLocal() && !scan.fs.IsPathAbsolute(path)) {
 		path = scan.fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
 	}
 	string key;
