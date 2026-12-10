@@ -1,7 +1,6 @@
 #include "catalog/rest/api/iceberg_add_snapshot.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
 
 namespace duckdb {
@@ -23,12 +22,6 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
                                       IcebergCommitState &commit_state) const {
 	auto writer =
 	    commit_state.CreateSnapshotWriter(schema_id, operation, manifest_deletes ? &*manifest_deletes : nullptr);
-	auto parent = commit_state.GetLatestSnapshot();
-	if (operation == IcebergSnapshotOperationType::DELETE && parent &&
-	    parent->snapshot_id == commit_state.table_info.transaction_data->base_snapshot_id) {
-		// A staged snapshot or a concurrent append may have moved the target files into a different leaf.
-		writer.row_delta.updated_leaves = &updated_leaves;
-	}
 	for (const auto &manifest : pending_manifests) {
 		writer.WriteManifest(manifest);
 	}

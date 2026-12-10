@@ -21,7 +21,6 @@ public:
 	idx_t RowsRead() const;
 	//! The append writer copies live rows in their physical schema, including nested optional metadata.
 	optional_ptr<DataChunk> ReadRootChunk(vector<IcebergTrackedFile> &entries);
-	optional_ptr<DataChunk> ReadLeafChunk(vector<IcebergTrackedDataFile> &entries);
 
 	static IcebergRootManifest ReadRoot(ClientContext &context, const OpenFileInfo &file);
 	static IcebergLeafManifest ReadLeaf(ClientContext &context, const OpenFileInfo &file);

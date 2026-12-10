@@ -9,9 +9,6 @@ require-env FORMAT_V4_SUPPORT
 include test/sql/init_requires
 
 statement ok
-SET iceberg_root_manifest_max_inlined_data_files = 0;
-
-statement ok
 BEGIN;
 
 statement ok

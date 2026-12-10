@@ -10,7 +10,6 @@
 namespace duckdb {
 
 class IcebergSnapshot;
-struct IcebergRowDelta;
 
 enum class ParquetManifestKind : uint8_t { ROOT, LEAF };
 
@@ -19,13 +18,12 @@ class ParquetManifestWriteSchema {
 public:
 	ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata, int32_t schema_id,
 	                           const vector<MultiFileColumnDefinition> &parent, bool has_legacy_manifests,
-	                           bool write_deletion_vectors = false);
+	                           bool write_deletion_vectors);
 
 	//! Append fills in tracking once the root or leaf placement is known.
 	vector<Value> FileRow(tracked_file::TrackedFileContent content, const IcebergTrackedFileFields &file) const;
 	vector<Value> FileRow(tracked_file::TrackedFileContent content, const IcebergTrackedDataFile &file) const;
 	void SetDeletionVector(vector<Value> &row, const IcebergDeletionVectorRef &dv) const;
-	void SetManifestInfo(vector<Value> &row, const IcebergManifestInfo &info, int32_t format_version) const;
 	void ClearTightStats(vector<Value> &row) const;
 	//! Encode counts for a new child reference. Carried references copy their original manifest_info below.
 	vector<Value> NewManifestRow(tracked_file::TrackedFileContent content, const IcebergManifestRef &ref,
@@ -49,18 +47,13 @@ struct ParquetManifestWriteContext {
 	const ParquetManifestWriteSchema &schema;
 	//! Register each path before opening it so a failed attempt can clean up both roots and leaves.
 	vector<string> &created_files;
-	IcebergRowDelta &delta;
-	//! Consume this file's new vector and account for the one it supersedes.
-	optional<IcebergDeletionVectorRef> TakeDeletionVector(const IcebergTrackedDataFile &file) const;
-	void ModifyDataFile(IcebergTracking &tracking, vector<Value> &row, const IcebergDeletionVectorRef &dv) const;
 };
 
 //! Streams a single V4 Parquet manifest with Iceberg field IDs and snapshot metadata.
 class ParquetManifestWriter {
 public:
 	ParquetManifestWriter(const ParquetManifestWriteContext &write, const string &path, ParquetManifestKind kind);
-	void Append(vector<Value> row, const IcebergTracking &tracking,
-	            const optional<roaring::Roaring> &replaced_positions = nullopt);
+	void Append(vector<Value> row, const IcebergTracking &tracking);
 	int64_t Finish();
 
 private:

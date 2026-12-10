@@ -8,7 +8,7 @@ include test/sql/init_requires
 
 require json
 
-# The append moves the scanned file from the root into a leaf before the DELETE can publish.
+# Retry over an append that adds another matching row. Only the originally scanned rows are deleted.
 statement ok
 CREATE TABLE my_datalake.default.del_retry (id INT) WITH ('format-version'=4, 'write.delete.isolation-level'='snapshot');
 
@@ -20,9 +20,6 @@ BEGIN;
 
 statement ok writer
 DELETE FROM my_datalake.default.del_retry WHERE id <= 2;
-
-statement ok
-SET iceberg_root_manifest_max_inlined_data_files = 0;
 
 statement ok
 INSERT INTO my_datalake.default.del_retry VALUES (2);
@@ -70,6 +67,32 @@ SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin');
 statement ok
 COMMIT;
 
+# A concurrent append can move the scanned file into a leaf. Recheck the layout on retry.
+statement ok writer
+BEGIN;
+
+statement ok writer
+DELETE FROM my_datalake.default.del_retry WHERE id=2;
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 0;
+
+statement ok
+INSERT INTO my_datalake.default.del_retry VALUES (7);
+
+statement error writer
+COMMIT;
+----
+tracked directly in the root manifest
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.del_retry;
+----
+[2, 7]
+
+statement ok
+RESET iceberg_root_manifest_max_inlined_data_files;
+
 statement ok
 CREATE TABLE my_datalake.default.del_serial (id INT) WITH ('format-version'=4);
 
@@ -95,7 +118,7 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.del_serial;
 ----
 [1, 1, 2]
 
-# A Parquet target can be deleted while carrying forward old Avro data and delete manifests.
+# An inline target can be deleted while carrying forward old Avro data and delete manifests.
 statement ok
 CREATE TABLE my_datalake.default.del_upgrade (id INT) WITH ('format-version'=3);
 
@@ -117,7 +140,7 @@ DELETE FROM my_datalake.default.del_upgrade WHERE id=3;
 statement error
 DELETE FROM my_datalake.default.del_upgrade WHERE id IN (2, 4);
 ----
-target data files to be tracked by Parquet manifests
+tracked directly in the root manifest
 
 query III
 SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_upgrade ORDER BY id;
@@ -131,13 +154,13 @@ BEGIN;
 statement ok
 SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_upgrade));
 
-# The local failure removed only the attempted Puffin file, root and replacement leaf.
+# The local failure removed the attempted Puffin file and root.
 query III
 SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.parquet')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
 ----
-2	2	4
+2	2	2
 
 statement ok
 COMMIT;
@@ -170,7 +193,7 @@ query II
 SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
 ----
-3	6
+3	3
 
 statement ok
 COMMIT;

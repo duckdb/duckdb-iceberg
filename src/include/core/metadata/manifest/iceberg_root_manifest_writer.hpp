@@ -11,8 +11,6 @@ struct IcebergRowDelta {
 	//! Keyed by the resolved data-file path. Every new vector must be attached exactly once.
 	unordered_map<string, IcebergDeletionVectorRef> deletion_vectors;
 	unordered_set<IcebergFileIdentity, IcebergFileIdentityHash> superseded_files;
-	//! Null when the scan's leaf locations no longer describe the parent of this snapshot.
-	optional_ptr<const unordered_set<string>> updated_leaves;
 };
 
 //! Write the snapshot's root and leaves, tracking the metadata files created by this attempt.

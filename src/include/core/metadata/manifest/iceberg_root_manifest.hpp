@@ -43,9 +43,6 @@ enum class IcebergTrackingStatus : uint8_t { EXISTING = 0, ADDED = 1, DELETED = 
 
 //! Root entries carry explicit identities. Leaf entries may inherit them from the manifest reference.
 struct IcebergTracking {
-	bool IsLive() const {
-		return status != IcebergTrackingStatus::DELETED && status != IcebergTrackingStatus::REPLACED;
-	}
 	IcebergTrackingStatus status = IcebergTrackingStatus::EXISTING;
 	optional<int64_t> snapshot_id;
 	optional<int64_t> modified_snapshot_id;
@@ -116,7 +113,6 @@ struct IcebergTrackedDataFile : public IcebergTrackedFileFields {
 
 //! Manifest statistics on the root entry. Its target determines manifest_info.format_version.
 struct IcebergManifestInfo {
-	void CountEntry(IcebergTrackingStatus status, int64_t rows, bool remove = false);
 	//! Row counts for the live status groups as recorded by this root, or unknown on BIGINT overflow.
 	optional<int64_t> LiveRowCount() const;
 
@@ -163,10 +159,6 @@ struct IcebergLeafManifestRef {
 
 struct IcebergDataManifestRef : public IcebergManifestRef {
 	static constexpr auto CONTENT = tracked_file::DATA_MANIFEST;
-
-	//! Advance the leaf's row-ID cursor in physical order and resolve the identity of each visible file.
-	optional<IcebergTracking> ResolveLiveTracking(const IcebergTrackedDataFile &file, idx_t position,
-	                                              int64_t &next_row_id) const;
 
 	//! The target selects the encoding even when its manifest pointer is still null.
 	std::variant<shared_ptr<const IcebergAvroDataManifest>, IcebergLeafManifestRef> target;

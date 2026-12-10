@@ -31,6 +31,15 @@
 
 namespace duckdb {
 
+optional<int64_t> IcebergManifestInfo::LiveRowCount() const {
+	int64_t rows;
+	if (!TryAddOperator::Operation(added_rows_count, existing_rows_count, rows) ||
+	    !TryAddOperator::Operation(rows, modified_rows_count, rows)) {
+		return nullopt;
+	}
+	return rows;
+}
+
 optional<idx_t> IcebergManifestFile::DeclaredEntryCount() const {
 	if (root_reference) {
 		return NumericCast<idx_t>(root_reference->record_count);

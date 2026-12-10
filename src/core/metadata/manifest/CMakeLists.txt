@@ -5,7 +5,6 @@ add_library(
   iceberg_manifest.cpp
   iceberg_manifest_list.cpp
   iceberg_parquet_manifest_writer.cpp
-  iceberg_root_manifest.cpp
   iceberg_root_manifest_writer.cpp
   mumbling_bitmap.cpp)
 set(ALL_OBJECT_FILES

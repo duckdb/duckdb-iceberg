@@ -40,24 +40,25 @@ immutable Parquet leaf and starts a new group. Existing leaf and legacy Avro
 manifest references carry forward and do not count toward the limit.
 
 Use `SET iceberg_root_manifest_max_inlined_data_files = 10` to change the limit
-on the current connection. Set it to `0` to put every live data file in
+for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
 
-`DELETE` supports merge-on-read for data files tracked in Parquet roots and
-leaves. It writes the deleted row positions to a Puffin deletion vector and
-references it from the data file's manifest entry. Later deletes on that file
-combine the old and new positions into one vector. Surviving rows keep their
-row IDs and sequence numbers, and earlier snapshots retain their original rows.
+Merge-on-read `DELETE` supports data files tracked directly in the Parquet root.
+It writes the deleted row positions to a Puffin deletion vector referenced by
+the data file's root entry. Later deletes combine the old and new positions
+into one vector per file. Surviving rows keep their row IDs and sequence
+numbers, and earlier snapshots retain their original rows.
+
+A delete carries existing leaf and legacy Avro manifest references forward.
+If any matching data file is tracked in one of those manifests, or a legacy
+delete file would need to be retired, the entire commit fails.
 
 With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
-can retry over concurrent appends. The delete applies to the rows it originally
-scanned. At the default serializable isolation level, rerun the transaction if
-another writer advances the snapshot.
-
-On upgraded tables, a delete can carry forward legacy Avro manifests. Deleting
-from data files tracked in those manifests, retiring their delete files, and
-copy-on-write deletes are currently unsupported.
+can retry over concurrent appends while all its targets are still tracked
+directly in the root. The delete applies to the rows it originally scanned.
+At the default serializable isolation level, rerun the transaction if another
+writer advances the snapshot. V4 copy-on-write deletes are currently unsupported.
 
 ## Tracking written data files
 

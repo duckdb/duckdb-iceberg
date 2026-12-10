@@ -15,12 +15,8 @@ struct BufferedManifestDataFile {
 	optional<int32_t> spec_id;
 };
 
-//! Write one immutable leaf and summarize its data rows by tracking status.
+//! Consume ADDED and EXISTING data rows for one immutable leaf and return its DATA_MANIFEST reference.
 IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContext &write,
                                                 array_ptr<BufferedManifestDataFile> files, int64_t first_new_row_id);
-
-//! Mask the old entries in place and put their modified versions in a new leaf with the source's physical schema.
-optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
-                                                           IcebergDataManifestRef &ref);
 
 } // namespace duckdb

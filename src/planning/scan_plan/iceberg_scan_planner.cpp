@@ -199,14 +199,14 @@ bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanPr
 		}
 		auto &data = data_scan.files[data_scan.next_file++];
 		auto &file = data.file;
-		IcebergDeleteTarget target {{data.partition_spec_id, file.partition_info}, data.leaf_location};
+		IcebergPartition partition {data.partition_spec_id, file.partition_info};
 		if (ShouldRelocateFiles()) {
 			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {
-				shared_state->delete_targets[entry_path] = target;
+				shared_state->data_file_partitions[entry_path] = partition;
 			}
 		}
-		shared_state->delete_targets[file.file_path] = std::move(target);
+		shared_state->data_file_partitions[file.file_path] = std::move(partition);
 		if (!data.is_live ||
 		    (transaction_data && transaction_data->IsFileInvalidated({file.file_path, file.content_offset}))) {
 			continue;
@@ -411,10 +411,10 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 	result.push_back(stats);
 }
 
-IcebergDeleteTarget IcebergScanPlanner::GetDeleteTarget(const string &file_path) const {
+IcebergPartition IcebergScanPlanner::GetPartitionForDataFile(const string &file_path) const {
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-	auto entry = shared_state->delete_targets.find(file_path);
-	if (entry != shared_state->delete_targets.end()) {
+	auto entry = shared_state->data_file_partitions.find(file_path);
+	if (entry != shared_state->data_file_partitions.end()) {
 		return entry->second;
 	}
 	throw InvalidConfigurationException("Could not find data file '%s' in manifest entries", file_path);

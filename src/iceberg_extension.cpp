@@ -153,7 +153,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    ROOT_MANIFEST_MAX_INLINED_DATA_FILES,
-	    "Maximum number of live data files to inline in a V4 root manifest. Set to 0 to write all live data "
+	    "Maximum number of live data files to inline in a V4 root manifest on append. Set to 0 to write all data "
 	    "files to leaf manifests.",
 	    LogicalType::UBIGINT, Value::UBIGINT(DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES));
 	config.AddExtensionOption(
