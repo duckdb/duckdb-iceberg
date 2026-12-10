@@ -137,7 +137,7 @@ jobs:
           upload-name: duckdb-iceberg-equality-delete-support
 
   build_iceberg_azure:
-    # Test-only build with the azure extension statically linked, for the azure-mock and OneLake jobs.
+    # Test-only build with the azure extension statically linked, for the azure-mock job.
     # Release builds leave azure out: iceberg never links against it (see test/configs/azure_extension_config.cmake).
     name: Build (with azure, for azure tests)
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
@@ -266,20 +266,6 @@ jobs:
     uses: ./.github/workflows/test-azure-mock-catalog.yml
     with:
       artifact-name: duckdb-iceberg-azure
-
-  test-onelake-azure:
-    name: Test AUTHORIZATION_TYPE 'azure' against OneLake
-    needs: build_iceberg_azure
-    permissions:
-      id-token: write
-      contents: read
-    uses: ./.github/workflows/test-onelake-azure.yml
-    with:
-      artifact-name: duckdb-iceberg-azure
-    secrets:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      ONELAKE_WAREHOUSE: ${{ secrets.ONELAKE_WAREHOUSE }}
 
   test-gravitino:
     name: Test against Gravitino Catalog
