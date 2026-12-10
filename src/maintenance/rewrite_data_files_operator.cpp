@@ -98,7 +98,7 @@ PhysicalRewriteDataFiles::PhysicalRewriteDataFiles(PhysicalPlan &physical_plan, 
 unique_ptr<GlobalSinkState> PhysicalRewriteDataFiles::GetGlobalSinkState(ClientContext &context) const {
 	auto execution_plan = plan;
 	execution_plan.table_info = ReloadIcebergTableShared(context, plan.table_name, "iceberg_rewrite_data_files");
-	ValidateRewriteSnapshot(execution_plan, *execution_plan.table_info, "execution");
+	ValidateRewriteSnapshot(plan, *execution_plan.table_info, "execution");
 	return make_uniq<RewriteDataFilesGlobalState>(context, std::move(execution_plan));
 }
 
@@ -131,11 +131,12 @@ void PhysicalRewriteDataFiles::StageRewrite(IcebergTransactionData &transaction_
 		//! Recheck at execution: other operators in this statement may have staged changes since binding.
 		ValidateRewriteTransaction(transaction_data);
 	}
-	IcebergFileRewrite::StageRewrite(transaction_data, state, operation, std::move(new_entries),
-	                                 std::move(replaced_files));
-	//! This is a maintenance restriction, not an implicit side effect of writing a REPLACE snapshot.
+	transaction_data.AddSnapshot(operation, std::move(new_entries), std::move(replaced_files));
 	lock_guard<mutex> guard(transaction_data.lock);
-	transaction_data.has_maintenance_rewrite = true;
+	transaction_data.rewrite_base_snapshot_id = plan.starting_snapshot_id;
+	if (!plan.delete_files_to_remove.empty()) {
+		transaction_data.rewrite_delete_sequence_bound = plan.starting_sequence_number;
+	}
 }
 
 unique_ptr<GlobalSourceState> PhysicalRewriteDataFiles::GetGlobalSourceState(ClientContext &context) const {

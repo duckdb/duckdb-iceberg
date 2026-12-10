@@ -1,0 +1,123 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_commit_retry_multi_table.test
+# description: Atomic multi-table commits retry compatible rewrites and reject the entire commit if one rewrite is unsafe
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env MULTI_TABLE_COMMIT_SUPPORT true
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT true
+
+include test/sql/init_requires
+
+foreach table retry_left retry_right
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.{table};
+
+statement ok
+CREATE TABLE my_datalake.default.{table} (id INTEGER) WITH (
+    'format-version' = 2, 'write.delete.mode' = 'merge-on-read',
+    'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+statement ok
+INSERT INTO my_datalake.default.{table} VALUES (1);
+
+endloop
+
+statement ok con1
+BEGIN;
+
+foreach table retry_left retry_right
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.{table}', rewrite_all => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	0
+
+endloop
+
+statement ok con2
+BEGIN;
+
+foreach table retry_left retry_right
+
+statement ok con2
+INSERT INTO my_datalake.default.{table} VALUES (2);
+
+endloop
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+COMMIT;
+
+foreach table retry_left retry_right
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.{table};
+----
+2	3
+
+query I
+SELECT count(*) FROM iceberg_metadata('my_datalake.default.{table}')
+WHERE content = 'DATA' AND status <> 'DELETED';
+----
+2
+
+endloop
+
+statement ok con1
+BEGIN;
+
+foreach table retry_left retry_right
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.{table}', rewrite_all => true);
+----
+2	1	<REGEX>:[1-9][0-9]*	0	0
+
+endloop
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+DELETE FROM my_datalake.default.retry_left WHERE id = 1;
+
+statement ok con2
+INSERT INTO my_datalake.default.retry_right VALUES (3);
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+intervening history is not append-only
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.retry_left;
+----
+1	2
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.retry_right;
+----
+3	6
+
+# The independently retryable right-hand rewrite must not publish on its own.
+query I
+SELECT count(*) FROM iceberg_metadata('my_datalake.default.retry_right')
+WHERE content = 'DATA' AND status <> 'DELETED';
+----
+3
+
+foreach table retry_left retry_right
+
+statement ok
+DROP TABLE my_datalake.default.{table};
+
+endloop

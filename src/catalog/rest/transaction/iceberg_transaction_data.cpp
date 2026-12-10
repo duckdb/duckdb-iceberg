@@ -115,6 +115,9 @@ IcebergTransactionData::IcebergTransactionData(ClientContext &context, IcebergTr
 		initial_last_partition_field_id = NumericCast<int32_t>(table_info.GetNextPartitionFieldId() - 1);
 	}
 	initial_default_spec_id = table_info.GetMetadata().default_spec_id;
+	initial_location = table_info.GetMetadata().location;
+	initial_write_data_path = table_info.GetMetadata().write_data_path;
+	initial_write_metadata_path = table_info.GetMetadata().write_metadata_path;
 	if (table_info.GetMetadata().HasSortOrder()) {
 		initial_default_sort_order_id = table_info.GetMetadata().default_sort_order_id;
 	}
@@ -223,6 +226,11 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 		return false;
 	}
 	for (auto &update : updates) {
+		//! A standalone maintenance REPLACE validates its snapshot lineage on each attempt.
+		if (rewrite_base_snapshot_id && update->type == IcebergTableUpdateType::ADD_SNAPSHOT &&
+		    update->Cast<IcebergAddSnapshot>().GetOperation() == IcebergSnapshotOperationType::REPLACE) {
+			continue;
+		}
 		if (!update->IsRetryable()) {
 			return false;
 		}
@@ -231,6 +239,12 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 }
 
 bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const {
+	if (rewrite_base_snapshot_id && (table.GetMetadata().iceberg_version != initial_format_version ||
+	                                 table.GetMetadata().location != initial_location ||
+	                                 table.GetMetadata().write_data_path != initial_write_data_path ||
+	                                 table.GetMetadata().write_metadata_path != initial_write_metadata_path)) {
+		return false;
+	}
 	if (table.GetMetadata().table_uuid != initial_table_uuid) {
 		return false;
 	}
@@ -248,6 +262,19 @@ bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const 
 		return false;
 	}
 	return true;
+}
+
+optional<sequence_number_t> IcebergTransactionData::ValidateRewriteCommit(const IcebergTableMetadata &metadata) const {
+	if (!rewrite_base_snapshot_id) {
+		return nullopt;
+	}
+	auto latest = metadata.GetLatestSnapshot();
+	if (!latest || !metadata.HasAppendOnlyLineage(*rewrite_base_snapshot_id, latest->snapshot_id)) {
+		throw TransactionException("iceberg_rewrite_data_files cannot retry because the intervening history is not "
+		                           "append-only (planned snapshot %lld, current snapshot %s)",
+		                           *rewrite_base_snapshot_id, latest ? std::to_string(latest->snapshot_id) : "none");
+	}
+	return latest->snapshot_id == *rewrite_base_snapshot_id ? nullopt : rewrite_delete_sequence_bound;
 }
 
 void IcebergTransactionData::CacheExistingManifestList(
@@ -314,7 +341,7 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 		throw InvalidInputException("Cannot change table \"%s\" after rolling it back in the same transaction",
 		                            table_info.name);
 	}
-	if (has_maintenance_rewrite) {
+	if (rewrite_base_snapshot_id) {
 		throw InvalidInputException("Cannot change table \"%s\" after rewriting its data files in the same transaction",
 		                            table_info.name);
 	}

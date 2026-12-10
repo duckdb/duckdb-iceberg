@@ -1,0 +1,248 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_commit_retry.test
+# description: Data-file rewrites reuse their output across concurrent appends and reject unsafe rebases
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT true
+
+include test/sql/init_requires
+
+# Each scenario starts with six committed files containing the integers 1 through 6.
+foreach scenario,retries append,4 delete,4 replace,4 schema,4 partition,4 disabled,0
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_retry_{scenario};
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_retry_{scenario} (id INTEGER) WITH (
+    'format-version' = 2, 'commit.retry.num-retries' = {retries}, 'commit.retry.total-timeout-ms' = 10000,
+    'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+loop i 1 7
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry_{scenario} VALUES ({i});
+
+endloop
+
+endloop
+
+# A concurrent append commits after the rewrite has produced its Parquet file.
+statement ok con1
+BEGIN;
+
+statement ok con1
+SET VARIABLE rewrite_retry_base_sequence = (
+    SELECT max(sequence_number) FROM iceberg_snapshots('my_datalake.default.rewrite_retry_append')
+);
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_append', rewrite_all => true);
+----
+6	1	<REGEX>:[1-9][0-9]*	0	0
+
+# Capture the staged output to prove retry reuses the existing Parquet file.
+statement ok con1
+SET VARIABLE rewrite_retry_output = (SELECT DISTINCT filename FROM my_datalake.default.rewrite_retry_append);
+
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_append VALUES (99);
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.rewrite_retry_append;
+----
+7	120
+
+query II con1
+SELECT count(*), count(*) FILTER (WHERE file_path = getvariable('rewrite_retry_output'))
+FROM iceberg_metadata('my_datalake.default.rewrite_retry_append')
+WHERE content = 'DATA' AND status <> 'DELETED';
+----
+2	1
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+SET VARIABLE rewrite_retry_output_manifest = (
+    SELECT manifest_path FROM iceberg_metadata('my_datalake.default.rewrite_retry_append')
+    WHERE content = 'DATA' AND status <> 'DELETED'
+      AND file_path = getvariable('rewrite_retry_output')
+);
+
+# Rebuilding commit metadata must preserve the original data sequence number.
+query I con1
+SELECT bool_and(sequence_number = getvariable('rewrite_retry_base_sequence'))
+FROM read_avro(getvariable('rewrite_retry_output_manifest'))
+WHERE data_file.file_path = getvariable('rewrite_retry_output');
+----
+true
+
+statement ok con1
+COMMIT;
+
+# A concurrent DELETE or a second REPLACE invalidates the original plan.
+foreach change delete replace
+
+statement ok con1
+BEGIN;
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_{change}', rewrite_all => true);
+----
+6	1	<REGEX>:[1-9][0-9]*	0	0
+
+onlyif change=delete
+statement ok con2
+DELETE FROM my_datalake.default.rewrite_retry_delete WHERE id = 1;
+
+onlyif change=replace
+statement ok con2
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_replace', rewrite_all => true);
+
+statement error con1
+COMMIT;
+----
+intervening history is not append-only
+
+query I
+SELECT count(*) = CASE WHEN '{change}' = 'delete' THEN 5 ELSE 6 END FROM my_datalake.default.rewrite_retry_{change};
+----
+true
+
+endloop
+
+# Even an append-only history is insufficient if the write layout changed.
+foreach change schema partition
+
+statement ok con1
+BEGIN;
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_{change}', rewrite_all => true);
+----
+6	1	<REGEX>:[1-9][0-9]*	0	0
+
+onlyif change=schema
+statement ok con2
+ALTER TABLE my_datalake.default.rewrite_retry_schema ADD COLUMN extra INTEGER;
+
+onlyif change=partition
+statement ok con2
+ALTER TABLE my_datalake.default.rewrite_retry_partition SET PARTITIONED BY (id);
+
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_{change} (id) VALUES (99);
+
+statement error con1
+COMMIT;
+----
+changed incompatibly while retrying commit
+
+query I
+SELECT count(*) FROM my_datalake.default.rewrite_retry_{change};
+----
+7
+
+endloop
+
+# The table's retry budget also applies to rewrites.
+statement ok con1
+BEGIN;
+
+query IIIII con1
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_disabled', rewrite_all => true);
+----
+6	1	<REGEX>:[1-9][0-9]*	0	0
+
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_disabled VALUES (99);
+
+statement error con1
+COMMIT;
+----
+409
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.rewrite_retry_disabled;
+----
+7	120
+
+query I
+SELECT count(*) FROM iceberg_metadata('my_datalake.default.rewrite_retry_disabled')
+WHERE content = 'DATA' AND status <> 'DELETED';
+----
+7
+
+foreach scenario append delete replace schema partition disabled
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_retry_{scenario};
+
+endloop
+
+# Removing applied position deletes is also safe after appends. Exercise both
+# retained rows and a rewrite whose selected inputs have no surviving rows.
+foreach deleted 2 6
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_retry_applied_deletes;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_retry_applied_deletes (id INTEGER) WITH (
+    'format-version' = 2, 'write.delete.mode' = 'merge-on-read',
+    'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+loop i 1 7
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES ({i});
+
+endloop
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_retry_applied_deletes WHERE id <= {deleted};
+
+statement ok con1
+BEGIN;
+
+query III con1
+SELECT rewritten_data_files_count = 6, removed_delete_files_count = {deleted}, failed_data_files_count = 0
+FROM iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_applied_deletes', rewrite_all => true);
+----
+true	true	true
+
+# Two separate APPEND snapshots exercise traversal of the entire parent chain.
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES (99);
+
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES (100);
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) = 8 - {deleted} FROM my_datalake.default.rewrite_retry_applied_deletes;
+----
+true
+
+query II
+SELECT
+    count(*) FILTER (WHERE content = 'DATA') = CASE WHEN {deleted} = 6 THEN 2 ELSE 3 END,
+    count(*) FILTER (WHERE content <> 'DATA') = 0
+FROM iceberg_metadata('my_datalake.default.rewrite_retry_applied_deletes')
+WHERE status <> 'DELETED';
+----
+true	true
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_retry_applied_deletes;
+
+endloop

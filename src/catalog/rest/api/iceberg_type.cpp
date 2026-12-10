@@ -181,7 +181,7 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	}
 	//! BooleanTypeValue
 	case LogicalTypeId::BOOLEAN: {
-		result.boolean_type_value = rest_api_objects::BooleanTypeValue();
+		result.boolean_type_value.emplace();
 		result.boolean_type_value->value = value.GetValue<bool>();
 		return result;
 	}
@@ -190,23 +190,23 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::USMALLINT:
 	case LogicalTypeId::INTEGER: {
-		result.integer_type_value = rest_api_objects::IntegerTypeValue();
+		result.integer_type_value.emplace();
 		result.integer_type_value->value = value.GetValue<int32_t>();
 		return result;
 	}
 	case LogicalTypeId::UINTEGER:
 	case LogicalTypeId::BIGINT: {
-		result.long_type_value = rest_api_objects::LongTypeValue();
+		result.long_type_value.emplace();
 		result.long_type_value->value = value.GetValue<int64_t>();
 		return result;
 	}
 	case LogicalTypeId::FLOAT: {
-		result.float_type_value = rest_api_objects::FloatTypeValue();
+		result.float_type_value.emplace();
 		result.float_type_value->value = value.GetValue<float>();
 		return result;
 	}
 	case LogicalTypeId::DOUBLE: {
-		result.double_type_value = rest_api_objects::DoubleTypeValue();
+		result.double_type_value.emplace();
 		result.double_type_value->value = value.GetValue<double>();
 		return result;
 	}
@@ -324,7 +324,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 
 	switch (type.id()) {
 	case LogicalTypeId::MAP: {
-		rest_type.map_type = rest_api_objects::MapType();
+		rest_type.map_type.emplace();
 		rest_type.map_type->type = "map";
 
 		//! Key
@@ -362,7 +362,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 		return result;
 	}
 	case LogicalTypeId::LIST: {
-		rest_type.list_type = rest_api_objects::ListType();
+		rest_type.list_type.emplace();
 
 		//! Element
 		const auto &element_type = ListType::GetChildType(type);
