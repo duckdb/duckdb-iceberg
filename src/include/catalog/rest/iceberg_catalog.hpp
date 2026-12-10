@@ -1,5 +1,6 @@
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -56,13 +57,13 @@ public:
 
 private:
 	friend class LoadTableResultCache;
-	explicit LoadTableCachePublication(string table_key) : table_key(std::move(table_key)) {
+	explicit LoadTableCachePublication(IcebergEntryId table_id) : table_id(std::move(table_id)) {
 	}
 	LoadTableCachePublication(const LoadTableCachePublication &) = delete;
 	LoadTableCachePublication &operator=(const LoadTableCachePublication &) = delete;
 
 	optional_ptr<LoadTableResultCache> cache;
-	string table_key;
+	IcebergEntryId table_id;
 };
 
 class LoadTableResultCache {
@@ -71,13 +72,13 @@ public:
 	}
 
 public:
-	bool Get(ClientContext &context, const string &table_key,
+	bool Get(ClientContext &context, const IcebergEntryId &table_id,
 	         const std::function<void(shared_ptr<const IcebergLoadTableResponse>)> &callback,
 	         bool validate_cache = true) {
 		shared_ptr<const IcebergLoadTableResponse> response;
 		{
 			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto it = tables.find(table_key);
+			auto it = tables.find(table_id);
 			if (it == tables.end()) {
 				return false;
 			}
@@ -92,9 +93,9 @@ public:
 		return true;
 	}
 	//! Create publication state before fetching. A later fetch supersedes earlier loads for the same key.
-	unique_ptr<LoadTableCachePublication> BeginLoad(const string &table_key);
+	unique_ptr<LoadTableCachePublication> BeginLoad(const IcebergEntryId &table_id);
 	//! Authoritative publication (e.g. staged creation) also invalidates outstanding fetches.
-	void SetOrOverwrite(const string &table_key, shared_ptr<const IcebergLoadTableResponse> load_table_result);
+	void SetOrOverwrite(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadTableResponse> load_table_result);
 
 	//! Evict only if the table was initialized from the result that is still cached for its key.
 	void EvictIfCurrent(const IcebergTable &table);
@@ -108,14 +109,14 @@ private:
 	bool TryPublish(LoadTableCachePublication &publication, shared_ptr<const IcebergLoadTableResponse> result,
 	                string etag);
 	void Release(LoadTableCachePublication &publication);
-	void InvalidateLoads(const string &table_key) DUCKDB_REQUIRES(lock);
-	void Store(const string &table_key, shared_ptr<const IcebergLoadTableResponse> result, string etag)
+	void InvalidateLoads(const IcebergEntryId &table_id) DUCKDB_REQUIRES(lock);
+	void Store(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadTableResponse> result, string etag)
 	    DUCKDB_REQUIRES(lock);
 
 	IcebergAttachOptions &attach_options;
 	annotated_mutex lock;
-	unordered_map<string, MetadataCacheValue> tables DUCKDB_GUARDED_BY(lock);
-	unordered_map<string, PendingLoads> pending_loads DUCKDB_GUARDED_BY(lock);
+	unordered_map<IcebergEntryId, MetadataCacheValue, IcebergEntryIdHash> tables DUCKDB_GUARDED_BY(lock);
+	unordered_map<IcebergEntryId, PendingLoads, IcebergEntryIdHash> pending_loads DUCKDB_GUARDED_BY(lock);
 };
 
 class IcebergCatalog : public Catalog {
@@ -194,9 +195,6 @@ public:
 	                             PhysicalOperator &plan) override;
 	PhysicalOperator &PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
 	                                PhysicalOperator &plan) override;
-	PhysicalOperator &PlanCopyOnWriteMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
-	                                           LogicalMergeInto &op, PhysicalOperator &plan,
-	                                           IcebergTableSchemaVersion &table);
 	unique_ptr<LogicalOperator> BindCreateIndex(Binder &binder, CreateStatement &stmt, TableCatalogEntry &table,
 	                                            unique_ptr<LogicalOperator> plan) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;

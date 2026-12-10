@@ -2,6 +2,11 @@ LAKEKEEPER_ENV_FILE ?= scripts/envs/lakekeeper.env
 LAKEKEEPER_SPARK_LOCAL_DIR ?= /home/jovyan/.spark-local
 # v0.14.1 persists removal of the last snapshot reference (lakekeeper/lakekeeper#2117).
 LAKEKEEPER_IMAGE ?= quay.io/lakekeeper/catalog:v0.14.1
+# 03-01-Spark.ipynb creates my_namespace.my_table, which the Lakekeeper tests read. Its Spark session downloads the
+# Iceberg runtime and AWS bundle from Maven Central (spark.jars.packages) in every run, so a transient Maven failure
+# ("unresolved dependency ... not found") fails the whole setup. The notebook is idempotent (CREATE NAMESPACE IF NOT
+# EXISTS, createOrReplace), so it is retried; the jars already downloaded stay in the container's Ivy cache.
+LAKEKEEPER_SPARK_ATTEMPTS ?= 3
 
 lakekeeper-clone:
 	@if [ ! -d ".catalogs/lakekeeper" ]; then \
@@ -42,7 +47,15 @@ lakekeeper: lakekeeper-clone lakekeeper-stop
 			mkdir -p "$$SPARK_LOCAL_DIRS" && \
 			jupyter nbconvert --to notebook --execute --output-dir=/tmp /home/jovyan/examples/01-Bootstrap.ipynb && \
 			jupyter nbconvert --to notebook --execute --output-dir=/tmp /home/jovyan/examples/02-Create-Warehouse.ipynb && \
-			jupyter nbconvert --to notebook --execute --output-dir=/tmp /home/jovyan/examples/03-01-Spark.ipynb'
+			for attempt in $$(seq 1 $(LAKEKEEPER_SPARK_ATTEMPTS)); do \
+				rm -rf "$$SPARK_LOCAL_DIRS" /tmp/blockmgr-* /tmp/spark-* && \
+				mkdir -p "$$SPARK_LOCAL_DIRS" && \
+				jupyter nbconvert --to notebook --execute --output-dir=/tmp /home/jovyan/examples/03-01-Spark.ipynb && \
+				exit 0; \
+				echo "03-01-Spark.ipynb failed (attempt $$attempt of $(LAKEKEEPER_SPARK_ATTEMPTS))"; \
+				[ "$$attempt" -lt $(LAKEKEEPER_SPARK_ATTEMPTS) ] && sleep 30; \
+			done; \
+			exit 1'
 	$(call set_active_catalog,lakekeeper)
 
 lakekeeper-data: lakekeeper

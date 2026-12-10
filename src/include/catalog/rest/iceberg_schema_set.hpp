@@ -18,8 +18,8 @@ public:
 	explicit IcebergSchemaSet(Catalog &catalog);
 
 public:
-	void LoadEntries(ClientContext &context);
-	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const string &name, OnEntryNotFound if_not_found);
+	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const string &name, OnEntryNotFound if_not_found,
+	                                    bool list_if_unpinned = false);
 	void Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback);
 	vector<shared_ptr<IcebergSchemaEntry>> GetEntries(ClientContext &context);
 	//! Create an entry for the given namespace without adding it to the set

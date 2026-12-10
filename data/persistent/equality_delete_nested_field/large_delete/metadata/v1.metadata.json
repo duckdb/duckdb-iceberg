@@ -1,0 +1,101 @@
+{
+  "format-version": 2,
+  "table-uuid": "36e9708a-0b40-5c01-b620-3246bb2e2bf6",
+  "location": "data/persistent/equality_delete_nested_field/large_delete",
+  "last-sequence-number": 2,
+  "last-updated-ms": 1764000001000,
+  "last-column-id": 3,
+  "current-schema-id": 0,
+  "schemas": [
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        },
+        {
+          "id": 2,
+          "name": "s",
+          "type": {
+            "type": "struct",
+            "fields": [
+              {
+                "id": 3,
+                "name": "x",
+                "type": "int",
+                "required": false
+              }
+            ]
+          },
+          "required": false
+        }
+      ],
+      "schema-id": 0,
+      "identifier-field-ids": []
+    }
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [
+    {
+      "spec-id": 0,
+      "fields": []
+    }
+  ],
+  "last-partition-id": 999,
+  "default-sort-order-id": 0,
+  "sort-orders": [
+    {
+      "order-id": 0,
+      "fields": []
+    }
+  ],
+  "properties": {},
+  "current-snapshot-id": 5000000000000000001,
+  "refs": {
+    "main": {
+      "snapshot-id": 5000000000000000001,
+      "type": "branch"
+    }
+  },
+  "snapshots": [
+    {
+      "sequence-number": 1,
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000,
+      "summary": {
+        "operation": "append",
+        "added-data-files": "1",
+        "added-records": "5000"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/large_delete/metadata/snap-5000000000000000000-1-48c08ca1-2a64-5422-ac0c-2f1f6bf2e137.avro",
+      "schema-id": 0
+    },
+    {
+      "sequence-number": 2,
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "3000"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/large_delete/metadata/snap-5000000000000000001-1-c6f121ce-abab-5d8c-b27f-9f0184ac98a8.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000000
+    }
+  ],
+  "snapshot-log": [
+    {
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000
+    },
+    {
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000
+    }
+  ],
+  "metadata-log": []
+}

@@ -11,27 +11,30 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
-#include "execution/operator/iceberg_pending_deletes.hpp"
 
 namespace duckdb {
 
 class DynamicTableFilterSet;
 class IcebergMultiFileList;
 struct IcebergTable;
+class IcebergCopyOnWriteMergeRows;
 
-//! Passes its rows through unchanged and counts them; with a file column, also records the distinct files
+//! Passes its rows through unchanged and counts them; with a file column, also records the distinct files. With a sum
+//! column, it adds up that BIGINT column instead of counting the rows.
 class IcebergCopyOnWriteRowCounter : public PhysicalOperator {
 public:
 	IcebergCopyOnWriteRowCounter(PhysicalPlan &physical_plan, PhysicalOperator &child,
-	                             optional_idx file_column = optional_idx());
+	                             optional_idx file_column = optional_idx(), optional_idx sum_column = optional_idx());
 
 	//! The column with the filename, if the files are recorded
 	optional_idx file_column;
+	//! The column to add up, if the rows are not counted
+	optional_idx sum_column;
 	//! The dictionary counter publishes its filenames before the keep scan starts.
 	shared_ptr<DynamicTableFilterSet> keep_filters;
 	ProjectionIndex keep_filename;
 
-	//! The number of rows that passed; valid once its pipeline has finished
+	//! The number of rows that passed, or the sum of the sum column; valid once its pipeline has finished
 	idx_t GetCount() const;
 	//! The files of the rows that passed, if recorded; valid once its pipeline has finished
 	const unordered_set<string> &GetFiles() const;
@@ -75,49 +78,6 @@ public:
 	string GetName() const override;
 };
 
-//! What a copy-on-write MERGE reports to its rewrite
-struct IcebergCopyOnWriteMergeResult {
-	//! The row count the MERGE itself returns
-	atomic<idx_t> merged_count {0};
-	//! The positions its UPDATE and DELETE actions removed, counted with duplicates
-	atomic<idx_t> removed_positions {0};
-};
-
-//! The body of `raw` for a MERGE. Its child is the planned MERGE: as a sink it takes the MERGE's row count, and once
-//! the MERGE has run (its UPDATE and DELETE actions have handed the positions they removed to merge_rows), it is the
-//! source of those positions as (filename, file_row_number), one file per chunk. Each file's positions are freed once
-//! emitted.
-class IcebergCopyOnWriteMergePositions : public PhysicalOperator {
-public:
-	IcebergCopyOnWriteMergePositions(PhysicalPlan &physical_plan, PhysicalOperator &merge_plan,
-	                                 shared_ptr<IcebergMergeRemovedPositions> merge_rows,
-	                                 shared_ptr<IcebergCopyOnWriteMergeResult> result);
-
-	shared_ptr<IcebergMergeRemovedPositions> merge_rows;
-	shared_ptr<IcebergCopyOnWriteMergeResult> result;
-
-public:
-	// Sink: the MERGE emits only its row count
-	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
-
-	bool IsSink() const override {
-		return true;
-	}
-	bool ParallelSink() const override {
-		return true;
-	}
-
-	// Source: the removed positions
-	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
-	                                 OperatorSourceInput &input) const override;
-
-	bool IsSource() const override {
-		return true;
-	}
-
-	string GetName() const override;
-};
-
 //! Writes the rows of a copy-on-write DELETE, UPDATE or MERGE and replaces the touched files in one snapshot. Returns
 //! the statement's row count: the rows a DELETE removed, the rows an UPDATE updated, or what a MERGE reported.
 class IcebergCopyOnWriteRewrite : public IcebergFileRewrite {
@@ -125,10 +85,12 @@ public:
 	IcebergCopyOnWriteRewrite(PhysicalPlan &physical_plan, IcebergTable &table,
 	                          IcebergCopyOnWriteRowCounter &touched_rows,
 	                          optional_ptr<IcebergCopyOnWriteRowCounter> updated_rows,
-	                          shared_ptr<IcebergCopyOnWriteMergeResult> merge_result,
+	                          optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows,
+	                          shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows,
 	                          const IcebergMultiFileList &target_files, unique_ptr<LogicalOperator> logical_plan);
 
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override;
 
@@ -148,13 +110,14 @@ private:
 	IcebergCopyOnWriteRowCounter &touched_rows;
 	//! For an UPDATE: the updated rows, written after the kept ones
 	optional_ptr<IcebergCopyOnWriteRowCounter> updated_rows;
-	//! For a MERGE: its row count and the number of positions it removed
-	shared_ptr<IcebergCopyOnWriteMergeResult> merge_result;
-	//! The file list of the keep scan, which reads every touched file. It has loaded their delete files, which are
-	//! removed together with them. Not the DELETE's own scan: in a DELETE ... USING, the scan that a matched row's
-	//! filename comes from can be the source's.
+	//! For a MERGE: the row count the MERGE returns (a sum over its output), and the rows its UPDATE and DELETE
+	//! actions took (deletee's rows, with duplicates)
+	optional_ptr<IcebergCopyOnWriteRowCounter> merged_rows;
+	shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows;
+	//! The target scan that loaded the touched files' deletes: the statement's scan for a whole-file rewrite,
+	//! the keep scan for a join rewrite (the match plan may also scan a USING or FROM source).
 	const IcebergMultiFileList &target_files;
-	//! Owns the logical plan the rewritten rows were planned from
+	//! Owns the join rewrite's logical plan, when it needs one
 	unique_ptr<LogicalOperator> logical_plan;
 };
 

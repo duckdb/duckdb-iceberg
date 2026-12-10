@@ -108,6 +108,64 @@ endloop
 statement ok
 SET iceberg_use_server_side_scan_planning = true;
 
+# The V2 server plan can leave existing position deletes whose file scope it cannot prove.
+statement ok
+CREATE TEMP TABLE allowed_position_deletes AS
+SELECT file_path FROM iceberg_metadata(my_datalake.default.server_planned_writes)
+WHERE {version} = 2 AND content = 'POSITION_DELETES' AND status != 'DELETED';
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+UPDATE my_datalake.default.server_planned_writes SET val = upper(val);
+----
+4
+
+# V3 updates can require client planning for row lineage.
+query II
+SELECT {version} = 3 OR count(*) FILTER (WHERE message.contains('/plan body=')) > 0,
+       count(*) FILTER (WHERE message.contains('Scan planning failed')) FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+true	0
+
+query III
+SELECT * FROM my_datalake.default.server_planned_writes ORDER BY id;
+----
+2	30	UPDATED
+4	10	D
+5	20	E
+6	20	F
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.server_planned_writes)
+WHERE status != 'DELETED' AND content != 'DATA' AND file_path NOT IN (SELECT file_path FROM allowed_position_deletes);
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+DELETE FROM my_datalake.default.server_planned_writes;
+----
+4
+
+query II
+SELECT {version} = 3 OR count(*) FILTER (WHERE message.contains('/plan body=')) > 0,
+       count(*) FILTER (WHERE message.contains('Scan planning failed')) FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+true	0
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.server_planned_writes)
+WHERE status != 'DELETED' AND file_path NOT IN (SELECT file_path FROM allowed_position_deletes);
+----
+0
+
+statement ok
+DROP TABLE allowed_position_deletes;
+
 statement ok
 DROP TABLE my_datalake.default.server_planned_writes;
 
