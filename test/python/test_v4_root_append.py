@@ -19,6 +19,7 @@ def test_v4_root_append(spark_con, unittest_binary, unittest_test_config, print_
 
     try:
         with duckdb() as test:
+            test.statement_ok("SET iceberg_root_manifest_max_inlined_data_files = 2")
             test.statement_ok(f"CREATE TABLE {duck_table} (id INT) WITH ('format-version'=4)")
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (10), (20)")
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (30)")
@@ -29,11 +30,22 @@ def test_v4_root_append(spark_con, unittest_binary, unittest_test_config, print_
         spark_con.sql(f"ALTER TABLE {table} ADD PARTITION FIELD id")
         spark_con.sql(f"INSERT INTO {table} VALUES (50)")
         with duckdb() as test:
+            # Move Spark's direct file (including typed stats) into a DuckDB leaf.
+            test.statement_ok("SET iceberg_root_manifest_max_inlined_data_files = 0")
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (60)")
 
         spark_con.catalog.refreshTable(table)
         snapshots = spark_con.sql(f"SELECT snapshot_id FROM {table}.snapshots ORDER BY committed_at").collect()
         assert len(snapshots) == 5
+        jtable = spark_con.sparkContext._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+            spark_con._jsparkSession, f"{spark_con.catalog.currentCatalog()}.{table}"
+        )
+        with reference_writer(spark_con, jtable) as reader:
+            leaves = list(reader.readRoot(jtable.currentSnapshot()))
+            assert sorted(f.recordCount() for f in leaves) == [2, 3]
+            assert all(
+                f.contentType().name() == "DATA_MANIFEST" and f.manifestInfo().formatVersion() == 4 for f in leaves
+            )
         with duckdb() as test:
             for sequence, snapshot in enumerate(snapshots, start=1):
                 expected = rows[: sequence + 1]
@@ -136,6 +148,7 @@ def test_append_to_masked_reference_root(spark_con, unittest_binary, unittest_te
                 f"CREATE TEMP TABLE before_append AS SELECT id, _row_id, _last_updated_sequence_number FROM {duck_table}"
             )
             test.query("II", "SELECT count(*), min(id) IN (10, 20) AND max(id) = 30 FROM before_append", [(2, True)])
+            test.statement_ok("SET iceberg_root_manifest_max_inlined_data_files = 0")
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (40)")
             test.query(
                 "III",

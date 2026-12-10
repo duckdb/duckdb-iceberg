@@ -152,6 +152,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    LogicalType::BIGINT, Value::BIGINT(DEFAULT_METADATA_LOG_CLOCK_SKEW_MS), SetMetadataLogClockSkew,
 	    SetScope::GLOBAL);
 	config.AddExtensionOption(
+	    ROOT_MANIFEST_MAX_INLINED_DATA_FILES,
+	    "Maximum number of live data files to inline in a V4 root manifest on append. Set to 0 to write all data "
+	    "files to leaf manifests.",
+	    LogicalType::UBIGINT, Value::UBIGINT(DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES));
+	config.AddExtensionOption(
 	    MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE,
 	    "The maximum number of manifest entries the manifest-list file counts may reserve up front for a single "
 	    "manifest. Scanning a manifest that declares more entries fails; the setting can be raised up to 100000000.",

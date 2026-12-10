@@ -120,14 +120,12 @@ namespace {
 
 struct SingleTableStagedCommit {
 	rest_api_objects::CommitTableRequest request;
-	vector<string> created_metadata_files;
 	bool retryable = false;
 	IcebergRetryConfig retry_config;
 };
 
 struct MultiTableStagedCommit {
 	rest_api_objects::CommitTransactionRequest request;
-	vector<string> created_metadata_files;
 	unordered_set<string> table_keys;
 	bool retryable = false;
 	IcebergRetryConfig retry_config;
@@ -315,9 +313,9 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 }
 
 static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_info,
-                                                      ClientContext &context) {
+                                                      ClientContext &context, vector<string> &created_metadata_files) {
 	SingleTableStagedCommit info;
-	IcebergCommitState commit_state(table_info, context);
+	IcebergCommitState commit_state(table_info, context, created_metadata_files);
 	auto &table_change = commit_state.table_change;
 	auto &schema = table_info.schema.Cast<IcebergSchemaEntry>();
 	table_change.identifier = rest_api_objects::TableIdentifier();
@@ -360,13 +358,12 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 		set_snapshot_ref.CreateUpdate(db, context, commit_state);
 	}
 
-	info.created_metadata_files = std::move(commit_state.created_metadata_files);
 	info.request = std::move(table_change);
 	return info;
 }
 
 static MultiTableStagedCommit StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterUpdate &alter_update,
-                                                    ClientContext &context) {
+                                                    ClientContext &context, vector<string> &created_metadata_files) {
 	MultiTableStagedCommit info;
 	auto &transaction = info.request;
 	bool all_retryable = true;
@@ -378,10 +375,7 @@ static MultiTableStagedCommit StageMultiTableCommit(DatabaseInstance &db, Iceber
 			continue;
 		}
 
-		auto table_transaction_info = StageSingleTableCommit(db, table_info, context);
-		info.created_metadata_files.insert(info.created_metadata_files.end(),
-		                                   table_transaction_info.created_metadata_files.begin(),
-		                                   table_transaction_info.created_metadata_files.end());
+		auto table_transaction_info = StageSingleTableCommit(db, table_info, context, created_metadata_files);
 		info.table_keys.insert(updated_table.first);
 		transaction.table_changes.push_back(std::move(table_transaction_info.request));
 		//! Tables in one atomic transaction share a single retry loop, so fold their retry policies
@@ -524,23 +518,28 @@ void RemoveFilesBestEffort(ClientContext &context, FileSystem &fs, const vector<
 	}
 }
 
-} // namespace
+//! Own every newly allocated path from the moment staging starts, including partially written roots and leaves.
+struct StagedMetadataFiles {
+	ClientContext &context;
+	bool remove_on_failure;
+	vector<string> paths;
+	bool submitted = false;
 
-void IcebergTransaction::CleanupMetadataFiles(ClientContext &context, const vector<string> &paths) {
-	if (!catalog.attach_options.remove_files_on_delete || paths.empty()) {
-		return;
-	}
-	auto &fs = FileSystem::GetFileSystem(context);
-	unordered_set<string> seen;
-	vector<string> unique_paths;
-	unique_paths.reserve(paths.size());
-	for (const auto &path : paths) {
-		if (seen.insert(path).second) {
-			unique_paths.push_back(path);
+	void Discard() const {
+		if (remove_on_failure && !paths.empty()) {
+			RemoveFilesBestEffort(context, FileSystem::GetFileSystem(context), paths, "metadata file");
 		}
 	}
-	RemoveFilesBestEffort(context, fs, unique_paths, "metadata file");
-}
+
+	~StagedMetadataFiles() {
+		// After submission a transport failure can leave the outcome unknown.
+		if (!submitted) {
+			Discard();
+		}
+	}
+};
+
+} // namespace
 
 void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update,
                                                      ClientContext &context) {
@@ -751,7 +750,8 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 	//! the first staged request and reused for every retry.
 	std::optional<IcebergRetryBackoff> backoff;
 	for (idx_t attempt = 0;; attempt++) {
-		auto transaction_info = StageMultiTableCommit(db, alter_update, context);
+		StagedMetadataFiles metadata {context, catalog.attach_options.remove_files_on_delete, {}};
+		auto transaction_info = StageMultiTableCommit(db, alter_update, context, metadata.paths);
 		if (transaction_info.request.table_changes.empty()) {
 			alter_update.updated_tables.clear();
 			return;
@@ -761,12 +761,13 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 		}
 
 		auto transaction_json = RESTObjectToJSONString(transaction_info.request);
+		metadata.submitted = true;
 		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json);
 		if (result.Success()) {
 			return;
 		}
 		if (result.IsDefiniteRejection()) {
-			CleanupMetadataFiles(context, transaction_info.created_metadata_files);
+			metadata.Discard();
 		}
 		if (!CommitIsRetryable(transaction_info.retryable, transaction_info.retry_config.num_retries, result,
 		                       attempt)) {
@@ -793,7 +794,8 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 	//! across retries for this single atomic request.
 	std::optional<IcebergRetryBackoff> backoff;
 	for (idx_t attempt = 0;; attempt++) {
-		auto table_transaction_info = StageSingleTableCommit(db, *table_info, context);
+		StagedMetadataFiles metadata {context, catalog.attach_options.remove_files_on_delete, {}};
+		auto table_transaction_info = StageSingleTableCommit(db, *table_info, context, metadata.paths);
 		if (!backoff) {
 			backoff.emplace(table_transaction_info.retry_config);
 		}
@@ -801,14 +803,14 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		D_ASSERT(table_change.identifier);
 		auto &identifier = *table_change.identifier;
 		auto transaction_json = ConstructTableUpdateJSON(table_change);
+		metadata.submitted = true;
 		auto result =
 		    IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name, transaction_json);
 		if (result.Success()) {
 			return;
 		}
-
 		if (result.IsDefiniteRejection()) {
-			CleanupMetadataFiles(context, table_transaction_info.created_metadata_files);
+			metadata.Discard();
 		}
 		if (!CommitIsRetryable(table_transaction_info.retryable, table_transaction_info.retry_config.num_retries,
 		                       result, attempt)) {

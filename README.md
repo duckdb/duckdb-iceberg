@@ -34,8 +34,15 @@ an empty replacement there.
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
-publishes a Parquet root that tracks the new data files directly. An upgraded
-table retains its earlier snapshots, data manifests and delete manifests.
+publishes a Parquet root. By default, the root can track 1,000 data files directly.
+When another file would exceed the limit, DuckDB writes the full group to an
+immutable Parquet leaf and starts a new group. Existing leaf and legacy Avro
+manifest references carry forward and do not count toward the limit.
+
+Use `SET iceberg_root_manifest_max_inlined_data_files = 10` to change the limit
+for appends on the current connection. Set it to `0` to put every data file in
+a leaf. The next append applies the setting to both existing inline files and
+new files. Earlier snapshots retain their original layout.
 
 ## Tracking written data files
 
