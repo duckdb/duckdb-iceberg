@@ -339,13 +339,15 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 	InitializeView(guard);
-	auto cardinality =
-	    IcebergScanStatistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches)
-	        .EstimateCardinality();
-	if (!cardinality) {
+	IcebergScanStatistics statistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches);
+	auto cardinality = statistics.EstimateCardinality();
+	auto max_cardinality = statistics.MaxCardinality();
+	if (!cardinality || !max_cardinality) {
 		return nullptr;
 	}
-	return make_uniq<NodeStatistics>(*cardinality, *cardinality);
+	// The estimate subtracts delete records, which is not a bound: an equality delete record can match no row,
+	// or only rows of later files. A maximum below the real row count lets the optimizer remove a LIMIT.
+	return make_uniq<NodeStatistics>(*cardinality, *max_cardinality);
 }
 
 static bool TableStatisticsEnabled(ClientContext &context) {
