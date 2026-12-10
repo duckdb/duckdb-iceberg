@@ -1,0 +1,59 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/test_row_lineage_named_unknown_column.test
+# description: On a v3 table, a column of type unknown that has the name of a row lineage column is in the way of it too
+# group: [catalog_agnostic]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env UNKNOWN_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lineage_named_unknown;
+
+# An unknown column is not written to data files, so the new file of an UPDATE would hold a single column named
+# _row_id. The column statistics of a data file are matched to the table schema by name, though, and those of the
+# lineage column would be recorded for the table column
+
+statement ok
+CREATE TABLE my_datalake.default.lineage_named_unknown (id INTEGER, _row_id "NULL") WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.lineage_named_unknown VALUES (1, NULL), (2, NULL), (3, NULL);
+
+statement error
+UPDATE my_datalake.default.lineage_named_unknown SET id = 22, _row_id = NULL WHERE id = 2;
+----
+Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+statement error
+SELECT count(*) FROM my_datalake.default.lineage_named_unknown WHERE _row_id IS NULL;
+----
+Binder Error: Table column "_row_id" conflicts with an Iceberg row lineage column. Rename it with ALTER TABLE ... RENAME COLUMN "_row_id" TO ...
+
+# after the rename the UPDATE runs, and every row is still found by a filter on the unknown column
+
+statement ok
+ALTER TABLE my_datalake.default.lineage_named_unknown RENAME COLUMN _row_id TO unknown_value;
+
+query I
+UPDATE my_datalake.default.lineage_named_unknown SET id = 22 WHERE id = 2;
+----
+1
+
+query I
+SELECT count(*) FROM my_datalake.default.lineage_named_unknown WHERE unknown_value IS NULL;
+----
+3
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.lineage_named_unknown ORDER BY id;
+----
+1	0	1
+3	2	1
+22	1	2
+
+statement ok
+DROP TABLE my_datalake.default.lineage_named_unknown;

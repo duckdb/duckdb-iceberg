@@ -190,6 +190,48 @@ string IcebergTableSchema::GetFullColumnName(idx_t field_id) const {
 	throw InvalidInputException("Field id %d does not exist in schema with id %d", field_id, schema_id);
 }
 
+static constexpr const char *ROW_ID_NAME = "_row_id";
+static constexpr const char *SEQUENCE_NUMBER_NAME = "_last_updated_sequence_number";
+
+static void VerifyRowLineageNames(optional_ptr<const IcebergColumnDefinition> row_id,
+                                  optional_ptr<const IcebergColumnDefinition> sequence_number) {
+	if (row_id && sequence_number) {
+		throw BinderException("Table columns \"%s\" and \"%s\" conflict with Iceberg row lineage columns. "
+		                      "Rename them with ALTER TABLE ... RENAME COLUMN.",
+		                      row_id->name, sequence_number->name);
+	}
+	auto conflict = row_id ? row_id : sequence_number;
+	if (conflict) {
+		throw BinderException("Table column \"%s\" conflicts with an Iceberg row lineage column. "
+		                      "Rename it with ALTER TABLE ... RENAME COLUMN \"%s\" TO ...",
+		                      conflict->name, conflict->name);
+	}
+}
+
+void IcebergTableSchema::VerifyRowLineageRead(const vector<ColumnIndex> &column_ids) const {
+	optional_ptr<const IcebergColumnDefinition> row_id, sequence_number;
+	for (auto &column_id : column_ids) {
+		auto index = column_id.GetPrimaryIndex();
+		if (index >= columns.size()) {
+			continue;
+		}
+		// The schema gives the stored name even when SQL supplies a column alias.
+		auto &column = *columns[index];
+		if (StringUtil::CIEquals(column.name, ROW_ID_NAME)) {
+			row_id = column;
+		} else if (StringUtil::CIEquals(column.name, SEQUENCE_NUMBER_NAME)) {
+			sequence_number = column;
+		}
+	}
+	VerifyRowLineageNames(row_id, sequence_number);
+}
+
+void IcebergTableSchema::VerifyRowLineageWrite(bool writes_row_id, bool writes_sequence_number) const {
+	auto row_id = writes_row_id ? GetFromPath({ROW_ID_NAME}, nullptr) : nullptr;
+	auto sequence_number = writes_sequence_number ? GetFromPath({SEQUENCE_NUMBER_NAME}, nullptr) : nullptr;
+	VerifyRowLineageNames(row_id, sequence_number);
+}
+
 optional_ptr<const IcebergColumnDefinition>
 IcebergTableSchema::GetFromPath(const vector<Identifier> &path, optional_ptr<optional_idx> name_offset) const {
 	D_ASSERT(!path.empty());
