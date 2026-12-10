@@ -109,7 +109,7 @@ Important lifecycle details:
 - A start target stops the catalog recorded in `.catalogs/.active_catalog`, starts the requested service, and updates the marker.
 - Execute `scripts/catalog_test_config.sh` directly to resolve the active config; its shebang selects Bash even from zsh.
 - All four local catalog targets require Docker Compose. Lakekeeper and Gravitino may use `sudo` to add `127.0.0.1 seaweedfs` to `/etc/hosts`.
-- Lakekeeper is cloned at a pinned commit and patched. Polaris uses `release/1.4.x`. Preserve these choices unless the task is an intentional version update.
+- Lakekeeper, Nessie, and Polaris use pinned checkouts under `~/.duckdb-iceberg/catalogs/` (`CATALOG_REPOS_DIR`). Worktrees share checkouts by revision and, for Lakekeeper and Nessie, Compose patch. Preserve the pins and patches unless the task calls for a change.
 - Catalog start and data targets mutate local services and generated data. Do not run them merely to validate documentation or inspect Make behavior.
 
 ## Test configs
