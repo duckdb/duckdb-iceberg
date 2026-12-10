@@ -1,6 +1,8 @@
 #include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
 
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "common/iceberg_utils.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 
 namespace duckdb {
 
@@ -54,29 +56,78 @@ vector<Column> ManifestInfoFields() {
 	        Field("min_sequence_number", 516, LogicalType::BIGINT)};
 }
 
-Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking) {
+Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
+                    const optional<roaring::Roaring> &replaced_positions) {
 	auto optional_long = [](const optional<int64_t> &value) {
 		return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
 	};
-	return Value::STRUCT(type,
-	                     {Value::INTEGER(static_cast<int32_t>(tracking.status)), optional_long(tracking.snapshot_id),
-	                      optional_long(tracking.modified_snapshot_id), optional_long(tracking.sequence_number),
-	                      optional_long(tracking.file_sequence_number), optional_long(tracking.first_row_id)});
+	vector<Value> fields {
+	    Value::INTEGER(static_cast<int32_t>(tracking.status)), optional_long(tracking.snapshot_id),
+	    optional_long(tracking.modified_snapshot_id),          optional_long(tracking.sequence_number),
+	    optional_long(tracking.file_sequence_number),          optional_long(tracking.first_row_id)};
+	if (replaced_positions) {
+		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*replaced_positions)));
+	}
+	fields.resize(StructType::GetChildCount(type));
+	return Value::STRUCT(type, std::move(fields));
 }
 
 } // namespace
 
+optional<IcebergDeletionVectorRef>
+ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &file) const {
+	if (delta.deletion_vectors.empty()) {
+		return nullopt;
+	}
+	auto path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.location);
+	auto it = delta.deletion_vectors.find(IcebergUtils::DeletePathKey(path));
+	if (it == delta.deletion_vectors.end()) {
+		return nullopt;
+	}
+	const auto &dv = it->second;
+	if (dv.cardinality > file.record_count ||
+	    dv.cardinality <= (file.deletion_vector ? file.deletion_vector->cardinality : 0)) {
+		throw InvalidConfigurationException("Invalid replacement deletion vector cardinality for '%s'", path);
+	}
+	if (file.deletion_vector) {
+		auto old_path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
+		if (!delta.superseded_files.erase({IcebergUtils::DeletePathKey(old_path), file.deletion_vector->offset})) {
+			throw InvalidConfigurationException("DELETE did not read the previous deletion vector for '%s'", path);
+		}
+		snapshot.metrics.RemoveDeletionVector(file.deletion_vector->size_in_bytes, file.deletion_vector->cardinality);
+	}
+	auto replacement = std::move(it->second);
+	delta.deletion_vectors.erase(it);
+	return replacement;
+}
+
+void ParquetManifestWriteContext::ModifyDataFile(IcebergTracking &tracking, vector<Value> &row,
+                                                 const IcebergDeletionVectorRef &dv) const {
+	schema.SetDeletionVector(row, dv);
+	schema.ClearTightStats(row);
+	tracking.status = IcebergTrackingStatus::MODIFIED;
+	tracking.modified_snapshot_id = snapshot.snapshot_id;
+}
+
 ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata,
-                                                       int32_t schema_id, const vector<Column> &parent,
-                                                       bool has_legacy_manifests, bool write_deletion_vectors) {
+                                                       int32_t schema_id_p, const vector<Column> &parent,
+                                                       bool has_legacy_manifests, bool write_deletion_vectors,
+                                                       bool replace_leaf_entries)
+    : schema_id(schema_id_p) {
+	vector<Column> tracking_fields {
+	    Field("status", manifest_file::STATUS, LogicalType::INTEGER),
+	    Field("snapshot_id", manifest_file::SNAPSHOT_ID, LogicalType::BIGINT),
+	    Field("modified_snapshot_id", 5, LogicalType::BIGINT),
+	    Field("sequence_number", manifest_file::SEQUENCE_NUMBER, LogicalType::BIGINT),
+	    Field("file_sequence_number", manifest_file::FILE_SEQUENCE_NUMBER, LogicalType::BIGINT),
+	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT)};
+	auto info_fields = ManifestInfoFields();
+	if (replace_leaf_entries) {
+		tracking_fields.push_back(Field("replaced_positions", 7, LogicalType::BLOB));
+		info_fields.push_back(Field("dv", 522, LogicalType::BLOB));
+	}
 	columns = {Field("content_type", CONTENT_TYPE, LogicalType::INTEGER),
-	           Struct("tracking", TRACKING,
-	                  {Field("status", manifest_file::STATUS, LogicalType::INTEGER),
-	                   Field("snapshot_id", manifest_file::SNAPSHOT_ID, LogicalType::BIGINT),
-	                   Field("modified_snapshot_id", 5, LogicalType::BIGINT),
-	                   Field("sequence_number", manifest_file::SEQUENCE_NUMBER, LogicalType::BIGINT),
-	                   Field("file_sequence_number", manifest_file::FILE_SEQUENCE_NUMBER, LogicalType::BIGINT),
-	                   Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT)}),
+	           Struct("tracking", TRACKING, std::move(tracking_fields)),
 	           Field("location", LOCATION, LogicalType::VARCHAR),
 	           Field("file_format", FILE_FORMAT, LogicalType::VARCHAR),
 	           Field("file_size_in_bytes", FILE_SIZE, LogicalType::BIGINT),
@@ -115,7 +166,6 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	                                                          {CONTENT_STATS, "content_stats"},
 	                                                          {TIGHT_STATS, "tight_stats"},
 	                                                          {COLUMN_FILES, "column_files"}};
-	auto info_fields = ManifestInfoFields();
 	for (idx_t i = 0; i < parent.size(); i++) {
 		if (parent[i].GetIdentifierFieldId() == DELETION_VECTOR) {
 			write_deletion_vectors = true;
@@ -245,8 +295,15 @@ void ParquetManifestWriteSchema::CopyParentFields(vector<Value> &row, DataChunk 
 vector<Value> ParquetManifestWriteSchema::NewManifestRow(TrackedFileContent content, const IcebergManifestRef &ref,
                                                          int32_t format_version, const Value &key_metadata) const {
 	auto row = FileRow(content, ref);
-	const auto &info = ref.manifest_info;
-	D_ASSERT(!info.dv);
+	SetManifestInfo(row, ref.manifest_info, format_version);
+	if (!key_metadata.IsNull()) {
+		row[key_index.GetIndex()] = key_metadata;
+	}
+	return row;
+}
+
+void ParquetManifestWriteSchema::SetManifestInfo(vector<Value> &row, const IcebergManifestInfo &info,
+                                                 int32_t format_version) const {
 	vector<Value> fields {Value::INTEGER(format_version),
 	                      Value::INTEGER(info.added_files_count),
 	                      Value::INTEGER(info.existing_files_count),
@@ -259,12 +316,16 @@ vector<Value> ParquetManifestWriteSchema::NewManifestRow(TrackedFileContent cont
 	                      Value::BIGINT(info.deleted_rows_count),
 	                      Value::BIGINT(info.replaced_rows_count),
 	                      Value::BIGINT(info.min_sequence_number)};
-	fields.resize(columns.back().children.size());
-	row.back() = Value::STRUCT(columns.back().type, std::move(fields));
-	if (!key_metadata.IsNull()) {
-		row[key_index.GetIndex()] = key_metadata;
+	if (info.dv) {
+		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*info.dv)));
 	}
-	return row;
+	if (!row.back().IsNull()) {
+		const auto &previous = StructValue::GetChildren(row.back());
+		fields.insert(fields.end(), previous.begin() + fields.size(), previous.end());
+	} else {
+		fields.resize(columns.back().children.size());
+	}
+	row.back() = Value::STRUCT(columns.back().type, std::move(fields));
 }
 
 ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &write, const string &path,
@@ -281,7 +342,7 @@ ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &
 	}
 	info.options["field_ids"].push_back(Value::STRUCT(std::move(ids)));
 	info.options["kv_metadata"].push_back(
-	    Value::STRUCT({{"schema-id", Value(std::to_string(write.snapshot.GetSchemaId()))},
+	    Value::STRUCT({{"schema-id", Value(std::to_string(write.schema.schema_id))},
 	                   {"format-version", Value(std::to_string(IcebergTrackedManifestHeader::FORMAT_VERSION))},
 	                   {"snapshot-id", Value(std::to_string(write.snapshot.snapshot_id))}}));
 	CopyFunctionBindInput input(info, write.copy.function_info);
@@ -293,8 +354,9 @@ ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &
 	output.Initialize(write.context, types);
 }
 
-void ParquetManifestWriter::Append(vector<Value> row, const IcebergTracking &tracking) {
-	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking);
+void ParquetManifestWriter::Append(vector<Value> row, const IcebergTracking &tracking,
+                                   const optional<roaring::Roaring> &replaced_positions) {
+	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, replaced_positions);
 	auto index = output.size();
 	for (idx_t i = 0; i < output.ColumnCount(); i++) {
 		output.data[i].Append(row[i].DefaultCastAs(output.data[i].GetType()));
