@@ -13,17 +13,40 @@ IcebergAttachInput::IcebergAttachInput(ClientContext &context, AttachedDatabase 
     : context(context), db(db), name(name), info(info), options(options) {
 }
 
+namespace {
+
+template <class T>
+struct AttachOptionValue {
+	const char *spelling;
+	T value;
+};
+
+static constexpr AttachOptionValue<IcebergTableResolution> TABLE_RESOLUTIONS[] = {
+    {"lazy", IcebergTableResolution::LAZY}, {"eager", IcebergTableResolution::EAGER}};
+static constexpr AttachOptionValue<IcebergDefaultSchemaPolicy> DEFAULT_SCHEMA_POLICIES[] = {
+    {"error", IcebergDefaultSchemaPolicy::THROW},
+    {"create", IcebergDefaultSchemaPolicy::CREATE},
+    {"unenforced", IcebergDefaultSchemaPolicy::UNENFORCED}};
+static constexpr AttachOptionValue<IcebergIdentifierCase> IDENTIFIER_CASES[] = {
+    {"preserve_case", IcebergIdentifierCase::PRESERVE_CASE}, {"lowercase", IcebergIdentifierCase::LOWERCASE}};
+
+template <class T, size_t N>
+static T ParseEnumOption(const string &name, const Value &argument, const AttachOptionValue<T> (&options)[N]) {
+	auto value = StringUtil::Lower(argument.ToString());
+	for (auto &option : options) {
+		if (value == option.spelling) {
+			return option.value;
+		}
+	}
+	auto accepted = StringUtil::Join(options, ", ", [](const auto &option) { return option.spelling; });
+	throw InvalidConfigurationException("Unrecognized '%s' (%s), accepted options are: %s", name, value, accepted);
+}
+
+} // namespace
+
 bool IcebergAttachInput::ParseGenericOption(const string &lower_name, const Value &argument) {
 	if (lower_name == "table_resolution") {
-		auto value = StringUtil::Lower(argument.ToString());
-		if (value == "lazy") {
-			attach_options.table_resolution = IcebergTableResolution::LAZY;
-		} else if (value == "eager") {
-			attach_options.table_resolution = IcebergTableResolution::EAGER;
-		} else {
-			throw InvalidConfigurationException(
-			    "Unrecognized 'table_resolution' (%s), accepted options are: lazy, eager", value);
-		}
+		attach_options.table_resolution = ParseEnumOption(lower_name, argument, TABLE_RESOLUTIONS);
 	} else if (lower_name == "default_schema") {
 		if (argument.IsNull()) {
 			default_schema = std::nullopt;
@@ -36,27 +59,9 @@ bool IcebergAttachInput::ParseGenericOption(const string &lower_name, const Valu
 		}
 		default_schema = Identifier(schema_name);
 	} else if (lower_name == "default_schema_policy") {
-		auto value = StringUtil::Lower(argument.ToString());
-		if (value == "error") {
-			attach_options.default_schema_policy = IcebergDefaultSchemaPolicy::THROW;
-		} else if (value == "create") {
-			attach_options.default_schema_policy = IcebergDefaultSchemaPolicy::CREATE;
-		} else if (value == "unenforced") {
-			attach_options.default_schema_policy = IcebergDefaultSchemaPolicy::UNENFORCED;
-		} else {
-			throw InvalidConfigurationException(
-			    "Unrecognized 'default_schema_policy' (%s), accepted options are: error, create, unenforced", value);
-		}
+		attach_options.default_schema_policy = ParseEnumOption(lower_name, argument, DEFAULT_SCHEMA_POLICIES);
 	} else if (lower_name == "identifier_case") {
-		auto value = StringUtil::Lower(argument.ToString());
-		if (value == "preserve_case") {
-			attach_options.identifier_case = IcebergIdentifierCase::PRESERVE_CASE;
-		} else if (value == "lowercase") {
-			attach_options.identifier_case = IcebergIdentifierCase::LOWERCASE;
-		} else {
-			throw InvalidConfigurationException(
-			    "Unrecognized 'identifier_case' (%s), accepted options are: preserve_case, lowercase", value);
-		}
+		attach_options.identifier_case = ParseEnumOption(lower_name, argument, IDENTIFIER_CASES);
 	} else {
 		return false;
 	}

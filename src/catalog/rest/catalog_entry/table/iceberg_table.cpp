@@ -259,7 +259,7 @@ IRCAPITableCredentials IcebergTable::GetVendedCredentials(ClientContext &context
 }
 
 static string CredentialLogTableName(ClientContext &context, const IcebergTable &table) {
-	auto schema_path = StringUtil::Join(table.schema.namespace_items, ".",
+	auto schema_path = StringUtil::Join(table.schema.namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER,
 	                                    [](const string &part) { return SQLQuotedIdentifier::ToString(part); });
 	return IcebergLogType::Redact(context,
 	                              StringUtil::Format("%s.%s.%s", table.catalog.GetName(), schema_path, table.name));

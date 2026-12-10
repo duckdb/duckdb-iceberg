@@ -46,6 +46,10 @@ public:
 	}
 
 public:
+	//! Delimiter between namespace levels in a DuckDB schema name.
+	static constexpr char DELIMITER[] = ".";
+
+public:
 	//! Splits a DuckDB schema name into its levels at every '.'
 	static IcebergNamespace Parse(const string &schema_name);
 	//! The levels joined with '.', as in DuckDB schema names
@@ -64,6 +68,9 @@ public:
 public:
 	bool operator==(const IcebergEntryId &other) const {
 		return ns.levels == other.ns.levels && name == other.name;
+	}
+	bool operator!=(const IcebergEntryId &other) const {
+		return !(*this == other);
 	}
 	//! Qualified name for diagnostics. Identity uses the individual components.
 	string ToString() const;

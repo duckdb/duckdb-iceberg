@@ -1325,7 +1325,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	EntryLookupInfo lookup_info(original_lookup_info, ic_catalog.FoldName(original_lookup_info.GetQualifiedName()));
 	if (type == CatalogType::SCHEMA_ENTRY) {
-		auto child_key = GetNamespaceKey() + "." + lookup_info.GetEntryName();
+		auto child_key = GetNamespaceKey() + NAMESPACE_DELIMITER + lookup_info.GetEntryName();
 		return ic_catalog.GetSchemas().GetEntry(context, child_key, OnEntryNotFound::RETURN_NULL);
 	}
 

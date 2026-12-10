@@ -8,19 +8,19 @@ namespace duckdb {
 
 IcebergNamespace IcebergNamespace::Parse(const string &schema_name) {
 	idx_t start = 0;
-	idx_t end = schema_name.find(".", start);
+	idx_t end = schema_name.find(DELIMITER, start);
 	vector<string> levels;
 	while (end != std::string::npos) {
 		levels.push_back(schema_name.substr(start, end - start));
 		start = end + 1;
-		end = schema_name.find(".", start);
+		end = schema_name.find(DELIMITER, start);
 	}
 	levels.push_back(schema_name.substr(start, end - start));
 	return IcebergNamespace(std::move(levels));
 }
 
 string IcebergNamespace::ToString() const {
-	return StringUtil::Join(levels, ".");
+	return StringUtil::Join(levels, DELIMITER);
 }
 
 string IcebergEntryId::ToString() const {

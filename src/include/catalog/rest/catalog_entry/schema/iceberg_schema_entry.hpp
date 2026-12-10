@@ -53,9 +53,11 @@ public:
 	bool DoesExist() const {
 		return exists;
 	}
+	//! Delimiter between namespace levels in a DuckDB schema name.
+	static constexpr const char *NAMESPACE_DELIMITER = IcebergNamespace::DELIMITER;
 	//! The levels joined with '.': the key of this namespace in the schema set and in transaction state
 	string GetNamespaceKey() const {
-		return StringUtil::Join(namespace_items, ".");
+		return StringUtil::Join(namespace_items, NAMESPACE_DELIMITER);
 	}
 	IcebergEntryId GetEntryId(const string &name) const {
 		return IcebergEntryId(IcebergNamespace(namespace_items), name);

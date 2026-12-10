@@ -9,9 +9,9 @@
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
+#include "catalog/rest/api/api_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
-#include "catalog/rest/api/url_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
@@ -46,18 +46,11 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	auto &ic_table_entry = bind_data.table_entry;
 
 	auto &rest = IcebergRestBackend::Get(ic_catalog);
-	auto url_builder = rest.GetBaseUrl();
-	url_builder.AddPrefixComponents(rest.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(
-	    IRCPathComponent::NamespaceComponent(ic_schema.namespace_items, rest.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(ic_table_entry.name.GetIdentifierName()));
+	auto url_builder =
+	    IRCAPI::GetTableEndpoint(rest, ic_schema.namespace_items, ic_table_entry.name.GetIdentifierName());
 
 	HTTPHeaders headers(*context.db);
-	if (rest.options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.InsertIfAbsent("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, rest.options.access_mode);
 	unique_ptr<HTTPResponse> response =
 	    rest.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	if (!response->Success()) {

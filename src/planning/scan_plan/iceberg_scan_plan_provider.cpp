@@ -3,6 +3,7 @@
 #include "catalog/rest/api/iceberg_type.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
@@ -56,58 +57,70 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 			scan_planning_mode = ScanPlanningMode::CLIENT_SIDE_ONLY;
 		}
 	}
-	if (!table_entry || context.transaction_data || table_entry->table_info.IsRenamed() ||
-	    scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
-		server_side_planning_enabled = false;
+	if (scan_planning_mode == ScanPlanningMode::CLIENT_SIDE_ONLY) {
+		return make_uniq<ClientSideScanPlanProvider>(shared_state, context);
 	}
 
-	unique_ptr<IcebergScanPlanProvider> provider;
-	if (server_side_planning_enabled) {
-		auto &table_info = table_entry->table_info;
-		auto planning = table_info.catalog.GetServerScanPlanning();
-		if (planning && planning->PlansScans()) {
-			auto request = planning->CreateScanRequest(context, table_filters, scan_order);
-			IcebergServerSideScanPlan plan;
-			try {
-				if (planning->PlanScan(context, table_info, *request, plan)) {
-					if (shared_state.Configuration().row_ids_required && context.metadata.iceberg_version >= 3) {
-						// Without inspecting Parquet we cannot know whether all row IDs are
-						// materialized. Fall back rather than silently replacing inherited IDs.
-						for (auto &manifest : plan.data_manifests) {
-							for (auto &entry : manifest.GetManifestEntries()) {
-								if (!entry.data_file.HasFirstRowId()) {
-									throw InvalidInputException("Server scan plan is missing first-row-id for file "
-									                            "'%s', but this scan requires row IDs",
-									                            entry.data_file.file_path);
-								}
-							}
+	D_ASSERT(table_entry);
+	auto &table_info = table_entry->table_info;
+	auto client_plan = [&](const char *reason) {
+		if (scan_planning_mode == ScanPlanningMode::SERVER_SIDE_ONLY) {
+			throw BinderException("Table '%s' requires server-side scan planning, but %s", table_info.name, reason);
+		}
+		return make_uniq<ClientSideScanPlanProvider>(shared_state, context);
+	};
+	if (table_info.IsRenamed()) {
+		return client_plan("the table was renamed in this transaction");
+	}
+	if (context.transaction_data) {
+		return client_plan("the table has pending changes in this transaction");
+	}
+	if (!server_side_planning_enabled) {
+		return client_plan("server-side planning is disabled for this scan");
+	}
+	auto planning = table_info.catalog.GetServerScanPlanning();
+	if (!planning || !planning->PlansScans()) {
+		return client_plan("the catalog does not advertise the plan endpoint");
+	}
+
+	auto request = planning->CreateScanRequest(context, table_filters, scan_order);
+	IcebergServerSideScanPlan plan;
+	try {
+		if (planning->PlanScan(context, table_info, *request, plan)) {
+			if (shared_state.Configuration().row_ids_required && context.metadata.iceberg_version >= 3) {
+				// Without inspecting Parquet we cannot know whether all row IDs are
+				// materialized. Fall back rather than silently replacing inherited IDs.
+				for (auto &manifest : plan.data_manifests) {
+					for (auto &entry : manifest.GetManifestEntries()) {
+						if (!entry.data_file.HasFirstRowId()) {
+							throw InvalidInputException("Server scan plan is missing first-row-id for file "
+							                            "'%s', but this scan requires row IDs",
+							                            entry.data_file.file_path);
 						}
 					}
-					if (!plan.storage_credentials.empty()) {
-						table_info.LoadCredentials(context.context, table_info.GetVendedCredentials(
-						                                                context.context, plan.storage_credentials));
-					}
-					provider =
-					    make_uniq<ServerSideScanPlanProvider>(std::move(plan), context.metadata, context.context);
 				}
-			} catch (std::exception &ex) {
-				ErrorData error(ex);
-				DUCKDB_LOG_INFO(context.context, "Scan planning failed, Plan resulted in error: %s", error.Message());
-			} catch (...) {
-				DUCKDB_LOG_INFO(context.context, "Scan planning failed, Plan resulted in unknown error");
 			}
+			if (!plan.storage_credentials.empty()) {
+				table_info.LoadCredentials(context.context,
+				                           table_info.GetVendedCredentials(context.context, plan.storage_credentials));
+			}
+			return make_uniq<ServerSideScanPlanProvider>(std::move(plan), context.metadata, context.context);
 		}
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto type = error.Type();
+		if (scan_planning_mode == ScanPlanningMode::SERVER_SIDE_ONLY || type == ExceptionType::INTERRUPT ||
+		    type == ExceptionType::INTERNAL || type == ExceptionType::OUT_OF_MEMORY ||
+		    Exception::InvalidatesDatabase(type)) {
+			throw;
+		}
+		context.context.InterruptCheck();
+		DUCKDB_LOG_WARNING(context.context,
+		                   "Scan planning failed for table '%s', falling back to client-side planning: %s",
+		                   table_info.name, error.Message());
+		return make_uniq<ClientSideScanPlanProvider>(shared_state, context);
 	}
-	if (!provider && scan_planning_mode == ScanPlanningMode::SERVER_SIDE_ONLY) {
-		D_ASSERT(table_entry);
-		throw BinderException(
-		    "Unable to plan scan for table %s, but table's config disabled non-server-side scan planning",
-		    table_entry->table_info.name);
-	}
-	if (!provider) {
-		provider = make_uniq<ClientSideScanPlanProvider>(shared_state, context);
-	}
-	return provider;
+	return client_plan("the server declined the plan request (HTTP 406)");
 }
 
 } // namespace duckdb

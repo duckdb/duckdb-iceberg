@@ -217,6 +217,58 @@ TEST_CASE("LoadTable cache entries preserve namespace levels and exact names", "
 	}
 }
 
+TEST_CASE("Iceberg table keys preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
+	auto table_key = [](vector<string> namespace_items, const string &table_name) {
+		return IcebergEntryId(IcebergNamespace(std::move(namespace_items)), table_name);
+	};
+	auto dotted_table = table_key({"sales"}, "eu.orders");
+	auto dotted_namespace = table_key({"sales.eu"}, "orders");
+	CHECK(dotted_table != dotted_namespace);
+	CHECK(dotted_table == table_key({"sales"}, "eu.orders"));
+	CHECK(table_key({}, "sales.orders") != table_key({"sales"}, "orders"));
+	CHECK(table_key({}, "orders") != table_key({""}, "orders"));
+
+	auto nested = table_key({"sales", "eu"}, "orders");
+	CHECK(nested != dotted_namespace);
+	auto separator = IcebergRestOptions().namespace_separator;
+	CHECK(nested != table_key({"sales" + separator + "eu"}, "orders"));
+	CHECK(table_key({"sales.eu", "west.co"}, "orders") != table_key({"sales.eu\".\"west.co"}, "orders"));
+}
+
+TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[iceberg_cache][iceberg_table_key]") {
+	LoadTableCacheTest test;
+	auto &catalog = test.Catalog();
+	auto &context = *test.connection.context;
+	auto &cache = test.Cache();
+	test.Rest().options.max_table_staleness_micros = 3600000000ULL;
+	auto first = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(first);
+	auto wire = first->result.Copy();
+	wire.metadata.table_uuid = UUID::ToString(UUID::GenerateRandomUUID());
+	auto second = make_shared_ptr<const IcebergLoadTableResponse>(std::move(wire));
+
+	auto sales = catalog.GetSchemas().MakeEntry(context, {"sales"});
+	IcebergTable table(catalog, *sales, "eu.orders", first);
+	auto table_key = table.GetEntryId();
+	auto other_key = IcebergEntryId(IcebergNamespace({"sales.eu"}), "orders");
+	auto load = cache.BeginLoad(table_key);
+	auto other_load = cache.BeginLoad(other_key);
+	REQUIRE(load->TryPublish(first, "\"A\""));
+	REQUIRE(other_load->TryPublish(second, "\"B\""));
+	auto lookup = [&](const IcebergEntryId &key) {
+		shared_ptr<const IcebergLoadTableResponse> response;
+		cache.Get(context, key,
+		          [&](shared_ptr<const IcebergLoadTableResponse> cached) { response = std::move(cached); });
+		return response;
+	};
+	REQUIRE(lookup(table_key) == first);
+	REQUIRE(lookup(other_key) == second);
+
+	cache.EvictIfCurrent(table);
+	CHECK_FALSE(lookup(table_key));
+	CHECK(lookup(other_key) == second);
+}
+
 TEST_CASE("LoadTable revalidation retains its response when the cache is replaced", "[iceberg_cache]") {
 	LoadTableCacheTest test;
 	auto publication = test.Cache().BeginLoad(test.key);
