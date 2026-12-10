@@ -6,6 +6,7 @@
 #include "catalog/rest/storage/authorization/sigv4.hpp"
 #include "catalog/rest/storage/authorization/none.hpp"
 #include "catalog/rest/api/url_utils.hpp"
+#include "catalog/rest/storage/authorization/azure.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "rest_catalog/objects/list.hpp"
@@ -342,6 +343,10 @@ CreateAuthorization(AttachedDatabase &db, ClientContext &context, IcebergAttachO
 	}
 	case IcebergAuthorizationType::NONE: {
 		auth_handler = NoneAuthorization::FromAttachOptions(db, attach_options);
+		break;
+	}
+	case IcebergAuthorizationType::AZURE: {
+		auth_handler = AzureAuthorization::FromAttachOptions(db, context, attach_options);
 		break;
 	}
 	default:

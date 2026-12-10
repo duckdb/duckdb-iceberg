@@ -1,0 +1,90 @@
+# name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_initial_token.test
+# description: AUTHORIZATION_TYPE 'azure' sends the token of a duckdb-azure EXPORT_TOKEN secret as the bearer token
+# group: [azure_mock]
+
+# Requires: python3 scripts/azure_mock_server.py 19131, with
+# AZURE_POD_IDENTITY_AUTHORITY_HOST=http://127.0.0.1:19131 so the managed identity chain fetches its
+# token from the mock. See .github/workflows/test-azure-mock-catalog.yml.
+require-env AZURE_MOCK_SERVER_AVAILABLE
+
+include test/sql/init_requires
+
+require azure
+
+require json
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+# Without EXPORT_TOKEN the azure extension resolves the chain lazily and stores no token
+statement ok
+CREATE SECRET az_no_token (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity');
+
+statement error
+ATTACH 'warehouse' AS azure_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET az_no_token
+);
+----
+Invalid Configuration Error: Azure secret 'az_no_token' holds no token, create it with PROVIDER credential_chain and EXPORT_TOKEN true
+
+# ... and asked the mock for nothing
+query I
+SELECT token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+0
+
+# With EXPORT_TOKEN the token is fetched once, when the secret is created
+statement ok
+CREATE SECRET az_mock (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+query I
+SELECT token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+1
+
+statement ok
+ATTACH 'warehouse' AS azure_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET az_mock
+);
+
+query I
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'azure_catalog' AND schema_name = 'default';
+----
+default
+
+# Every catalog request carried the secret's token, and the fresh token was not refreshed
+query III
+SELECT last_bearer, token_requests, unauthorized FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-1	1	0
+
+statement ok
+DETACH azure_catalog;
+
+# The unnamed secret is the default for AUTHORIZATION_TYPE 'azure'
+statement ok
+CREATE SECRET (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+statement ok
+ATTACH 'warehouse' AS azure_default (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure'
+);
+
+statement ok
+SHOW ALL TABLES;
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2
+
+statement ok
+DETACH azure_default;

@@ -1,0 +1,92 @@
+# name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_token_refresh.test
+# description: AUTHORIZATION_TYPE 'azure' re-creates its secret when the token is about to expire
+# group: [azure_mock]
+
+# Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
+require-env AZURE_MOCK_SERVER_AVAILABLE
+
+include test/sql/init_requires
+
+require azure
+
+require json
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+# The first token expires in 2 minutes, inside the 5 minute refresh margin
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/expire_next');
+
+statement ok
+CREATE SECRET az_refresh (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+query I
+SELECT token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+1
+
+# The first catalog request sees the secret's real expiration_epoch_ms and re-creates the secret from
+# refresh_info, which runs the credential chain again. The catalog only ever sees the new token.
+statement ok
+ATTACH 'warehouse' AS refresh_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'azure',
+	SECRET az_refresh
+);
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2
+
+# The new token lasts an hour: no further refresh
+statement ok
+SHOW ALL TABLES;
+
+statement ok
+SHOW ALL TABLES;
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2
+
+# Test hook: treat the token as expired. Every catalog request now refreshes and uses the newest token.
+statement ok
+SET iceberg_test_force_token_expiry=true;
+
+statement ok
+SHOW ALL TABLES;
+
+query I
+SELECT token_requests > 2 AND last_bearer = 'azure-mock-token-' || token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+true
+
+statement ok
+SET iceberg_test_force_token_expiry=false;
+
+statement ok
+SET VARIABLE tokens_before = (SELECT token_requests FROM read_json('http://127.0.0.1:19131/state'));
+
+statement ok
+SHOW ALL TABLES;
+
+# Back to a fresh token: no more refreshes, and the refreshed token stays in use
+query I
+SELECT token_requests = getvariable('tokens_before') AND last_bearer = 'azure-mock-token-' || token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+true
+
+query I
+SELECT unauthorized FROM read_json('http://127.0.0.1:19131/state');
+----
+0
+
+statement ok
+DETACH refresh_catalog;
+
+statement ok
+DROP SECRET az_refresh;
