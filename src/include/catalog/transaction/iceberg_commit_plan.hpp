@@ -20,7 +20,7 @@ struct IcebergTable;
 //! One commit attempt of one or more tables, staged against their current metadata
 struct IcebergStagedCommit {
 	vector<IcebergTableChange> changes;
-	unordered_set<string> table_keys;
+	unordered_set<IcebergEntryId, IcebergEntryIdHash> table_ids;
 	//! The manifests and manifest lists this attempt wrote
 	vector<string> written_files;
 	bool retryable = false;
@@ -29,7 +29,6 @@ struct IcebergStagedCommit {
 
 //! A table a backend published ahead of the commit, and the generation it published
 struct IcebergCreatedTableRecord {
-	string table_key;
 	IcebergEntryId id;
 	shared_ptr<const IcebergLoadedTable> created;
 };
@@ -87,7 +86,7 @@ public:
 	//===--------------------------------------------------------------------===//
 	vector<IcebergEntryId> DroppedViews() const;
 	void OnViewsDropped();
-	vector<IcebergNewView> CreatedViews(ClientContext &context) const;
+	vector<IcebergNewView> CreatedViews() const;
 	void OnViewsCreated();
 
 	//===--------------------------------------------------------------------===//
@@ -96,7 +95,7 @@ public:
 	//! Removes the files of a definitely failed attempt, if the backend allows deleting written files
 	void RemoveWrittenFiles(ClientContext &context, const vector<string> &paths);
 	//! Reloads the tables of a conflicting attempt, before they are staged again
-	void RefreshForRetry(ClientContext &context, const unordered_set<string> &table_keys);
+	void RefreshForRetry(ClientContext &context, const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids);
 	//! The changes may have been published: keep the written files and the created tables
 	void MarkOutcomeUnknown();
 

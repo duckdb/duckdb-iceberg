@@ -111,10 +111,11 @@ enum class IcebergBackendType : uint8_t { REST };
 class IcebergTableCache {
 public:
 	virtual ~IcebergTableCache() = default;
-	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key) = 0;
+	virtual shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context,
+	                                                            const IcebergEntryId &table_id) = 0;
 	virtual unique_ptr<IcebergTableLoad> PrepareLoad(IcebergEntryId id) = 0;
-	virtual void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) = 0;
-	virtual void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
+	virtual void OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) = 0;
+	virtual void OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
 	                            bool dropped) = 0;
 };
 
@@ -153,9 +154,6 @@ public:
 	//===--------------------------------------------------------------------===//
 	// Tables and views
 	//===--------------------------------------------------------------------===//
-	//! The key that identifies a table or view of this catalog in caches and transactions. It must be unique per
-	//! entry; each backend picks its own encoding
-	virtual string GetEntryKey(const IcebergNamespace &ns, const string &name) const = 0;
 	//! Lists the tables or views of a namespace. A missing namespace has no entries; a refused listing returns
 	//! FORBIDDEN, and the caller decides whether that is an error
 	virtual IcebergCatalogResult<vector<IcebergListedEntry>>

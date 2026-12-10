@@ -865,13 +865,8 @@ optional_ptr<CatalogEntry> IcebergTable::GetLatestSchema() {
 	return GetSchemaVersion(nullptr);
 }
 
-string IcebergTable::GetTableKey(const IcebergCatalog &catalog, const vector<string> &namespace_items,
-                                 const string &table_name) {
-	return catalog.GetEntryKey(namespace_items, table_name);
-}
-
-string IcebergTable::GetTableKey() const {
-	return GetTableKey(catalog, schema.namespace_items, name);
+IcebergEntryId IcebergTable::GetEntryId() const {
+	return schema.GetEntryId(name);
 }
 
 bool IcebergTable::HasTransactionUpdates() const {
@@ -892,7 +887,7 @@ bool IcebergTable::HasTransactionUpdates() const {
 }
 
 void IcebergTable::RefreshFromCatalog(ClientContext &context) {
-	auto load = catalog.GetBackend().CreateTableLoad(IcebergEntryId(IcebergNamespace(schema.namespace_items), name));
+	auto load = catalog.GetBackend().CreateTableLoad(GetEntryId());
 	auto result = load->Execute(context);
 	if (result.error) {
 		result.error->Throw();
@@ -904,7 +899,7 @@ void IcebergTable::RefreshFromCatalog(ClientContext &context) {
 
 void IcebergTable::InvalidateCachedTable(bool dropped) const {
 	if (auto cache = catalog.GetBackend().GetTableCache()) {
-		cache->OnTableChanged(GetTableKey(), initialization_source.get(), dropped);
+		cache->OnTableChanged(GetEntryId(), initialization_source.get(), dropped);
 	}
 }
 
@@ -933,7 +928,7 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 		    "Cannot reconstruct table '%s' at the transaction start (%s) because its metadata-log has no entry from "
 		    "that time or earlier, including the clock-skew allowance. Set iceberg_use_metadata_log = false to accept "
 		    "the latest table state resolved by this transaction instead",
-		    GetTableKey(), Timestamp::ToString(timestamp));
+		    GetEntryId().ToString(), Timestamp::ToString(timestamp));
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -975,7 +970,7 @@ IcebergTable IcebergTable::Copy(ClientContext &context) const {
 		    "Cannot reconstruct table '%s' at the transaction start because iceberg_use_metadata_log is enabled, "
 		    "but the table metadata does not contain a metadata-log. Set iceberg_use_metadata_log = false to "
 		    "accept the latest table state resolved by this transaction instead",
-		    GetTableKey());
+		    GetEntryId().ToString());
 	}
 
 	LoadCredentials(context);

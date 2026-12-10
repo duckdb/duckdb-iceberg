@@ -46,8 +46,6 @@ public:
 	optional_ptr<IcebergServerScanPlanning> GetServerScanPlanning() const {
 		return GetBackend().GetServerScanPlanning();
 	}
-	//! The key that identifies a table or view of this catalog in caches and transactions
-	string GetEntryKey(const vector<string> &namespace_items, const string &name) const;
 	//! Whether or not this catalog should search a specific type with the standard priority
 	CatalogLookupBehavior CatalogTypeLookupRule(CatalogType type) const override {
 		switch (type) {

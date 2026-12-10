@@ -62,7 +62,6 @@ public:
 	IcebergCatalogResult<case_insensitive_map_t<string>> LoadNamespaceProperties(ClientContext &context,
 	                                                                             const IcebergNamespace &ns) override;
 
-	string GetEntryKey(const IcebergNamespace &ns, const string &name) const override;
 	IcebergCatalogResult<vector<IcebergListedEntry>> ListEntries(ClientContext &context, const IcebergNamespace &ns,
 	                                                             IcebergEntryKind kind) override;
 	IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> LoadTable(ClientContext &context,
@@ -90,10 +89,12 @@ public:
 	//===--------------------------------------------------------------------===//
 	// IcebergTableCache
 	//===--------------------------------------------------------------------===//
-	shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context, const string &table_key) override;
+	shared_ptr<const IcebergLoadedTable> GetCachedTable(ClientContext &context,
+	                                                    const IcebergEntryId &table_id) override;
 	unique_ptr<IcebergTableLoad> PrepareLoad(IcebergEntryId id) override;
-	void OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) override;
-	void OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table, bool dropped) override;
+	void OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) override;
+	void OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
+	                    bool dropped) override;
 
 	//===--------------------------------------------------------------------===//
 	// IcebergCredentialVending

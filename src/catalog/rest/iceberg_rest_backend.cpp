@@ -281,14 +281,6 @@ IcebergRestBackend::LoadNamespaceProperties(ClientContext &context, const Iceber
 // Tables and views
 //===--------------------------------------------------------------------===//
 
-string IcebergRestBackend::GetEntryKey(const IcebergNamespace &ns, const string &name) const {
-	if (ns.levels.empty()) {
-		return name;
-	}
-	auto schema_component = IRCPathComponent::NamespaceComponent(ns.levels, namespace_separator);
-	return schema_component.encoded + "." + name;
-}
-
 IcebergCatalogResult<vector<IcebergListedEntry>>
 IcebergRestBackend::ListEntries(ClientContext &context, const IcebergNamespace &ns, IcebergEntryKind kind) {
 	IcebergListTablesResult listing;
@@ -312,13 +304,13 @@ IcebergRestBackend::ListEntries(ClientContext &context, const IcebergNamespace &
 }
 
 shared_ptr<const IcebergLoadedTable> IcebergRestBackend::GetCachedTable(ClientContext &context,
-                                                                        const string &table_key) {
+                                                                        const IcebergEntryId &table_id) {
 	// Only check cache if MAX_TABLE_STALENESS option is set
 	if (!options.max_table_staleness_micros.IsValid()) {
 		return nullptr;
 	}
 	shared_ptr<const IcebergLoadedTable> result;
-	table_request_cache.Get(context, table_key,
+	table_request_cache.Get(context, table_id,
 	                        [&](shared_ptr<const IcebergLoadTableResponse> cached) { result = std::move(cached); });
 	return result;
 }
@@ -377,22 +369,22 @@ IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> IcebergRestBackend::L
 }
 
 unique_ptr<IcebergTableLoad> IcebergRestBackend::PrepareLoad(IcebergEntryId id) {
-	auto publication = table_request_cache.BeginLoad(GetEntryKey(id.ns, id.name));
+	auto publication = table_request_cache.BeginLoad(id);
 	return make_uniq<IcebergRestTableLoad>(*this, std::move(id), std::move(publication));
 }
 
-void IcebergRestBackend::OnTableCreated(const string &table_key, shared_ptr<const IcebergLoadedTable> table) {
+void IcebergRestBackend::OnTableCreated(const IcebergEntryId &table_id, shared_ptr<const IcebergLoadedTable> table) {
 	table_request_cache.SetOrOverwrite(
-	    table_key, shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table)));
+	    table_id, shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(std::move(table)));
 }
 
-void IcebergRestBackend::OnTableChanged(const string &table_key, optional_ptr<const IcebergLoadedTable> table,
+void IcebergRestBackend::OnTableChanged(const IcebergEntryId &table_id, optional_ptr<const IcebergLoadedTable> table,
                                         bool dropped) {
 	// Without MAX_TABLE_STALENESS a changed table is revalidated on its next load anyway
 	if (!dropped && !options.max_table_staleness_micros.IsValid()) {
 		return;
 	}
-	table_request_cache.EvictIfCurrent(table_key, table);
+	table_request_cache.EvictIfCurrent(table_id, table);
 }
 
 IcebergCatalogResult<shared_ptr<const IcebergLoadedView>> IcebergRestBackend::LoadView(ClientContext &context,
