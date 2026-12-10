@@ -19,6 +19,44 @@ IcebergDefaultBinder::IcebergDefaultBinder(ClientContext &context)
     : context(context), binder(Binder::CreateBinder(context)), constant_binder(*binder, context, "DEFAULT") {
 }
 
+//! SPEC: All columns of unknown, variant, geometry, and geography types must default to null. Non-null values for
+//! initial-default or write-default are invalid.
+static void ThrowNonNullDefault(const LogicalType &type) {
+	//! The Iceberg type of a geography column has an algorithm that its LogicalType doesn't hold: name the type
+	//! without its parameters
+	throw InvalidInputException(
+	    "Non-null DEFAULT values are not accepted for columns of type %s",
+	    type.id() == LogicalTypeId::GEOGRAPHY ? "geography" : IcebergTypeHelper::LogicalTypeToIcebergType(type));
+}
+
+//! The default of a STRUCT holds the defaults of its fields, so the rule holds for each of them. A field of unknown
+//! type needs no check: only NULL casts to it.
+static void VerifyStructFieldDefaults(const Value &struct_default) {
+	if (struct_default.IsNull()) {
+		return;
+	}
+	auto &field_types = StructType::GetChildTypes(struct_default.type());
+	auto &field_defaults = StructValue::GetChildren(struct_default);
+	for (idx_t field_idx = 0; field_idx < field_defaults.size(); field_idx++) {
+		auto &field_type = field_types[field_idx].second;
+		auto &field_default = field_defaults[field_idx];
+		switch (field_type.id()) {
+		case LogicalTypeId::VARIANT:
+		case LogicalTypeId::GEOGRAPHY:
+		case LogicalTypeId::GEOMETRY:
+			if (!field_default.IsNull()) {
+				ThrowNonNullDefault(field_type);
+			}
+			break;
+		case LogicalTypeId::STRUCT:
+			VerifyStructFieldDefaults(field_default);
+			break;
+		default:
+			break;
+		}
+	}
+}
+
 Value IcebergDefaultBinder::Evaluate(optional_ptr<const ParsedExpression> expr, const LogicalType &type) {
 	if (!expr) {
 		return Value(type);
@@ -35,20 +73,21 @@ Value IcebergDefaultBinder::Evaluate(optional_ptr<const ParsedExpression> expr, 
 	switch (type_id) {
 	case LogicalTypeId::SQLNULL:
 	case LogicalTypeId::VARIANT:
-	// case LogicalTypeId::GEOGRAPHY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::GEOMETRY: {
 		if (!val.IsNull()) {
-			//! SPEC: All columns of unknown, variant, geometry, and geography types must default to null. Non-null
-			//! values for initial-default or write-default are invalid.
-			throw InvalidInputException("Non-null DEFAULT values are not accepted for columns of type %s",
-			                            IcebergTypeHelper::LogicalTypeToIcebergType(type));
+			ThrowNonNullDefault(type);
 		}
 		break;
 	}
 	default:
 		break;
 	};
-	return val.CastAs(context, type);
+	auto default_value = val.CastAs(context, type);
+	if (type_id == LogicalTypeId::STRUCT) {
+		VerifyStructFieldDefaults(default_value);
+	}
+	return default_value;
 }
 
 namespace {

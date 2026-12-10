@@ -1,0 +1,64 @@
+# name: test/sql/local/iceberg_scans/read_geography_spark.test
+# description: geography columns written by Iceberg Java (Spark) are read as GEOGRAPHY, top-level and inside a struct
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+# Written by Spark 4.1.4 with Iceberg 1.12.0 (scripts/persistent/geography_spark.py). The table metadata gives both
+# geography fields the type 'geography(OGC:CRS84, spherical)'.
+# source: data/persistent/geography_spark/metadata/v2.metadata.json
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark'));
+----
+id	BIGINT
+geog	GEOGRAPHY('OGC:CRS84')
+s	STRUCT(a INTEGER, geog GEOGRAPHY('OGC:CRS84'))
+
+# The WKB is what Spark reads from the same table with hex(st_asbinary(geog)).
+# source: output of scripts/persistent/geography_spark.py, recorded in data/persistent/geography_spark/README.md
+query II
+SELECT id, hex(st_aswkb(geog)) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark') ORDER BY id;
+----
+1	01010000001F85EB51B87E52C00000000000604440
+2	0102000000020000000000000000406540000000000000244000000000004065C00000000000003440
+3	010300000001000000050000000000000000000000000000000000000000000000000024400000000000000000000000000000244000000000000024400000000000000000000000000000244000000000000000000000000000000000
+4	NULL
+
+# The same values inside the struct
+query III
+SELECT id, s.a, hex(st_aswkb(s.geog))
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark') ORDER BY id;
+----
+1	10	01010000001F85EB51B87E52C00000000000604440
+2	20	0102000000020000000000000000406540000000000000244000000000004065C00000000000003440
+3	30	010300000001000000050000000000000000000000000000000000000000000000000024400000000000000000000000000000244000000000000024400000000000000000000000000000244000000000000000000000000000000000
+4	NULL	NULL
+
+# The values as text.
+# source: st_geogfromwkb(from_hex(<the WKB above>))::VARCHAR in DuckDB
+query III
+SELECT id, geog::VARCHAR, s.geog::VARCHAR
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark') ORDER BY id;
+----
+1	POINT (-73.98 40.75)	POINT (-73.98 40.75)
+2	LINESTRING (170 10, -170 20)	LINESTRING (170 10, -170 20)
+3	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))
+4	NULL	NULL
+
+query I
+SELECT typeof(geog) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark') WHERE id = 1;
+----
+GEOGRAPHY('OGC:CRS84')
+
+# A filter on the geography column: the manifest has no bounds for it, the rows are filtered
+query I
+SELECT id FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark') WHERE geog IS NULL;
+----
+4
+
+query I
+SELECT id FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/geography_spark')
+WHERE geog = st_geogfromwkb(from_hex('01010000001F85EB51B87E52C00000000000604440'));
+----
+1

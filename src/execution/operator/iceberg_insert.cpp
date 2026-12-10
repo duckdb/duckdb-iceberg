@@ -882,13 +882,32 @@ static bool NeedsProjection(const IcebergWriteLayout &layout, const IcebergCopyI
 	return false;
 }
 
+//! DuckDB's GEOGRAPHY has spherical edges, and so do the data files it writes: a geography field with another
+//! edge-interpolation algorithm can be read, but no data file is written for its table. The same goes for a field
+//! whose CRS DuckDB cannot represent: the column has no CRS, and neither would the data file.
+static void ThrowIfUnwritableGeography(const IcebergColumnDefinition &column, const string &path) {
+	if (column.type.id() == LogicalTypeId::GEOGRAPHY) {
+		if (column.edge_algorithm != IcebergEdgeAlgorithm::SPHERICAL) {
+			throw NotImplementedException("Writing to Iceberg tables with non-spherical geography columns is not "
+			                              "supported: column \"%s\" uses the %s edge-interpolation algorithm",
+			                              path, IcebergGeographyType::AlgorithmName(column.edge_algorithm));
+		}
+		if (!GeoType::HasCRS(column.type) && !column.catalog_crs.empty()) {
+			throw NotImplementedException("Writing to Iceberg tables with geography columns in a CRS that DuckDB "
+			                              "cannot represent is not supported: column \"%s\" has the CRS \"%s\"",
+			                              path, column.catalog_crs);
+		}
+	}
+	for (auto &child : column.GetChildren()) {
+		ThrowIfUnwritableGeography(*child, path + "." + child->name);
+	}
+}
+
 static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const IcebergCopyInput &copy_input) {
 	IcebergWriteLayout layout;
 	auto &schema = copy_input.schema;
 	for (auto &column : schema.columns) {
-		if (IcebergGeographyType::ContainsGeography(column->type)) {
-			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");
-		}
+		ThrowIfUnwritableGeography(*column, column->name);
 	}
 
 	// Physical columns, in schema order. The child plan produces every schema column, so the source

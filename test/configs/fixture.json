@@ -32,6 +32,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "GEOGRAPHY_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "TIMESTAMP_NS_SUPPORT",
 			"env_value": "true"
 		},

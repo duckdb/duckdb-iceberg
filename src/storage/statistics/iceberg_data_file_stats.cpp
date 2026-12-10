@@ -166,6 +166,8 @@ void IcebergDataFileStats::PopulateFromReturnStats(ClientContext &context, Icebe
 			}
 		}
 		//! Iceberg v3 Appendix D geometry bounding-box encoding.
+		//! FIXME: write bounds for GEOGRAPHY as well. Its bounding box can cross the antimeridian (xmin > xmax),
+		//! so the bounds are left out, as Iceberg Java does, and only the counts below are written.
 		if (write_bounds && column_info.type.id() == LogicalTypeId::GEOMETRY && stats.has_bbox_xy) {
 			vector<double> lower {stats.bbox_xmin, stats.bbox_ymin};
 			vector<double> upper {stats.bbox_xmax, stats.bbox_ymax};

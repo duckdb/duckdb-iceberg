@@ -217,7 +217,11 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type
 		throw InvalidConfigurationException("Invalid geometry type format: %s", type_str);
 	}
 	if (StringUtil::StartsWith(type_str, "geography")) {
-		return IcebergGeographyType::Get(type_str);
+		// DuckDB's GEOGRAPHY holds neither the edge-interpolation algorithm nor a CRS that DuckDB's CRS parser rejects:
+		// ParseStructField keeps them in the column definition
+		IcebergEdgeAlgorithm algorithm;
+		string catalog_crs;
+		return IcebergGeographyType::Parse(type_str, algorithm, catalog_crs);
 	}
 	throw InvalidConfigurationException("Unrecognized primitive type: %s", type_str);
 }
@@ -260,6 +264,9 @@ IcebergColumnDefinition::ParseStructField(const rest_api_objects::StructField &f
 		res->type = LogicalType::VARIANT();
 	} else if (type.primitive_type) {
 		res->type = ParsePrimitiveType(*type.primitive_type);
+		if (res->type.id() == LogicalTypeId::GEOGRAPHY) {
+			IcebergGeographyType::Parse(type.primitive_type->value, res->edge_algorithm, res->catalog_crs);
+		}
 	} else if (type.struct_type) {
 		auto &struct_type = *type.struct_type;
 		child_list_t<LogicalType> struct_children;
@@ -323,6 +330,7 @@ bool IcebergColumnDefinition::IsIcebergPrimitiveType() const {
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::VARIANT:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::SQLNULL:
 		return true;
 	default:
@@ -344,6 +352,8 @@ unique_ptr<IcebergColumnDefinition> IcebergColumnDefinition::Copy() const {
 		res->write_default = make_uniq<Value>(write_default->Copy());
 	}
 	res->required = required;
+	res->edge_algorithm = edge_algorithm;
+	res->catalog_crs = catalog_crs;
 	for (auto &child : children) {
 		res->AddChild(child->Copy());
 	}
@@ -415,10 +425,7 @@ ColumnDefinition IcebergColumnDefinition::GetColumnDefinition() const {
 	auto res = ColumnDefinition(Identifier(name), type);
 
 	auto write_default = GetWriteDefault();
-	if (IcebergGeographyType::ContainsGeography(type)) {
-		// Geography fields can't be written, and a default expression would name the geography type, which isn't a
-		// registered DuckDB type, so binding any INSERT or UPDATE would fail before the write is refused
-	} else if (type.id() == LogicalTypeId::STRUCT) {
+	if (type.id() == LogicalTypeId::STRUCT) {
 		// struct_extract(<descriptor>, 'struct_default') evaluates to the STRUCT's own default, and also carries
 		// its fields' defaults for the projection resolver
 		vector<unique_ptr<ParsedExpression>> arguments;
@@ -570,6 +577,9 @@ bool IcebergColumnDefinition::Equals(const IcebergColumnDefinition &other) const
 		return false;
 	}
 	if (type != other.type) {
+		return false;
+	}
+	if (edge_algorithm != other.edge_algorithm || catalog_crs != other.catalog_crs) {
 		return false;
 	}
 	if (required != other.required) {

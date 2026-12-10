@@ -1,0 +1,163 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/iceberg_types/test_geography_type.test
+# description: GEOGRAPHY columns are written with the Parquet GEOGRAPHY type and counts but no bounds, and read back
+# group: [iceberg_types]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env GEOGRAPHY_SUPPORT
+
+include test/sql/init_requires
+
+# UPDATE, DELETE and MERGE write delete files in the first round and rewrite the data files in the second
+foreach mode merge-on-read copy-on-write
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.geography_type;
+
+statement ok
+CREATE TABLE my_datalake.default.geography_type (
+	id INTEGER,
+	g GEOGRAPHY('OGC:CRS84'),
+	s STRUCT(a INTEGER, g GEOGRAPHY('OGC:CRS84')),
+	plain GEOGRAPHY
+) WITH (
+	'format-version' = '3',
+	'write.update.mode' = '{mode}',
+	'write.delete.mode' = '{mode}',
+	'write.merge.mode' = '{mode}'
+);
+
+# An Iceberg geography always has a CRS: a GEOGRAPHY without one gets the default, OGC:CRS84
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_type);
+----
+id	INTEGER
+g	GEOGRAPHY('OGC:CRS84')
+s	STRUCT(a INTEGER, g GEOGRAPHY('OGC:CRS84'))
+plain	GEOGRAPHY('OGC:CRS84')
+
+# The shapes of data/persistent/geography_spark: a point, a line across the antimeridian, a polygon, a NULL
+statement ok
+INSERT INTO my_datalake.default.geography_type VALUES
+	(1, 'POINT (-73.98 40.75)', {'a': 10, 'g': 'POINT (-73.98 40.75)'}, 'POINT (1 2)'),
+	(2, 'LINESTRING (170 10, -170 20)', {'a': 20, 'g': 'LINESTRING (170 10, -170 20)'}, 'POINT (3 4)'),
+	(3, 'POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))', {'a': 30, 'g': 'POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))'}, NULL),
+	(4, NULL, NULL, NULL);
+
+query IIIII
+SELECT id, g::VARCHAR, s.a, s.g::VARCHAR, plain::VARCHAR FROM my_datalake.default.geography_type ORDER BY id;
+----
+1	POINT (-73.98 40.75)	10	POINT (-73.98 40.75)	POINT (1 2)
+2	LINESTRING (170 10, -170 20)	20	LINESTRING (170 10, -170 20)	POINT (3 4)
+3	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))	30	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))	NULL
+4	NULL	NULL	NULL	NULL
+
+# The WKB Spark returns for the same shapes.
+# source: data/persistent/geography_spark/README.md
+query II
+SELECT id, hex(st_aswkb(g)) FROM my_datalake.default.geography_type WHERE id <= 2 ORDER BY id;
+----
+1	01010000001F85EB51B87E52C00000000000604440
+2	0102000000020000000000000000406540000000000000244000000000004065C00000000000003440
+
+# Start transaction to keep necessary credentials in scope
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE geography_files = (
+	SELECT list(file_path) FROM iceberg_metadata('my_datalake.default.geography_type')
+);
+
+# The data file annotates the columns with the Parquet GEOGRAPHY type and the spherical algorithm, as Iceberg Java does
+# (GeographyType(crs=OGC:CRS84, algorithm=SPHERICAL) in data/persistent/geography_spark). DuckDB's Parquet writer
+# spells the CRS out as PROJJSON, which ends with its identifier.
+# source: parquet_schema of a file written by COPY (SELECT 'POINT (1 2)'::GEOGRAPHY('OGC:CRS84')) TO ... (FORMAT parquet)
+query IIII
+SELECT name, type,
+	starts_with(logical_type, 'GeographyType(crs={'),
+	ends_with(logical_type, '"id":{"authority":"OGC","code":"CRS84"}}, algorithm=SPHERICAL)')
+FROM parquet_schema(getvariable('geography_files')) WHERE name IN ('g', 'plain') ORDER BY ALL;
+----
+g	BYTE_ARRAY	true	true
+g	BYTE_ARRAY	true	true
+plain	BYTE_ARRAY	true	true
+
+# The manifest holds bounds for the two INTEGER fields (id and s.a) and for none of the three geography fields.
+# iceberg_column_stats alone cannot show this: it returns no bounds for a geography column even when the manifest
+# has them.
+# source: the manifest of data/persistent/geography_spark has bounds for its BIGINT and INTEGER fields only
+statement ok
+SET VARIABLE geography_manifests = (
+	SELECT list(DISTINCT manifest_path) FROM iceberg_metadata('my_datalake.default.geography_type')
+);
+
+query II
+SELECT len(map_keys(lower_bounds)), len(map_keys(upper_bounds))
+FROM (SELECT unnest(data_file) FROM read_avro(getvariable('geography_manifests')));
+----
+2	2
+
+statement ok
+COMMIT;
+
+# Value and null counts, and no bounds for the geography columns: the metrics Iceberg Java writes.
+# source: iceberg_column_stats('data/persistent/geography_spark') returns 4, 1, NULL, NULL for both geography fields
+query IIIII
+SELECT column_name, value_count, null_value_count, lower_bound, upper_bound
+FROM iceberg_column_stats(my_datalake.default.geography_type)
+WHERE column_name IN ('id', 'g', 'plain') ORDER BY ALL;
+----
+g	4	1	NULL	NULL
+g	4	1	NULL	NULL
+id	4	0	1	4
+plain	4	2	NULL	NULL
+
+query I
+SELECT id FROM my_datalake.default.geography_type WHERE g IS NULL;
+----
+4
+
+query I
+SELECT id FROM my_datalake.default.geography_type WHERE s.g = 'LINESTRING (170 10, -170 20)'::GEOGRAPHY('OGC:CRS84');
+----
+2
+
+statement ok
+UPDATE my_datalake.default.geography_type SET g = 'POINT (1 1)', s = {'a': 11, 'g': 'POINT (1 1)'} WHERE id = 1;
+
+statement ok
+DELETE FROM my_datalake.default.geography_type WHERE id = 2;
+
+statement ok
+DELETE FROM my_datalake.default.geography_type WHERE g IS NULL;
+
+statement ok
+MERGE INTO my_datalake.default.geography_type AS dst
+USING (
+	SELECT 3 AS id, 'POINT (5 5)'::GEOGRAPHY('OGC:CRS84') AS g
+	UNION ALL
+	SELECT 5, 'POINT (6 6)'::GEOGRAPHY('OGC:CRS84')
+) AS src ON dst.id = src.id
+WHEN MATCHED THEN UPDATE SET g = src.g
+WHEN NOT MATCHED THEN INSERT (id, g) VALUES (src.id, src.g);
+
+# id 1 was updated, 2 and 4 deleted, 3 changed and 5 added by the MERGE
+query IIIII
+SELECT id, g::VARCHAR, s.a, s.g::VARCHAR, plain::VARCHAR FROM my_datalake.default.geography_type ORDER BY id;
+----
+1	POINT (1 1)	11	POINT (1 1)	POINT (1 2)
+3	POINT (5 5)	30	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))	NULL
+5	POINT (6 6)	NULL	NULL	NULL
+
+query I
+SELECT DISTINCT typeof(g) FROM my_datalake.default.geography_type;
+----
+GEOGRAPHY('OGC:CRS84')
+
+statement ok
+DROP TABLE my_datalake.default.geography_type;
+
+endloop

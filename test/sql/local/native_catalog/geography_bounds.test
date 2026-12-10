@@ -1,0 +1,183 @@
+# name: test/sql/local/native_catalog/geography_bounds.test
+# description: Bounds on a geography column never skip a file, and a stored value outside the coordinate ranges fails the read
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CALL enable_logging('Iceberg');
+
+# DuckDB writes no bounds for geography columns, other writers may. Write the table as geometry, which gets a
+# bounding box per data file, and switch the field to geography through REST: the manifests keep the bounds.
+statement ok
+CREATE TABLE my_datalake.default.geography_bounds (id BIGINT, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.geography_bounds VALUES (1, 'POINT (1 2)'), (2, 'POINT (3 4)');
+
+statement ok
+INSERT INTO my_datalake.default.geography_bounds VALUES (3, 'POINT (100 50)'), (4, 'POINT (110 60)'), (5, NULL);
+
+# As geometry, the bounding boxes are used: the second file is skipped
+query I
+SELECT id FROM my_datalake.default.geography_bounds
+WHERE ST_Intersects_Extent(g, 'POLYGON ((0 0, 5 0, 5 5, 0 5, 0 0))'::GEOMETRY('OGC:CRS84')) ORDER BY id;
+----
+1
+2
+
+query I
+SELECT count(*) FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%skipped%';
+----
+1
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_bounds', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_bounds',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_bounds);
+----
+id	BIGINT
+g	GEOGRAPHY('OGC:CRS84')
+
+# Both data files still have bounds for the field (id 2) in their manifest entries
+query II
+SELECT count(*), count(map_extract(lower_bounds, 2)[1])
+FROM iceberg_files('my_datalake.default.geography_bounds');
+----
+2	2
+
+# The same predicate on the geography column returns the same rows
+query I
+SELECT id FROM my_datalake.default.geography_bounds
+WHERE ST_Intersects_Extent(g, 'POLYGON ((0 0, 5 0, 5 5, 0 5, 0 0))'::GEOGRAPHY('OGC:CRS84')) ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM my_datalake.default.geography_bounds
+WHERE ST_Intersects_Extent(g, 'POLYGON ((95 45, 115 45, 115 65, 95 65, 95 45))'::GEOGRAPHY('OGC:CRS84')) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT id FROM my_datalake.default.geography_bounds WHERE g = 'POINT (100 50)'::GEOGRAPHY('OGC:CRS84');
+----
+3
+
+# and reads every file: the bounding box of a geography can cross the antimeridian, so the bounds are not used to
+# skip files. They are valid bounds, not reported as invalid ones.
+query II
+SELECT count(*) FILTER (message LIKE '%skipped%'), count(*) FILTER (message LIKE 'Omitting invalid%')
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+1	0
+
+# The metadata functions show no bounds for the column
+query III
+SELECT column_name, lower_bound, upper_bound
+FROM iceberg_column_stats('my_datalake.default.geography_bounds') WHERE column_name = 'g';
+----
+g	NULL	NULL
+g	NULL	NULL
+
+query I
+SELECT DISTINCT readable_metrics.g.lower_bound IS NULL AND readable_metrics.g.upper_bound IS NULL
+FROM iceberg_files('my_datalake.default.geography_bounds');
+----
+true
+
+query II
+SELECT count(*) FILTER (message LIKE '%skipped%'), count(*) FILTER (message LIKE 'Omitting invalid%')
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+1	0
+
+# The null counts are still used
+query I
+SELECT id FROM my_datalake.default.geography_bounds WHERE g IS NULL;
+----
+5
+
+query I
+SELECT id FROM my_datalake.default.geography_bounds WHERE g IS NOT NULL ORDER BY id;
+----
+1
+2
+3
+4
+
+statement ok
+DROP TABLE my_datalake.default.geography_bounds;
+
+# A geography has longitudes in [-180, 180] and latitudes in [-90, 90]. A stored value outside these ranges is not
+# returned: the query that reads it fails with DuckDB's error for such a value.
+# The data files hold geometry values, which the reader casts to the column's type.
+# source: SELECT 'POINT (200 0)'::GEOMETRY('OGC:CRS84')::GEOGRAPHY('OGC:CRS84') in DuckDB
+foreach axis longitude latitude
+
+statement ok
+CREATE TABLE my_datalake.default.geography_bad_{axis} (id BIGINT, g GEOMETRY('OGC:CRS84'))
+WITH ('format-version' = '3');
+
+endloop
+
+statement ok
+INSERT INTO my_datalake.default.geography_bad_longitude VALUES (1, 'POINT (1 2)'), (2, 'POINT (200 0)');
+
+statement ok
+INSERT INTO my_datalake.default.geography_bad_latitude VALUES (1, 'POINT (1 2)'), (2, 'POINT (0 95)');
+
+foreach axis longitude latitude
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_bad_{axis}', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_bad_{axis}',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+statement error
+SELECT id, g::VARCHAR FROM my_datalake.default.geography_bad_{axis};
+----
+Cannot cast GEOMETRY to GEOGRAPHY: coordinates are outside the canonical ranges (longitude/X must be within [-180, 180], latitude/Y within [-90, 90])
+
+# The other columns are read
+query I
+SELECT id FROM my_datalake.default.geography_bad_{axis} ORDER BY id;
+----
+1
+2
+
+statement ok
+DROP TABLE my_datalake.default.geography_bad_{axis};
+
+endloop

@@ -1,0 +1,221 @@
+# name: test/sql/local/native_catalog/geography_constraints.test
+# description: What the Iceberg spec does not allow for geography columns: non-null defaults, partition and sort sources, type changes
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.geography_constraints (
+	id BIGINT,
+	b BLOB,
+	g GEOGRAPHY,
+	s STRUCT(a INTEGER, g GEOGRAPHY)
+) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.geography_constraints VALUES (1, NULL, 'POINT (1 2)', {'a': 10, 'g': 'POINT (1 2)'});
+
+# SPEC: columns of unknown, variant, geometry and geography types must default to null
+statement error
+CREATE TABLE my_datalake.default.geography_default (id BIGINT, g GEOGRAPHY DEFAULT 'POINT (0 0)')
+WITH ('format-version' = '3');
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ADD COLUMN g2 GEOGRAPHY DEFAULT 'POINT (0 0)';
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN g SET DEFAULT 'POINT (0 0)';
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+# The default of a STRUCT holds the defaults of its fields, so the rule holds for a geography field of a STRUCT
+statement error
+CREATE TABLE my_datalake.default.geography_default (
+	id BIGINT,
+	s STRUCT(a INTEGER, g GEOGRAPHY) DEFAULT {'a': 1, 'g': 'POINT (0 0)'}
+) WITH ('format-version' = '3');
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+# IF NOT EXISTS keeps the statement an ADD COLUMN: DuckDB rewrites the plain form with a compound DEFAULT into
+# ADD COLUMN, UPDATE and SET DEFAULT
+statement error
+ALTER TABLE my_datalake.default.geography_constraints
+ADD COLUMN IF NOT EXISTS s2 STRUCT(a INTEGER, g GEOGRAPHY) DEFAULT {'a': 1, 'g': 'POINT (0 0)'};
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+# The plain form is refused at its SET DEFAULT, and the column it added and the rows it updated are not committed
+statement error
+ALTER TABLE my_datalake.default.geography_constraints
+ADD COLUMN s2 STRUCT(a INTEGER, g GEOGRAPHY) DEFAULT {'a': 1, 'g': 'POINT (0 0)'};
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+query I
+SELECT column_name FROM (DESCRIBE my_datalake.default.geography_constraints);
+----
+id
+b
+g
+s
+
+query II
+SELECT
+	(SELECT count(*) FROM iceberg_snapshots('my_datalake.default.geography_constraints')),
+	len(json_extract(body, '$.metadata.schemas')::JSON[])
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_constraints', NULL);
+----
+1	1
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN s SET DEFAULT {'a': 1, 'g': 'POINT (0 0)'};
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+# At any depth, and for a field that is named by its path
+statement error
+CREATE TABLE my_datalake.default.geography_default (
+	id BIGINT,
+	s STRUCT(a INTEGER, t STRUCT(b INTEGER, g GEOGRAPHY)) DEFAULT {'a': 1, 't': {'b': 2, 'g': 'POINT (0 0)'}}
+) WITH ('format-version' = '3');
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN s.g SET DEFAULT 'POINT (0 0)';
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geography
+
+# The rule is the same for the variant and geometry fields of a STRUCT
+statement error
+ALTER TABLE my_datalake.default.geography_constraints
+ADD COLUMN IF NOT EXISTS sv STRUCT(a INTEGER, v VARIANT) DEFAULT {'a': 1, 'v': 42};
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type variant
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints
+ADD COLUMN IF NOT EXISTS sm STRUCT(a INTEGER, m GEOMETRY) DEFAULT {'a': 1, 'm': 'POINT (0 0)'};
+----
+Invalid Input Error: Non-null DEFAULT values are not accepted for columns of type geometry(ogc:crs84)
+
+# A null default is the only one there is
+statement ok
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN g SET DEFAULT NULL;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN s SET DEFAULT {'a': 1, 'g': NULL};
+
+statement ok
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN s DROP DEFAULT;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN g DROP DEFAULT;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_constraints ADD COLUMN g2 GEOGRAPHY DEFAULT NULL;
+
+# SPEC: no partition transform takes a geography source, and a sort field needs a transform that takes its source
+statement error
+CREATE TABLE my_datalake.default.geography_partitioned (id BIGINT, g GEOGRAPHY) PARTITIONED BY (g)
+WITH ('format-version' = '3');
+----
+Invalid Input Error: Cannot partition by 'g': the identity transform doesn't accept GEOGRAPHY('OGC:CRS84') columns
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints SET PARTITIONED BY (g);
+----
+Invalid Input Error: Cannot partition by 'g': the identity transform doesn't accept GEOGRAPHY('OGC:CRS84') columns
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints SET PARTITIONED BY (bucket(4, g));
+----
+Invalid Input Error: Cannot partition by 'bucket(4, g)': the bucket[4] transform doesn't accept GEOGRAPHY('OGC:CRS84') columns
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints SET PARTITIONED BY (id, s.g);
+----
+Invalid Input Error: Cannot partition by 's.g': the identity transform doesn't accept GEOGRAPHY('OGC:CRS84') columns
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints SET SORTED BY (id, g);
+----
+Invalid Input Error: Cannot sort by 'g': the identity transform doesn't accept GEOGRAPHY('OGC:CRS84') columns
+
+# SPEC: no type promotion leads to or from geography
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN g TYPE BLOB;
+----
+Catalog Error: Column 'g' of type 'GEOGRAPHY('OGC:CRS84')' can't be altered to type 'BLOB'
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN g TYPE GEOMETRY;
+----
+Catalog Error: Column 'g' of type 'GEOGRAPHY('OGC:CRS84')' can't be altered to type 'GEOMETRY'
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN s.g TYPE BLOB;
+----
+Catalog Error: Column 'g' of type 'GEOGRAPHY('OGC:CRS84')' can't be altered to type 'BLOB'
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN b TYPE GEOGRAPHY;
+----
+Catalog Error: Column 'b' of type 'BLOB' can't be altered to type 'GEOGRAPHY'
+
+statement error
+ALTER TABLE my_datalake.default.geography_constraints ALTER COLUMN id TYPE GEOGRAPHY('OGC:CRS84');
+----
+Catalog Error: Column 'id' of type 'BIGINT' can't be altered to type 'GEOGRAPHY('OGC:CRS84')'
+
+# None of the refused statements changed the table: its partition spec and sort order are empty
+query III
+SELECT
+	json_extract(body, '$.metadata.partition-specs[-1].fields')::VARCHAR,
+	json_extract(body, '$.metadata.sort-orders[-1].fields')::VARCHAR,
+	array_to_string(regexp_extract_all(json_extract(body, '$.metadata.schemas[-1]')::VARCHAR, 'geography\([^)]*\)'), ' | ')
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_constraints', NULL);
+----
+[]	[]	geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical) | geography(OGC:CRS84, spherical)
+
+statement ok
+INSERT INTO my_datalake.default.geography_constraints (id, g) VALUES (2, 'POINT (3 4)');
+
+query IIII
+SELECT id, g::VARCHAR, s.g::VARCHAR, g2::VARCHAR FROM my_datalake.default.geography_constraints ORDER BY id;
+----
+1	POINT (1 2)	POINT (1 2)	NULL
+2	POINT (3 4)	NULL	NULL
+
+# SPEC: unknown is promoted to any type, geography included
+statement ok
+CREATE TABLE my_datalake.default.geography_from_unknown WITH ('format-version' = '3') AS SELECT 1 AS id, NULL AS u;
+
+statement ok
+ALTER TABLE my_datalake.default.geography_from_unknown ALTER COLUMN u TYPE GEOGRAPHY;
+
+query I
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type')
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_from_unknown', NULL);
+----
+geography(OGC:CRS84, spherical)
+
+query III
+SELECT id, u::VARCHAR, typeof(u) FROM my_datalake.default.geography_from_unknown;
+----
+1	NULL	GEOGRAPHY('OGC:CRS84')
+
+statement ok
+DROP TABLE my_datalake.default.geography_from_unknown;
+
+statement ok
+DROP TABLE my_datalake.default.geography_constraints;
