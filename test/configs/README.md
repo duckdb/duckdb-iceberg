@@ -56,6 +56,7 @@ certification was performed.
 | `UNKNOWN_SUPPORT` | Store Iceberg `unknown` columns and evolve them to concrete types. Does not specify whether a catalog rejects UNKNOWN in V2. |
 | `VARIANT_SUPPORT` | Store VARIANT columns. Does not promise support for every nested writer representation. |
 | `GEOMETRY_SUPPORT` | Store geometry columns and preserve their Iceberg type metadata. |
+| `GEOGRAPHY_SUPPORT` | Store geography columns and preserve their Iceberg type metadata. Only verified on the mock catalogs. |
 | `TIMESTAMP_NS_SUPPORT` | Store nanosecond timestamp and timestamptz columns, including schema evolution and partition transforms exercised by the tests. |
 | `COLUMN_DEFAULT_SUPPORT` | Preserve and apply column defaults on creation and schema evolution. Specific default types may have additional requirements. |
 | `TIMESTAMP_NS_DEFAULT_SUPPORT` | Preserve defaults on nanosecond timestamps without a time zone. |

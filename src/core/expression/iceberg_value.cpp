@@ -635,10 +635,11 @@ SerializeResult IcebergValue::SerializeValue(Value input_value, const LogicalTyp
 		auto ret = SerializeResult(column_type, serialized_val);
 		return ret;
 	}
-		// GEOMETRY and VARIANT bounds are not produced via this string-Value path;
+		// GEOMETRY, GEOGRAPHY and VARIANT bounds are not produced via this string-Value path;
 		// they require multi-double / variant-binary encodings built inline at the
 		// stats-collection site (see IcebergInsertGlobalState::AddFiles).
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::VARIANT:
 	default:
 		break;

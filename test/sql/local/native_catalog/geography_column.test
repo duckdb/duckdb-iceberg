@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/geography_column.test
-# description: A geography field only fails the statements that read or write it
+# description: A geography field with an edge algorithm other than spherical only fails the statements that read or write it
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -8,8 +8,8 @@ include test/sql/init_requires
 
 require json
 
-# Iceberg writes do not support geography fields, so write the table with geometry and switch the field to geography
-# through REST. The data files then hold the WKB payload that a geography field stores.
+# DuckDB's GEOGRAPHY has spherical edges only, so write the table with geometry and switch the field to a vincenty
+# geography through REST. The data files then hold the WKB payload that a geography field stores.
 statement ok
 CREATE TABLE my_datalake.default.geography_table (
 	id BIGINT,
@@ -35,7 +35,7 @@ SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/
 	'{"requirements":[],"updates":[
 		{"action":"add-schema","schema":' ||
 			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
-				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, vincenty)"'),
 				'"schema-id":0', '"schema-id":1') || '},
 		{"action":"set-current-schema","schema-id":1}]}');
 ----
@@ -45,10 +45,10 @@ query II
 SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.geography_table);
 ----
 id	BIGINT
-g	geography(OGC:CRS84, spherical)
-s	STRUCT(a INTEGER, g geography(OGC:CRS84, spherical))
-l	geography(OGC:CRS84, spherical)[]
-m	MAP(VARCHAR, geography(OGC:CRS84, spherical))
+g	geography(OGC:CRS84, vincenty)
+s	STRUCT(a INTEGER, g geography(OGC:CRS84, vincenty))
+l	geography(OGC:CRS84, vincenty)[]
+m	MAP(VARCHAR, geography(OGC:CRS84, vincenty))
 
 query I
 SELECT count(*) FROM my_datalake.default.geography_table;
@@ -167,7 +167,7 @@ SELECT
 	json_extract_string(body, '$.metadata.schemas[-1].fields[4].type.value')
 FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL);
 ----
-geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
+geography(OGC:CRS84, vincenty)	geography(OGC:CRS84, vincenty)	geography(OGC:CRS84, vincenty)	geography(OGC:CRS84, vincenty)
 
 # Changes to a geography field, or to a column that holds one, are refused
 statement error
@@ -261,14 +261,3 @@ ALTER TABLE my_datalake.default.geography_table RENAME COLUMN c TO c2;
 
 statement ok
 ALTER TABLE my_datalake.default.geography_table SET PARTITIONED BY (id);
-
-# DuckDB binds GEOGRAPHY, then the Iceberg schema writer rejects it.
-statement error
-CREATE TABLE my_datalake.default.declared_geography (g GEOGRAPHY);
-----
-is not a valid Iceberg Type
-
-statement error
-ALTER TABLE my_datalake.default.geography_table ADD COLUMN g2 GEOGRAPHY('OGC:CRS84');
-----
-is not a valid Iceberg Type

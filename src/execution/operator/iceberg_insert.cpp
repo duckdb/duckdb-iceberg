@@ -887,7 +887,8 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 	auto &schema = copy_input.schema;
 	for (auto &column : schema.columns) {
 		if (IcebergGeographyType::ContainsGeography(column->type)) {
-			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");
+			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported: DuckDB "
+			                              "only supports geography with spherical edges");
 		}
 	}
 

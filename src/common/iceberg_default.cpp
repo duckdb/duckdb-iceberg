@@ -35,7 +35,7 @@ Value IcebergDefaultBinder::Evaluate(optional_ptr<const ParsedExpression> expr, 
 	switch (type_id) {
 	case LogicalTypeId::SQLNULL:
 	case LogicalTypeId::VARIANT:
-	// case LogicalTypeId::GEOGRAPHY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::GEOMETRY: {
 		if (!val.IsNull()) {
 			//! SPEC: All columns of unknown, variant, geometry, and geography types must default to null. Non-null

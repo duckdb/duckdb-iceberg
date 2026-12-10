@@ -673,13 +673,14 @@ void IntroduceNewSchema(ClientContext &context, IcebergTable &updated_table, Ice
 	}
 }
 
-//! DuckDB can't read or write geography values, so a change to a geography field, or to a column that holds one, is
-//! refused
+//! DuckDB can't read or write geography values with non-spherical edges, so a change to such a geography field, or
+//! to a column that holds one, is refused
 static void ThrowIfGeography(const IcebergTableSchema &schema, const vector<Identifier> &column_path) {
 	auto column = schema.GetFromPath(column_path, nullptr);
 	if (column && IcebergGeographyType::ContainsGeography(column->type)) {
-		throw NotImplementedException("Altering geography column \"%s\" is not supported",
-		                              StringUtil::Join(IdentifiersToStrings(column_path), "."));
+		throw NotImplementedException(
+		    "Altering geography column \"%s\" is not supported: DuckDB only supports geography with spherical edges",
+		    StringUtil::Join(IdentifiersToStrings(column_path), "."));
 	}
 }
 
