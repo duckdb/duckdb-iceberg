@@ -1,12 +1,12 @@
 # name: ${FILE_PATH}
 # description: Copy-on-write MERGE of ${LOCALITY} rows of a v${FORMAT_VERSION} table
-# group: [copy_on_write]
+# group: [performance]
 
 name Copy-on-write MERGE - ${LOCALITY} - v${FORMAT_VERSION}
-group copy_on_write
-subgroup merge
+group performance
+subgroup copy_on_write_merge
 
-include benchmark/copy_on_write/load.benchmark.in
+include benchmark/performance/copy_on_write_load.benchmark.in
 
 run
 SET threads=8;
@@ -21,4 +21,4 @@ SELECT (SELECT * FROM __answer), count(*), count(*) FILTER (WHERE v = 'merged'),
     (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
 FROM my_datalake.default.${TABLE};
 ----
-${EXPECTED}	2000000	${EXPECTED}	0
+${EXPECTED}	16000000	${EXPECTED}	0

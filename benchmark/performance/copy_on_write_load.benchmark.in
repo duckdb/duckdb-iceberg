@@ -1,6 +1,6 @@
-# name: benchmark/copy_on_write/load.benchmark.in
+# name: benchmark/performance/copy_on_write_load.benchmark.in
 # description: Shared setup of the copy-on-write benchmarks: one table, its write mode and the rollback after each run
-# group: [copy_on_write]
+# group: [performance]
 
 require avro
 
@@ -10,7 +10,7 @@ require iceberg
 
 require httpfs
 
-# 2,000,000 rows in 8 data files of 250,000 rows each, ids in increasing order, so a predicate on a prefix of the
+# 16,000,000 rows in 8 data files of 2,000,000 rows each, ids in increasing order, so a predicate on a prefix of the
 # ids touches only the leading files. The operation's write mode is copy-on-write, so every run rewrites the data
 # files it touches and writes no delete files. After each run the table is rolled back to the loaded snapshot, so
 # every run changes the same rows in the same files.
@@ -34,14 +34,14 @@ CREATE SCHEMA IF NOT EXISTS my_datalake.default;
 DROP TABLE IF EXISTS my_datalake.default.${TABLE};
 CREATE TABLE my_datalake.default.${TABLE} (id BIGINT, k INTEGER, v VARCHAR)
 WITH ('format-version' = '${FORMAT_VERSION}', 'write.${OPERATION}.mode' = 'copy-on-write');
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(0, 250000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(250000, 500000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(500000, 750000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(750000, 1000000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1000000, 1250000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1250000, 1500000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1500000, 1750000) t(i);
-INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(1750000, 2000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(0, 2000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(2000000, 4000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(4000000, 6000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(6000000, 8000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(8000000, 10000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(10000000, 12000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(12000000, 14000000) t(i);
+INSERT INTO my_datalake.default.${TABLE} SELECT i, i % 1000, 'value-' || i FROM range(14000000, 16000000) t(i);
 DROP TABLE IF EXISTS my_datalake.default.${TABLE}_snapshot;
 CREATE TABLE my_datalake.default.${TABLE}_snapshot AS
     SELECT snapshot_id::BIGINT snapshot_id
