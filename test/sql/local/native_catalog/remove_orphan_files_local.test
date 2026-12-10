@@ -180,6 +180,12 @@ SET VARIABLE hidden_table_path = (
 );
 
 statement ok
+SET VARIABLE hidden_scanned_before = (
+	SELECT scanned_files FROM iceberg_remove_orphan_files('my_datalake.default.orphan_hidden_paths',
+		older_than => TIMESTAMP '2999-01-01', dry_run => true)
+);
+
+statement ok
 COPY (SELECT 1 AS p, 2 AS v) TO (getvariable('hidden_table_path') || '/_delta_log') (FORMAT CSV, PARTITION_BY (p));
 
 statement ok
@@ -194,9 +200,11 @@ COPY (SELECT 2 AS v) TO (getvariable('hidden_table_path') || '/data/_SUCCESS') (
 statement ok
 COPY (SELECT 1 AS _col, 2 AS v) TO (getvariable('hidden_table_path') || '/data/part') (FORMAT CSV, PARTITION_BY (_col));
 
-query TIII
-SELECT error_code, len(orphan_file_locations), contains(orphan_file_locations[1], '_col=1'), deleted_file_count
+# Files in hidden paths are skipped but still count as scanned: four hidden files and the _col=1 file.
+query TIIII
+SELECT error_code, len(orphan_file_locations), contains(orphan_file_locations[1], '_col=1'), deleted_file_count,
+	scanned_files - getvariable('hidden_scanned_before')
 FROM iceberg_remove_orphan_files('my_datalake.default.orphan_hidden_paths',
 	older_than => TIMESTAMP '2999-01-01', dry_run => true);
 ----
-SUCCESS	1	true	0
+SUCCESS	1	true	0	5

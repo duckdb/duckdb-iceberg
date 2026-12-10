@@ -55,6 +55,9 @@ bool IsAzureContainerRoot(const string &path);
 //! Check whether an expanded path uses the local filesystem.
 bool IsLocalOrphanPath(const string &path);
 
+//! Append a trailing '/' to a directory path unless it has one.
+string OrphanDirectoryPrefix(const string &path);
+
 //! Join a known child to an expanded location, preserving literal object keys.
 string JoinOrphanPath(FileSystem &fs, const string &directory, const string &child);
 

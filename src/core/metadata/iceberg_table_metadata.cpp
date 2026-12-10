@@ -469,6 +469,10 @@ rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &
 	} else {
 		json_content = IcebergUtils::FileToString(metadata_file, fs);
 	}
+	return ParseJSON(json_content);
+}
+
+rest_api_objects::TableMetadata IcebergTableMetadata::ParseJSON(const string &json_content) {
 	auto doc = JSONDocument::Parse(json_content.c_str(), json_content.size());
 	return rest_api_objects::TableMetadata::FromJSON(doc->GetRoot());
 }

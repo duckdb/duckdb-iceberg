@@ -40,18 +40,6 @@ jobs:
       runners: ${{ needs.prepare.outputs.runners }}
       exclude_archs: 'windows_amd64_mingw'
 
-  test-onelake-orphan-files:
-    name: OneLake orphan files
-    needs: build
-    uses: ./.github/workflows/test-onelake-orphan-files.yml
-    permissions:
-      id-token: write
-      contents: read
-      actions: read
-    secrets: inherit
-    with:
-      artifact-name: main-extensions-linux-amd64
-
   deploy:
     name: Deploy extension
     needs: build

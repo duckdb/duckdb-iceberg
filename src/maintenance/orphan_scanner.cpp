@@ -86,6 +86,15 @@ string LowerScheme(const string &path) {
 	return end == string::npos ? string() : StringUtil::Lower(path.substr(0, end));
 }
 
+//! The object store named in error messages: Azure for its schemes, S3 for the HTTPFS ones.
+const char *ObjectStoreName(const char *canonical_scheme) {
+	return IsAzureScheme(canonical_scheme) ? "Azure" : "S3";
+}
+
+const char *ObjectStoreName(const string &path) {
+	return ObjectStoreName(CanonicalAzureScheme(LowerScheme(path)));
+}
+
 idx_t PathStart(const string &path) {
 	if (IsLocalOrphanPath(path)) {
 		return 0;
@@ -104,7 +113,8 @@ bool HasAmbiguousPathComponents(const string &path, bool require_file_key) {
 void ValidateS3PathComponents(const string &path, bool require_file_key = false) {
 	if (HasAmbiguousPathComponents(path, require_file_key)) {
 		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files cannot verify S3 object keys with empty or '.' path components: %s", path);
+		    "iceberg_remove_orphan_files cannot verify %s object keys with empty or '.' path components: %s",
+		    ObjectStoreName(path), path);
 	}
 }
 
@@ -115,12 +125,9 @@ bool HasS3UriSuffix(const string &path) {
 void ValidateS3UriSuffix(const string &path) {
 	// Iceberg FileIO implementations can treat these suffixes as URI syntax.
 	if (HasS3UriSuffix(path)) {
-		throw InvalidConfigurationException("iceberg_remove_orphan_files cannot verify S3 paths containing '?' or '#'");
+		throw InvalidConfigurationException("iceberg_remove_orphan_files cannot verify %s paths containing '?' or '#'",
+		                                    ObjectStoreName(path));
 	}
-}
-
-string DirectoryPrefix(const string &path) {
-	return StringUtil::EndsWith(path, "/") ? path : path + "/";
 }
 
 string S3Bucket(const string &path) {
@@ -309,6 +316,10 @@ private:
 
 } // namespace
 
+string OrphanDirectoryPrefix(const string &path) {
+	return StringUtil::EndsWith(path, "/") ? path : path + "/";
+}
+
 bool IsLocalOrphanPath(const string &path) {
 #ifdef _WIN32
 	if (path.size() >= 2 && StringUtil::CharacterIsAlpha(path[0]) && path[1] == ':') {
@@ -456,7 +467,7 @@ OrphanPathNormalizer::OrphanPathNormalizer(ClientContext &context_p, const strin
 				throw InvalidConfigurationException(
 				    "iceberg_remove_orphan_files requires the Azure scan location to use the table location's scheme");
 			}
-			azure_table_prefix = DirectoryPrefix(AzureComparableKey(table_location));
+			azure_table_prefix = OrphanDirectoryPrefix(AzureComparableKey(table_location));
 		}
 		ValidateRemoteRoutes(scan_root);
 	}
@@ -476,7 +487,7 @@ unique_ptr<SecretEntry> OrphanPathNormalizer::ResolveStorageSecret(const string 
 void OrphanPathNormalizer::RequireSameRoute(const string &path) const {
 	if (!SameStorageSecretRoute(scan_secret.get(), ResolveStorageSecret(path).get())) {
 		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files cannot scan across different S3 storage routes");
+		    "iceberg_remove_orphan_files cannot scan across different %s storage routes", ObjectStoreName(scan_scheme));
 	}
 }
 
@@ -485,13 +496,15 @@ void OrphanPathNormalizer::ValidateRemoteRoutes(const string &scan_root) {
 	ValidateS3PathComponents(scan_root);
 	if (scan_root.find_first_of("*[\\") != string::npos) {
 		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files requires an S3 scan prefix without glob characters");
+		    "iceberg_remove_orphan_files requires an %s scan prefix without glob characters",
+		    ObjectStoreName(scan_scheme));
 	}
-	scan_prefix = DirectoryPrefix(scan_root);
+	scan_prefix = OrphanDirectoryPrefix(scan_root);
 	scan_secret = ResolveStorageSecret(scan_prefix + "**");
 	if (scan_secret && scan_secret->secret->MatchScore(scan_prefix) == NumericLimits<int64_t>::Minimum()) {
 		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files requires the S3 listing secret to cover the scan prefix");
+		    "iceberg_remove_orphan_files requires the %s listing secret to cover the scan prefix",
+		    ObjectStoreName(scan_scheme));
 	}
 
 	// Within the listing prefix, the selected secret can change only at a narrower scope.
@@ -557,11 +570,6 @@ void OrphanPathNormalizer::ValidateReferenceRoute(const string &path, const char
 	if (!scan_scheme || std::strcmp(scheme, scan_scheme) != 0) {
 		return;
 	}
-	if (IsAzureScheme(scan_scheme) && path.find('%') != string::npos) {
-		// A writer may store a percent-encoded name that the Azure listing returns decoded.
-		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files cannot verify Azure references containing '%%': %s", path);
-	}
 	if (IsAzureScheme(scan_scheme) && !StringUtil::StartsWith(AzureComparableKey(path), azure_table_prefix)) {
 		// OneLake reaches one file through workspace and item names or through their GUIDs. A reference spelled
 		// differently from the listing would not protect the listed file.
@@ -573,8 +581,9 @@ void OrphanPathNormalizer::ValidateReferenceRoute(const string &path, const char
 	}
 	// A bucket and an access point alias can address the same objects through the same secret.
 	if (!StringUtil::CIEquals(S3Bucket(path), scan_bucket)) {
-		throw InvalidConfigurationException(
-		    "iceberg_remove_orphan_files requires S3 references to use the scan bucket: %s", path);
+		throw InvalidConfigurationException("iceberg_remove_orphan_files requires %s references to use the scan %s: %s",
+		                                    ObjectStoreName(scan_scheme),
+		                                    IsAzureScheme(scan_scheme) ? "container" : "bucket", path);
 	}
 	RequireSameRoute(path);
 }
@@ -673,7 +682,7 @@ string JoinOrphanPath(FileSystem &fs, const string &directory, const string &chi
 	}
 #endif
 	// FileSystem::JoinPath normalizes object keys and treats POSIX backslashes as separators.
-	return DirectoryPrefix(directory) + child;
+	return OrphanDirectoryPrefix(directory) + child;
 }
 
 void RequireAbsoluteOrphanPath(const string &path, const char *kind) {
@@ -734,7 +743,7 @@ bool HasParentDirectoryReference(const string &path) {
 bool HasOrphanPathPrefix(const string &path, const string &prefix) {
 	if (!IsLocalOrphanPath(prefix)) {
 		// Compare the actual LIST prefixes. A single trailing delimiter is optional.
-		return StringUtil::StartsWith(DirectoryPrefix(path), DirectoryPrefix(prefix));
+		return StringUtil::StartsWith(OrphanDirectoryPrefix(path), OrphanDirectoryPrefix(prefix));
 	}
 	return HasNormalizedPathPrefix(NormalizeOrphanPath(path), NormalizeOrphanPath(prefix));
 }
@@ -789,7 +798,7 @@ private:
 	}
 
 	void ScanObjectPrefix(const string &root) {
-		const auto prefix = DirectoryPrefix(root);
+		const auto prefix = OrphanDirectoryPrefix(root);
 		const auto canonical_scheme = input.paths.GetRemoteScheme(prefix);
 		D_ASSERT(canonical_scheme);
 		const bool azure = IsAzureScheme(canonical_scheme);
@@ -809,6 +818,11 @@ private:
 		for (const auto &info : files->Files()) {
 			input.context.InterruptCheck();
 			if (info.path == pattern && !info.extended_info) {
+				if (azure) {
+					throw InvalidConfigurationException(
+					    "iceberg_remove_orphan_files requires the Azure listing to return file metadata for %s",
+					    prefix);
+				}
 				throw InvalidConfigurationException("iceberg_remove_orphan_files requires S3 globbing to list files. "
 				                                    "Disable s3_url_compatibility_mode for the scan location");
 			}
@@ -816,7 +830,8 @@ private:
 			    info.path.compare(scheme_length, prefix.size() - scheme_length, prefix, scheme_length, string::npos) !=
 			        0) {
 				throw InvalidConfigurationException(
-				    "iceberg_remove_orphan_files: invalid listing result for S3 prefix %s: %s", prefix, info.path);
+				    "iceberg_remove_orphan_files: invalid listing result for %s prefix %s: %s",
+				    ObjectStoreName(canonical_scheme), prefix, info.path);
 			}
 			result.scanned_count++;
 			// Skip listed keys that other clients could interpret as a different path.
@@ -826,8 +841,9 @@ private:
 				continue;
 			}
 			// A flat Blob listing of a hierarchical namespace account (e.g. OneLake) also returns directories,
-			// as empty blobs, and Iceberg never writes an empty file. A '%' in a listed name could be the decoded
-			// form of a reference, so keep it.
+			// as empty blobs, and Iceberg never writes an empty file. A listed name containing '%' could be the
+			// encoded or the decoded spelling of a reference, so it is always kept. References containing '%' also
+			// protect their decoded spelling, see ReferencedFileCollector::AddReference.
 			if (azure && (IsEmptyListedFile(info) || info.path.find('%') != string::npos)) {
 				continue;
 			}
@@ -887,12 +903,11 @@ private:
 				if (!metadata) {
 					return;
 				}
-				const bool hidden = HasHiddenPathComponent(key.substr(root_key.size()));
 				if (metadata->file_type == FileType::FILE_TYPE_DIR) {
-					if (!hidden) {
-						pending_directories.push_back(std::move(path));
-					}
+					// Descend into hidden directories too: their files count as scanned, as in object store listings.
+					pending_directories.push_back(std::move(path));
 				} else if (metadata->file_type == FileType::FILE_TYPE_REGULAR) {
+					const bool hidden = HasHiddenPathComponent(key.substr(root_key.size()));
 					result.scanned_count++;
 					if (!hidden) {
 						ScanFile(path, key, info, &*metadata);
