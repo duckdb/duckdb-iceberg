@@ -130,10 +130,13 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 		auto snapshot_id = ReadRequiredField<int64_t>("added_snapshot_id", added_snapshot_id_entries[i]);
 		auto spec_id = ReadRequiredField<int32_t>("partition_spec_id", partition_spec_id_entries[i]);
 		//! V1 omits these fields: content defaults to DATA and sequence number to 0.
-		auto manifest_content =
-		    table_format_version >= 2
-		        ? IcebergManifestContentType(ReadRequiredField<int32_t>("content", (*content_entries)[i]))
-		        : IcebergManifestContentType::DATA;
+		auto content_value =
+		    table_format_version >= 2 ? ReadRequiredField<int32_t>("content", (*content_entries)[i]) : 0;
+		if (content_value != 0 && content_value != 1) {
+			throw InvalidConfigurationException("Manifest list entry for '%s' has invalid content %d", manifest_path,
+			                                    content_value);
+		}
+		auto manifest_content = static_cast<IcebergManifestContentType>(content_value);
 		auto manifest_sequence_number =
 		    table_format_version >= 2 ? ReadRequiredField<int64_t>("sequence_number", (*sequence_number_entries)[i])
 		                              : 0;

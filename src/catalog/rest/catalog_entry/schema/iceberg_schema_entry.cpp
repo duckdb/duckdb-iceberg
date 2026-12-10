@@ -65,7 +65,7 @@ bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, C
 	auto existing_entry = GetEntry(transaction, catalog_type, Identifier(entry_name));
 	auto &iceberg_transaction = GetICTransaction(transaction);
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-	auto table_key = IcebergTable::GetTableKey(ic_catalog, namespace_items, entry_name);
+	auto table_key = IcebergTable::GetTableKey(namespace_items, entry_name);
 	auto latest_state = iceberg_transaction.GetLatestTableState(table_key);
 	if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		if (latest_state && latest_state->IsDroppedOrRenamed()) {
@@ -190,7 +190,7 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &transaction = IcebergTransaction::Get(context, catalog).Cast<IcebergTransaction>();
-		auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items, entry_name);
+		auto view_key = IcebergTable::GetTableKey(namespace_items, entry_name);
 
 		// Check if view was created in this transaction — just remove from created_views
 		if (transaction.created_views.erase(view_key) > 0) {
@@ -307,8 +307,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 	// Track the view in the transaction
 	auto &iceberg_transaction = GetICTransaction(transaction);
 	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
-	auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items,
-	                                          info.GetViewName().GetIdentifierName());
+	auto view_key = IcebergTable::GetTableKey(namespace_items, info.GetViewName().GetIdentifierName());
 
 	auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info.Copy());
 	// Preserve the SELECT SQL — ViewCatalogEntry::Initialize() will move the query out,
@@ -1334,7 +1333,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	EntryLookupInfo lookup_info(original_lookup_info, ic_catalog.FoldName(original_lookup_info.GetQualifiedName()));
 	if (type == CatalogType::SCHEMA_ENTRY) {
-		auto child_key = GetNamespaceKey() + "." + lookup_info.GetEntryName();
+		auto child_key = GetNamespaceKey() + NAMESPACE_DELIMITER + lookup_info.GetEntryName();
 		return ic_catalog.GetSchemas().GetEntry(context, child_key, OnEntryNotFound::RETURN_NULL);
 	}
 

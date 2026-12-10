@@ -32,9 +32,6 @@ shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_ob
 		throw InvalidConfigurationException("Iceberg schema must have a non-negative 'schema-id'");
 	}
 	res->schema_id = *schema.object_1.schema_id;
-	if (schema.struct_type.fields.empty()) {
-		throw InvalidConfigurationException("Iceberg schema %d contains no fields", res->schema_id);
-	}
 	for (auto &field : schema.struct_type.fields) {
 		res->columns.push_back(IcebergColumnDefinition::ParseStructField(*field));
 	}

@@ -238,7 +238,7 @@ static int32_t FindManifestPartitionSpecId(const InsertionOrderPreservingMap<Val
 IcebergManifestMetadata IcebergManifestMetadata::FromAvroMetadata(const InsertionOrderPreservingMap<Value> &metadata,
                                                                   const string &path,
                                                                   const IcebergTableMetadata &table_metadata,
-                                                                  int32_t manifest_list_spec_id) {
+                                                                  const IcebergManifest &descriptor) {
 	//! 'format-version' and 'partition-spec-id' are optional in v1 manifests and required from v2, so a manifest
 	//! without 'format-version' is a v1 manifest
 	int32_t format_version = 1;
@@ -259,10 +259,10 @@ IcebergManifestMetadata IcebergManifestMetadata::FromAvroMetadata(const Insertio
 	if (!is_v1_manifest || HasMetadataKey(metadata, "partition-spec-id")) {
 		partition_spec_id = GetRequiredMetadataInt(metadata, "partition-spec-id", path);
 	} else {
-		partition_spec_id = FindManifestPartitionSpecId(metadata, path, table_metadata, manifest_list_spec_id);
+		partition_spec_id = FindManifestPartitionSpecId(metadata, path, table_metadata, descriptor.partition_spec_id);
 	}
 
-	IcebergManifestContentType content = IcebergManifestContentType::DATA;
+	auto content = format_version >= 2 ? descriptor.content : IcebergManifestContentType::DATA;
 	auto content_str = TryGetMetadataString(metadata, "content");
 	if (content_str) {
 		if (*content_str == "data") {
@@ -273,9 +273,6 @@ IcebergManifestMetadata IcebergManifestMetadata::FromAvroMetadata(const Insertio
 			throw InvalidConfigurationException("%s has invalid Avro key-value metadata content '%s'",
 			                                    ManifestMetadataErrorPrefix(path), *content_str);
 		}
-	} else if (format_version > 1) {
-		throw InvalidConfigurationException("%s has invalid Avro key-value metadata, content is missing",
-		                                    ManifestMetadataErrorPrefix(path));
 	}
 	return IcebergManifestMetadata(schema_id, partition_spec_id, format_version, content);
 }

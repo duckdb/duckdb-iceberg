@@ -16,6 +16,7 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "execution/operator/iceberg_pending_deletes.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 
 namespace duckdb {
 
@@ -51,6 +52,8 @@ class IcebergDeleteLocalState : public LocalSinkState {
 public:
 	string current_file_name;
 	vector<idx_t> file_row_numbers;
+	//! In a copy-on-write MERGE: this thread's share of the rows its action takes
+	unique_ptr<IcebergCopyOnWriteMergeRowsLocalState> merge_rows;
 };
 
 struct IcebergDeleteFileInfo {
@@ -174,9 +177,9 @@ public:
 
 	//! Contribute this action's files to the active MERGE's snapshot.
 	bool merge_action = false;
-	//! In a copy-on-write MERGE: hand the matched rows to the rewrite that runs after the MERGE, instead of writing
-	//! delete files
-	shared_ptr<IcebergMergeRemovedPositions> copy_on_write_merge_rows;
+	//! In a copy-on-write MERGE: collect the rows' (filename, file_row_number) here instead of writing delete files;
+	//! the rewrite that runs after the MERGE drops them
+	shared_ptr<IcebergCopyOnWriteMergeRows> copy_on_write_merge_rows;
 	//! Immutable participant information assigned by MERGE planning.
 	optional_idx merge_delete_action_index;
 	idx_t merge_delete_action_count = 0;
