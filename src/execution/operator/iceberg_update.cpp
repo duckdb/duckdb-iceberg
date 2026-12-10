@@ -228,10 +228,14 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info, MAX_ICEBERG_UPDATE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
 		//! V1 tables continue below, where an UPDATE is refused
 		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE)) {
+			if (table_metadata.iceberg_version == 4) {
+				throw NotImplementedException(
+				    "Copy-on-write UPDATE is not supported for Iceberg format-version 4 tables");
+			}
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
@@ -248,12 +252,12 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	}
 
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_UPDATE_VERSION);
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info, MAX_ICEBERG_UPDATE_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];

@@ -30,7 +30,7 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
-## V4 appends
+## V4 appends and updates
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
@@ -43,6 +43,17 @@ Use `SET iceberg_root_manifest_max_inlined_data_files = 10` to change the limit
 for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
+
+`UPDATE` supports merge-on-read for data files tracked by a V4 Parquet root or
+leaf manifest. Updated rows retain their assigned `_row_id` and take the new snapshot's
+sequence number. The snapshot records the old row positions in a Puffin deletion
+vector alongside the original data file's manifest entry. If that file already
+has a vector, DuckDB consolidates both sets of positions. Updating a file in a
+leaf preserves the leaf and marks the old entry's position in the new root.
+
+On upgraded tables, an update can carry forward legacy Avro manifests. An
+update that targets data in a legacy manifest, or requires replacing a delete
+file in one, fails atomically. V4 copy-on-write updates are currently unsupported.
 
 ## Tracking written data files
 
@@ -78,7 +89,7 @@ the write committed successfully.
 
 ## Row lineage inside transactions
 
-For format version 3 tables, rows inserted within a transaction have NULL `_row_id`
+For format version 3 and 4 tables, rows inserted within a transaction have NULL `_row_id`
 and `_last_updated_sequence_number` until commit. An UPDATE preserves an already
 assigned `_row_id`, including through repeated updates in the same transaction,
 but its new `_last_updated_sequence_number` remains NULL until commit. Rows from

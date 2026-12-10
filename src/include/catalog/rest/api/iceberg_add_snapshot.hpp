@@ -33,6 +33,8 @@ public:
 	//! Moves another MERGE action's manifests here; the caller merges its file invalidations separately.
 	void Merge(IcebergAddSnapshot &other);
 	void SetManifestDeletes(VersionedIcebergManifestDeletes manifest_deletes);
+	//! The scan located these leaves in the committed parent. Earlier staged snapshots may move the target files.
+	optional<unordered_set<string>> updated_leaves;
 	//! A property of the snapshot's summary besides the operation and the metrics
 	void SetSummaryProperty(const string &key, const string &value);
 	IcebergSnapshotOperationType GetOperation() const {

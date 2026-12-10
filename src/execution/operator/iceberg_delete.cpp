@@ -346,6 +346,9 @@ void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergD
 		lock_guard<mutex> guard(global_state.lock);
 		auto &result = global_state.write_result;
 		for (auto &write : writes) {
+			if (write.leaf_location) {
+				result.updated_leaves.insert(*write.leaf_location);
+			}
 			if (write.superseded_deletes) {
 				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes);
 			}
@@ -570,7 +573,9 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 
 	IcebergDeleteFileInfo delete_file;
 	delete_file.data_file_path = filename;
-	delete_file.partition_info = multi_file_list->GetScanPlanner().GetPartitionForDataFile(filename);
+	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
+	delete_file.partition_info = std::move(target.partition);
+	result.leaf_location = target.leaf_location;
 
 	if (!write_deletion_vector) {
 		delete_file.file_name = DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");

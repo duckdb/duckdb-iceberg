@@ -44,6 +44,14 @@ private:
 
 struct VersionedIcebergManifestDeletes {
 public:
+	template <class FUNC>
+	void ForEachInvalidatedFile(FUNC &&callback) const {
+		for (auto &entry : manifest_deletes.data_files) {
+			if (entry.second.IsValid() && entry.second.GetIndex() == alter_version) {
+				callback(entry.first);
+			}
+		}
+	}
 	VersionedIcebergManifestDeletes(IcebergManifestDeletes &manifest_deletes_p, idx_t alter_version_p)
 	    : manifest_deletes(manifest_deletes_p), alter_version(alter_version_p) {
 	}

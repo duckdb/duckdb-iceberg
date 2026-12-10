@@ -2,14 +2,23 @@
 
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
+#include "core/metadata/iceberg_file_identity.hpp"
+#include "duckdb/common/unordered_set.hpp"
 
 namespace duckdb {
 
-//! Write one append attempt's root and leaves, tracking the metadata files created by this attempt.
+struct IcebergRowDelta {
+	unordered_map<string, IcebergDeletionVectorRef> deletion_vectors;
+	unordered_set<IcebergFileIdentity, IcebergFileIdentityHash> superseded_files;
+	optional_ptr<const unordered_set<string>> updated_leaves;
+};
+
+//! Write the snapshot's root and leaves, tracking the metadata files created by this attempt.
 int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, const string &path,
-                                 const IcebergTableMetadata &metadata, const IcebergSnapshot &snapshot,
+                                 const IcebergTableMetadata &metadata, IcebergSnapshot &snapshot,
                                  const optional<IcebergRootManifestRef> &parent,
                                  const vector<IcebergManifestListEntry> &manifests,
-                                 const vector<IcebergTrackedDataFile> &files, vector<string> &created_metadata_files);
+                                 const vector<IcebergTrackedDataFile> &files, IcebergRowDelta &delta,
+                                 vector<string> &created_metadata_files);
 
 } // namespace duckdb

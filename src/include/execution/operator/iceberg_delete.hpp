@@ -82,6 +82,7 @@ struct IcebergDeleteData;
 //! Materialized deletes for one data file.
 struct IcebergDeleteFileWrite {
 	IcebergDeleteFileInfo delete_file;
+	optional_ptr<const string> leaf_location;
 	//! Serialized v3 vector, held until the size-based Puffin write tasks have been scheduled.
 	vector<data_t> deletion_vector;
 	//! The existing deletes of the data file that a written deletion vector supersedes
@@ -90,6 +91,7 @@ struct IcebergDeleteFileWrite {
 
 //! Materialized deletes and the old deletion vectors they supersede.
 struct IcebergDeleteWriteResult {
+	unordered_set<string> updated_leaves;
 	unordered_map<string, IcebergDeleteFileInfo> written_files;
 	IcebergManifestDeletes altered_manifests;
 

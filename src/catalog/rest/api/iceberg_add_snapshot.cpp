@@ -22,6 +22,9 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
                                       IcebergCommitState &commit_state) const {
 	auto writer =
 	    commit_state.CreateSnapshotWriter(schema_id, operation, manifest_deletes ? &*manifest_deletes : nullptr);
+	if (updated_leaves) {
+		writer.row_delta.updated_leaves = &*updated_leaves;
+	}
 	for (const auto &manifest : pending_manifests) {
 		writer.WriteManifest(manifest);
 	}

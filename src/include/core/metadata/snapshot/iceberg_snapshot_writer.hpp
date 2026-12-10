@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/metadata/manifest/iceberg_pending_manifest.hpp"
-#include "core/metadata/manifest/iceberg_root_manifest.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/snapshot/iceberg_row_id_allocator.hpp"
 
@@ -40,6 +40,7 @@ public:
 	                                                  optional<int64_t> first_row_id);
 	void RemoveManifestEntry(const IcebergManifestEntry &entry);
 	void SetTotalFilesSize(int64_t total_files_size);
+	IcebergRowDelta row_delta;
 
 private:
 	//! Preserve the content's schema and spec, but serialize new manifests in the target table's format.

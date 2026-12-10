@@ -63,13 +63,32 @@ void FlushLeaves(const ParquetManifestWriteContext &write, ParquetManifestWriter
 	pending.clear();
 }
 
+void CarryManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root, IcebergDataManifestRef &entry,
+                   vector<Value> row) {
+	auto &delta = write.delta;
+	if (!delta.deletion_vectors.empty() && std::holds_alternative<IcebergLeafManifestRef>(entry.target) &&
+	    (!delta.updated_leaves || delta.updated_leaves->count(entry.location))) {
+		auto modified = UpdateIcebergLeafManifest(write, entry);
+		if (modified) {
+			root.Append(write.schema.NewManifestRow(DATA_MANIFEST, *modified, modified->GetManifestFormatVersion()),
+			            modified->tracking);
+			write.schema.SetManifestInfo(row, entry.manifest_info, entry.GetManifestFormatVersion());
+			write.schema.ClearTightStats(row);
+			root.Append(std::move(row), entry.tracking, &entry.tracking);
+			return;
+		}
+	}
+	root.Append(std::move(row), entry.tracking);
+}
+
 } // namespace
 
 int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, const string &path,
-                                 const IcebergTableMetadata &metadata, const IcebergSnapshot &snapshot,
+                                 const IcebergTableMetadata &metadata, IcebergSnapshot &snapshot,
                                  const optional<IcebergRootManifestRef> &parent,
                                  const vector<IcebergManifestListEntry> &manifests,
-                                 const vector<IcebergTrackedDataFile> &files, vector<string> &created_metadata_files) {
+                                 const vector<IcebergTrackedDataFile> &files, IcebergRowDelta &delta,
+                                 vector<string> &created_metadata_files) {
 	unique_ptr<ParquetManifestReader> reader;
 	vector<MultiFileColumnDefinition> parent_columns;
 	if (parent) {
@@ -81,12 +100,13 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 		    &parent_columns);
 		metadata.GetSchemaFromId(reader->header.schema_id);
 	}
-	ParquetManifestWriteSchema schema(context, metadata, snapshot.GetSchemaId(), parent_columns, !manifests.empty());
+	ParquetManifestWriteSchema schema(context, metadata, snapshot.GetSchemaId(), parent_columns, !manifests.empty(),
+	                                  !delta.deletion_vectors.empty());
 	auto &fs = FileSystem::GetFileSystem(context);
 	if (!fs.IsRemoteFile(path)) {
 		fs.CreateDirectoriesRecursive(metadata.GetMetadataPath(fs));
 	}
-	ParquetManifestWriteContext write {context, copy, metadata, snapshot, schema, created_metadata_files};
+	ParquetManifestWriteContext write {context, copy, metadata, snapshot, schema, created_metadata_files, delta};
 	ParquetManifestWriter root(write, path, ParquetManifestKind::ROOT);
 	Value setting;
 	auto max_inline = DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES;
@@ -96,11 +116,11 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 	const auto group_size = max_inline ? max_inline : DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES;
 	const auto first_new_id = files.empty() ? *snapshot.first_row_id : *files.front().tracking.first_row_id;
 	vector<BufferedManifestDataFile> pending;
-	auto append_data = [&](const auto &file, vector<Value> row) {
+	auto append_data = [&](const IcebergTrackedDataFile &file, vector<Value> row, const IcebergTracking &tracking) {
 		if (pending.size() == group_size) {
 			FlushLeaves(write, root, pending, first_new_id);
 		}
-		pending.push_back({std::move(row), file.tracking, file.record_count, file.spec_id});
+		pending.push_back({std::move(row), tracking, file.record_count, file.spec_id});
 	};
 	if (reader) {
 		vector<IcebergTrackedFile> entries;
@@ -109,15 +129,23 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 				std::visit(
 				    [&](auto &entry) {
 					    auto &tracking = entry.tracking;
-					    if (tracking.status == IcebergTrackingStatus::DELETED ||
-					        tracking.status == IcebergTrackingStatus::REPLACED) {
+					    if (!tracking.IsLive()) {
 						    return;
 					    }
 					    tracking.status = IcebergTrackingStatus::EXISTING;
 					    auto row = schema.FileRow(entry.CONTENT, entry);
 					    schema.CopyParentFields(row, *chunk, i);
-					    if (entry.CONTENT == DATA) {
-						    append_data(entry, std::move(row));
+					    if constexpr (std::decay_t<decltype(entry)>::CONTENT == DATA) {
+						    if (auto dv = write.TakeDeletionVector(entry)) {
+							    auto replaced = tracking;
+							    replaced.status = IcebergTrackingStatus::REPLACED;
+							    replaced.snapshot_id = snapshot.snapshot_id;
+							    append_data(entry, row, replaced);
+							    write.ModifyDataFile(tracking, row, *dv);
+						    }
+						    append_data(entry, std::move(row), tracking);
+					    } else if constexpr (std::decay_t<decltype(entry)>::CONTENT == DATA_MANIFEST) {
+						    CarryManifest(write, root, entry, std::move(row));
 					    } else {
 						    root.Append(std::move(row), tracking);
 					    }
@@ -129,8 +157,16 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 	for (const auto &manifest : manifests) {
 		WriteLegacyManifest(write, root, manifest);
 	}
+	if (!delta.deletion_vectors.empty()) {
+		throw NotImplementedException(
+		    "V4 UPDATE requires its target data files to be tracked by Parquet manifests. Could not update '%s'",
+		    delta.deletion_vectors.begin()->first);
+	}
+	if (!delta.superseded_files.empty()) {
+		throw NotImplementedException("V4 UPDATE cannot replace delete files in legacy manifests");
+	}
 	for (const auto &file : files) {
-		append_data(file, schema.FileRow(DATA, file));
+		append_data(file, schema.FileRow(DATA, file), file.tracking);
 	}
 	if (max_inline == 0) {
 		FlushLeaves(write, root, pending, first_new_id);

@@ -31,6 +31,8 @@ public:
 	~IcebergManifestStore();
 
 	void LoadManifestList() DUCKDB_REQUIRES(lock);
+	//! A later UPDATE in this transaction replaces the entire vector for its target file.
+	unordered_map<string, shared_ptr<const IcebergDeleteFile>> pending_deletion_vectors;
 	void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const
 	    DUCKDB_REQUIRES(lock);
 	optional<idx_t> EstimateParquetRows(const IcebergTableFilters &filters, const vector<bool> &matches) const

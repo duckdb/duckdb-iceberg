@@ -429,12 +429,16 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		auto &delete_global_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
 		auto delete_manifest_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_global_state);
 		if (!written_files.empty()) {
-			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
-				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-				transaction_data.AddUpdateSnapshot(std::move(delete_manifest_entries), std::move(written_files),
-				                                   std::move(delete_global_state.write_result.altered_manifests),
-				                                   merge_action);
-			});
+			ApplyTableUpdate(
+			    table_info, iceberg_transaction,
+			    [&](IcebergTable &tbl) {
+				    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+				    transaction_data.AddUpdateSnapshot(std::move(delete_manifest_entries), std::move(written_files),
+				                                       std::move(delete_global_state.write_result.altered_manifests),
+				                                       std::move(delete_global_state.write_result.updated_leaves),
+				                                       merge_action);
+			    },
+			    MAX_ICEBERG_UPDATE_VERSION);
 		}
 		if (delete_global_state.merge_deletes) {
 			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.

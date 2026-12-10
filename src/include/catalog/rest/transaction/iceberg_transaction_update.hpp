@@ -26,6 +26,8 @@ public:
 	IcebergTransaction &transaction;
 	//! All the tables touched in this atomic block
 	unordered_map<string, reference<IcebergTable>> updated_tables;
+	//! False while staging or after rejection, unknown during submission, true once accepted.
+	optional<bool> published;
 };
 
 //! Drop a table

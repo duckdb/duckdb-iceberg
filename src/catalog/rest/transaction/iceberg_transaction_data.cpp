@@ -406,7 +406,8 @@ void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &
 
 void IcebergTransactionData::AddUpdateSnapshot(partitioned_manifest_entry_map_t &&delete_files,
                                                vector<IcebergManifestEntry> &&data_files,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+                                               IcebergManifestDeletes &&altered_manifests,
+                                               unordered_set<string> updated_leaves, bool merge_action) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);
 	VerifyNoSnapshotExpiration(updates, "Data changes");
@@ -419,6 +420,9 @@ void IcebergTransactionData::AddUpdateSnapshot(partitioned_manifest_entry_map_t 
 	    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
 
 	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info);
+	if (table_metadata.iceberg_version >= 4 && alters.empty()) {
+		add_snapshot->updated_leaves = std::move(updated_leaves);
+	}
 	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
 	add_snapshot->AddPendingManifest(IcebergPendingManifest(data_manifest_metadata, std::move(data_files)));
 	AddSnapshotUpdate(std::move(add_snapshot), std::move(altered_manifests), merge_action);
