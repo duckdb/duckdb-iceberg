@@ -17,9 +17,9 @@
 #include "execution/helpers/iceberg_position_delete_writer.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
+#include "maintenance/delete_file_matching.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/rewrite_data_files_executor.hpp"
-#include "maintenance/rewrite_data_files_planner.hpp"
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 
@@ -117,7 +117,22 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 		scan_entries.push_back(
 		    {IcebergDeleteFile(file.entry->data_file), make_shared_ptr<IcebergDeleteFileLoadState>()});
 	}
-	IcebergDeleteFileScanner::ScanFiles(delete_context, scan_entries, true);
+	IcebergDeleteFileScanner::ScanFiles(delete_context, scan_entries);
+	for (idx_t i = 0; i < group.files.size(); i++) {
+		auto &delete_file = group.files[i].entry->data_file;
+		auto &load = *scan_entries[i].load;
+		//! The writer emits file_path and pos only, so replacing the file would lose the deleted rows' values.
+		if (load.has_row_column) {
+			throw NotImplementedException("Cannot rewrite position delete file '%s': contains deleted row values",
+			                              delete_file.file_path);
+		}
+		//! rows_read counts a repeated position every time, as the record count does.
+		if (NumericCast<int64_t>(load.rows_read) != delete_file.record_count) {
+			throw InvalidConfigurationException(
+			    "Position delete file '%s' has %llu records, manifest record count is %lld", delete_file.file_path,
+			    load.rows_read, delete_file.record_count);
+		}
+	}
 	GroupDeletes result;
 	result.rewritten.resize(group.files.size(), false);
 	for (idx_t i = 0; i < group.files.size(); i++) {

@@ -8,7 +8,6 @@
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "core/metadata/iceberg_file_identity.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -24,20 +23,6 @@
 namespace duckdb {
 
 namespace {
-
-constexpr int64_t MIN_TARGET_FILE_SIZE_BYTES = 100;
-
-//! The rewrite plans from the committed table, and the files it writes join the snapshot it planned from. Any
-//! pending change to the table in this transaction is refused, a format-version upgrade included: after an upgrade to
-//! v3 the new position delete files would land in a v3 snapshot, which the spec does not allow.
-void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergTable &table_info) {
-	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
-	auto state = transaction.GetLatestTableState(table_info.GetTableKey());
-	if (!state || state->IsMissing() || !state->GetInfo().transaction_data) {
-		return;
-	}
-	ValidateRewriteTransaction(*state->GetInfo().transaction_data, REWRITE_POSITION_DELETE_FILES_NAME, false);
-}
 
 struct ResolvedSizes {
 	int64_t target = 0;
@@ -59,20 +44,7 @@ ResolvedSizes ResolveSizes(const RewritePositionDeleteFilesPlanInput &input, con
 		throw InvalidInputException("%s: resolved 'target_file_size_bytes' (%lld) must be >= %lld bytes",
 		                            REWRITE_POSITION_DELETE_FILES_NAME, result.target, MIN_TARGET_FILE_SIZE_BYTES);
 	}
-	if (result.min > result.max) {
-		throw InvalidInputException("%s: resolved 'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
-		                            REWRITE_POSITION_DELETE_FILES_NAME, result.min, result.max);
-	}
-	if (result.target <= result.min) {
-		throw InvalidInputException(
-		    "%s: resolved 'target_file_size_bytes' (%lld) must be > 'min_file_size_bytes' (%lld)",
-		    REWRITE_POSITION_DELETE_FILES_NAME, result.target, result.min);
-	}
-	if (result.target >= result.max) {
-		throw InvalidInputException(
-		    "%s: resolved 'target_file_size_bytes' (%lld) must be < 'max_file_size_bytes' (%lld)",
-		    REWRITE_POSITION_DELETE_FILES_NAME, result.target, result.max);
-	}
+	RewriteFileSizeBounds::Validate(REWRITE_POSITION_DELETE_FILES_NAME, result.target, result.min, result.max, true);
 	return result;
 }
 
@@ -164,7 +136,10 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 
 	auto table_info_ptr = ReloadIcebergTableShared(context, plan.table_name, REWRITE_POSITION_DELETE_FILES_NAME);
 	auto &table_info = *table_info_ptr;
-	ThrowIfTableHasPendingChanges(context, table_info);
+	//! The rewrite plans from the committed table, and the files it writes join the snapshot it planned from. Any
+	//! pending change to the table in this transaction is refused, a format-version upgrade included: after an upgrade
+	//! to v3 the new position delete files would land in a v3 snapshot, which the spec does not allow.
+	ThrowIfTableHasPendingChanges(context, table_info, REWRITE_POSITION_DELETE_FILES_NAME, false);
 	auto &table_metadata = table_info.GetMetadata();
 	VerifyRewritePositionDeletesVersion(table_metadata);
 	auto sizes = ResolveSizes(input, table_metadata);

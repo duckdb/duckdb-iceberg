@@ -15,6 +15,28 @@ RewriteFileSizeBounds RewriteFileSizeBounds::Resolve(int64_t target, optional<in
 	            : static_cast<int64_t>(MinValue<hugeint_t>(wide_target * 9 / 5, NumericLimits<int64_t>::Maximum()))};
 }
 
+void RewriteFileSizeBounds::Validate(const char *function_name, optional<int64_t> target, optional<int64_t> min,
+                                     optional<int64_t> max, bool resolved) {
+	auto qualifier = resolved ? "resolved " : "";
+	if (min && max && *min > *max) {
+		throw InvalidInputException("%s: %s'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
+		                            function_name, qualifier, *min, *max);
+	}
+	if (!target) {
+		return;
+	}
+	//! Defaults are 75% and 180% of the target, so an omitted threshold cannot violate the Spark ordering.
+	auto bounds = Resolve(*target, min, max);
+	if (*target <= bounds.min) {
+		throw InvalidInputException("%s: %s'target_file_size_bytes' (%lld) must be > 'min_file_size_bytes' (%lld)",
+		                            function_name, qualifier, *target, bounds.min);
+	}
+	if (*target >= bounds.max) {
+		throw InvalidInputException("%s: %s'target_file_size_bytes' (%lld) must be < 'max_file_size_bytes' (%lld)",
+		                            function_name, qualifier, *target, bounds.max);
+	}
+}
+
 int64_t ParseByteSizeNamedParameter(const Value &value, const char *function_name, const char *parameter_name) {
 	if (value.type().id() == LogicalTypeId::VARCHAR) {
 		idx_t parsed_value;

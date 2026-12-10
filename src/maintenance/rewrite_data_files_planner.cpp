@@ -1,4 +1,5 @@
 #include "maintenance/rewrite_data_files_planner.hpp"
+#include "maintenance/delete_file_matching.hpp"
 #include "maintenance/maintenance_options.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -18,7 +19,6 @@
 #include "maintenance/rewrite_data_files_executor.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "iceberg_logging.hpp"
 
@@ -31,7 +31,6 @@ namespace {
 
 //! Iceberg spec default for write.target-file-size-bytes (same as IcebergCopyOptions::file_size_bytes).
 constexpr int64_t DEFAULT_TARGET_FILE_SIZE_BYTES = 512LL * 1024 * 1024;
-constexpr int64_t MIN_TARGET_FILE_SIZE_BYTES = 100;
 
 int64_t ParseTargetFileSizeProperty(const string &value, const string &property) {
 	idx_t parsed_value;
@@ -395,44 +394,6 @@ void CollectPartitionedCandidates(std::map<string, RewriteBucket> &per_partition
 	}
 }
 
-const Value *PartitionFieldValue(const vector<IcebergPartitionInfo> &partition_info, uint64_t field_id) {
-	for (auto &partition : partition_info) {
-		if (partition.field_id == field_id) {
-			return &partition.value;
-		}
-	}
-	return nullptr;
-}
-
-} // namespace
-
-DeleteApplyMatch PositionDeletePartitionMatch(const IcebergTableMetadata &metadata,
-                                              const IcebergManifest &delete_manifest,
-                                              const IcebergManifestEntry &delete_entry,
-                                              const IcebergManifest &data_manifest,
-                                              const IcebergManifestEntry &data_entry) {
-	auto spec_it = metadata.GetPartitionSpecs().find(delete_manifest.partition_spec_id);
-	if (spec_it == metadata.GetPartitionSpecs().end()) {
-		return DeleteApplyMatch::AMBIGUOUS;
-	}
-	if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
-		return DeleteApplyMatch::NO;
-	}
-	for (auto &field : spec_it->second.GetFields()) {
-		auto delete_value = PartitionFieldValue(delete_entry.data_file.partition_info, field.partition_field_id);
-		auto data_value = PartitionFieldValue(data_entry.data_file.partition_info, field.partition_field_id);
-		if (!delete_value || !data_value) {
-			return DeleteApplyMatch::AMBIGUOUS;
-		}
-		if (!IcebergFilePruner::PartitionValuesMatch(*delete_value, *data_value)) {
-			return DeleteApplyMatch::NO;
-		}
-	}
-	return DeleteApplyMatch::YES;
-}
-
-namespace {
-
 //! Apply the partition and sequence rules from IcebergFilePruner::DeleteFileMatchesDataFile.
 //! A missing spec or partition value is ambiguous, so the caller leaves the delete file in place.
 DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, const IcebergManifest &delete_manifest,
@@ -443,27 +404,6 @@ DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, con
 	}
 	return PositionDeletePartitionMatch(metadata, delete_manifest, delete_entry, data_manifest, data_entry);
 }
-
-} // namespace
-
-LiveDataFiles CollectLiveDataFiles(const vector<IcebergManifestListEntry> &manifest_files) {
-	LiveDataFiles live_data;
-	for (const auto &list_entry : manifest_files) {
-		auto &manifest = list_entry.GetManifest();
-		for (const auto &entry : list_entry.GetManifestEntries()) {
-			if (entry.status == IcebergManifestEntryStatusType::DELETED) {
-				continue;
-			}
-			if (entry.data_file.content != IcebergManifestEntryContentType::DATA) {
-				continue;
-			}
-			live_data.emplace(entry.data_file.file_path, std::make_pair(&manifest, &entry));
-		}
-	}
-	return live_data;
-}
-
-namespace {
 
 //! Drop a delete file only when every data file it references is in the rewritten set.
 //! referenced_data_file names that file directly. Otherwise a position delete is removed only when every
@@ -635,21 +575,6 @@ void BoundRewrittenRows(ClientContext &context, RewritePlan &plan, const Iceberg
 
 } // namespace
 
-//! The rewrite plans from the committed table: the files it selects and the schema and partition spec it writes
-//! with are the committed ones. Files this transaction already added, replaced or deleted would be rewritten
-//! again or lost, and a pending schema or spec change would not reach the files it writes, so the rewrite is
-//! refused after any change to the table. The one exception is a format-version upgrade, which the rewrite
-//! follows: its snapshot uses the new version.
-static void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergTable &table_info) {
-	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
-	auto state = transaction.GetLatestTableState(table_info.GetTableKey());
-	if (!state || state->IsMissing() || !state->GetInfo().transaction_data) {
-		return;
-	}
-	auto &transaction_data = *state->GetInfo().transaction_data;
-	ValidateRewriteTransaction(transaction_data, "iceberg_rewrite_data_files", true);
-}
-
 RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input) {
 	RewritePlan plan;
 	auto &catalog = GetMaintenanceIcebergCatalog(context, input.table_name, "iceberg_rewrite_data_files");
@@ -657,7 +582,12 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 
 	auto table_info_ptr = ReloadIcebergTableShared(context, plan.table_name, "iceberg_rewrite_data_files");
 	auto &table_info = *table_info_ptr;
-	ThrowIfTableHasPendingChanges(context, table_info);
+	//! The rewrite plans from the committed table: the files it selects and the schema and partition spec it writes
+	//! with are the committed ones. Files this transaction already added, replaced or deleted would be rewritten
+	//! again or lost, and a pending schema or spec change would not reach the files it writes, so the rewrite is
+	//! refused after any change to the table. The one exception is a format-version upgrade, which the rewrite
+	//! follows: its snapshot uses the new version.
+	ThrowIfTableHasPendingChanges(context, table_info, "iceberg_rewrite_data_files", true);
 	auto &table_metadata = table_info.GetMetadata();
 	if (table_metadata.iceberg_version < 2) {
 		throw NotImplementedException("iceberg_rewrite_data_files on Iceberg V%d tables",
@@ -668,23 +598,10 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 	                                             input.max_file_size_bytes);
 	input.min_file_size_bytes = bounds.min;
 	input.max_file_size_bytes = bounds.max;
-	if (input.min_file_size_bytes.value() > input.max_file_size_bytes.value()) {
-		throw InvalidInputException("iceberg_rewrite_data_files: resolved 'min_file_size_bytes' (%lld) must be <= "
-		                            "'max_file_size_bytes' (%lld)",
-		                            input.min_file_size_bytes.value(), input.max_file_size_bytes.value());
-	}
 	//! Parse only compares explicit arguments. These checks run after table properties and the
 	//! 75% / 180% defaults are filled in.
-	if (plan.target_file_size_bytes <= input.min_file_size_bytes.value()) {
-		throw InvalidInputException("iceberg_rewrite_data_files: resolved 'target_file_size_bytes' (%lld) must be > "
-		                            "'min_file_size_bytes' (%lld)",
-		                            plan.target_file_size_bytes, input.min_file_size_bytes.value());
-	}
-	if (plan.target_file_size_bytes >= input.max_file_size_bytes.value()) {
-		throw InvalidInputException("iceberg_rewrite_data_files: resolved 'target_file_size_bytes' (%lld) must be < "
-		                            "'max_file_size_bytes' (%lld)",
-		                            plan.target_file_size_bytes, input.max_file_size_bytes.value());
-	}
+	RewriteFileSizeBounds::Validate("iceberg_rewrite_data_files", plan.target_file_size_bytes, bounds.min, bounds.max,
+	                                true);
 	plan.table_info = std::move(table_info_ptr);
 	table_info.VerifyWriteEncryptionSupported();
 

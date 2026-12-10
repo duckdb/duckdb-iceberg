@@ -132,28 +132,8 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			result.output_spec_id = val.GetValue<int32_t>();
 		}
 	}
-	if (result.min_file_size_bytes && result.max_file_size_bytes &&
-	    result.min_file_size_bytes.value() > result.max_file_size_bytes.value()) {
-		throw InvalidInputException(
-		    "iceberg_rewrite_data_files: 'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
-		    result.min_file_size_bytes.value(), result.max_file_size_bytes.value());
-	}
-	//! When the caller sets the target, compare it with any explicit threshold. Defaults are 75% and 180%
-	//! of the target, so an omitted threshold cannot violate the Spark ordering.
-	if (result.target_file_size_bytes) {
-		auto target = result.target_file_size_bytes.value();
-		auto bounds = RewriteFileSizeBounds::Resolve(target, result.min_file_size_bytes, result.max_file_size_bytes);
-		if (target <= bounds.min) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be > "
-			                            "'min_file_size_bytes' (%lld)",
-			                            target, bounds.min);
-		}
-		if (target >= bounds.max) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be < "
-			                            "'max_file_size_bytes' (%lld)",
-			                            target, bounds.max);
-		}
-	}
+	RewriteFileSizeBounds::Validate(REWRITE_DATA_FILES_NAME, result.target_file_size_bytes, result.min_file_size_bytes,
+	                                result.max_file_size_bytes, false);
 	return result;
 }
 

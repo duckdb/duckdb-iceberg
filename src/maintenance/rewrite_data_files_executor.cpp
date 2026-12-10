@@ -2,6 +2,8 @@
 
 #include "duckdb/common/exception.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 
@@ -38,6 +40,16 @@ void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data, 
 		throw NotImplementedException("%s: table '%s' has uncommitted changes in this transaction; commit them first",
 		                              function_name, transaction_data.table_info.name);
 	}
+}
+
+void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergTable &table_info, const char *function_name,
+                                   bool allow_format_upgrade) {
+	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
+	auto state = transaction.GetLatestTableState(table_info.GetTableKey());
+	if (!state || state->IsMissing() || !state->GetInfo().transaction_data) {
+		return;
+	}
+	ValidateRewriteTransaction(*state->GetInfo().transaction_data, function_name, allow_format_upgrade);
 }
 
 void ValidateRewrittenRowCount(const RewritePlan &plan, const vector<IcebergManifestEntry> &new_entries) {

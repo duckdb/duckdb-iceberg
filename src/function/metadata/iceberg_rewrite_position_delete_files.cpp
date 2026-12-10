@@ -81,26 +81,8 @@ RewritePositionDeleteFilesPlanInput ParseRewritePositionDeletesInput(ClientConte
 			result.max_file_group_size_bytes = value;
 		}
 	}
-	if (result.min_file_size_bytes && result.max_file_size_bytes &&
-	    result.min_file_size_bytes.value() > result.max_file_size_bytes.value()) {
-		throw InvalidInputException("%s: 'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
-		                            REWRITE_POSITION_DELETE_FILES_NAME, result.min_file_size_bytes.value(),
-		                            result.max_file_size_bytes.value());
-	}
-	//! When the caller sets the target, compare it with any explicit threshold. Defaults are 75% and 180%
-	//! of the target, so an omitted threshold cannot violate the Spark ordering.
-	if (result.target_file_size_bytes) {
-		auto target = result.target_file_size_bytes.value();
-		auto bounds = RewriteFileSizeBounds::Resolve(target, result.min_file_size_bytes, result.max_file_size_bytes);
-		if (target <= bounds.min) {
-			throw InvalidInputException("%s: 'target_file_size_bytes' (%lld) must be > 'min_file_size_bytes' (%lld)",
-			                            REWRITE_POSITION_DELETE_FILES_NAME, target, bounds.min);
-		}
-		if (target >= bounds.max) {
-			throw InvalidInputException("%s: 'target_file_size_bytes' (%lld) must be < 'max_file_size_bytes' (%lld)",
-			                            REWRITE_POSITION_DELETE_FILES_NAME, target, bounds.max);
-		}
-	}
+	RewriteFileSizeBounds::Validate(REWRITE_POSITION_DELETE_FILES_NAME, result.target_file_size_bytes,
+	                                result.min_file_size_bytes, result.max_file_size_bytes, false);
 	return result;
 }
 
