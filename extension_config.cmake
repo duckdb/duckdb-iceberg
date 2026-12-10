@@ -35,17 +35,12 @@ if (NOT EMSCRIPTEN)
   #)
 
   if (NOT MINGW)
-    # AUTHORIZATION_TYPE 'azure' reads the token of a duckdb-azure secret (EXPORT_TOKEN, duckdb/duckdb-azure#191)
-    duckdb_extension_load(azure
-            GIT_URL https://github.com/duckdb/duckdb-azure
-            GIT_TAG 88df5fbefd5314a7893c634cf208ed7c871c9953
-    )
     duckdb_extension_load(aws
             LOAD_TESTS
             GIT_URL https://github.com/duckdb/duckdb-aws
             GIT_TAG 16ae9c135300f750478d648c2496f2952a6f2827
     )
-    duckdb_extension_statically_link(aws azure)
+    duckdb_extension_statically_link(aws)
   endif()
 endif()
 
