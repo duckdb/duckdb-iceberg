@@ -42,15 +42,36 @@ void CommitResult::Throw(const string &url) const {
 	                    EnumUtil::ToString(status), reason, body);
 }
 
+static IRCEndpointBuilder GetEntryEndpoint(const IcebergCatalog &catalog, const vector<string> &namespace_items,
+                                           const string &collection, const string &name) {
+	auto url_builder = catalog.GetBaseUrl();
+	url_builder.AddPrefixComponents(catalog.prefix);
+	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
+	url_builder.AddPathComponent(IRCPathComponent::NamespaceComponent(namespace_items, catalog.namespace_separator));
+	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(collection));
+	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(name));
+	return url_builder;
+}
+
+IRCEndpointBuilder IRCAPI::GetTableEndpoint(const IcebergCatalog &catalog, const vector<string> &namespace_items,
+                                            const string &table_name) {
+	return GetEntryEndpoint(catalog, namespace_items, "tables", table_name);
+}
+
+IRCEndpointBuilder IRCAPI::GetViewEndpoint(const IcebergCatalog &catalog, const vector<string> &namespace_items,
+                                           const string &view_name) {
+	return GetEntryEndpoint(catalog, namespace_items, "views", view_name);
+}
+
 vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
 	idx_t start = 0;
-	idx_t end = namespace_name.find(".", start);
+	idx_t end = namespace_name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, start);
 	vector<string> ret;
 	while (end != std::string::npos) {
 		auto nested_identifier = namespace_name.substr(start, end - start);
 		ret.push_back(nested_identifier);
 		start = end + 1;
-		end = namespace_name.find(".", start);
+		end = namespace_name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, start);
 	}
 	auto last_identifier = namespace_name.substr(start, end - start);
 	ret.push_back(last_identifier);
@@ -185,23 +206,16 @@ IcebergLoadTableRequest::IcebergLoadTableRequest(vector<string> namespace_items,
 }
 
 IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, IcebergCatalog &catalog) const {
-	auto url_builder = catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(IRCPathComponent::NamespaceComponent(namespace_items, catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(table_name));
+	auto url_builder = IRCAPI::GetTableEndpoint(catalog, namespace_items, table_name);
 
 	HTTPHeaders headers(*context.db);
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 	bool can_revalidate = cached_result && !etag.empty();
-	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-		if (can_revalidate) {
-			// ETags validate metadata, not credential lifetime. Storage without an Iceberg refresh
-			// provider (e.g. Azure SAS) needs newly vended credentials from a full LoadTable response.
-			auto &location = cached_result->result.metadata.location;
-			can_revalidate = location && IcebergTableSecretProvider::SupportsStorageType(DetectStorageType(*location));
-		}
+	if (can_revalidate && catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
+		// ETags validate metadata, not credential lifetime. Storage without an Iceberg refresh
+		// provider (e.g. Azure SAS) needs newly vended credentials from a full LoadTable response.
+		auto &location = cached_result->result.metadata.location;
+		can_revalidate = location && IcebergTableSecretProvider::SupportsStorageType(DetectStorageType(*location));
 	}
 	if (can_revalidate) {
 		headers.Insert("If-None-Match", etag);
@@ -217,8 +231,10 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		ret.etag = result->headers.HasHeader("ETag") ? result->headers.GetHeaderValue("ETag") : etag;
 		DUCKDB_LOG(
 		    context, IcebergLogType, "Iceberg table '%s' is unchanged (HTTP 304); reusing cached metadata",
-		    IcebergLogType::Redact(context, StringUtil::Format("%s.%s.%s", catalog.GetName().GetIdentifierName(),
-		                                                       StringUtil::Join(namespace_items, "."), table_name)));
+		    IcebergLogType::Redact(
+		        context, StringUtil::Format("%s.%s.%s", catalog.GetName().GetIdentifierName(),
+		                                    StringUtil::Join(namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER),
+		                                    table_name)));
 		return ret;
 	}
 	if (result->status != HTTPStatusCode::OK_200) {
@@ -251,9 +267,7 @@ static unique_ptr<HTTPResponse> LoadCredentials(ClientContext &context, IcebergC
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("credentials"));
 
 	HTTPHeaders headers(*context.db);
-	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 	return catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 }
 
@@ -321,9 +335,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
 	    IRCPathComponent::NamespaceComponent(schema.namespace_items, catalog.namespace_separator));
 
 	HTTPHeaders headers(*context.db);
-	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 
 	if (result->status != HTTPStatusCode::OK_200) {
@@ -368,9 +380,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
 		}
 
 		HTTPHeaders headers(*context.db);
-		if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-			headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-		}
+		APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 		auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 		if (!response->Success()) {
 			if (response->status == HTTPStatusCode::NotFound_404) {
@@ -519,9 +529,7 @@ CommitResult IRCAPI::CommitMultiTableUpdate(ClientContext &context, IcebergCatal
 	headers.Insert("Content-Type", "application/json");
 	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
-	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
 	return BuildCommitResult(context, response);
@@ -539,9 +547,7 @@ CommitResult IRCAPI::CommitTableUpdate(ClientContext &context, IcebergCatalog &c
 	headers.Insert("Content-Type", "application/json");
 	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
-	if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-		headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-	}
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 	ICUtils::LogPostBody(context, url_builder, body);
 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
 	return BuildCommitResult(context, response);
@@ -598,6 +604,14 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergCatalog &catal
 	// some catalogs also answer other conflicts with a 409
 	if (response->status == HTTPStatusCode::Conflict_409 && VerifySchemaExistence(context, catalog, schema)) {
 		return false;
+	}
+	// some catalogs only create a nested namespace inside an existing parent
+	auto parent_end = schema.rfind(IcebergSchemaEntry::NAMESPACE_DELIMITER);
+	if (response->status == HTTPStatusCode::NotFound_404 && parent_end != string::npos) {
+		auto parent = schema.substr(0, parent_end);
+		if (!VerifySchemaExistence(context, catalog, parent)) {
+			throw CatalogException("Cannot create schema \"%s\": parent schema \"%s\" does not exist", schema, parent);
+		}
 	}
 	if (response->status != HTTPStatusCode::OK_200) {
 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
@@ -663,9 +677,7 @@ rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context,
 		HTTPHeaders headers(*context.db);
 		headers.Insert("Content-Type", "application/json");
 		// if you are creating a table with stage create, you need vended credentials
-		if (catalog.attach_options.access_mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
-			headers.Insert("X-Iceberg-Access-Delegation", "vended-credentials");
-		}
+		APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 		ICUtils::LogPostBody(context, url_builder, create_table_json);
 		auto response =
 		    catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, create_table_json);
@@ -763,12 +775,7 @@ IcebergLoadViewRequest::IcebergLoadViewRequest(vector<string> namespace_items, s
 IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, IcebergCatalog &catalog) const {
 	auto ret = IcebergLoadViewResult();
 
-	auto url_builder = catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(IRCPathComponent::NamespaceComponent(namespace_items, catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("views"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(view_name));
+	auto url_builder = IRCAPI::GetViewEndpoint(catalog, namespace_items, view_name);
 
 	HTTPHeaders headers(*context.db);
 	auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
@@ -788,13 +795,12 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
 	return ret;
 }
 
-void IRCAPI::CommitNewView(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
+void IRCAPI::CommitNewView(ClientContext &context, IcebergCatalog &catalog, const vector<string> &namespace_items,
                            const string &json_body) {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(
-	    IRCPathComponent::NamespaceComponent(schema.namespace_items, catalog.namespace_separator));
+	url_builder.AddPathComponent(IRCPathComponent::NamespaceComponent(namespace_items, catalog.namespace_separator));
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("views"));
 
 	HTTPHeaders headers(*context.db);

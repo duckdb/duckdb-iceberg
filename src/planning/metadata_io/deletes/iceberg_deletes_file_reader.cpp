@@ -6,6 +6,7 @@
 #include "duckdb/main/database.hpp"
 
 #include "function/iceberg_functions.hpp"
+#include "planning/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {
 
@@ -22,8 +23,6 @@ TableFunctionSet IcebergFunctions::GetIcebergDeletesScanFunction(ClientContext &
 	// The iceberg_scan function is constructed by grabbing the parquet scan from the Catalog, then injecting the
 	// IcebergMultiFileReader into it to create a Iceberg-based multi file read
 	auto &instance = DatabaseInstance::GetDatabase(context);
-	//! FIXME: delete files could also be made without row_ids,
-	//! in which case we need to rely on the `'schema.column-mapping.default'` property just like data files do.
 	auto &system_catalog = Catalog::GetSystemCatalog(instance);
 	auto data = CatalogTransaction::GetSystemTransaction(instance);
 	auto &schema = system_catalog.GetSchema(data, Identifier::DefaultSchema());
@@ -110,6 +109,18 @@ bool IcebergDeleteFileReader::Bind(MultiFileOptions &options, MultiFileList &fil
 	bind_data.schema = scan_info.schema;
 	bind_data.mapping = MultiFileColumnMappingMode::BY_FIELD_ID;
 	return true;
+}
+
+ReaderInitializeType IcebergDeleteFileReader::InitializeReader(MultiFileReaderData &reader_data,
+                                                               const MultiFileBindData &bind_data,
+                                                               const vector<MultiFileColumnDefinition> &global_columns,
+                                                               const vector<ColumnIndex> &global_column_ids,
+                                                               optional_ptr<TableFilterSet> table_filters,
+                                                               ClientContext &context, MultiFileGlobalState &gstate) {
+	auto &scan_info = function_info->Cast<IcebergDeleteScanInfo>();
+	IcebergMultiFileReader::ResolveFieldIds(context, reader_data.reader->columns, scan_info.mappings);
+	return MultiFileReader::InitializeReader(reader_data, bind_data, global_columns, global_column_ids, table_filters,
+	                                         context, gstate);
 }
 
 } // namespace duckdb

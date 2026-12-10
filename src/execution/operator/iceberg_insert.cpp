@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -447,7 +449,9 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		global_state.staged = true;
 	} else {
 		// Stage an INSERT statement or a MERGE insert action; the latter may join an overwrite snapshot.
-		if (!written_files.empty()) {
+		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
+		if (!written_files.empty() ||
+		    (ctas_copy_op && table_info.transaction_data && table_info.transaction_data->replaces_table)) {
 			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 				IcebergManifestDeletes empty_deletes;
@@ -499,21 +503,8 @@ static unique_ptr<Expression> CreateSourceColumnReference(ClientContext &context
 	auto column_index = GetColumnIndexBySourceId(copy_input.schema, source_id);
 	auto primary_index = column_index.GetPrimaryIndex();
 	auto &root_column = *copy_input.schema.columns[primary_index];
-	unique_ptr<Expression> result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
-	for (auto &child_index : GetColumnPath(column_index)) {
-		vector<unique_ptr<Expression>> children;
-		children.push_back(std::move(result));
-		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
-
-		ErrorData error;
-		FunctionBinder binder(context);
-		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
-		                                   std::move(children), error, false);
-		if (!result) {
-			error.Throw();
-		}
-	}
-	return result;
+	auto result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
+	return IcebergUtils::ExtractStructField(context, std::move(result), GetColumnPath(column_index));
 }
 
 static unique_ptr<Expression> BindTransformFunction(ClientContext &context, const string &name,
@@ -1397,17 +1388,29 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 		metadata->iceberg_version = default_version.GetValue<uint64_t>();
 	}
 	auto &create_info = info.Base().Cast<CreateTableInfo>();
+	shared_ptr<const IcebergTableMetadata> replacement_metadata;
+	if (create_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		auto &schema_entry = info.schema.Cast<IcebergSchemaEntry>();
+		auto &catalog = schema_entry.catalog.Cast<IcebergCatalog>();
+		auto transaction = catalog.GetCatalogTransaction(context);
+		auto name = catalog.FoldName(create_info.GetQualifiedName());
+		auto entry = schema_entry.GetEntry(transaction, CatalogType::TABLE_ENTRY, name.Name());
+		if (entry && entry->type == CatalogType::TABLE_ENTRY) {
+			replacement_metadata = entry->Cast<IcebergTableSchemaVersion>().table_info.GetMetadataOwner();
+			metadata->iceberg_version = replacement_metadata->iceberg_version;
+			metadata->table_properties = replacement_metadata->table_properties;
+		}
+	}
 	auto binder = Binder::CreateBinder(context);
 	TableFunctionBinder property_binder(*binder, context, "format-version");
 	for (auto &option : create_info.options) {
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = property_binder.Bind(expr_copy);
-		if (bound_expr->HasParameter()) {
-			throw ParameterNotResolvedException();
-		}
-		auto val = ExpressionExecutor::EvaluateScalar(context, *bound_expr, true);
-		if (option.first == "format-version") {
-			auto version = val.DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+		const auto is_version = StringUtil::CIEquals(option.first, "format-version");
+		auto val = IcebergTableSet::ParseTableProperty(property_binder, context, *option.second, option.first,
+		                                               is_version ? LogicalType::INTEGER : LogicalType::VARCHAR);
+		// The copy operator creates the table later. Use the same value for planning and for the catalog commit.
+		option.second = ConstantExpression::FromValue(val);
+		if (is_version) {
+			auto version = val.GetValue<int32_t>();
 			if (version < 1) {
 				throw InvalidInputException("The lowest supported iceberg version is 1!");
 			}
@@ -1415,16 +1418,22 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 				throw InvalidInputException("The highest supported iceberg version is %d!", MAX_ICEBERG_FORMAT_VERSION);
 			}
 			metadata->iceberg_version = version;
+		} else if (!StringUtil::CIEquals(option.first, "location")) {
+			metadata->table_properties[option.first] = val.GetValue<string>();
 		}
-		metadata->table_properties[option.first] = val.GetValue<string>();
 	}
-	// Match the default persisted by CreateNewEntry when planning the first CTAS write.
-	metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	if (!replacement_metadata) {
+		// Only newly created tables get DuckDB's default for variant shredding.
+		metadata->table_properties.emplace("write.parquet.shred-variants", "true");
+	}
 
 	// Resolve nested field IDs and storage types exactly as table creation does.
 	int32_t last_column_id;
 	auto schema = IcebergCreateTableRequest::CreateIcebergSchema(context, *metadata, create_info.columns,
 	                                                             &create_info.constraints, last_column_id);
+	if (replacement_metadata) {
+		last_column_id = IcebergCreateTableRequest::AssignReplacementFieldIds(*schema, *replacement_metadata);
+	}
 	metadata->last_column_id = last_column_id;
 	metadata->GetSchemasMutable().AddSchemaOrGetExisting(schema);
 

@@ -271,3 +271,22 @@ statement error
 UPDATE my_datalake.default.cow_update_transaction SET v = 'r' WHERE id = 1 RETURNING id;
 ----
 RETURNING clause not yet supported
+
+# The rewrite shares the physical planner with user CTEs. Both consumers of its matched rows must see
+# the same replacement value, even when evaluating the expression has a side effect.
+statement ok
+CREATE TEMP SEQUENCE cow_update_seq;
+
+query I
+WITH raw AS MATERIALIZED (SELECT * FROM (VALUES (1), (2), (3)) s(id))
+UPDATE my_datalake.default.cow_update_transaction AS t SET v = nextval('cow_update_seq')::VARCHAR
+FROM (VALUES (1), (2)) wanted(id)
+JOIN (WITH dict AS MATERIALIZED (SELECT id FROM raw) SELECT id FROM dict) s USING (id)
+WHERE t.id = wanted.id;
+----
+2
+
+query III
+SELECT min(v::BIGINT), max(v::BIGINT), currval('cow_update_seq') FROM my_datalake.default.cow_update_transaction;
+----
+1	2	2

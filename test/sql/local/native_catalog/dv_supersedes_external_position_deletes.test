@@ -8,7 +8,7 @@ include test/sql/init_requires
 
 require json
 
-# Shared position deletes stay live unless both non-NULL bounds prove a single data-file reference.
+# The shared position delete contains rows for both data files and stays live with each of these bounds.
 foreach shared_bounds missing unequal lower_only upper_only
 
 statement ok
@@ -213,6 +213,39 @@ query II
 SELECT count(*), count(*) FILTER (WHERE id IN (1, 2, 3, 5, 13)) FROM my_datalake.default.dv_external_sources;
 ----
 16	0
+
+# A has four live positions in its vector. The older position deletes add neither files nor rows
+# to its thresholds. B has just the shared position delete, which contributes nothing to its ratio.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dv_external_sources', min_file_size_bytes := 0,
+	delete_file_threshold := 2, delete_ratio_threshold := 0.5);
+----
+0	0	0	0	0
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE original_lineage = (
+	SELECT list((id, _row_id, _last_updated_sequence_number) ORDER BY id) FROM my_datalake.default.dv_external_sources
+);
+
+# At 4/10 only A qualifies. Its vector and both file-scoped deletes can go; B still needs the shared delete.
+query IIII
+SELECT rewritten_data_files_count, added_data_files_count, failed_data_files_count, removed_delete_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.dv_external_sources', min_file_size_bytes := 0,
+	delete_ratio_threshold := 0.4);
+----
+1	1	0	3
+
+query I
+SELECT list((id, _row_id, _last_updated_sequence_number) ORDER BY id) = getvariable('original_lineage')
+FROM my_datalake.default.dv_external_sources;
+----
+true
+
+statement ok
+ROLLBACK;
 
 query I
 DELETE FROM my_datalake.default.dv_external_sources WHERE id = 6;

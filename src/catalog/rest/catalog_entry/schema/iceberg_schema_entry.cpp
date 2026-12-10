@@ -36,9 +36,16 @@
 
 namespace duckdb {
 
-IcebergSchemaEntry::IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info)
-    : SchemaCatalogEntry(catalog, info),
-      namespace_items(IRCAPI::ParseSchemaName(info.SchemaName().GetIdentifierName())), exists(true), tables(*this) {
+IcebergSchemaEntry::IcebergSchemaEntry(Catalog &catalog, CreateSchemaInfo &info, vector<string> namespace_items_p,
+                                       shared_ptr<IcebergSchemaEntry> parent_p, weak_ptr<const idx_t> &cached_oid)
+    : SchemaCatalogEntry(catalog, info, parent_p.get()), namespace_items(std::move(namespace_items_p)), exists(true),
+      parent(std::move(parent_p)), namespace_oid(cached_oid.lock()), tables(*this) {
+	if (namespace_oid) {
+		oid = *namespace_oid;
+	} else {
+		namespace_oid = make_shared_ptr<idx_t>(oid);
+		cached_oid = namespace_oid;
+	}
 }
 
 IcebergSchemaEntry::~IcebergSchemaEntry() {
@@ -52,20 +59,36 @@ IcebergTransaction &GetICTransaction(CatalogTransaction transaction) {
 }
 
 bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, CatalogType catalog_type,
-                                              const string &entry_name, OnCreateConflict on_conflict) {
+                                              const string &entry_name, OnCreateConflict on_conflict,
+                                              optional_ptr<IcebergTable> &replacement_table) {
+	replacement_table = nullptr;
 	auto existing_entry = GetEntry(transaction, catalog_type, Identifier(entry_name));
+	auto &iceberg_transaction = GetICTransaction(transaction);
+	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	auto table_id = GetEntryId(entry_name);
+	auto latest_state = iceberg_transaction.GetLatestTableState(table_id);
 	if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
-		throw NotImplementedException(
-		    "CREATE OR REPLACE not supported in DuckDB-Iceberg. Please use separate Drop and Create Statements");
+		if (latest_state && latest_state->IsDroppedOrRenamed()) {
+			throw NotImplementedException(
+			    "Cannot replace Iceberg table '%s' that was dropped or renamed in the same transaction", entry_name);
+		}
+		if (!existing_entry) {
+			return true;
+		}
+		if (existing_entry->type != CatalogType::TABLE_ENTRY) {
+			throw CatalogException("Existing object \"%s\" is of type %s, trying to replace with type Table",
+			                       entry_name, CatalogTypeToString(existing_entry->type));
+		}
+		if (latest_state && latest_state->GetInfo().HasTransactionUpdates()) {
+			throw NotImplementedException("Cannot replace Iceberg table '%s' that has pending updates in the same "
+			                              "transaction. Commit or rollback the transaction before replacing the table.",
+			                              entry_name);
+		}
+		replacement_table = existing_entry->Cast<IcebergTableSchemaVersion>().table_info;
+		return true;
 	}
 	if (!existing_entry) {
-		// If there is no existing entry, make sure the entry has not been deleted in this transaction.
-		// We cannot create (or stage create) a table replace within a transaction yet.
-		// FIXME: With Snapshot operation type overwrite, you can handle create or replace for tables.
-		auto &iceberg_transaction = GetICTransaction(transaction);
-		auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-		auto table_key = IcebergTable::GetTableKey(ic_catalog, namespace_items, entry_name);
-		auto latest_state = iceberg_transaction.GetLatestTableState(table_key);
+		// A missing entry can be a pending drop or rename, which cannot be combined with creation.
 		if (latest_state && latest_state->IsDroppedOrRenamed()) {
 			vector<string> qualified_name = {ic_catalog.GetName().GetIdentifierName()};
 			qualified_name.insert(qualified_name.end(), namespace_items.begin(), namespace_items.end());
@@ -114,14 +137,22 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &t
 	}
 
 	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
-	if (!exists && !iceberg_transaction.created_schemas.Contains(name.GetIdentifierName())) {
-		throw InvalidInputException("Schema with name \"%s\" does not exist", name.GetIdentifierName());
+	if (!exists && !iceberg_transaction.created_schemas.Contains(GetNamespaceKey())) {
+		throw InvalidInputException("Schema with name \"%s\" does not exist", GetNamespaceKey());
 	}
 	auto &ir_catalog = catalog.Cast<IcebergCatalog>();
 	// check if we have an existing entry with this name
+	optional_ptr<IcebergTable> replacement_table;
 	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName().GetIdentifierName(),
-	                          base_info.on_conflict)) {
+	                          base_info.on_conflict, replacement_table)) {
 		return nullptr;
+	}
+	if (replacement_table) {
+		auto &table_info = iceberg_transaction.GetOrCreateAlter().GetOrInitializeTable(*replacement_table);
+		IcebergTableSet::ReplaceDefinition(context, table_info, base_info);
+		table_info.GetOrCreateTransactionData(iceberg_transaction)
+		    .TableReplaceContents(table_info.GetMetadataMutable());
+		return table_info.GetLatestSchema();
 	}
 
 	auto &table_info = IcebergTableSet::CreateNewEntry(context, ir_catalog, *this, base_info);
@@ -159,11 +190,11 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &transaction = IcebergTransaction::Get(context, catalog).Cast<IcebergTransaction>();
-		auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items, entry_name);
+		auto view_id = GetEntryId(entry_name);
 
 		// Check if view was created in this transaction — just remove from created_views
-		if (transaction.created_views.erase(view_key) > 0) {
-			transaction.InvalidateViewEntry(view_key);
+		if (transaction.created_views.erase(view_id) > 0) {
+			transaction.InvalidateViewEntry(view_id);
 			return;
 		}
 
@@ -180,13 +211,10 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 		}
 
 		if (delete_entry) {
-			transaction.InvalidateViewEntry(view_key);
+			transaction.InvalidateViewEntry(view_id);
 		} else {
 			transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
-			IcebergTransaction::DeletedViewInfo info;
-			info.namespace_items = namespace_items;
-			info.view_name = entry_name;
-			transaction.deleted_views.emplace(view_key, std::move(info));
+			transaction.deleted_views.insert(std::move(view_id));
 		}
 		return;
 	}
@@ -276,8 +304,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 	// Track the view in the transaction
 	auto &iceberg_transaction = GetICTransaction(transaction);
 	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
-	auto view_key = IcebergTable::GetTableKey(catalog.Cast<IcebergCatalog>(), namespace_items,
-	                                          info.GetViewName().GetIdentifierName());
+	auto view_id = GetEntryId(info.GetViewName().GetIdentifierName());
 
 	auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info.Copy());
 	// Preserve the SELECT SQL — ViewCatalogEntry::Initialize() will move the query out,
@@ -286,7 +313,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 		view_info->sql = view_info->query->ToString();
 	}
 
-	iceberg_transaction.created_views.emplace(view_key, std::move(view_info));
+	iceberg_transaction.created_views.emplace(view_id, std::move(view_info));
 
 	// Return a pointer to an owned entry (avoid dangling pointer)
 	return tables.GetViewEntry(transaction.GetContext(), info.GetViewName().GetIdentifierName());
@@ -731,8 +758,8 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				//! The table exists at this point, check if it was deleted/renamed in the transaction
 				auto &other_table_entry = other_catalog_entry->Cast<IcebergTableSchemaVersion>();
 				auto &other_table_info = other_table_entry.table_info;
-				auto other_table_key = other_table_info.GetTableKey();
-				auto state = irc_transaction.GetLatestTableState(other_table_key);
+				auto other_table_id = other_table_info.GetEntryId();
+				auto state = irc_transaction.GetLatestTableState(other_table_id);
 				if (!state || state->IsAlive()) {
 					throw CatalogException("Table with name \"%s\" already exists!", new_name.GetIdentifierName());
 				}
@@ -1236,7 +1263,7 @@ pair<int32_t, int32_t> IcebergSchemaEntry::MoveColumn(ClientContext &context, Ic
 	//! Held from reading the table to changing it: several calls in one statement run on different threads
 	unique_lock<mutex> guard(irc_transaction.table_update_lock);
 	//! The table as this transaction sees it; it is registered as changed only once the order does change
-	auto table_state = irc_transaction.GetLatestTableState(table.table_info.GetTableKey());
+	auto table_state = irc_transaction.GetLatestTableState(table.table_info.GetEntryId());
 	auto &current_table = table_state ? table_state->GetInfo() : table.table_info;
 	auto &current_schema = current_table.GetMetadata().GetLatestSchema();
 	auto previous_schema_id = current_schema.schema_id;
@@ -1270,6 +1297,16 @@ static bool CatalogTypeIsSupported(CatalogType type) {
 
 void IcebergSchemaEntry::Scan(ClientContext &context, CatalogType type,
                               const std::function<void(CatalogEntry &)> &callback) {
+	if (type == CatalogType::SCHEMA_ENTRY) {
+		for (auto &entry : catalog.Cast<IcebergCatalog>().GetSchemas().GetEntries(context)) {
+			auto &child_items = entry->namespace_items;
+			if (child_items.size() == namespace_items.size() + 1 &&
+			    std::equal(namespace_items.begin(), namespace_items.end(), child_items.begin())) {
+				callback(*entry);
+			}
+		}
+		return;
+	}
 	if (!CatalogTypeIsSupported(type)) {
 		return;
 	}
@@ -1286,12 +1323,16 @@ void IcebergSchemaEntry::Scan(CatalogType type, const std::function<void(Catalog
 optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction transaction,
                                                            const EntryLookupInfo &original_lookup_info) {
 	auto type = original_lookup_info.GetCatalogType();
-	if (!CatalogTypeIsSupported(type)) {
+	if (type != CatalogType::SCHEMA_ENTRY && !CatalogTypeIsSupported(type)) {
 		return nullptr;
 	}
 	auto &context = transaction.GetContext();
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	EntryLookupInfo lookup_info(original_lookup_info, ic_catalog.FoldName(original_lookup_info.GetQualifiedName()));
+	if (type == CatalogType::SCHEMA_ENTRY) {
+		auto child_key = GetNamespaceKey() + NAMESPACE_DELIMITER + lookup_info.GetEntryName();
+		return ic_catalog.GetSchemas().GetEntry(context, child_key, OnEntryNotFound::RETURN_NULL);
+	}
 
 	// For VIEW_ENTRY, try the view path
 	if (type == CatalogType::VIEW_ENTRY) {
@@ -1313,7 +1354,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 			return view_entry;
 		}
 		// verify the schema exists
-		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, name.GetIdentifierName())) {
+		if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, GetNamespaceKey())) {
 			// set exists to false here
 			// we would like to throw an error, but this code is also called when listing schemas,
 			// and throwing an error will abort the listing process.

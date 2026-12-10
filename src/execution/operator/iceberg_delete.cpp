@@ -1,7 +1,7 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"
-#include "execution/operator/iceberg_copy_on_write_delete.hpp"
-#include "execution/operator/merge_into/iceberg_merge_delete_collector.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
+#include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 #include "iceberg_logging.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -137,6 +137,15 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 	}
 
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows
+		if (!local_state.merge_rows) {
+			local_state.merge_rows = make_uniq<IcebergCopyOnWriteMergeRowsLocalState>(
+			    context.client, copy_on_write_merge_rows->positions.Types());
+		}
+		copy_on_write_merge_rows->Append(*local_state.merge_rows, chunk, row_id_indexes[0], row_id_indexes[1]);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 
 	auto &file_name_vector = chunk.data[row_id_indexes[0]];
 	auto &file_row_number = chunk.data[row_id_indexes[1]];
@@ -173,6 +182,10 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 SinkCombineResultType IcebergDelete::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &global_state = input.global_state.Cast<IcebergDeleteGlobalState>();
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (local_state.merge_rows) {
+		copy_on_write_merge_rows->Combine(*local_state.merge_rows);
+		return SinkCombineResultType::FINISHED;
+	}
 	global_state.FinalFlush(local_state);
 	return SinkCombineResultType::FINISHED;
 }
@@ -519,6 +532,10 @@ private:
 void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDeleteGlobalState &global_state,
                                     bool stage_snapshot) const {
 	D_ASSERT(!is_equality_delete);
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it
+		return;
+	}
 	auto pending_deletes = global_state.TakePendingDeletes();
 	if (global_state.merge_deletes) {
 		D_ASSERT(stage_snapshot);
@@ -532,11 +549,6 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 	}
 	if (pending_deletes.IsEmpty()) {
 		// An empty UPDATE may have no source scan after optimization.
-		return;
-	}
-	if (copy_on_write_merge_rows) {
-		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it, instead of writing delete files
-		copy_on_write_merge_rows->Add(std::move(pending_deletes));
 		return;
 	}
 	if (!multi_file_list) {
@@ -745,12 +757,14 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 		auto &alter = irc_transaction.GetOrCreateAlter();
 		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where a DELETE is refused
-		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
+		//! V1 tables continue below, where a DELETE is refused. Without a predicate, merge-on-read drops the files too.
+		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
+		                                            (table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
+		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
 			table_entry.table_info.VerifyWriteEncryptionSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
-			return IcebergCopyOnWriteDeleteFilter::PlanDelete(context, planner, op, updated_table_entry);
+			return IcebergCopyOnWrite::PlanDelete(context, planner, op, updated_table_entry);
 		}
 	}
 	return Catalog::PlanDelete(context, planner, op);
