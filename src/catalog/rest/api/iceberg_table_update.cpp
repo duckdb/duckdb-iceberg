@@ -167,6 +167,13 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
 	if (parent && !parent->root_manifest && !parent->metrics.HasTotalFilesSize()) {
 		writer.SetTotalFilesSize(ReconstructTotalFilesSize(schema_id));
 	}
+	if (metadata.iceberg_version >= 4 && manifest_deletes) {
+		// The Parquet writer replaces colocated vectors and verifies every invalidation before publication.
+		manifest_deletes->ForEachInvalidatedFile([&](const IcebergFileIdentity &file) {
+			writer.row_delta.superseded_files.emplace(IcebergUtils::DeletePathKey(file.file_path), file.content_offset);
+		});
+		manifest_deletes = nullptr;
+	}
 	WriteExistingManifests(writer, schema_id, manifest_deletes);
 	return writer;
 }

@@ -68,7 +68,7 @@ Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking) {
 
 ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata,
                                                        int32_t schema_id, const vector<Column> &parent,
-                                                       bool has_legacy_manifests) {
+                                                       bool has_legacy_manifests, bool write_deletion_vectors) {
 	columns = {Field("content_type", CONTENT_TYPE, LogicalType::INTEGER),
 	           Struct("tracking", TRACKING,
 	                  {Field("status", manifest_file::STATUS, LogicalType::INTEGER),
@@ -110,11 +110,16 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	}
 	// Copy these columns in their original physical types. In particular, stats can contain fields from
 	// historical schemas, and a child manifest's visibility depends on its exact manifest_info.dv.
-	static const pair<int32_t, const char *> passthrough[] = {
-	    {KEY_METADATA, "key_metadata"}, {SPLIT_OFFSETS, "split_offsets"},     {CONTENT_STATS, "content_stats"},
-	    {TIGHT_STATS, "tight_stats"},   {DELETION_VECTOR, "deletion_vector"}, {COLUMN_FILES, "column_files"}};
+	static const pair<int32_t, const char *> passthrough[] = {{KEY_METADATA, "key_metadata"},
+	                                                          {SPLIT_OFFSETS, "split_offsets"},
+	                                                          {CONTENT_STATS, "content_stats"},
+	                                                          {TIGHT_STATS, "tight_stats"},
+	                                                          {COLUMN_FILES, "column_files"}};
 	auto info_fields = ManifestInfoFields();
 	for (idx_t i = 0; i < parent.size(); i++) {
+		if (parent[i].GetIdentifierFieldId() == DELETION_VECTOR) {
+			write_deletion_vectors = true;
+		}
 		if (parent[i].GetIdentifierFieldId() == MANIFEST_INFO) {
 			parent_info = i;
 			// Map by field ID: another writer can reorder or rename the fields. Preserve optional
@@ -136,6 +141,8 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 			if (parent[i].GetIdentifierFieldId() == field.first) {
 				if (field.first == KEY_METADATA) {
 					key_index = columns.size();
+				} else if (field.first == TIGHT_STATS) {
+					tight_stats_index = columns.size();
 				}
 				copied_columns.emplace_back(i, columns.size());
 				columns.push_back(parent[i]);
@@ -146,6 +153,14 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	if (has_legacy_manifests && !key_index.IsValid()) {
 		key_index = columns.size();
 		columns.push_back(Field("key_metadata", KEY_METADATA, LogicalType::BLOB));
+	}
+	if (write_deletion_vectors) {
+		deletion_vector_index = columns.size();
+		columns.push_back(
+		    Struct("deletion_vector", DELETION_VECTOR,
+		           {Field("location", 155, LogicalType::VARCHAR), Field("offset", 144, LogicalType::BIGINT),
+		            Field("size_in_bytes", 145, LogicalType::BIGINT), Field("cardinality", 156, LogicalType::BIGINT),
+		            Field("key_metadata", 149, LogicalType::BLOB)}));
 	}
 	// Only the root writer includes this last column. Leaf entries are all DATA.
 	columns.push_back(Struct("manifest_info", MANIFEST_INFO, std::move(info_fields)));
@@ -184,6 +199,30 @@ vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
 		values[partition_index.GetIndex()] = Value::STRUCT(column.type, std::move(tuple));
 	}
 	return values;
+}
+
+void ParquetManifestWriteSchema::SetDeletionVector(vector<Value> &row, const IcebergDeletionVectorRef &dv) const {
+	auto index = deletion_vector_index.GetIndex();
+	auto key =
+	    dv.key_metadata ? Value::BLOB(dv.key_metadata->data(), dv.key_metadata->size()) : Value(LogicalType::BLOB);
+	row[index] = Value::STRUCT(columns[index].type,
+	                           {Value(dv.location), Value::BIGINT(dv.offset), Value::BIGINT(dv.size_in_bytes),
+	                            Value::BIGINT(dv.cardinality), std::move(key)});
+}
+
+void ParquetManifestWriteSchema::ClearTightStats(vector<Value> &row) const {
+	if (tight_stats_index.IsValid()) {
+		row[tight_stats_index.GetIndex()] = Value::BOOLEAN(false);
+	}
+}
+
+vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
+                                                  const IcebergTrackedDataFile &file) const {
+	auto row = FileRow(content, static_cast<const IcebergTrackedFileFields &>(file));
+	if (file.deletion_vector) {
+		SetDeletionVector(row, *file.deletion_vector);
+	}
+	return row;
 }
 
 void ParquetManifestWriteSchema::CopyParentFields(vector<Value> &row, DataChunk &chunk, idx_t i) const {

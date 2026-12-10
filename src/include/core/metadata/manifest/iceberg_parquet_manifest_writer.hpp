@@ -17,10 +17,14 @@ enum class ParquetManifestKind : uint8_t { ROOT, LEAF };
 class ParquetManifestWriteSchema {
 public:
 	ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata, int32_t schema_id,
-	                           const vector<MultiFileColumnDefinition> &parent, bool has_legacy_manifests);
+	                           const vector<MultiFileColumnDefinition> &parent, bool has_legacy_manifests,
+	                           bool write_deletion_vectors);
 
 	//! Append fills in tracking once the root or leaf placement is known.
 	vector<Value> FileRow(tracked_file::TrackedFileContent content, const IcebergTrackedFileFields &file) const;
+	vector<Value> FileRow(tracked_file::TrackedFileContent content, const IcebergTrackedDataFile &file) const;
+	void SetDeletionVector(vector<Value> &row, const IcebergDeletionVectorRef &dv) const;
+	void ClearTightStats(vector<Value> &row) const;
 	//! Encode counts for a new child reference. Carried references copy their original manifest_info below.
 	vector<Value> NewManifestRow(tracked_file::TrackedFileContent content, const IcebergManifestRef &ref,
 	                             int32_t format_version, const Value &key_metadata = Value()) const;
@@ -29,7 +33,7 @@ public:
 
 private:
 	vector<MultiFileColumnDefinition> columns;
-	optional_idx partition_index, key_index, parent_info;
+	optional_idx partition_index, key_index, parent_info, deletion_vector_index, tight_stats_index;
 	unordered_map<idx_t, idx_t> partition_fields;
 	vector<pair<idx_t, idx_t>> copied_columns;
 	vector<idx_t> parent_info_indexes;
@@ -39,7 +43,7 @@ struct ParquetManifestWriteContext {
 	ClientContext &context;
 	CopyFunction &copy;
 	const IcebergTableMetadata &metadata;
-	const IcebergSnapshot &snapshot;
+	IcebergSnapshot &snapshot;
 	const ParquetManifestWriteSchema &schema;
 	//! Register each path before opening it so a failed attempt can clean up both roots and leaves.
 	vector<string> &created_files;

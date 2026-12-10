@@ -21,8 +21,8 @@ static IcebergSnapshot CreateSnapshot(ClientContext &context, const IcebergTable
 	auto uuid = UUID::ToString(UUID::GenerateRandomUUID());
 	auto base = fs.JoinPath(metadata.GetMetadataPath(fs), "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid);
 	if (metadata.iceberg_version >= 4) {
-		if (operation != IcebergSnapshotOperationType::APPEND) {
-			throw NotImplementedException("Only append snapshots can be written to Iceberg V4 tables");
+		if (operation != IcebergSnapshotOperationType::APPEND && operation != IcebergSnapshotOperationType::DELETE) {
+			throw NotImplementedException("Unsupported snapshot operation for Iceberg V4");
 		}
 		snapshot.root_manifest = IcebergRootManifestRef {
 		    IcebergUtils::RelativizeLocation(metadata.location, base + ".parquet"), nullopt, nullopt};
@@ -92,6 +92,23 @@ IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergM
 void IcebergSnapshotWriter::WriteManifest(const IcebergPendingManifest &pending) {
 	if (snapshot.root_manifest) {
 		snapshot.metrics.AddManifestEntries(pending.GetMetadata().content, pending.GetEntries());
+		if (pending.GetMetadata().content == IcebergManifestContentType::DELETE) {
+			for (const auto &entry : pending.GetEntries()) {
+				const auto &file = entry.data_file;
+				if (entry.status != IcebergManifestEntryStatusType::ADDED || !file.IsDeletionVector()) {
+					throw InternalException("V4 row deletes require a deletion vector");
+				}
+				IcebergDeletionVectorRef dv {IcebergUtils::RelativizeLocation(table_metadata.location, file.file_path),
+				                             *file.content_offset, *file.content_size_in_bytes, file.record_count,
+				                             nullopt};
+				if (!row_delta.deletion_vectors
+				         .emplace(IcebergUtils::DeletePathKey(*file.referenced_data_file), std::move(dv))
+				         .second) {
+					throw InternalException("Multiple new deletion vectors for '%s'", *file.referenced_data_file);
+				}
+			}
+			return;
+		}
 		const auto spec = table_metadata.FindPartitionSpecById(pending.GetMetadata().partition_spec_id);
 		if (!spec) {
 			throw InvalidConfigurationException("Missing partition spec %d for V4 append",
@@ -153,9 +170,10 @@ IcebergWrittenSnapshot IcebergWrittenSnapshot::Create(IcebergSnapshotWriter writ
 	if (writer.snapshot.root_manifest) {
 		auto &ref = *writer.snapshot.root_manifest;
 		auto path = IcebergUtils::ResolveTableRelativeLocation(writer.table_metadata.location, ref.location);
-		ref.size_in_bytes = WriteIcebergRootManifest(
-		    writer.context, writer.metadata_copy, path, writer.table_metadata, writer.snapshot, writer.parent_root,
-		    writer.manifest_list.GetManifestFilesConst(), writer.direct_files, writer.created_metadata_files);
+		ref.size_in_bytes =
+		    WriteIcebergRootManifest(writer.context, writer.metadata_copy, path, writer.table_metadata, writer.snapshot,
+		                             writer.parent_root, writer.manifest_list.GetManifestFilesConst(),
+		                             writer.direct_files, writer.row_delta, writer.created_metadata_files);
 	} else {
 		writer.created_metadata_files.push_back(writer.snapshot.manifest_list);
 		manifest_list::WriteToFile(writer.table_metadata, writer.manifest_list, writer.metadata_copy, writer.db,

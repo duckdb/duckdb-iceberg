@@ -688,11 +688,15 @@ void IcebergDelete::AddDeleteSnapshot(ClientContext &context, IcebergDeleteGloba
 	auto &iceberg_transaction = IcebergTransaction::Get(context, table.catalog);
 	auto iceberg_delete_files = GenerateDeleteManifestEntries(global_state);
 	if (!global_state.write_result.written_files.empty()) {
-		ApplyTableUpdate(table.table_info, iceberg_transaction, [&](IcebergTable &tbl) {
-			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-			transaction_data.AddDeleteSnapshot(std::move(iceberg_delete_files),
-			                                   std::move(global_state.write_result.altered_manifests), merge_action);
-		});
+		auto &result = global_state.write_result;
+		ApplyTableUpdate(
+		    table.table_info, iceberg_transaction,
+		    [&](IcebergTable &tbl) {
+			    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+			    transaction_data.AddDeleteSnapshot(std::move(iceberg_delete_files), std::move(result.altered_manifests),
+			                                       merge_action);
+		    },
+		    MAX_ICEBERG_DELETE_VERSION);
 	}
 }
 
@@ -755,10 +759,13 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
 		//! V1 tables continue below, where a DELETE is refused
 		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
+			if (table_metadata.iceberg_version == 4) {
+				throw NotImplementedException("Copy-on-write DELETE is not supported for Iceberg format-version 4");
+			}
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
@@ -779,12 +786,12 @@ PhysicalOperator &IcebergCatalog::PlanDeleteOperation(ClientContext &context, Ph
 		throw BinderException("RETURNING clause not yet supported for deletion from Iceberg table");
 	}
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_DELETE_VERSION);
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
+	auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];

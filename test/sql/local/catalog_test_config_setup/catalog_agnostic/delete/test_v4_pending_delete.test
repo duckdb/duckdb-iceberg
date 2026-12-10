@@ -1,0 +1,55 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_v4_pending_delete.test
+# description: V4 deletes can see earlier inserts and deletes in the same transaction
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE my_datalake.default.v4_pending_delete (id INT) WITH ('format-version'=4, 'write.delete.mode'='merge-on-read');
+
+# At scan time the appended file has neither a manifest nor assigned row IDs.
+statement ok
+INSERT INTO my_datalake.default.v4_pending_delete VALUES (1), (2), (3);
+
+query I
+DELETE FROM my_datalake.default.v4_pending_delete WHERE id = 1;
+----
+1
+
+query I
+DELETE FROM my_datalake.default.v4_pending_delete WHERE id <= 2;
+----
+1
+
+query I
+SELECT count(*) FROM my_datalake.default.v4_pending_delete;
+----
+1
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.v4_pending_delete;
+----
+3	NULL	NULL
+
+query I
+DELETE FROM my_datalake.default.v4_pending_delete;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.v4_pending_delete VALUES (4);
+
+query I
+SELECT id FROM my_datalake.default.v4_pending_delete;
+----
+4
+
+statement ok
+ROLLBACK;

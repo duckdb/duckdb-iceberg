@@ -380,7 +380,7 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 		return;
 	}
 	PartitionStatistics stats;
-	if (GetSnapshot().HasRootManifest()) {
+	if (GetSnapshot().HasRootManifest() || (transaction_data && GetMetadata().iceberg_version >= 4)) {
 		// Child summaries describe groups of files. Inspect the visible entries to validate formats
 		// and resolve per-file delete effects, using the same masks and sequence numbers as execution.
 		int64_t total = 0;

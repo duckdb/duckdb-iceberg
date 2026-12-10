@@ -30,7 +30,7 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
-## V4 appends
+## V4 appends and deletes
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
@@ -43,6 +43,22 @@ Use `SET iceberg_root_manifest_max_inlined_data_files = 10` to change the limit
 for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
+
+Merge-on-read `DELETE` supports data files tracked directly in the Parquet root.
+It writes the deleted row positions to a Puffin deletion vector referenced by
+the data file's root entry. Later deletes combine the old and new positions
+into one vector per file. Surviving rows keep their row IDs and sequence
+numbers, and earlier snapshots retain their original rows.
+
+A delete carries existing leaf and legacy Avro manifest references forward.
+If any matching data file is tracked in one of those manifests, or a legacy
+delete file would need to be retired, the entire commit fails.
+
+With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
+can retry over concurrent appends while all its targets are still tracked
+directly in the root. The delete applies to the rows it originally scanned.
+At the default serializable isolation level, rerun the transaction if another
+writer advances the snapshot. V4 copy-on-write deletes are currently unsupported.
 
 ## Tracking written data files
 

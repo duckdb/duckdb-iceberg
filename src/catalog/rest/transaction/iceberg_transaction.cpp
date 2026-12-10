@@ -520,21 +520,27 @@ void RemoveFilesBestEffort(ClientContext &context, FileSystem &fs, const vector<
 
 //! Own every newly allocated path from the moment staging starts, including partially written roots and leaves.
 struct StagedMetadataFiles {
+	StagedMetadataFiles(ClientContext &context, bool remove_on_failure, optional<bool> &published)
+	    : context(context), remove_on_failure(remove_on_failure), published(published) {
+		published = false;
+	}
+
 	ClientContext &context;
 	bool remove_on_failure;
+	optional<bool> &published;
 	vector<string> paths;
-	bool submitted = false;
 
-	void Discard() const {
-		if (remove_on_failure && !paths.empty()) {
-			RemoveFilesBestEffort(context, FileSystem::GetFileSystem(context), paths, "metadata file");
+	void RecordOutcome(const CommitResult &result) {
+		if (result.Success()) {
+			published = true;
+		} else if (result.IsDefiniteRejection()) {
+			published = false;
 		}
 	}
 
 	~StagedMetadataFiles() {
-		// After submission a transport failure can leave the outcome unknown.
-		if (!submitted) {
-			Discard();
+		if (published == false && remove_on_failure && !paths.empty()) {
+			RemoveFilesBestEffort(context, FileSystem::GetFileSystem(context), paths, "metadata file");
 		}
 	}
 };
@@ -689,7 +695,8 @@ void IcebergTransaction::Commit() {
 		DoSchemaDeletes(*temp_con_context);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		commit_state_unknown = CommitStateUnknown(error);
+		auto alter = GetAlterUpdate();
+		commit_state_unknown = alter && alter->published.has_value() ? *alter->published : CommitStateUnknown(error);
 		CleanupFiles();
 		DropCreatedTables();
 		temp_con.Rollback();
@@ -750,7 +757,7 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 	//! the first staged request and reused for every retry.
 	std::optional<IcebergRetryBackoff> backoff;
 	for (idx_t attempt = 0;; attempt++) {
-		StagedMetadataFiles metadata {context, catalog.attach_options.remove_files_on_delete, {}};
+		StagedMetadataFiles metadata(context, catalog.attach_options.remove_files_on_delete, alter_update.published);
 		auto transaction_info = StageMultiTableCommit(db, alter_update, context, metadata.paths);
 		if (transaction_info.request.table_changes.empty()) {
 			alter_update.updated_tables.clear();
@@ -761,13 +768,11 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 		}
 
 		auto transaction_json = RESTObjectToJSONString(transaction_info.request);
-		metadata.submitted = true;
+		alter_update.published.reset();
 		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json);
+		metadata.RecordOutcome(result);
 		if (result.Success()) {
 			return;
-		}
-		if (result.IsDefiniteRejection()) {
-			metadata.Discard();
 		}
 		if (!CommitIsRetryable(transaction_info.retryable, transaction_info.retry_config.num_retries, result,
 		                       attempt)) {
@@ -794,7 +799,7 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 	//! across retries for this single atomic request.
 	std::optional<IcebergRetryBackoff> backoff;
 	for (idx_t attempt = 0;; attempt++) {
-		StagedMetadataFiles metadata {context, catalog.attach_options.remove_files_on_delete, {}};
+		StagedMetadataFiles metadata(context, catalog.attach_options.remove_files_on_delete, alter_update.published);
 		auto table_transaction_info = StageSingleTableCommit(db, *table_info, context, metadata.paths);
 		if (!backoff) {
 			backoff.emplace(table_transaction_info.retry_config);
@@ -803,14 +808,12 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		D_ASSERT(table_change.identifier);
 		auto &identifier = *table_change.identifier;
 		auto transaction_json = ConstructTableUpdateJSON(table_change);
-		metadata.submitted = true;
+		alter_update.published.reset();
 		auto result =
 		    IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name, transaction_json);
+		metadata.RecordOutcome(result);
 		if (result.Success()) {
 			return;
-		}
-		if (result.IsDefiniteRejection()) {
-			metadata.Discard();
 		}
 		if (!CommitIsRetryable(table_transaction_info.retryable, table_transaction_info.retry_config.num_retries,
 		                       result, attempt)) {

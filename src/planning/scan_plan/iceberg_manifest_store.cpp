@@ -1,4 +1,5 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
+#include "core/deletes/iceberg_delete_file.hpp"
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
@@ -184,6 +185,15 @@ void IcebergManifestStore::LoadManifestList() {
 		auto sequence_number = context.transaction_data->scan_sequence_number;
 		for (auto &alter_p : context.transaction_data->alters) {
 			for (const auto &pending_manifest : alter_p.get().GetPendingManifests()) {
+				const auto &metadata = pending_manifest.GetMetadata();
+				if (metadata.format_version >= 4 && metadata.content == IcebergManifestContentType::DELETE) {
+					for (const auto &entry : pending_manifest.GetEntries()) {
+						const auto &file = entry.data_file;
+						pending_deletion_vectors[IcebergUtils::DeletePathKey(*file.referenced_data_file)] =
+						    make_shared_ptr<IcebergDeleteFile>(file);
+					}
+					continue;
+				}
 				auto manifest_list_entry =
 				    pending_manifest.CreateScanEntry(context.context, context.metadata, sequence_number);
 				auto content = pending_manifest.GetMetadata().content;

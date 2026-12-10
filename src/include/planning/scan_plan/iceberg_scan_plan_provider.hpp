@@ -48,7 +48,7 @@ public:
 	virtual vector<IcebergDeleteManifestHandle> GetDeleteIndexes(const vector<idx_t> &manifest_indexes) = 0;
 	//! Fill the view's next batch of files with resolved partition and lineage metadata.
 	//! When empty, WaitForDataFileBatch reports whether another batch can be consumed.
-	void GetDataFileBatch(IcebergDataFileScan &scan);
+	virtual void GetDataFileBatch(IcebergDataFileScan &scan);
 	virtual bool WaitForDataFileBatch(idx_t batch_idx) {
 		return false;
 	}
@@ -75,6 +75,7 @@ public:
 	ClientSideScanPlanProvider(IcebergScanPlanState &shared_state, IcebergScanPlanContext context);
 
 	void LoadManifestList() override DUCKDB_REQUIRES(store.lock);
+	void GetDataFileBatch(IcebergDataFileScan &scan) override;
 	void AppendParquetManifestMatches(const IcebergFilePruner &pruner, vector<bool> &matches) const override
 	    DUCKDB_REQUIRES(store.lock);
 	optional<idx_t> EstimateParquetRows(const IcebergTableFilters &filters, const vector<bool> &matches) const override

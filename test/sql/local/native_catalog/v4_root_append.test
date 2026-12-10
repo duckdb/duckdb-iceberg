@@ -155,7 +155,7 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.v4_append;
 [10, 20, 30, 40, 60]
 
 statement error
-DELETE FROM my_datalake.default.v4_append WHERE id=10;
+UPDATE my_datalake.default.v4_append SET id=11 WHERE id=10;
 ----
 not supported for Iceberg format-version 4
 

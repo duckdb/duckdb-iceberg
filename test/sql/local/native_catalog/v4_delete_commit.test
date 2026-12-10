@@ -1,0 +1,207 @@
+# name: test/sql/local/native_catalog/v4_delete_commit.test
+# description: V4 DELETE retries against concurrent appends, enforces isolation, and cleans up unpublished files
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Retry over an append that adds another matching row. Only the originally scanned rows are deleted.
+statement ok
+CREATE TABLE my_datalake.default.del_retry (id INT) WITH ('format-version'=4, 'write.delete.isolation-level'='snapshot');
+
+statement ok
+INSERT INTO my_datalake.default.del_retry VALUES (1), (2), (3);
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+DELETE FROM my_datalake.default.del_retry WHERE id <= 2;
+
+statement ok
+INSERT INTO my_datalake.default.del_retry VALUES (2);
+
+statement ok writer
+COMMIT;
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_retry ORDER BY id;
+----
+2	3	2
+3	2	1
+
+# Snapshot isolation cannot reapply a stale vector over a competing DELETE.
+statement ok writer
+BEGIN;
+
+statement ok writer
+DELETE FROM my_datalake.default.del_retry WHERE id = 3;
+
+statement ok
+DELETE FROM my_datalake.default.del_retry WHERE id = 3;
+
+statement error writer
+COMMIT;
+----
+conflicts with a concurrent commit
+
+query II
+SELECT id, (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.del_retry')) FROM my_datalake.default.del_retry;
+----
+2	4
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_retry));
+
+query I
+SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin');
+----
+2
+
+statement ok
+COMMIT;
+
+# A concurrent append can move the scanned file into a leaf. Recheck the layout on retry.
+statement ok writer
+BEGIN;
+
+statement ok writer
+DELETE FROM my_datalake.default.del_retry WHERE id=2;
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 0;
+
+statement ok
+INSERT INTO my_datalake.default.del_retry VALUES (7);
+
+statement error writer
+COMMIT;
+----
+tracked directly in the root manifest
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.del_retry;
+----
+[2, 7]
+
+statement ok
+RESET iceberg_root_manifest_max_inlined_data_files;
+
+statement ok
+CREATE TABLE my_datalake.default.del_serial (id INT) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.del_serial VALUES (1), (2);
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+DELETE FROM my_datalake.default.del_serial WHERE id=1;
+
+statement ok
+INSERT INTO my_datalake.default.del_serial VALUES (1);
+
+statement error writer
+COMMIT;
+----
+conflicts with a concurrent commit
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.del_serial;
+----
+[1, 1, 2]
+
+# An inline target can be deleted while carrying forward old Avro data and delete manifests.
+statement ok
+CREATE TABLE my_datalake.default.del_upgrade (id INT) WITH ('format-version'=3);
+
+statement ok
+INSERT INTO my_datalake.default.del_upgrade VALUES (1), (2);
+
+statement ok
+DELETE FROM my_datalake.default.del_upgrade WHERE id=1;
+
+statement ok
+ALTER TABLE my_datalake.default.del_upgrade SET ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.del_upgrade VALUES (3), (4);
+
+statement ok
+DELETE FROM my_datalake.default.del_upgrade WHERE id=3;
+
+statement error
+DELETE FROM my_datalake.default.del_upgrade WHERE id IN (2, 4);
+----
+tracked directly in the root manifest
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_upgrade ORDER BY id;
+----
+2	1	1
+4	3	3
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_upgrade));
+
+# The local failure removed the attempted Puffin file and root.
+query III
+SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.parquet')),
+	(SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
+	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
+----
+2	2	2
+
+statement ok
+COMMIT;
+
+# A 5xx after submission leaves publication uncertain. Preserve everything the submitted root references.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json_object('method','POST',
+	'path','/v1/transactions/commit','status',500,'body',json_object('error',json_object('message','publication unknown',
+	'type','CommitStateUnknownException','code',500))));
+----
+204
+
+statement error
+DELETE FROM my_datalake.default.del_upgrade WHERE id=4;
+----
+HTTP 500
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_upgrade));
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
+	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
+----
+3	3
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE my_datalake.default.del_cow (id INT) WITH ('format-version'=4, 'write.delete.mode'='copy-on-write');
+
+statement error
+EXPLAIN DELETE FROM my_datalake.default.del_cow WHERE id=1;
+----
+Copy-on-write DELETE is not supported for Iceberg format-version 4
