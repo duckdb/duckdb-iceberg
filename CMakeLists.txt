@@ -34,6 +34,10 @@ find_package(roaring CONFIG REQUIRED)
 # under src/.
 link_libraries(roaring::roaring roaring::roaring-headers
                roaring::roaring-headers-cpp)
+# Apache DataSketches (header-only, installed via vcpkg): the theta sketches of
+# table statistics files
+find_package(DataSketches CONFIG REQUIRED)
+link_libraries(datasketches)
 
 # Each directory under src/ contributes its sources as an OBJECT library and
 # appends them to ALL_OBJECT_FILES (see the per-directory CMakeLists.txt files).

@@ -1,0 +1,392 @@
+# name: test/sql/local/native_catalog/compute_table_stats_transaction.test
+# description: iceberg_compute_table_stats in a transaction: registered at commit, undone with its file on rollback or a rejected commit, refused after uncommitted table changes
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+require-env FILE_CLEANUP_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_transaction (id INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_transaction VALUES (1), (2), (3);
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction));
+
+statement ok
+SET VARIABLE statistics_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats'
+	FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction));
+
+# Rolled back: the file was written when the statement ran, and goes with the transaction
+statement ok
+BEGIN;
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction');
+
+query I
+SELECT count(*) FROM glob(getvariable('statistics_glob'));
+----
+1
+
+# The transaction sees its own statistics file
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction);
+----
+id	3
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('statistics_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction));
+----
+0	0
+
+# Uncommitted changes to the table: its new snapshot is not in the catalog, so there is nothing to register for.
+# The call is refused before it reads or writes anything: no file exists while the transaction is still open.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO my_datalake.default.compute_table_stats_transaction VALUES (4);
+
+statement error con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction');
+----
+has uncommitted changes in this transaction
+
+query I
+SELECT count(*) FROM glob(getvariable('statistics_glob'));
+----
+0
+
+statement ok con1
+ROLLBACK;
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('statistics_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction));
+----
+0	0
+
+# Reading the table first is not a change, and the statistics are registered when the transaction commits
+statement ok
+BEGIN;
+
+query I
+SELECT count(*) FROM my_datalake.default.compute_table_stats_transaction;
+----
+3
+
+statement ok
+SET VARIABLE committed_file = (
+	SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction'));
+
+statement ok
+COMMIT;
+
+query III
+SELECT statistics_path = getvariable('committed_file'), field_names[1], ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction);
+----
+true	id	3
+
+# A second call for the same snapshot in a transaction replaces the first: one statistics file is registered for the
+# snapshot, and the file of the first call, which nothing refers to any more, is removed when the second is staged
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_transaction_twice (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_transaction_twice VALUES (1, 'a'), (2, 'b');
+
+statement ok
+SET VARIABLE twice_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats' FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction_twice));
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice');
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice', columns => ['id']);
+
+# the transaction sees the statistics of the second call
+query I con1
+SELECT list(field_names[1]) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_twice);
+----
+[id]
+
+query I
+SELECT count(*) FROM glob(getvariable('twice_glob'));
+----
+1
+
+statement ok con1
+ROLLBACK;
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('twice_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_twice));
+----
+0	0
+
+# ... and the statistics of the second call are what a commit registers
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice');
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice', columns => ['id']);
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT (SELECT list(field_names[1]) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_twice)),
+	(SELECT count(*) FROM glob(getvariable('twice_glob')));
+----
+[id]	1
+
+# Two calls for one snapshot in one statement both return. The one staged last is registered and the file of the
+# other is removed; which of the two that is depends on the order in which they finish.
+statement ok
+SET VARIABLE twice_committed = (SELECT DISTINCT statistics_path FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_twice));
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice')
+	UNION ALL
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_twice', columns => ['id'])
+);
+----
+2
+
+# One file is registered, a new one; the file committed before is the only other one on storage
+query III
+SELECT count(DISTINCT statistics_path), bool_and(statistics_path != getvariable('twice_committed')),
+	(SELECT list_sort(list(file)) FROM glob(getvariable('twice_glob'))) =
+		list_sort([getvariable('twice_committed'), any_value(statistics_path)])
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_twice);
+----
+1	true	true
+
+# The statistics are computed for the snapshot the transaction reads, also when another writer has committed since
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.compute_table_stats_transaction;
+----
+3
+
+statement ok con2
+INSERT INTO my_datalake.default.compute_table_stats_transaction VALUES (4), (5);
+
+statement ok con1
+SET VARIABLE pinned_file = (
+	SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction'));
+
+query I con1
+SELECT parse_filename(getvariable('pinned_file')) LIKE
+	(SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction))::VARCHAR || '-%';
+----
+true
+
+statement ok con1
+COMMIT;
+
+statement ok
+SET VARIABLE second_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction)
+	WHERE snapshot_id != getvariable('first_snapshot'));
+
+query III
+SELECT statistics_snapshot_id = getvariable('first_snapshot'), field_names[1], ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction);
+----
+true	id	3
+
+# Two snapshots can be analysed in one transaction
+statement ok
+BEGIN;
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction',
+                                         snapshot_id => getvariable('first_snapshot'));
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction',
+                                         snapshot_id => getvariable('second_snapshot'));
+
+statement ok
+COMMIT;
+
+query II
+SELECT statistics_snapshot_id = getvariable('first_snapshot'), ndv
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction)
+ORDER BY ndv;
+----
+true	3
+false	5
+
+# A commit the catalog rejects. The transaction registers statistics for this table and for a second one, which
+# another writer drops before the commit; the commit of both tables fails as a whole.
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_transaction_dropped (id INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_transaction_dropped VALUES (1);
+
+statement ok
+SET VARIABLE dropped_statistics_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats'
+	FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction_dropped));
+
+statement ok
+SET VARIABLE files_before = (SELECT list(file ORDER BY file) FROM glob(getvariable('statistics_glob')));
+
+statement ok
+SET VARIABLE registered_before = (
+	SELECT list(statistics_path ORDER BY statistics_path)
+	FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction');
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_dropped');
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('statistics_glob'))) = len(getvariable('files_before')) + 1,
+	(SELECT count(*) FROM glob(getvariable('dropped_statistics_glob')));
+----
+true	1
+
+query I
+SELECT status BETWEEN 200 AND 299
+FROM iceberg_test_catalog_request('DELETE', '/v1/namespaces/default/tables/compute_table_stats_transaction_dropped', NULL);
+----
+true
+
+statement error
+COMMIT;
+----
+Conflict_409
+
+# The statistics of the table that still exists are as before, and the files the transaction wrote are removed
+query III
+SELECT (SELECT list(statistics_path ORDER BY statistics_path) = getvariable('registered_before')
+        FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction)),
+	(SELECT list(file ORDER BY file) = getvariable('files_before') FROM glob(getvariable('statistics_glob'))),
+	(SELECT count(*) FROM glob(getvariable('dropped_statistics_glob')));
+----
+true	true	0
+
+# Like the other changes to a table's metadata, registering statistics is not made again after a conflict. Next to an
+# append that loses to another writer's commit, the commit of the transaction fails as a whole: nothing is registered
+# and the statistics file is removed.
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_transaction_conflict (id INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_transaction_conflict VALUES (1), (2);
+
+statement ok
+SET VARIABLE conflict_statistics_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats' FROM iceberg_snapshots(my_datalake.default.compute_table_stats_transaction_conflict));
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_conflict');
+
+statement ok con1
+INSERT INTO my_datalake.default.compute_table_stats_transaction_conflict VALUES (3);
+
+query I
+SELECT count(*) FROM glob(getvariable('conflict_statistics_glob'));
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_transaction_conflict VALUES (4);
+
+statement error con1
+COMMIT;
+----
+Conflict_409
+
+query I
+SELECT id FROM my_datalake.default.compute_table_stats_transaction_conflict ORDER BY id;
+----
+1
+2
+4
+
+query II
+SELECT (SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_conflict)),
+	(SELECT count(*) FROM glob(getvariable('conflict_statistics_glob')));
+----
+0	0
+
+# A file that was written and then cannot be staged is removed. A transaction that dropped a table takes no table
+# update, which the call learns after it wrote its file.
+statement ok con1
+BEGIN;
+
+statement ok con1
+DROP TABLE my_datalake.default.compute_table_stats_transaction_twice;
+
+statement error con1
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_conflict');
+----
+mixes table updates with rename/drop requests
+
+query I
+SELECT count(*) FROM glob(getvariable('conflict_statistics_glob'));
+----
+0
+
+statement ok con1
+ROLLBACK;
+
+# A commit whose outcome is unknown: the catalog answers 500, the commit may have landed, and the file stays
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json_object(
+	'method', 'POST', 'path', '/v1/transactions/commit', 'status', 500,
+	'body', json_object('error', json_object('message', 'scripted', 'type', 'ScriptedException', 'code', 500))));
+----
+204
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_transaction_conflict');
+----
+HTTP 500
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+query II
+SELECT (SELECT count(*) FROM glob(getvariable('conflict_statistics_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_transaction_conflict));
+----
+1	0

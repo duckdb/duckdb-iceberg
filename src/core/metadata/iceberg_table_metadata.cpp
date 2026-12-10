@@ -6,6 +6,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
+#include "core/metadata/puffin/iceberg_theta_sketch.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
@@ -13,15 +14,12 @@
 
 namespace duckdb {
 
-//! Puffin blob type of a column's distinct-value sketch; the writer records the estimate in the 'ndv' property
-static constexpr const char *THETA_SKETCH_BLOB_TYPE = "apache-datasketches-theta-v1";
-static constexpr const char *NDV_PROPERTY = "ndv";
-
 optional<int64_t> IcebergStatisticsBlob::GetDistinctCount() const {
-	if (type != THETA_SKETCH_BLOB_TYPE || fields.size() != 1) {
+	//! The writer of a column's distinct-value sketch records its estimate in a property of the blob
+	if (type != IcebergThetaSketch::BLOB_TYPE || fields.size() != 1) {
 		return optional<int64_t>();
 	}
-	auto property = properties.find(NDV_PROPERTY);
+	auto property = properties.find(IcebergThetaSketch::NDV_PROPERTY);
 	if (property == properties.end()) {
 		return optional<int64_t>();
 	}
