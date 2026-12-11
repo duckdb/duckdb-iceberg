@@ -713,10 +713,15 @@ void IcebergTransaction::DoTableUpdates(IcebergTransactionAlterUpdate &alter_upd
 	CleanupExpiredSnapshotFiles(alter_update, context);
 
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
-	if (ic_catalog.attach_options.max_table_staleness_micros.IsValid()) {
-		for (auto &entry : alter_update.updated_tables) {
-			ic_catalog.table_request_cache.EvictIfCurrent(entry.second.get());
+	for (auto &entry : alter_update.updated_tables) {
+		auto &table = entry.second.get();
+		if (ic_catalog.attach_options.max_table_staleness_micros.IsValid()) {
+			ic_catalog.table_request_cache.EvictIfCurrent(table);
 		}
+		//! The shared table set is the second cache of this table's state. It outlives the transaction and serves
+		//! listings such as duckdb_columns(), which would otherwise keep showing the pre-commit schema until the
+		//! next lookup replaces the entry.
+		table.schema.tables.MarkStale(table.name);
 	}
 }
 
