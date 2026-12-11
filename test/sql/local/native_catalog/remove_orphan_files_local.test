@@ -167,3 +167,44 @@ statement error
 SELECT * FROM iceberg_remove_orphan_files('local_orphan_target', dry_run => true);
 ----
 'local_orphan_target' is not an Iceberg table
+
+# Names starting with '_' or '.' are never orphans: Delta logs (XTable, UniForm), Hadoop markers, checksums and
+# temporary files. A partition directory such as _col=1 is data.
+statement ok
+CREATE TABLE my_datalake.default.orphan_hidden_paths AS SELECT 1::INTEGER AS id;
+
+statement ok
+SET VARIABLE hidden_table_path = (
+	SELECT json_extract_string(body::JSON, '$.metadata.location')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/orphan_hidden_paths', NULL)
+);
+
+statement ok
+SET VARIABLE hidden_scanned_before = (
+	SELECT scanned_files FROM iceberg_remove_orphan_files('my_datalake.default.orphan_hidden_paths',
+		older_than => TIMESTAMP '2999-01-01', dry_run => true)
+);
+
+statement ok
+COPY (SELECT 1 AS p, 2 AS v) TO (getvariable('hidden_table_path') || '/_delta_log') (FORMAT CSV, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT 1 AS p, 2 AS v) TO (getvariable('hidden_table_path') || '/metadata/_tmp') (FORMAT CSV, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT 2 AS v) TO (getvariable('hidden_table_path') || '/data/.part.crc') (FORMAT CSV);
+
+statement ok
+COPY (SELECT 2 AS v) TO (getvariable('hidden_table_path') || '/data/_SUCCESS') (FORMAT CSV);
+
+statement ok
+COPY (SELECT 1 AS _col, 2 AS v) TO (getvariable('hidden_table_path') || '/data/part') (FORMAT CSV, PARTITION_BY (_col));
+
+# Files in hidden paths are skipped but still count as scanned: four hidden files and the _col=1 file.
+query TIIII
+SELECT error_code, len(orphan_file_locations), contains(orphan_file_locations[1], '_col=1'), deleted_file_count,
+	scanned_files - getvariable('hidden_scanned_before')
+FROM iceberg_remove_orphan_files('my_datalake.default.orphan_hidden_paths',
+	older_than => TIMESTAMP '2999-01-01', dry_run => true);
+----
+SUCCESS	1	true	0	5
