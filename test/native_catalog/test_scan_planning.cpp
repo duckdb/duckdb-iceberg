@@ -1618,7 +1618,7 @@ TEST_CASE("Iceberg preserves absolute URIs with extension-defined schemes", "[ic
 	auto file = descriptors[0].GetFile();
 	IcebergResolvedMetadata resolved(base.GetPath(), nullptr);
 	for (const auto &uri : {"cosn://bucket/metadata/manifest.avro", "custom://bucket/metadata/manifest.avro",
-	                       "s3://bucket/metadata/manifest.avro"}) {
+	                        "s3://bucket/metadata/manifest.avro"}) {
 		file.manifest_path = uri;
 		vector<IcebergManifestListEntry> files {IcebergManifestListEntry(file)};
 		IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), files, options, fs,
