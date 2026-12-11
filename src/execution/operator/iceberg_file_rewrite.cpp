@@ -13,7 +13,7 @@
 namespace duckdb {
 
 IcebergFileRewriteGlobalState::IcebergFileRewriteGlobalState(ClientContext &context, IcebergTable &table_info)
-    : IcebergInsertGlobalState(context, table_info.catalog.attach_options.remove_files_on_delete),
+    : IcebergInsertGlobalState(context, table_info.catalog.GetBackend().Capabilities().delete_written_files),
       table_info(table_info) {
 }
 

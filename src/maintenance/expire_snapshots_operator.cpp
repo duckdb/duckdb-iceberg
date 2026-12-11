@@ -23,14 +23,14 @@ vector<LogicalType> ExpireSnapshotsResultTypes() {
 }
 
 IcebergTable &LoadTransactionVisibleTable(ClientContext &context, const QualifiedName &table_name,
-                                          IcebergTransaction &transaction) {
+                                          IcebergCatalog &catalog, IcebergTransaction &transaction) {
 	auto &schema = LoadIcebergSchema(context, table_name, EXPIRE_SNAPSHOTS_NAME);
 	auto table_id = schema.GetEntryId(table_name.Name().GetIdentifierName());
 	auto transaction_state = transaction.GetLatestTableState(table_id);
 	if (!transaction_state) {
 		//! The first expiration access bypasses MAX_TABLE_STALENESS. Pin that
 		//! result even for a no-op so later calls do not mix in catalog state.
-		auto catalog_table = IcebergTable::CreatePlaceholder(transaction.GetCatalog(), schema, table_id.name);
+		auto catalog_table = IcebergTable::CreatePlaceholder(catalog, schema, table_id.name);
 		catalog_table->RefreshFromCatalog(context);
 		transaction_state = transaction.SetCatalogTableState(std::move(catalog_table));
 		//! Materialize the transaction-visible copy before planning. This honors
@@ -90,7 +90,7 @@ ExpireSnapshotsPlan ExecuteSnapshotExpiration(ClientContext &context, const Expi
 	//! statement reuses the pinned table instead of loading it again.
 	unique_lock<mutex> guard(transaction.table_update_lock);
 	//! Planning and staging must use the same transaction-visible table state.
-	auto &visible_table = LoadTransactionVisibleTable(context, input.table_name, transaction);
+	auto &visible_table = LoadTransactionVisibleTable(context, input.table_name, catalog, transaction);
 	if (visible_table.transaction_data) {
 		visible_table.transaction_data->VerifySnapshotExpirationAllowed();
 	}

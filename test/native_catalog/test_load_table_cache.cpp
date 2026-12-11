@@ -8,6 +8,8 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_request_executor.hpp"
+#include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/storage/authorization/sigv4.hpp"
@@ -67,8 +69,13 @@ struct LoadTableCacheTest {
 		return duckdb::Catalog::GetCatalog(*connection.context, Identifier("lake")).Cast<IcebergCatalog>();
 	}
 
+	//! The LoadTable cache and its ETags belong to the REST backend of the catalog
+	IcebergRestBackend &Rest() {
+		return IcebergRestBackend::Get(Catalog());
+	}
+
 	LoadTableResultCache &Cache() {
-		return Catalog().table_request_cache;
+		return Rest().table_request_cache;
 	}
 
 	IcebergTable &Table() {
@@ -89,8 +96,7 @@ struct LoadTableCacheTest {
 	void Publish(const string &version, const string &etag) {
 		Respond(etag, 200, "{\"config\":{\"test-version\":\"" + version + "\"}}");
 		auto publication = Cache().BeginLoad(key);
-		auto result =
-		    IcebergLoadTableRequest({"default"}, "t", publication.get()).Execute(*connection.context, Catalog());
+		auto result = IcebergLoadTableRequest({"default"}, "t", publication.get()).Execute(*connection.context, Rest());
 		REQUIRE_FALSE(result.error_);
 		REQUIRE(publication->TryPublish(std::move(result.result_), std::move(result.etag)));
 	}
@@ -116,36 +122,125 @@ struct LoadTableCacheTest {
 	DuckDB database;
 	string root;
 	Connection connection;
-	const IcebergEntryId key {{"default"}, "t"};
+	const IcebergEntryId key {IcebergNamespace({"default"}), "t"};
 };
 
 } // namespace
 
-TEST_CASE("Iceberg entry IDs preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
-	auto dotted_table = IcebergEntryId({"sales"}, "eu.orders");
-	auto dotted_namespace = IcebergEntryId({"sales.eu"}, "orders");
-	CHECK(dotted_table != dotted_namespace);
-	CHECK(dotted_table == IcebergEntryId({"sales"}, "eu.orders"));
-	CHECK(IcebergEntryId({}, "sales.orders") != IcebergEntryId({"sales"}, "orders"));
-	CHECK(IcebergEntryId({}, "orders") != IcebergEntryId({""}, "orders"));
+TEST_CASE("An uncached table lookup runs LoadTable on the request executor", "[iceberg_cache]") {
+	// Reuse the REST implementations of unrelated catalog operations. The table read itself only consults this value.
+	struct UncachedBackend : IcebergRestBackend {
+		explicit UncachedBackend(shared_ptr<const IcebergLoadedTable> table)
+		    : IcebergRestBackend(Identifier("uncached")), table(std::move(table)) {
+		}
+		optional_ptr<IcebergTableCache> GetTableCache() override {
+			return nullptr;
+		}
+		IcebergLoadTableOp::Result LoadTable(ClientContext &context, const IcebergEntryId &id) override {
+			if (id.ns.levels == vector<string> {"nested", "schema"} && id.name == "t") {
+				return table;
+			}
+			return IcebergCatalogError(IcebergCatalogStatus::NOT_FOUND, ErrorData(CatalogException("Missing table")));
+		}
+		shared_ptr<const IcebergLoadedTable> table;
+	};
 
-	auto nested = IcebergEntryId({"sales", "eu"}, "orders");
+	LoadTableCacheTest test;
+	auto &context = *test.connection.context;
+	auto &table = test.Table();
+	UncachedBackend backend(table.initialization_source);
+	IcebergRequestExecutor executor(context, backend);
+	shared_ptr<IcebergTableLoad> pending =
+	    backend.CreateTableLoad(IcebergEntryId(IcebergNamespace({"nested", "schema"}), "t"));
+	auto scheduled = executor.Schedule(IcebergLoadTableOp {pending});
+	auto result = executor.WaitAndTakeResult(*scheduled);
+	REQUIRE(result.Ok());
+	REQUIRE(result.value == backend.table);
+	auto reader = IcebergTable::CreatePlaceholder(test.Catalog(), table.schema, table.name);
+	reader->InitializeFromCatalogResponse(context, std::move(result.value), pending.get());
+	CHECK(reader->GetMetadataOwner() == table.GetMetadataOwner());
+	CHECK_FALSE(reader->initialization_source);
+
+	auto missing = backend.CreateTableLoad(IcebergEntryId(IcebergNamespace({"nested", "schema"}), "missing"));
+	CHECK(missing->Execute(context).Status() == IcebergCatalogStatus::NOT_FOUND);
+}
+
+TEST_CASE("A REST lookup publishes only a successfully initialized, current generation", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &context = *test.connection.context;
+	auto &table = test.Table();
+	auto reader = IcebergTable::CreatePlaceholder(test.Catalog(), table.schema, table.name);
+	auto load = test.Rest().CreateTableLoad(IcebergEntryId(IcebergNamespace({"default"}), "t"));
+	SECTION("The validator belongs to the load scheduled before the newer refresh") {
+		test.Respond("\"B\"", 200, R"({"config":{"test-version":"new"}})");
+		table.RefreshFromCatalog(context);
+		test.Respond("\"A\"", 304);
+		auto result = load->Execute(context);
+		REQUIRE(result.Ok());
+		REQUIRE(test.LastValidator().ToString() == "\"A\"");
+		reader->InitializeFromCatalogResponse(context, std::move(result.value), load.get());
+		CHECK(reader->config.at("test-version") == "old");
+		CHECK_FALSE(reader->initialization_source);
+	}
+	SECTION("An HTTP success can still fail to initialize the table") {
+		test.Respond("\"bad\"", 200, R"({"metadata":{"format-version":999}})");
+		auto result = load->Execute(context);
+		REQUIRE(result.Ok());
+		REQUIRE_THROWS_WITH(reader->InitializeFromCatalogResponse(context, std::move(result.value), load.get()),
+		                    Catch::Contains("format-version 999 is not supported"));
+	}
+	REQUIRE(table.initialization_source);
+	CHECK(test.Cache().BeginLoad(test.key)->cached_result.get() == table.initialization_source.get());
+}
+
+TEST_CASE("LoadTable cache entries preserve namespace levels and exact names", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &cache = test.Cache();
+	auto response = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(response);
+	const vector<IcebergEntryId> ids {
+	    {IcebergNamespace({"sales", "west"}), "orders"}, {IcebergNamespace({"sales\x1fwest"}), "orders"},
+	    {IcebergNamespace({"sales.west"}), "orders"},    {IcebergNamespace({"sales"}), "west.orders"},
+	    {IcebergNamespace({"sales"}), "WEST.orders"},    {IcebergNamespace(), "sales.west.orders"}};
+
+	vector<unique_ptr<LoadTableCachePublication>> pending;
+	for (const auto &id : ids) {
+		pending.push_back(cache.BeginLoad(id));
+	}
+	for (idx_t i = 0; i < ids.size(); i++) {
+		REQUIRE(pending[i]->TryPublish(response, std::to_string(i)));
+	}
+	cache.EvictIfCurrent(ids.front(), response.get());
+	CHECK_FALSE(cache.BeginLoad(ids.front())->cached_result);
+	for (idx_t i = 1; i < ids.size(); i++) {
+		CHECK(cache.BeginLoad(ids[i])->etag == std::to_string(i));
+	}
+}
+
+TEST_CASE("Iceberg table keys preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
+	auto table_key = [](vector<string> namespace_items, const string &table_name) {
+		return IcebergEntryId(IcebergNamespace(std::move(namespace_items)), table_name);
+	};
+	auto dotted_table = table_key({"sales"}, "eu.orders");
+	auto dotted_namespace = table_key({"sales.eu"}, "orders");
+	CHECK(dotted_table != dotted_namespace);
+	CHECK(dotted_table == table_key({"sales"}, "eu.orders"));
+	CHECK(table_key({}, "sales.orders") != table_key({"sales"}, "orders"));
+	CHECK(table_key({}, "orders") != table_key({""}, "orders"));
+
+	auto nested = table_key({"sales", "eu"}, "orders");
 	CHECK(nested != dotted_namespace);
-	CHECK(nested != IcebergEntryId({"eu", "sales"}, "orders"));
-	CHECK(nested != IcebergEntryId({"sales", "eu"}, "Orders"));
-	CHECK(nested != IcebergEntryId({"Sales", "eu"}, "orders"));
-	CHECK(IcebergEntryIdHash()(nested) == IcebergEntryIdHash()(IcebergEntryId({"sales", "eu"}, "orders")));
-	auto separator = IcebergAttachOptions().namespace_separator;
-	CHECK(nested != IcebergEntryId({"sales" + separator + "eu"}, "orders"));
-	CHECK(IcebergEntryId({"sales.eu", "west.co"}, "orders") != IcebergEntryId({"sales.eu\".\"west.co"}, "orders"));
+	auto separator = IcebergRestOptions().namespace_separator;
+	CHECK(nested != table_key({"sales" + separator + "eu"}, "orders"));
+	CHECK(table_key({"sales.eu", "west.co"}, "orders") != table_key({"sales.eu\".\"west.co"}, "orders"));
 }
 
 TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[iceberg_cache][iceberg_table_key]") {
 	LoadTableCacheTest test;
 	auto &catalog = test.Catalog();
 	auto &context = *test.connection.context;
-	auto &cache = catalog.table_request_cache;
-	catalog.attach_options.max_table_staleness_micros = 3600000000ULL;
+	auto &cache = test.Cache();
+	test.Rest().options.max_table_staleness_micros = 3600000000ULL;
 	auto first = cache.BeginLoad(test.key)->cached_result;
 	REQUIRE(first);
 	auto wire = first->result.Copy();
@@ -154,9 +249,9 @@ TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[i
 
 	auto sales = catalog.GetSchemas().MakeEntry(context, {"sales"});
 	IcebergTable table(catalog, *sales, "eu.orders", first);
-	auto table_id = table.GetEntryId();
-	auto other_key = IcebergEntryId({"sales.eu"}, "orders");
-	auto load = cache.BeginLoad(table_id);
+	auto table_key = table.GetEntryId();
+	auto other_key = IcebergEntryId(IcebergNamespace({"sales.eu"}), "orders");
+	auto load = cache.BeginLoad(table_key);
 	auto other_load = cache.BeginLoad(other_key);
 	REQUIRE(load->TryPublish(first, "\"A\""));
 	REQUIRE(other_load->TryPublish(second, "\"B\""));
@@ -166,11 +261,11 @@ TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[i
 		          [&](shared_ptr<const IcebergLoadTableResponse> cached) { response = std::move(cached); });
 		return response;
 	};
-	REQUIRE(lookup(table_id) == first);
+	REQUIRE(lookup(table_key) == first);
 	REQUIRE(lookup(other_key) == second);
 
 	cache.EvictIfCurrent(table);
-	CHECK_FALSE(lookup(table_id));
+	CHECK_FALSE(lookup(table_key));
 	CHECK(lookup(other_key) == second);
 }
 
@@ -197,7 +292,7 @@ TEST_CASE("LoadTable revalidation retains its response when the cache is replace
 
 	test.Respond("\"A\"", 304);
 	test.Query("CALL truncate_duckdb_logs()");
-	auto result = request.Execute(*test.connection.context, test.Catalog());
+	auto result = request.Execute(*test.connection.context, test.Rest());
 	REQUIRE(result.status_ == HTTPStatusCode::NotModified_304);
 	REQUIRE(result.result_);
 	REQUIRE(result.result_->result.config->at("test-version") == "old");
@@ -217,8 +312,7 @@ TEST_CASE("Superseded LoadTable revalidations cannot publish after a newer load 
 	auto first = test.Cache().BeginLoad(test.key);
 	auto second = test.Cache().BeginLoad(test.key);
 	test.Respond("\"A\"", 304);
-	auto result =
-	    IcebergLoadTableRequest({"default"}, "t", first.get()).Execute(*test.connection.context, test.Catalog());
+	auto result = IcebergLoadTableRequest({"default"}, "t", first.get()).Execute(*test.connection.context, test.Rest());
 
 	SECTION("The newer load is still pending") {
 		REQUIRE_FALSE(first->TryPublish(result.result_, "\"stale\""));
@@ -244,7 +338,7 @@ TEST_CASE("An evicted LoadTable response stays alive for its request but cannot 
 	test.Cache().EvictIfCurrent(table);
 
 	test.Respond("\"A\"", 304);
-	auto result = request.Execute(*test.connection.context, test.Catalog());
+	auto result = request.Execute(*test.connection.context, test.Rest());
 	REQUIRE(result.result_);
 	REQUIRE(result.result_->result.config->at("test-version") == "old");
 	REQUIRE_FALSE(publication->TryPublish(std::move(result.result_), std::move(result.etag)));
@@ -256,7 +350,7 @@ TEST_CASE("An evicted LoadTable response stays alive for its request but cannot 
 TEST_CASE("LoadTable refresh revalidates metadata while credential refresh remains unconditional", "[iceberg_cache]") {
 	LoadTableCacheTest test;
 	auto &table = test.Table();
-	test.Catalog().attach_options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
+	test.Rest().options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
 	test.Respond("\"A\"", 200, R"({"metadata":{"location":"s3://test/t"},
 	    "config":{"s3.region":"us-east-1","s3.session-token":"EXPIRED_TOKEN","s3.session-token-expires-at-ms":"1"}})");
 	table.RefreshFromCatalog(*test.connection.context);
@@ -278,11 +372,12 @@ TEST_CASE("LoadTable refresh revalidates metadata while credential refresh remai
 	REQUIRE(prepared.config->options.at("session_token").ToString() == "EXPIRED_TOKEN");
 	REQUIRE(prepared.config->options.at("expires_at").ToString() == "1");
 
-	test.Catalog().supported_urls.erase("GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials");
+	test.Rest().supported_urls.erase("GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials");
 	test.Respond("\"B\"", 200, R"({"config":{"s3.region":"us-east-1","s3.access-key-id":"NEW_CONFIG_KEY"},
 	    "storage-credentials":[{"prefix":"s3://test/","config":{"s3.access-key-id":"NEW_SCOPED_KEY"}}]})");
 	test.Query("CALL truncate_duckdb_logs()");
-	auto credentials = IRCAPI::GetTableCredentials(*test.connection.context, test.Catalog(), table.schema, table.name);
+	auto credentials =
+	    IRCAPI::GetTableCredentials(*test.connection.context, test.Rest(), table.schema.namespace_items, table.name);
 	REQUIRE_FALSE(credentials.error_);
 	REQUIRE(credentials.result_.config);
 	REQUIRE(credentials.result_.config->at("s3.access-key-id") == "NEW_CONFIG_KEY");
@@ -303,8 +398,9 @@ TEST_CASE("LoadTable refresh revalidates metadata while credential refresh remai
 	REQUIRE(test.LastValidator().IsNull());
 
 	test.Respond("\"B\"", 304);
-	REQUIRE_THROWS_WITH(IRCAPI::GetTableCredentials(*test.connection.context, test.Catalog(), table.schema, table.name),
-	                    Catch::Contains("HTTP 304 without a cached response"));
+	REQUIRE_THROWS_WITH(
+	    IRCAPI::GetTableCredentials(*test.connection.context, test.Rest(), table.schema.namespace_items, table.name),
+	    Catch::Contains("HTTP 304 without a cached response"));
 }
 
 TEST_CASE("Parsed LoadTable generations survive replacement and rejected publication", "[iceberg_cache]") {
@@ -319,7 +415,7 @@ TEST_CASE("Parsed LoadTable generations survive replacement and rejected publica
 
 	test.Respond("\"rotated\"", 304);
 	auto unchanged =
-	    IcebergLoadTableRequest({"default"}, "t", first.get()).Execute(*test.connection.context, test.Catalog());
+	    IcebergLoadTableRequest({"default"}, "t", first.get()).Execute(*test.connection.context, test.Rest());
 	REQUIRE(unchanged.result_ == response);
 	REQUIRE(unchanged.result_->GetMetadata(*test.connection.context, table) == parsed);
 	REQUIRE(first->TryPublish(unchanged.result_, unchanged.etag));
@@ -340,7 +436,7 @@ TEST_CASE("Parsed LoadTable generations survive replacement and rejected publica
 		REQUIRE_FALSE(empty->cached_result);
 	}
 	test.Respond("\"late\"", 304);
-	auto old = request.Execute(*test.connection.context, test.Catalog());
+	auto old = request.Execute(*test.connection.context, test.Rest());
 	REQUIRE(old.result_ == response);
 	REQUIRE(old.result_->GetMetadata(*test.connection.context, table) == parsed);
 	REQUIRE_FALSE(late->TryPublish(old.result_, old.etag));
@@ -358,7 +454,7 @@ TEST_CASE("Staleness reads and table copies share metadata until a writer detach
 	REQUIRE(transaction_copy.GetMetadataOwner() == parsed);
 
 	// The existing entry has no staleness expiry; republish it with a configured lifetime.
-	test.Catalog().attach_options.max_table_staleness_micros = 3600000000ULL;
+	test.Rest().options.max_table_staleness_micros = 3600000000ULL;
 	auto publication = test.Cache().BeginLoad(test.key);
 	REQUIRE(publication->TryPublish(publication->cached_result, publication->etag));
 	auto reader = IcebergTable::CreatePlaceholder(test.Catalog(), table.schema, table.name);
@@ -385,8 +481,8 @@ TEST_CASE("Staleness reads and table copies share metadata until a writer detach
 TEST_CASE("Authoritative metadata fallback does not poison a parsed generation", "[iceberg_cache]") {
 	LoadTableCacheTest test;
 	auto &table = test.Table();
-	test.Catalog().attach_options.use_metadata_location = true;
-	auto wire = table.initialization_source->result.Copy();
+	test.Rest().options.use_metadata_location = true;
+	auto wire = table.initialization_source->Cast<IcebergLoadTableResponse>().result.Copy();
 	const auto path = test.root + "/authoritative.metadata.json";
 	wire.metadata_location = path;
 	auto response = make_shared_ptr<const IcebergLoadTableResponse>(std::move(wire));
@@ -400,7 +496,7 @@ TEST_CASE("Authoritative metadata fallback does not poison a parsed generation",
 	REQUIRE(fallback->GetTableProperty("owner-test").empty());
 	REQUIRE(response->GetMetadata(*test.connection.context, table) == from_file);
 	// A different response generation with no authoritative location must use its embedded metadata.
-	auto embedded_wire = table.initialization_source->result.Copy();
+	auto embedded_wire = table.initialization_source->Cast<IcebergLoadTableResponse>().result.Copy();
 	embedded_wire.metadata_location.reset();
 	auto embedded = make_shared_ptr<const IcebergLoadTableResponse>(std::move(embedded_wire));
 	REQUIRE(embedded->GetMetadata(*test.connection.context, table) != from_file);
@@ -409,7 +505,7 @@ TEST_CASE("Authoritative metadata fallback does not poison a parsed generation",
 
 TEST_CASE("An interrupted metadata reload preserves a committed snapshot expiration", "[iceberg_cache]") {
 	LoadTableCacheTest test;
-	test.Catalog().attach_options.use_metadata_location = true;
+	test.Rest().options.use_metadata_location = true;
 	test.Query("ROLLBACK");
 	test.Query("SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL)");
 	test.Query("INSERT INTO lake.default.t VALUES (2)");
@@ -441,7 +537,8 @@ TEST_CASE("An interrupted metadata reload preserves a committed snapshot expirat
 TEST_CASE("Concurrent readers share one parsed payload and release superseded generations", "[iceberg_cache]") {
 	LoadTableCacheTest test;
 	auto &table = test.Table();
-	auto response = make_shared_ptr<const IcebergLoadTableResponse>(table.initialization_source->result.Copy());
+	auto response = make_shared_ptr<const IcebergLoadTableResponse>(
+	    table.initialization_source->Cast<IcebergLoadTableResponse>().result.Copy());
 	test.Cache().SetOrOverwrite(test.key, response);
 	weak_ptr<const IcebergLoadTableResponse> response_lifetime(response);
 	Connection left(test.database);
@@ -484,7 +581,8 @@ TEST_CASE("Concurrent readers share one parsed payload and release superseded ge
 	REQUIRE(readers[0] == readers[1]);
 	REQUIRE(readers[0] != table.GetMetadataOwner());
 	weak_ptr<const IcebergTableMetadata> parsed_lifetime(readers[0]);
-	test.Cache().SetOrOverwrite(test.key, table.initialization_source);
+	test.Cache().SetOrOverwrite(test.key, shared_ptr_cast<const IcebergLoadedTable, const IcebergLoadTableResponse>(
+	                                          table.initialization_source));
 	response.reset();
 	REQUIRE(response_lifetime.expired());
 	REQUIRE_FALSE(parsed_lifetime.expired());
@@ -527,7 +625,8 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 				LoadTableCacheTest test;
 				auto &schema = test.Table().schema;
 				auto &catalog = test.Catalog();
-				catalog.attach_options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
+				auto &rest = test.Rest();
+				rest.options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
 				const auto location = scheme + "://container@account.dfs.core.windows.net/t";
 				const string expired = "se=2000-01-01T00%3A00%3A00Z&sig=expired";
 				const string fresh = "se=2999-01-01T00%3A00%3A00Z&sig=fresh";
@@ -545,7 +644,7 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 
 				// Seed an old cached response whose SAS has expired, without a timing-dependent sleep.
 				respond(expired);
-				auto initial = IcebergLoadTableRequest({"default"}, "t").Execute(*test.connection.context, catalog);
+				auto initial = IcebergLoadTableRequest({"default"}, "t").Execute(*test.connection.context, rest);
 				REQUIRE_FALSE(initial.error_);
 				auto publication = test.Cache().BeginLoad(test.key);
 				REQUIRE(publication->TryPublish(initial.result_, initial.etag));
@@ -559,7 +658,7 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 				test.Query("CALL truncate_duckdb_logs()");
 				auto reload = test.Cache().BeginLoad(test.key);
 				REQUIRE_THROWS_WITH(
-				    IcebergLoadTableRequest({"default"}, "t", reload.get()).Execute(*test.connection.context, catalog),
+				    IcebergLoadTableRequest({"default"}, "t", reload.get()).Execute(*test.connection.context, rest),
 				    Catch::Contains("HTTP 304 without a cached response to revalidate"));
 				REQUIRE(test.LastValidator().IsNull());
 
@@ -567,7 +666,7 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 				respond(fresh);
 				test.Query("CALL truncate_duckdb_logs()");
 				auto result =
-				    IcebergLoadTableRequest({"default"}, "t", reload.get()).Execute(*test.connection.context, catalog);
+				    IcebergLoadTableRequest({"default"}, "t", reload.get()).Execute(*test.connection.context, rest);
 				REQUIRE_FALSE(result.error_);
 				REQUIRE(result.status_ == HTTPStatusCode::OK_200);
 				REQUIRE(test.LastValidator().IsNull());
@@ -578,12 +677,12 @@ TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[ic
 				REQUIRE(reload->TryPublish(result.result_, result.etag));
 
 				// With user-managed credentials, the Azure metadata remains safe to revalidate.
-				catalog.attach_options.access_mode = IRCAccessDelegationMode::NONE;
+				rest.options.access_mode = IRCAccessDelegationMode::NONE;
 				test.Respond("\"A\"", 304);
 				test.Query("CALL truncate_duckdb_logs()");
 				auto metadata_only = test.Cache().BeginLoad(test.key);
 				auto unchanged = IcebergLoadTableRequest({"default"}, "t", metadata_only.get())
-				                     .Execute(*test.connection.context, catalog);
+				                     .Execute(*test.connection.context, rest);
 				REQUIRE(unchanged.status_ == HTTPStatusCode::NotModified_304);
 				REQUIRE(unchanged.result_ == result.result_);
 				REQUIRE(test.LastValidator().ToString() == "\"A\"");
@@ -598,7 +697,7 @@ TEST_CASE("Orphan cleanup installs credentials from the caller in the I/O transa
 	test.Query("CREATE SECRET signer (TYPE s3, KEY_ID 'source-key', SECRET 'test', REGION 'eu-west-1')");
 	test.Query("CREATE SECRET proxy (TYPE http, HTTP_PROXY 'http://source-proxy:8080')");
 
-	IcebergAttachOptions options;
+	IcebergRestOptions options;
 	options.access_mode = IRCAccessDelegationMode::VENDED_CREDENTIALS;
 	string endpoint;
 	SECTION("Glue takes its region from the caller's signing secret") {
@@ -611,7 +710,12 @@ TEST_CASE("Orphan cleanup installs credentials from the caller in the I/O transa
 		endpoint = "s3.us-east-1.amazonaws.com";
 	}
 	auto &db = test.Catalog().GetAttached();
-	IcebergCatalog catalog(db, AccessMode::READ_WRITE, make_uniq<SIGV4Authorization>(db, "signer"), options, {});
+	auto backend = make_uniq<IcebergRestBackend>(Identifier("lake"));
+	backend->auth_handler = make_uniq<SIGV4Authorization>(db, "signer");
+	backend->options = options;
+	backend->Configure(*test.connection.context, rest_api_objects::CatalogConfig());
+	IcebergAttachOptions attach_options;
+	IcebergCatalog catalog(db, AccessMode::READ_WRITE, attach_options, {}, std::move(backend));
 	IcebergTable table(catalog, original.schema, original.name, original.GetMetadataOwner());
 	Connection io(test.database);
 	io.BeginTransaction();

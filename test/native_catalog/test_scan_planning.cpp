@@ -18,6 +18,7 @@
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_rest_backend.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
@@ -181,8 +182,9 @@ TEST_CASE("Iceberg server scan planning propagates internal request errors", "[i
 	auto bound = test.Bind();
 	auto &planner = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
 	auto &catalog = Catalog::GetCatalog(*test.connection.context, Identifier("lake")).Cast<IcebergCatalog>();
-	catalog.supported_urls.insert(IcebergServerSideScanPlanning::PLAN_ENDPOINT);
-	catalog.auth_handler = make_uniq<FailingPlanRequest>(catalog.GetAttached(), IcebergAuthorizationType::NONE);
+	auto &rest = IcebergRestBackend::Get(catalog);
+	rest.supported_urls.insert(IcebergServerSideScanPlanning::PLAN_ENDPOINT);
+	rest.auth_handler = make_uniq<FailingPlanRequest>(catalog.GetAttached(), IcebergAuthorizationType::NONE);
 
 	try {
 		planner.GetScanTask(0);

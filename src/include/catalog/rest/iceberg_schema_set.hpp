@@ -7,6 +7,7 @@
 #include "duckdb/common/thread_annotation.hpp"
 #include "duckdb/common/vector.hpp"
 
+#include "catalog/iceberg_catalog_types.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog_entry/schema/iceberg_schema_entry.hpp"
 
@@ -38,7 +39,7 @@ public:
 	Catalog &catalog;
 
 private:
-	void ApplyListResult(IcebergTransaction &transaction, IcebergListSchemasResult schemas) DUCKDB_REQUIRES(entry_lock);
+	void ApplyListResult(IcebergTransaction &transaction, vector<IcebergNamespace> schemas) DUCKDB_REQUIRES(entry_lock);
 	annotated_mutex entry_lock;
 	unordered_map<string, shared_ptr<IcebergSchemaEntry>> entries DUCKDB_GUARDED_BY(entry_lock);
 	//! Includes implicit ancestors without making them visible in a listing or sharing uncommitted schema contents.

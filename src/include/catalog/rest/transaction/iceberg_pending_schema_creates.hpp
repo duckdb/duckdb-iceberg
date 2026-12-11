@@ -35,6 +35,7 @@ public:
 		return entry->second.entry.get();
 	}
 
+	//! The entry of a pending create, shared; nullptr if 'name' isn't created by the transaction
 	shared_ptr<IcebergSchemaEntry> GetSharedEntry(const string &name) const {
 		auto entry = schemas.find(name);
 		if (entry == schemas.end()) {

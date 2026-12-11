@@ -13,6 +13,7 @@
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "rest_catalog/objects/list.hpp"
@@ -44,13 +45,14 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	auto &ic_schema = bind_data.ic_schema;
 	auto &ic_table_entry = bind_data.table_entry;
 
+	auto &rest = IcebergRestBackend::Get(ic_catalog);
 	auto url_builder =
-	    IRCAPI::GetTableEndpoint(ic_catalog, ic_schema.namespace_items, ic_table_entry.name.GetIdentifierName());
+	    IRCAPI::GetTableEndpoint(rest, ic_schema.namespace_items, ic_table_entry.name.GetIdentifierName());
 
 	HTTPHeaders headers(*context.db);
-	APIUtils::AddAccessDelegationHeader(headers, ic_catalog.attach_options.access_mode);
+	APIUtils::AddAccessDelegationHeader(headers, rest.options.access_mode);
 	unique_ptr<HTTPResponse> response =
-	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+	    rest.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	if (!response->Success()) {
 		throw IOException("GET request to '%s' failed with status %s: %s", url_builder.GetURLEncoded(),
 		                  EnumUtil::ToString(response->status), response->body);
@@ -69,7 +71,10 @@ static unique_ptr<FunctionData> IcebergLoadTableResponseBind(ClientContext &cont
 		throw InvalidInputException("'%s' is not a table", input_string);
 	}
 	auto &table = catalog_entry->Cast<TableCatalogEntry>();
-	if (table.catalog.GetCatalogType() != "iceberg") {
+	auto rest = table.catalog.GetCatalogType() == "iceberg"
+	                ? table.catalog.Cast<IcebergCatalog>().GetBackend().TryCast<IcebergRestBackend>()
+	                : nullptr;
+	if (!rest) {
 		throw InvalidInputException("Table '%s' is not an Iceberg REST catalog table", input_string);
 	}
 
