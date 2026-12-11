@@ -23,6 +23,7 @@
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
@@ -1599,6 +1600,34 @@ TEST_CASE("Iceberg delete manifests are read by waiting threads and by async thr
 	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(single_data_file ? 6 : 12));
 	// Both read tasks ran at once: the second on the thread that waits for the load, or on an async thread.
 	REQUIRE(overlapping_opens == 2);
+}
+
+TEST_CASE("Iceberg preserves absolute URIs with extension-defined schemes", "[iceberg_planning]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (id INTEGER)");
+	Query(test.connection, "INSERT INTO lake.default.t VALUES (1)");
+	auto bound = test.Bind();
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &context = *test.connection.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	vector<IcebergManifestListEntry> descriptors;
+	IcebergManifestList::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
+	REQUIRE_FALSE(descriptors.empty());
+	auto options = base.GetOptions();
+	options.allow_moved_paths = false;
+	auto file = descriptors[0].GetFile();
+	IcebergResolvedMetadata resolved(base.GetPath(), nullptr);
+	for (const auto &uri : {"cosn://bucket/metadata/manifest.avro", "custom://bucket/metadata/manifest.avro",
+	                        "s3://bucket/metadata/manifest.avro"}) {
+		file.manifest_path = uri;
+		vector<IcebergManifestListEntry> files {IcebergManifestListEntry(file)};
+		IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), files, options, fs,
+		                                 base.GetPath(), nullptr, {0});
+		REQUIRE(StringUtil::Contains(ManifestCacheKey(info, 0), uri));
+		REQUIRE(resolved.ResolveStatisticsPath(uri, options, fs) == uri);
+	}
+	REQUIRE(resolved.ResolveStatisticsPath("metadata/stats.puffin", options, fs) ==
+	        fs.JoinPath(base.GetPath(), "metadata/stats.puffin"));
 }
 
 TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction", "[iceberg_planning]") {

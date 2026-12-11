@@ -363,7 +363,7 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 
 string IcebergResolvedMetadata::ResolveStatisticsPath(const string &path, const IcebergOptions &options,
                                                       FileSystem &fs) const {
-	if (!FileSystem::IsRemoteFile(path) && !StringUtil::StartsWith(path, "/") && !fs.IsPathAbsolute(path)) {
+	if (Path::FromString(path).IsLocal() && !StringUtil::StartsWith(path, "/") && !fs.IsPathAbsolute(path)) {
 		return fs.JoinPath(table_location, path);
 	}
 	return options.allow_moved_paths ? IcebergUtils::GetFullPath(table_location, path, fs) : path;
