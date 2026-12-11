@@ -37,6 +37,8 @@ public:
 	unique_ptr<LocalTableFunctionState> InitializeLocal(ExecutionContext &context);
 	//! Produces one chunk, or false when this worker has exhausted its scanner.
 	bool Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output);
+	//! Adds metrics of the scan for this worker.
+	void GetMetrics(ClientContext &context, LocalTableFunctionState &local, OperatorMetrics &metrics);
 
 private:
 	//! Reverse destruction order releases the global scanner before bind data and
@@ -50,6 +52,8 @@ private:
 	//! Descriptor filters are added to a private copy of the invocation's table filters.
 	unique_ptr<TableFilterSet> filters;
 	unique_ptr<GlobalTableFunctionState> global;
+	//! Metrics of the task executor
+	idx_t reported_row_groups_to_scan = 0;
 };
 
 } // namespace duckdb
