@@ -1,0 +1,323 @@
+# name: test/sql/local/native_catalog/manifest_merge_selective_read.test
+# description: Commit-time manifest merge selectively reads only merge-candidate manifests in a single parallel AvroScan batch
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+SET iceberg_enable_manifest_cache=false;
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+statement ok
+CREATE MACRO merge_avro_scan_stats() AS TABLE
+SELECT
+	count(*) AS avro_scan_calls,
+	coalesce(sum(try_cast(regexp_extract(message, 'manifest_parses=(\d+)', 1) AS BIGINT)), 0) AS manifest_parses
+FROM duckdb_logs()
+WHERE type = 'Iceberg' AND message LIKE 'Iceberg metadata phase=manifest_parse scope=avro_scan%';
+
+statement ok
+CREATE MACRO merge_cache_stats() AS TABLE
+SELECT
+	coalesce(sum(try_cast(regexp_extract(message, 'parsed_manifest_hits=(\d+)', 1) AS BIGINT)), 0) AS hits,
+	coalesce(sum(try_cast(regexp_extract(message, 'parsed_manifest_misses=(\d+)', 1) AS BIGINT)), 0) AS misses
+FROM duckdb_logs()
+WHERE type = 'Iceberg' AND message LIKE 'Iceberg metadata phase=manifest_cache scope=avro_scan%';
+
+# =============================================================================
+# 1. Single-schema medium manifests (< target) that cannot pack a min-count bin -> 0 reads
+# =============================================================================
+statement ok
+CREATE TABLE my_datalake.default.merge_medium (id INTEGER)
+WITH ('commit.manifest.min-count-to-merge' = '4', 'commit.manifest.target-size-bytes' = '8000');
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.merge_medium VALUES ({i});
+
+endloop
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_medium) ORDER BY sequence_number DESC LIMIT 1);
+
+query I
+SELECT bool_and(manifest_length < 8000) FROM read_avro(getvariable('ml'));
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+INSERT INTO my_datalake.default.merge_medium VALUES (5);
+
+query II
+FROM merge_avro_scan_stats();
+----
+0	0
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_medium) ORDER BY sequence_number DESC LIMIT 1);
+
+query II
+SELECT (SELECT count(*) FROM read_avro(getvariable('ml'))), (SELECT count(*) FROM my_datalake.default.merge_medium);
+----
+6	6
+
+statement ok
+DROP TABLE my_datalake.default.merge_medium;
+
+# =============================================================================
+# 2. Single-schema mixed large/small -> 1 batch scan reading only small manifests
+# =============================================================================
+statement ok
+CREATE TABLE my_datalake.default.merge_mixed (part INTEGER, id INTEGER)
+PARTITIONED BY (part) WITH ('commit.manifest-merge.enabled' = 'false');
+
+loop i 0 2
+
+statement ok
+INSERT INTO my_datalake.default.merge_mixed SELECT range, {i} FROM range(500);
+
+endloop
+
+loop i 0 3
+
+statement ok
+INSERT INTO my_datalake.default.merge_mixed VALUES (0, 1000 + {i});
+
+endloop
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_mixed) ORDER BY sequence_number DESC LIMIT 1);
+
+query III
+SELECT
+	count(*) FILTER (WHERE manifest_length >= 12000),
+	count(*) FILTER (WHERE manifest_length < 12000),
+	sum(manifest_length) FILTER (WHERE manifest_length < 12000) <= 12000
+FROM read_avro(getvariable('ml'));
+----
+2	3	true
+
+statement ok
+ALTER TABLE my_datalake.default.merge_mixed
+SET ('commit.manifest-merge.enabled' = 'true',
+     'commit.manifest.min-count-to-merge' = '3',
+     'commit.manifest.target-size-bytes' = '12000');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+INSERT INTO my_datalake.default.merge_mixed VALUES (0, 2000);
+
+query II
+FROM merge_avro_scan_stats();
+----
+1	3
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_mixed) ORDER BY sequence_number DESC LIMIT 1);
+
+# 2 large untouched + 1 merged (3 small) + 1 new = 4 manifests
+query II
+SELECT (SELECT count(*) FROM read_avro(getvariable('ml'))), (SELECT count(*) FROM my_datalake.default.merge_mixed);
+----
+4	1004
+
+statement ok
+DROP TABLE my_datalake.default.merge_mixed;
+
+# =============================================================================
+# 3. Single-schema LOOKBACK=1 barrier ([1 small, 1 large, 1 small], min-count=2) -> 0 reads
+# =============================================================================
+statement ok
+CREATE TABLE my_datalake.default.merge_barrier (part INTEGER, id INTEGER)
+PARTITIONED BY (part) WITH ('commit.manifest-merge.enabled' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.merge_barrier VALUES (0, 1);
+
+statement ok
+INSERT INTO my_datalake.default.merge_barrier SELECT range, 100 FROM range(500);
+
+statement ok
+INSERT INTO my_datalake.default.merge_barrier VALUES (0, 2);
+
+statement ok
+ALTER TABLE my_datalake.default.merge_barrier
+SET ('commit.manifest-merge.enabled' = 'true',
+     'commit.manifest.min-count-to-merge' = '2',
+     'commit.manifest.target-size-bytes' = '12000');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+INSERT INTO my_datalake.default.merge_barrier VALUES (0, 3);
+
+query II
+FROM merge_avro_scan_stats();
+----
+0	0
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_barrier) ORDER BY sequence_number DESC LIMIT 1);
+
+query II
+SELECT (SELECT count(*) FROM read_avro(getvariable('ml'))), (SELECT count(*) FROM my_datalake.default.merge_barrier);
+----
+4	503
+
+statement ok
+DROP TABLE my_datalake.default.merge_barrier;
+
+# =============================================================================
+# 4. Multi-schema LOOKBACK=1 barrier: a large manifest must still split two small ones
+# =============================================================================
+statement ok
+CREATE TABLE my_datalake.default.merge_multi_barrier (part INTEGER, id INTEGER)
+PARTITIONED BY (part) WITH ('commit.manifest-merge.enabled' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.merge_multi_barrier VALUES (0, 0);
+
+statement ok
+ALTER TABLE my_datalake.default.merge_multi_barrier ADD COLUMN extra INTEGER;
+
+statement ok
+INSERT INTO my_datalake.default.merge_multi_barrier VALUES (0, 1, 10);
+
+statement ok
+INSERT INTO my_datalake.default.merge_multi_barrier SELECT range, 100, 1000 FROM range(500);
+
+statement ok
+INSERT INTO my_datalake.default.merge_multi_barrier VALUES (0, 2, 20);
+
+statement ok
+ALTER TABLE my_datalake.default.merge_multi_barrier
+SET ('commit.manifest-merge.enabled' = 'true',
+     'commit.manifest.min-count-to-merge' = '2',
+     'commit.manifest.target-size-bytes' = '12000');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+INSERT INTO my_datalake.default.merge_multi_barrier VALUES (0, 3, 30);
+
+query II
+FROM merge_avro_scan_stats();
+----
+1	4
+
+statement ok
+SET VARIABLE ml = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.merge_multi_barrier) ORDER BY sequence_number DESC LIMIT 1);
+
+query II
+SELECT (SELECT count(*) FROM read_avro(getvariable('ml'))), (SELECT count(*) FROM my_datalake.default.merge_multi_barrier);
+----
+5	504
+
+statement ok
+DROP TABLE my_datalake.default.merge_multi_barrier;
+
+# =============================================================================
+# 5. Parsed-manifest cache reuse (full & partial hits) with concurrent threads
+# =============================================================================
+statement ok
+SET threads=4;
+
+statement ok
+SET iceberg_enable_manifest_cache=true;
+
+statement ok
+CREATE TABLE my_datalake.default.merge_cache (id INTEGER)
+WITH ('commit.manifest-merge.enabled' = 'false');
+
+loop i 1 4
+
+statement ok
+INSERT INTO my_datalake.default.merge_cache VALUES ({i});
+
+endloop
+
+# Warm cache via SELECT (sum scans data manifests; count(*) uses metadata)
+query I
+SELECT sum(id) FROM my_datalake.default.merge_cache;
+----
+6
+
+statement ok
+ALTER TABLE my_datalake.default.merge_cache
+SET ('commit.manifest-merge.enabled' = 'true',
+     'commit.manifest.min-count-to-merge' = '3',
+     'commit.manifest.target-size-bytes' = '8388608');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Full cache hit: 3 hits, 0 parses
+statement ok
+INSERT INTO my_datalake.default.merge_cache VALUES (4);
+
+query II
+FROM merge_avro_scan_stats();
+----
+1	0
+
+query II
+FROM merge_cache_stats();
+----
+3	0
+
+# Warm the 2 current manifests (1 merged + 1 new), then add 1 uncached manifest -> 2 hits + 1 miss
+query I
+SELECT sum(id) FROM my_datalake.default.merge_cache;
+----
+10
+
+statement ok
+ALTER TABLE my_datalake.default.merge_cache SET ('commit.manifest-merge.enabled' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.merge_cache VALUES (5);
+
+statement ok
+ALTER TABLE my_datalake.default.merge_cache SET ('commit.manifest-merge.enabled' = 'true');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+INSERT INTO my_datalake.default.merge_cache VALUES (6);
+
+query II
+FROM merge_avro_scan_stats();
+----
+1	1
+
+query II
+FROM merge_cache_stats();
+----
+2	1
+
+query I
+SELECT sum(id) FROM my_datalake.default.merge_cache;
+----
+21
+
+statement ok
+DROP TABLE my_datalake.default.merge_cache;
+
+statement ok
+RESET threads;
+
+statement ok
+RESET iceberg_enable_manifest_cache;
