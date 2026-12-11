@@ -460,9 +460,6 @@ DeleteApplyMatch PositionDeleteApplies(const IcebergTableMetadata &metadata, con
 	if (spec_it == metadata.GetPartitionSpecs().end()) {
 		return DeleteApplyMatch::AMBIGUOUS;
 	}
-	if (spec_it->second.IsUnpartitioned()) {
-		return DeleteApplyMatch::YES;
-	}
 	if (delete_manifest.partition_spec_id != data_manifest.partition_spec_id) {
 		return DeleteApplyMatch::NO;
 	}
@@ -673,7 +670,7 @@ void BoundRewrittenRows(ClientContext &context, RewritePlan &plan, const Iceberg
 //! follows: its snapshot uses the new version.
 static void ThrowIfTableHasPendingChanges(ClientContext &context, const IcebergTable &table_info) {
 	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
-	auto state = transaction.GetLatestTableState(table_info.GetTableKey());
+	auto state = transaction.GetLatestTableState(table_info.GetEntryId());
 	if (!state || state->IsMissing() || !state->GetInfo().transaction_data) {
 		return;
 	}

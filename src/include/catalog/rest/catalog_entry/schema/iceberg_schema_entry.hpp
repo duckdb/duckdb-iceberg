@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -22,6 +23,11 @@ public:
 	vector<string> namespace_items;
 
 public:
+	//! Fold the name, check columns/constraints and resolve conflicts without staging a create or replacement.
+	//! This does not validate table properties or reserve the name. False means IGNORE_ON_CONFLICT.
+	//! CreateTable repeats these checks before staging changes.
+	bool CheckCreateTable(CatalogTransaction &transaction, ClientContext &context, BoundCreateTableInfo &info,
+	                      optional_ptr<IcebergTable> &replacement_table);
 	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) override;
 	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction &transaction, ClientContext &context,
 	                                       BoundCreateTableInfo &info);
@@ -54,9 +60,15 @@ public:
 	bool DoesExist() const {
 		return exists;
 	}
+	//! Delimiter between namespace levels in a DuckDB schema name.
+	static constexpr char NAMESPACE_DELIMITER[] = ".";
 	//! The levels joined with '.': the key of this namespace in the schema set and in transaction state
 	string GetNamespaceKey() const {
-		return StringUtil::Join(namespace_items, ".");
+		return StringUtil::Join(namespace_items, NAMESPACE_DELIMITER);
+	}
+
+	IcebergEntryId GetEntryId(const string &name) const {
+		return {namespace_items, name};
 	}
 
 private:

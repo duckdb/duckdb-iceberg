@@ -83,6 +83,9 @@ public:
 	IcebergValue() = delete;
 
 public:
+	//! Returns the converted value (including typed NULL) only if it round-trips exactly.
+	static optional<Value> TryCastExact(ClientContext &context, const Value &value, const LogicalType &type);
+	static bool TryCastExact(ClientContext &context, Vector &source, Vector &result, idx_t count);
 	//! Convert a decoded manifest partition value to its source column type.
 	static Value TransformPartitionValue(ClientContext &context, const Value &value, const LogicalType &type);
 	//! All NaN encodings identify the same Iceberg partition.

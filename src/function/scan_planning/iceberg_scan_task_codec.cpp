@@ -1,5 +1,6 @@
 #include "function/scan_planning/iceberg_scan_task_codec.hpp"
 #include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "core/expression/iceberg_value.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include <charconv>
@@ -263,26 +264,6 @@ Value IcebergScanTaskCodec::ReadValue(const Value &input, const InputLayout &bin
 	return value;
 }
 
-//! A plan pinned to a snapshot can carry values from before a schema promotion. Require a lossless conversion
-//! to the execution type. Callers can omit an unusable pruning value, but must reject an unusable fallback.
-static optional<Value> ExactPartitionValue(ClientContext &context, const Value &value, const LogicalType &type) {
-	if (value.type() == type) {
-		return value;
-	}
-	if (value.IsNull()) {
-		return Value(type);
-	}
-	auto cast = value.TryCastAs(context, type, nullptr, true);
-	if (!cast) {
-		return nullopt;
-	}
-	auto back = cast->TryCastAs(context, value.type(), nullptr, true);
-	if (!back || !Value::NotDistinctFrom(*back, value)) {
-		return nullopt;
-	}
-	return cast;
-}
-
 //! The fallback constant of an identity field can have the same older type as its partition value.
 //! Only accept a different type for a constant when the pinned snapshot actually used it for this source.
 static optional<Value> ReadPartitionConstant(ClientContext &context, const Value &value, int32_t source_id,
@@ -307,7 +288,7 @@ static optional<Value> ReadPartitionConstant(ClientContext &context, const Value
 	if (!LogicalType::TryGetMaxLogicalTypeUnchecked(context, value.type(), *type, widest) || widest != *type) {
 		return nullopt;
 	}
-	return ExactPartitionValue(context, value, *type);
+	return IcebergValue::TryCastExact(context, value, *type);
 }
 
 IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const Value &input, const InputLayout &bind,
@@ -373,8 +354,8 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 			if (!source_type) {
 				continue;
 			}
-			auto value = ExactPartitionValue(context, value_children[index->second],
-			                                 field.transform.GetBoundsType(*source_type));
+			auto value = IcebergValue::TryCastExact(context, value_children[index->second],
+			                                        field.transform.GetBoundsType(*source_type));
 			if (value) {
 				result.partition_values.push_back(IcebergPartitionInfo {field.partition_field_id, std::move(*value)});
 			}

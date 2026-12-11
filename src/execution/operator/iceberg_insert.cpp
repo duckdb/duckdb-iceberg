@@ -503,21 +503,8 @@ static unique_ptr<Expression> CreateSourceColumnReference(ClientContext &context
 	auto column_index = GetColumnIndexBySourceId(copy_input.schema, source_id);
 	auto primary_index = column_index.GetPrimaryIndex();
 	auto &root_column = *copy_input.schema.columns[primary_index];
-	unique_ptr<Expression> result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
-	for (auto &child_index : GetColumnPath(column_index)) {
-		vector<unique_ptr<Expression>> children;
-		children.push_back(std::move(result));
-		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
-
-		ErrorData error;
-		FunctionBinder binder(context);
-		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
-		                                   std::move(children), error, false);
-		if (!result) {
-			error.Throw();
-		}
-	}
-	return result;
+	auto result = make_uniq<BoundReferenceExpression>(root_column.type, primary_index);
+	return IcebergUtils::ExtractStructField(context, std::move(result), GetColumnPath(column_index));
 }
 
 static unique_ptr<Expression> BindTransformFunction(ClientContext &context, const string &name,
@@ -1117,16 +1104,6 @@ IcebergCopyOptions IcebergInsert::GetCopyOptions(ClientContext &context, const I
 	// Always use native parquet geometry for writing
 	info->options["geoparquet_version"].emplace_back("NONE");
 
-	auto &fs = FileSystem::GetFileSystem(context);
-	// data_path is empty while a CTAS is being planned, because its table does not have a location yet
-	if (!copy_input.data_path.empty() && !fs.IsRemoteFile(copy_input.data_path)) {
-		// create data path if it does not yet exist
-		try {
-			fs.CreateDirectoriesRecursive(copy_input.data_path);
-		} catch (...) {
-		}
-	}
-
 	// Bind Copy Function
 	CopyFunctionBindInput bind_input(*info);
 
@@ -1168,6 +1145,7 @@ IcebergCopyOptions IcebergInsert::GetCopyOptions(ClientContext &context, const I
 	result.file_path = copy_input.data_path;
 	// A filesystem can throw if it has been disabled, so skip if the path is empty (namely for CTAS)
 	if (!result.file_path.empty()) {
+		auto &fs = FileSystem::GetFileSystem(context);
 		StripTrailingSeparator(fs, result.file_path);
 	}
 	result.file_extension = file_format;
@@ -1390,7 +1368,8 @@ PhysicalOperator &IcebergCatalog::PlanInsert(ClientContext &context, PhysicalPla
 	return insert;
 }
 
-static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &context, BoundCreateTableInfo &info) {
+unique_ptr<IcebergTableMetadata> IcebergInsert::PlanCreateTableMetadata(ClientContext &context,
+                                                                        BoundCreateTableInfo &info) {
 	auto metadata = make_uniq<IcebergTableMetadata>(IcebergTableMetadataSchemas {});
 	metadata->iceberg_version = DEFAULT_ICEBERG_FORMAT_VERSION;
 	metadata->default_spec_id = 0;
@@ -1470,7 +1449,7 @@ static unique_ptr<IcebergTableMetadata> BuildPlaceholderMetadata(ClientContext &
 PhysicalOperator &IcebergCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
                                                     LogicalCreateTable &op, PhysicalOperator &plan_p) {
 	// create a fake local iceberg table with desired columns
-	auto placeholder_metadata = BuildPlaceholderMetadata(context, *op.info);
+	auto placeholder_metadata = IcebergInsert::PlanCreateTableMetadata(context, *op.info);
 	if (placeholder_metadata->iceberg_version < 2) {
 		throw NotImplementedException("Insert into Iceberg V%d tables", placeholder_metadata->iceberg_version);
 	}

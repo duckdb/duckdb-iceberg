@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/iceberg_request_executor.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -34,9 +35,9 @@ public:
 	//! Run LoadTable requests for the `tables` of this catalog that the transaction has not resolved yet, and wait
 	//! for all of them
 	static void PrefetchTables(ClientContext &context, IcebergCatalog &catalog, const vector<QualifiedName> &tables);
-	//! Take the response of a prefetched LoadTable request for `table_key`, waiting for it if needed.
+	//! Take the response of a prefetched LoadTable request for `table_id`, waiting for it if needed.
 	//! Returns false when no request was scheduled for the table, or when it failed to run
-	bool TryTakeResult(const string &table_key, IcebergLoadTableResult &result,
+	bool TryTakeResult(const IcebergEntryId &table_id, IcebergLoadTableResult &result,
 	                   unique_ptr<LoadTableCachePublication> &publication);
 
 private:
@@ -50,7 +51,7 @@ private:
 	};
 
 	IcebergRequestExecutor executor;
-	unordered_map<string, PendingLoad> pending;
+	unordered_map<IcebergEntryId, PendingLoad, IcebergEntryIdHash> pending;
 };
 
 } // namespace duckdb

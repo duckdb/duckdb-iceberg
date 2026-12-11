@@ -244,20 +244,12 @@ static void CheckTruncateWidth(int32_t width) {
 	}
 }
 
+template <class T>
 static void IcebergTruncateInteger(DataChunk &input, ExpressionState &state, Vector &result) {
-	BinaryExecutor::Execute<int32_t, int32_t, int32_t>(input.data[0], input.data[1], result, input.size(),
-	                                                   [](int32_t W, int32_t v) -> int32_t {
-		                                                   CheckTruncateWidth(W);
-		                                                   return v - (((v % W) + W) % W);
-	                                                   });
-}
-
-static void IcebergTruncateBigInt(DataChunk &input, ExpressionState &state, Vector &result) {
-	BinaryExecutor::Execute<int32_t, int64_t, int64_t>(input.data[0], input.data[1], result, input.size(),
-	                                                   [](int32_t W, int64_t v) -> int64_t {
-		                                                   CheckTruncateWidth(W);
-		                                                   return v - (((v % W) + W) % W);
-	                                                   });
+	BinaryExecutor::Execute<int32_t, T, T>(input.data[0], input.data[1], result, input.size(), [](int32_t width, T v) {
+		CheckTruncateWidth(width);
+		return IcebergHash::TruncateInteger(v, width);
+	});
 }
 
 static void IcebergTruncateVarchar(DataChunk &input, ExpressionState &state, Vector &result) {
@@ -360,9 +352,9 @@ ScalarFunctionSet IcebergFunctions::GetIcebergTruncateFunction() {
 	ScalarFunctionSet set("iceberg_truncate");
 	// (width, value) -> same type as value
 	set.AddFunction(ScalarFunction({LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::INTEGER,
-	                               IcebergTruncateInteger, IcebergTruncateBind));
+	                               IcebergTruncateInteger<int32_t>, IcebergTruncateBind));
 	set.AddFunction(ScalarFunction({LogicalType::INTEGER, LogicalType::BIGINT}, LogicalType::BIGINT,
-	                               IcebergTruncateBigInt, IcebergTruncateBind));
+	                               IcebergTruncateInteger<int64_t>, IcebergTruncateBind));
 	set.AddFunction(ScalarFunction({LogicalType::INTEGER, LogicalType::VARCHAR}, LogicalType::VARCHAR,
 	                               IcebergTruncateVarchar, IcebergTruncateBind));
 	set.AddFunction(ScalarFunction({LogicalType::INTEGER, LogicalType::BLOB}, LogicalType::BLOB, IcebergTruncateBlob,
