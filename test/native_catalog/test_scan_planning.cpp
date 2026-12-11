@@ -5,8 +5,11 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -2542,6 +2545,27 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 		file.lower_bounds.clear();
 		check(ExpressionType::COMPARE_GREATERTHAN, zero, Match::ROWS_MIGHT_MATCH);
 	}
+}
+
+TEST_CASE("Iceberg disjunction pruning preserves registered widening casts", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	ExtensionLoader loader(*database.instance, "iceberg_test_cast");
+	auto cast = [](Vector &source, Vector &result, idx_t count, CastParameters &) {
+		UnaryExecutor::Execute<int32_t, int64_t>(source, result, count,
+		                                         [](int32_t value) { return value + 2147483648LL; });
+		return true;
+	};
+	loader.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(cast), 0);
+
+	// The comparison constant does not fit in INTEGER, so the optimizer keeps the cast on the column.
+	// Only the file with partition_col = 42 matches the registered cast. Neither file has user_id = 0.
+	auto result = connection.Query("SELECT partition_col FROM iceberg_scan('data/persistent/partition_integer') "
+	                               "WHERE CAST(partition_col AS BIGINT) = 2147483690 OR user_id = 0");
+	INFO(result->ToString());
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->RowCount() == 1);
+	CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
 }
 
 TEST_CASE("Iceberg OR combines strict and inclusive matches in either child order", "[iceberg_metrics]") {

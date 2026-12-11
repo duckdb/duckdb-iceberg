@@ -3,6 +3,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -171,7 +172,8 @@ static bool SupportsFileComparison(LogicalTypeId type, ExpressionType comparison
 	}
 }
 
-static optional<IcebergFileComparison> BindFileComparison(const Expression &expr, const MultiFilePushdownInfo &info,
+static optional<IcebergFileComparison> BindFileComparison(const ClientContext &context, const Expression &expr,
+                                                          const MultiFilePushdownInfo &info,
                                                           const IcebergTableSchema &schema) {
 	if (!BoundComparisonExpression::IsComparison(expr)) {
 		return {};
@@ -194,7 +196,11 @@ static optional<IcebergFileComparison> BindFileComparison(const Expression &expr
 	}
 	if (BoundCastExpression::IsCast(*subject)) {
 		const auto &child = BoundCastExpression::Child(subject->Cast<BoundFunctionExpression>());
-		if (child.GetReturnType() != LogicalType::INTEGER || subject->GetReturnType() != LogicalType::BIGINT) {
+		const auto &source_type = child.GetReturnType();
+		const auto &target_type = subject->GetReturnType();
+		// File pruning applies the default cast to the bounds.
+		if (source_type != LogicalType::INTEGER || target_type != LogicalType::BIGINT ||
+		    CastFunctionSet::Get(context).CanOverrideDefaultCast(source_type, target_type)) {
 			return {};
 		}
 		subject = child;
@@ -218,15 +224,15 @@ static optional<IcebergFileComparison> BindFileComparison(const Expression &expr
 	return IcebergFileComparison {primary_index, comparison, value};
 }
 
-static IcebergFileDisjunction BindFileDisjunction(const Expression &expr, const MultiFilePushdownInfo &info,
-                                                  const IcebergTableSchema &schema) {
+static IcebergFileDisjunction BindFileDisjunction(const ClientContext &context, const Expression &expr,
+                                                  const MultiFilePushdownInfo &info, const IcebergTableSchema &schema) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
 	    expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR || !expr.IsConsistent() || expr.CanThrow()) {
 		return {};
 	}
 	IcebergFileDisjunction result;
 	for (const auto &arm : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-		auto comparison = BindFileComparison(*arm, info, schema);
+		auto comparison = BindFileComparison(context, *arm, info, schema);
 		if (!comparison) {
 			return {};
 		}
@@ -253,7 +259,7 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
 	for (const auto &filter : filters) {
 		combiner.AddFilter(filter->Copy());
 		if (use_file_disjunctions) {
-			auto disjunction = BindFileDisjunction(*filter, info, planner->GetSchema());
+			auto disjunction = BindFileDisjunction(context, *filter, info, planner->GetSchema());
 			if (!disjunction.empty()) {
 				disjunctions.push_back(std::move(disjunction));
 			}
