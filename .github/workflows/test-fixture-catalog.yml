@@ -79,6 +79,9 @@ jobs:
         run: |
           make fixture-data
 
+      - name: Cross-check Apache reference snapshots with PyIceberg
+        run: .venv-spark4/bin/python -m pytest -q test/verification/test_reference_scans.py
+
       - name: Run mitmproxy
         shell: bash
         run: |

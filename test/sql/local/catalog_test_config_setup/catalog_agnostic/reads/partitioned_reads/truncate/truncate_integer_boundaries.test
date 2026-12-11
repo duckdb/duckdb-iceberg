@@ -1,0 +1,69 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/truncate/truncate_integer_boundaries.test
+# description: Integer truncate pruning includes the partial partition at the signed minimum
+# group: [truncate]
+
+include test/sql/init_requires
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SCAN_PLANNING_MODE client
+
+statement ok
+SET threads = 1;
+
+foreach type,min,max INTEGER,-2147483648,2147483647 BIGINT,-9223372036854775808,9223372036854775807
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.truncate_integer_boundaries;
+
+statement ok
+CREATE TABLE my_datalake.default.truncate_integer_boundaries (id INTEGER, n {type})
+PARTITIONED BY (truncate(10, n))
+WITH ('format-version' = '2', 'write.metadata.metrics.default' = 'none', 'commit.manifest-merge.enabled' = 'false');
+
+# One manifest contains only the wrapped key. The second also contains ordinary keys on either side of zero.
+statement ok
+INSERT INTO my_datalake.default.truncate_integer_boundaries VALUES (1, {min}), (2, ({min})::{type} + 1);
+
+statement ok
+INSERT INTO my_datalake.default.truncate_integer_boundaries VALUES (3, ({min})::{type} + 2), (4, -5), (5, {max});
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.truncate_integer_boundaries WHERE n <= -100;
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.truncate_integer_boundaries WHERE n < 0;
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.truncate_integer_boundaries WHERE n BETWEEN {min} AND -100;
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.truncate_integer_boundaries WHERE n > ({min})::{type} + 1;
+----
+[3, 4, 5]
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.truncate_integer_boundaries WHERE n >= ({min})::{type} + 1;
+----
+[2, 3, 4, 5]
+
+query I
+SELECT id FROM my_datalake.default.truncate_integer_boundaries WHERE n = {min};
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.truncate_integer_boundaries WHERE n <= -100;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
+
+statement ok
+DROP TABLE my_datalake.default.truncate_integer_boundaries;
+
+endloop

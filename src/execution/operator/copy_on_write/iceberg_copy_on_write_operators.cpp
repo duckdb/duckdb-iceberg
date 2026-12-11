@@ -200,13 +200,23 @@ IcebergCopyOnWriteRewrite::IcebergCopyOnWriteRewrite(PhysicalPlan &physical_plan
                                                      shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows,
                                                      const IcebergMultiFileList &target_files,
                                                      unique_ptr<LogicalOperator> logical_plan)
-    : IcebergFileRewrite(physical_plan, {LogicalType::BIGINT}, 1, IcebergWriteOperation::COPY_ON_WRITE_DELETE),
+    : IcebergFileRewrite(physical_plan, {LogicalType::BIGINT}, 1,
+                         updated_rows ? IcebergWriteOperation::UPDATE : IcebergWriteOperation::COPY_ON_WRITE_DELETE),
       table(table), touched_rows(touched_rows), updated_rows(updated_rows), merged_rows(merged_rows),
       merge_rows(std::move(merge_rows)), target_files(target_files), logical_plan(std::move(logical_plan)) {
 }
 
 unique_ptr<GlobalSinkState> IcebergCopyOnWriteRewrite::GetGlobalSinkState(ClientContext &context) const {
 	return make_uniq<IcebergFileRewriteGlobalState>(context, table);
+}
+
+SinkResultType IcebergCopyOnWriteRewrite::Sink(ExecutionContext &context, DataChunk &chunk,
+                                               OperatorSinkInput &input) const {
+	if (&children[0].get() == &touched_rows) {
+		//! A whole-file DELETE feeds the counter directly into the sink. There are no COPY results to collect.
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	return IcebergFileRewrite::Sink(context, chunk, input);
 }
 
 SourceResultType IcebergCopyOnWriteRewrite::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
