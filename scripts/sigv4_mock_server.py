@@ -53,10 +53,27 @@ _sse_tables = {
         {"s3.sse.type": "custom", "s3.sse.key": "test-customer-key"},
         {},
     ),
+    # SSE-S3 needs no key, so writes are allowed; the type is matched case-insensitively
+    "table_sse_s3": ("s3://scope-bucket/sse/", ["s3://scope-bucket/sse/"], {"s3.sse.type": "S3"}, {}),
+    "credential_sse_s3": ("s3://scope-bucket/sse/", ["s3://scope-bucket/sse/"], {}, {"s3.sse.type": "s3"}),
+    # A storage credential that asks for SSE-KMS still refuses writes when the table config asks for SSE-S3
+    "mixed_sse_s3_kms": (
+        "s3://scope-bucket/sse/",
+        ["s3://scope-bucket/sse/"],
+        {"s3.sse.type": "s3"},
+        {"s3.sse.type": "kms"},
+    ),
 }
 
 _sse_catalog_tables = {
     "catalog_config": ("s3://scope-bucket/sse/", ["s3://scope-bucket/sse/"], {}, {}),
+    # The table config overrides the catalog's SSE-S3
+    "table_overrides_catalog": (
+        "s3://scope-bucket/sse/",
+        ["s3://scope-bucket/sse/"],
+        {"s3.sse.type": "kms", "s3.sse.key": "arn:aws:kms:us-east-1:111122223333:key/test"},
+        {},
+    ),
 }
 
 # URI path root -> (/v1/config overrides, tables)

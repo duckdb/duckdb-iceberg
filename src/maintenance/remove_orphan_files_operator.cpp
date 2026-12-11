@@ -409,7 +409,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	auto &schema =
 	    dotted_schema ? *dotted_schema : catalog.GetSchema(context, table_name.Schema()).Cast<IcebergSchemaEntry>();
 	const auto &name = table_name.Name().GetIdentifierName();
-	auto state = transaction.GetLatestTableState(IcebergTable::GetTableKey(schema.namespace_items, name));
+	auto state = transaction.GetLatestTableState(schema.GetEntryId(name));
 	if (state && !state->IsUnmodifiedCatalogTable()) {
 		throw TransactionException("%s requires an unmodified catalog table; use a new transaction for '%s'",
 		                           REMOVE_ORPHAN_FILES_NAME, name);
