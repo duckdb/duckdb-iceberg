@@ -207,6 +207,7 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 	if (file_id < data_manifest_entries.size()) {
 		return data_manifest_entries[file_id];
 	}
+	const IcebergFilePruner pruner(context, GetMetadata(), GetSchema(), table_filters);
 	while (file_id >= data_manifest_entries.size()) {
 		if (!TryGetNextBatch(guard)) {
 			FinishScanTasks(guard);
@@ -241,9 +242,9 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 			    transaction_data->IsFileInvalidated({data_file.file_path, data_file.content_offset})) {
 				continue;
 			}
-			if (table_filters.HasFilters() &&
-			    IcebergFilePruner(context, GetMetadata(), GetSchema(), table_filters)
-			            .FileMatchesFilter(manifest_file, manifest_entry) == IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
+			if ((table_filters.HasFilters() &&
+			     pruner.FileMatchesFilter(manifest_file, manifest_entry) == IcebergMetricsMatch::ROWS_CANNOT_MATCH) ||
+			    (!table_filters.disjunctions.empty() && !pruner.DataFileMayMatchDisjunctions(data_file))) {
 				continue;
 			}
 			if (StringUtil::CIEquals(data_file.file_format, "puffin")) {

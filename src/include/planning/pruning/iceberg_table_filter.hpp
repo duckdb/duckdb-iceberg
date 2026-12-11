@@ -6,6 +6,14 @@
 
 namespace duckdb {
 
+struct IcebergFileComparison {
+	idx_t column_index;
+	ExpressionType comparison;
+	Value constant;
+};
+
+using IcebergFileDisjunction = vector<IcebergFileComparison>;
+
 struct IcebergTableFilters {
 	using filter_set_t = column_index_map<unique_ptr<ExpressionFilter>>;
 	using iterator = filter_set_t::iterator;
@@ -36,6 +44,9 @@ public:
 	//! Nested-path publication has its own lock; the filter set is frozen before planning.
 	optional_ptr<const ExpressionFilter> GetFilterForColumnIndex(const ColumnIndex &column_index) const;
 	static bool FiltersEqual(const ExpressionFilter &left, const ExpressionFilter &right);
+
+	//! Optional data-file pruning hints. These do not replace the SQL predicate.
+	vector<IcebergFileDisjunction> disjunctions;
 
 	iterator begin() { // NOLINT: match stl API
 		return table_filters.begin();
