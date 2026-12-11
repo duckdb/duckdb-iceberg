@@ -230,8 +230,11 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 		auto &alter = irc_transaction.GetOrCreateAlter();
 		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where an UPDATE is refused
-		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE)) {
+		//! V1 tables continue below, where an UPDATE is refused. Without a predicate, merge-on-read rewrites the files
+		//! too, instead of a delete file covering every row.
+		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE) ||
+		                                            (table_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE) &&
+		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
 			table_entry.table_info.VerifyWriteEncryptionSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];

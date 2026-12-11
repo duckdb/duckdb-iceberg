@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/sigv4_mock/test_s3_sse.test
-# description: Writes are refused when the catalog asks for S3 server-side encryption, and reads refused when it asks for a customer-provided key
+# description: Writes are refused when the catalog asks for S3 server-side encryption other than SSE-S3, and reads refused when it asks for a customer-provided key
 # group: [sigv4_mock]
 
 # Requires: python3 scripts/sigv4_mock_server.py 19130
@@ -77,15 +77,36 @@ MERGE INTO sse.default.credential_config t USING (SELECT 1 AS id) s ON t.id = s.
 ----
 's3.sse.type'='dsse-kms'
 
+# SSE-S3 needs no key, so writes go ahead and only fail when they reach S3 with the mock credentials
 statement error
 INSERT INTO sse_catalog.default.catalog_config VALUES (1);
 ----
-'s3.sse.type'='s3'
+<!REGEX>:.*s3\.sse\.type.*
+
+statement ok
+CALL iceberg_rewrite_data_files('sse_catalog.default.catalog_config');
+
+# SSE-S3 is also allowed when it comes from the table config (in any case) or a storage credential
+statement error
+INSERT INTO sse.default.table_sse_s3 VALUES (1);
+----
+<!REGEX>:.*s3\.sse\.type.*
 
 statement error
-CALL iceberg_rewrite_data_files('sse_catalog.default.catalog_config');
+INSERT INTO sse.default.credential_sse_s3 VALUES (1);
 ----
-'s3.sse.type'='s3'
+<!REGEX>:.*s3\.sse\.type.*
+
+# Any other requested type still refuses the write, even when SSE-S3 is requested elsewhere
+statement error
+INSERT INTO sse.default.mixed_sse_s3_kms VALUES (1);
+----
+Cannot write to Iceberg table 'mixed_sse_s3_kms': the catalog requests S3 server-side encryption with 's3.sse.type'='kms'
+
+statement error
+INSERT INTO sse_catalog.default.table_overrides_catalog VALUES (1);
+----
+Cannot write to Iceberg table 'table_overrides_catalog': the catalog requests S3 server-side encryption with 's3.sse.type'='kms'
 
 # A customer-provided key is needed to read the files too, so reads are refused as well
 statement error

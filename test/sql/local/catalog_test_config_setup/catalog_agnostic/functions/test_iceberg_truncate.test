@@ -118,6 +118,18 @@ SELECT iceberg_truncate(10, -1::BIGINT);
 ----
 -10
 
+# The lowest partition wraps to the key used by Iceberg writers.
+query II
+SELECT iceberg_truncate(10, (-2147483648)::INTEGER), iceberg_truncate(10, (-9223372036854775808)::BIGINT);
+----
+2147483646	9223372036854775806
+
+# A large width can overflow the intermediate remainder + width even when the partition key fits.
+query I
+SELECT iceberg_truncate(2147483647, 2147483646);
+----
+0
+
 # ---- VARCHAR: first L code points ----
 # truncate[3]("iceberg") = "ice"
 query I

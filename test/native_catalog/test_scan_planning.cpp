@@ -2770,6 +2770,38 @@ TEST_CASE("Iceberg strict equality recognizes single-value truncated partitions"
 	}
 }
 
+TEST_CASE("Iceberg truncate projections respect wrapped integer partitions", "[iceberg_metrics]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	using Match = IcebergMetricsMatch;
+	IcebergTransform transform("truncate[7]");
+	for (auto type : {LogicalType::INTEGER, LogicalType::BIGINT}) {
+		auto minimum = Value::MinimumValue(type);
+		auto wrapped = transform.ApplyTransform(minimum);
+		auto stats = MetricsBounds(wrapped, wrapped);
+		auto zero = Value::Numeric(type, 0);
+		CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, zero, stats, Match::ROWS_CANNOT_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, zero, stats, Match::ROWS_MUST_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, minimum, stats, Match::ROWS_CANNOT_MATCH, transform);
+
+		// At width 7 an ordinary key can sort above the wrapped INTEGER key. A mixed summary can match either side.
+		auto mixed = MetricsBounds(zero, MaxValue(wrapped, transform.ApplyTransform(Value::MaximumValue(type))));
+		CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, zero, mixed, Match::ROWS_MIGHT_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, zero, mixed, Match::ROWS_MIGHT_MATCH, transform);
+	}
+	// A manifest rewritten after int -> long promotion can store the old wrapped int key in a long.
+	auto old_min = Value::BIGINT(NumericLimits<int32_t>::Minimum());
+	auto old_key = Value::BIGINT(2147483646);
+	CheckComparison(context, ExpressionType::COMPARE_EQUAL, old_min, MetricsBounds(old_key, old_key),
+	                Match::ROWS_MIGHT_MATCH, IcebergTransform("truncate[10]"));
+
+	// Older int writers could even put 2147483646 in partition -2147483647 through intermediate overflow.
+	auto legacy_key = Value::INTEGER(-2147483647);
+	CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, Value(0), MetricsBounds(legacy_key, legacy_key),
+	                Match::ROWS_MIGHT_MATCH, IcebergTransform("truncate[2147483647]"));
+}
+
 TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[iceberg_metrics]") {
 	DuckDB database(nullptr);
 	Connection connection(database);

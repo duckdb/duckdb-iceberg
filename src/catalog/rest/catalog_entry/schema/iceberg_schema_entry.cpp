@@ -113,8 +113,8 @@ bool IcebergSchemaEntry::HandleCreateConflict(CatalogTransaction &transaction, C
 	return true;
 }
 
-optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &transaction, ClientContext &context,
-                                                           BoundCreateTableInfo &info) {
+bool IcebergSchemaEntry::CheckCreateTable(CatalogTransaction &transaction, ClientContext &context,
+                                          BoundCreateTableInfo &info, optional_ptr<IcebergTable> &replacement_table) {
 	auto &base_info = info.Base();
 	base_info.SetQualifiedName(catalog.Cast<IcebergCatalog>().FoldName(base_info.GetQualifiedName()));
 	for (auto &constraint : base_info.constraints) {
@@ -140,13 +140,19 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &t
 	if (!exists && !iceberg_transaction.created_schemas.Contains(GetNamespaceKey())) {
 		throw InvalidInputException("Schema with name \"%s\" does not exist", GetNamespaceKey());
 	}
-	auto &ir_catalog = catalog.Cast<IcebergCatalog>();
-	// check if we have an existing entry with this name
+	return HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName().GetIdentifierName(),
+	                            base_info.on_conflict, replacement_table);
+}
+
+optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateTable(CatalogTransaction &transaction, ClientContext &context,
+                                                           BoundCreateTableInfo &info) {
 	optional_ptr<IcebergTable> replacement_table;
-	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName().GetIdentifierName(),
-	                          base_info.on_conflict, replacement_table)) {
+	if (!CheckCreateTable(transaction, context, info, replacement_table)) {
 		return nullptr;
 	}
+	auto &base_info = info.Base();
+	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
+	auto &ir_catalog = catalog.Cast<IcebergCatalog>();
 	if (replacement_table) {
 		auto &table_info = iceberg_transaction.GetOrCreateAlter().GetOrInitializeTable(context, *replacement_table);
 		IcebergTableSet::ReplaceDefinition(context, table_info, base_info);

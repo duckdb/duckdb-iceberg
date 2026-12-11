@@ -65,9 +65,10 @@ install(
   LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
   ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
 
-# The credentials provider is registered by the SQL test runner.
+# SQL test helpers that need access to Iceberg internals. The SQL test runner
+# registers them.
 if(BUILD_UNITTESTS
    AND NOT CLANG_TIDY
    AND DUCKDB_EXTENSION_ICEBERG_SHOULD_BUILD)
-  add_subdirectory(test/extension/iceberg_test_credentials)
+  add_subdirectory(test/extension)
 endif()
