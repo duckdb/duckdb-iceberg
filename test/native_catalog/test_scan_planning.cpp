@@ -2824,6 +2824,13 @@ TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[
 			CheckComparison(context, ExpressionType::COMPARE_LESSTHANOREQUALTO, end, stats, Match::ROWS_MUST_MATCH,
 			                transform);
 			CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, end, stats, Match::ROWS_MIGHT_MATCH, transform);
+			CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, end, stats, Match::ROWS_CANNOT_MATCH,
+			                transform);
+			Value next;
+			REQUIRE(IcebergTryIncrement(end, next));
+			auto next_partition = transform.ApplyTransform(next);
+			CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, next,
+			                MetricsBounds(next_partition, next_partition), Match::ROWS_CANNOT_MATCH, transform);
 			CheckComparison(context, ExpressionType::COMPARE_EQUAL, start, stats, Match::ROWS_MIGHT_MATCH, transform);
 		}
 	}
@@ -2850,15 +2857,21 @@ TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[
 			                transform);
 			CheckComparison(context, ExpressionType::COMPARE_LESSTHANOREQUALTO, last, stats, Match::ROWS_MUST_MATCH,
 			                transform);
-			CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, first, stats, Match::ROWS_MIGHT_MATCH,
+			bool exact_single_value = type.id() == LogicalTypeId::DATE && string(transform_name) == "day";
+			CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, last, stats, Match::ROWS_CANNOT_MATCH,
 			                transform);
-			auto equality = type.id() == LogicalTypeId::DATE && string(transform_name) == "day"
-			                    ? Match::ROWS_MUST_MATCH
-			                    : Match::ROWS_MIGHT_MATCH;
-			CheckComparison(context, ExpressionType::COMPARE_EQUAL, first, stats, equality, transform);
+			auto next_partition = transform.ApplyTransform(next);
+			CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, next,
+			                MetricsBounds(next_partition, next_partition), Match::ROWS_CANNOT_MATCH, transform);
+			CheckComparison(context, ExpressionType::COMPARE_EQUAL, first, stats,
+			                exact_single_value ? Match::ROWS_MUST_MATCH : Match::ROWS_MIGHT_MATCH, transform);
 			// A legacy writer can put a pre-epoch row in partition zero by truncating toward zero.
 			auto epoch = Value("1970-01-01").DefaultCastAs(type);
 			auto legacy = MetricsBounds(Value(0), Value(0));
+			auto pre_epoch = type.id() == LogicalTypeId::DATE && string(transform_name) == "day"
+			                     ? Match::ROWS_CANNOT_MATCH
+			                     : Match::ROWS_MIGHT_MATCH;
+			CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, epoch, legacy, pre_epoch, transform);
 			CheckComparison(context, ExpressionType::COMPARE_GREATERTHANOREQUALTO, epoch, legacy,
 			                Match::ROWS_MIGHT_MATCH, transform);
 			CheckComparison(context, ExpressionType::COMPARE_EQUAL, epoch, legacy, Match::ROWS_MIGHT_MATCH, transform);
