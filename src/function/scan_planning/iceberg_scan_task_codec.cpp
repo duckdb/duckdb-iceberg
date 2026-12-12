@@ -45,10 +45,15 @@ LogicalType IcebergScanTaskCodec::PartitionValuesType(ClientContext &context, co
 			//! The types the manifest reader reads a partition tuple with (IcebergDataFile::GetFieldIdToTypeMapping)
 			auto source_type =
 			    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+			bool is_void = field.transform.Type() == IcebergTransformType::VOID_TRANSFORM;
 			if (!source_type) {
+				if (!is_void) {
+					// Nothing is filtered by a field without a source column. Leaving the ID out keeps its values
+					// out of the field of another spec that reuses the ID.
+					fields[field.partition_field_id] = FieldType {nullopt, false};
+				}
 				continue;
 			}
-			bool is_void = field.transform.Type() == IcebergTransformType::VOID_TRANSFORM;
 			auto type = field.transform.GetBoundsType(*source_type);
 			auto entry = fields.emplace(field.partition_field_id, FieldType {type, is_void});
 			auto &existing = entry.first->second;
