@@ -1,0 +1,46 @@
+# name: test/sql/local/native_catalog/config_error_response_body.test
+# description: A rejected attach-time config request reports the response body of the server
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE MACRO mock_response(request_method, request_path, response_status, response_body) AS TABLE
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', request_method, 'path', request_path, 'status', response_status,
+		'body', response_body::JSON)::VARCHAR);
+
+# A body that is not an Iceberg error response, such as the signature error of AWS Glue
+query I
+SELECT * FROM mock_response('GET', '/v1/config', 403,
+	'{"message":"The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details."}');
+----
+204
+
+statement error
+ATTACH '' AS config_signature (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
+	ACCESS_DELEGATION_MODE 'none');
+----
+returned a non-200 status code (Forbidden_403), with reason: Forbidden, body: {"message":"The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details."}
+
+# An Iceberg error response, such as the permission error of AWS Glue
+query I
+SELECT * FROM mock_response('GET', '/v1/config', 403,
+	'{"error":{"code":403,"message":"User: arn:aws:sts::123456789012:assumed-role/role/session is not authorized to perform: glue:GetCatalog on resource: arn:aws:glue:ap-northeast-1:123456789012:catalog because no resource-based policy allows the glue:GetCatalog action","type":"AccessDeniedException"}}');
+----
+204
+
+statement error
+ATTACH '' AS config_denied (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
+	ACCESS_DELEGATION_MODE 'none');
+----
+returned a non-200 status code (Forbidden_403), with reason: Forbidden, body: {"error":{"code":403,"message":"User: arn:aws:sts::123456789012:assumed-role/role/session is not authorized to perform: glue:GetCatalog on resource: arn:aws:glue:ap-northeast-1:123456789012:catalog because no resource-based policy allows the glue:GetCatalog action","type":"AccessDeniedException"}}
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
