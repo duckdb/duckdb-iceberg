@@ -4,6 +4,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -15,6 +16,7 @@
 #include "iceberg_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/rewrite_data_files_executor.hpp"
+#include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
@@ -222,12 +224,21 @@ optional<RewriteCandidate> TryMakeRewriteCandidate(const IcebergManifestEntry &e
 	return cand;
 }
 
+const Value *PartitionFieldValue(const vector<IcebergPartitionInfo> &partition_info, uint64_t field_id) {
+	for (auto &partition : partition_info) {
+		if (partition.field_id == field_id) {
+			return &partition.value;
+		}
+	}
+	return nullptr;
+}
+
 //! The delete files the scan applies to each data file, like the deletes of an Iceberg Java FileScanTask.
 class RewriteDeleteIndex {
 public:
 	RewriteDeleteIndex(ClientContext &context, const IcebergTableMetadata &metadata,
 	                   const vector<IcebergManifestListEntry> &manifest_files)
-	    : pruner(context, metadata, metadata.GetLatestSchema(), no_filters) {
+	    : context(context), metadata(metadata), pruner(context, metadata, metadata.GetLatestSchema(), no_filters) {
 		for (const auto &list_entry : manifest_files) {
 			if (list_entry.GetFile().content == IcebergManifestContentType::DATA) {
 				continue;
@@ -332,6 +343,164 @@ public:
 		return delete_ratio >= input.delete_ratio_threshold;
 	}
 
+	//! The delete files that apply to no data file the rewrite keeps, each once and in manifest order. A delete file
+	//! applies to a data file when the scan applies it, or when it names the data file and only its place in the
+	//! metadata keeps the scan from applying it. A position delete file does not apply to a data file that has a
+	//! deletion vector. A delete file with an entry that lacks a partition value of its spec is not returned.
+	vector<IcebergFileIdentity> CollectDanglingDeletes(const vector<IcebergManifestListEntry> &manifest_files,
+	                                                   const vector<RewriteCandidate> &rewritten) const {
+		vector<IcebergFileIdentity> dangling;
+		if (deletes.empty()) {
+			return dangling;
+		}
+		unordered_set<string> rewritten_paths;
+		for (auto &candidate : rewritten) {
+			rewritten_paths.insert(candidate.file_path);
+		}
+		vector<bool> applies(deletes.size(), false);
+		for (idx_t index = 0; index < deletes.size(); index++) {
+			//! An entry without a value for every field of its partition spec cannot be compared with a data file, so
+			//! it counts as applying and its delete file stays, as in PositionDeleteApplies
+			applies[index] = !HasEveryPartitionValue(deletes[index]);
+		}
+		//! The deletes that name no data file and are not known to apply yet
+		auto pending = IndexPendingDeletes(applies);
+		//! How many of them can still apply to a data file
+		idx_t open_deletes = 0;
+		for (auto &spec_deletes : pending) {
+			open_deletes += spec_deletes.delete_indexes.size();
+		}
+		//! The ones that are too old for every data file still to come
+		vector<bool> too_old(deletes.size(), false);
+
+		//! A delete that is too old for a data file is too old for every data file with a higher sequence number, so
+		//! the data files are taken in the order of their sequence numbers
+		vector<KeptDataFile> kept;
+		for (const auto &list_entry : manifest_files) {
+			if (list_entry.GetFile().content != IcebergManifestContentType::DATA) {
+				continue;
+			}
+			auto &data_manifest = list_entry.GetManifest();
+			for (const auto &data_entry : list_entry.GetManifestEntries()) {
+				auto &data_file = data_entry.data_file;
+				if (data_entry.status == IcebergManifestEntryStatusType::DELETED ||
+				    data_file.content != IcebergManifestEntryContentType::DATA ||
+				    rewritten_paths.count(data_file.file_path)) {
+					continue;
+				}
+				if (pending.empty() && !by_referenced_path.count(data_file.file_path)) {
+					continue;
+				}
+				kept.push_back(KeptDataFile {data_manifest, data_entry, data_entry.GetSequenceNumber(data_manifest)});
+			}
+		}
+		std::stable_sort(kept.begin(), kept.end(), [](const KeptDataFile &left, const KeptDataFile &right) {
+			return left.sequence_number < right.sequence_number;
+		});
+
+		for (auto &kept_file : kept) {
+			auto &data_manifest = kept_file.manifest.get();
+			auto &data_entry = kept_file.entry.get();
+			auto &data_file = data_entry.data_file;
+			auto referenced = by_referenced_path.find(data_file.file_path);
+			if (referenced == by_referenced_path.end() && open_deletes == 0) {
+				continue;
+			}
+			auto partition_values = IcebergFilePruner::PartitionValueMap(data_file);
+			auto matches = [&](const DeleteCandidate &candidate) {
+				candidate_checks++;
+				return pruner.DeleteFileMatchesDataFile(candidate.manifest, candidate.entry, data_manifest, data_entry,
+				                                        partition_values, candidate.equality_bounds.get());
+			};
+			//! The position delete files that name this data file. They apply only when it has no deletion vector: a
+			//! vector supersedes them, file- and partition-scoped alike (DeleteFileIndex.forDataFile), and the scan
+			//! drops their rows once it has loaded the vector.
+			vector<idx_t> position_deletes;
+			bool has_deletion_vector = false;
+			if (referenced != by_referenced_path.end()) {
+				for (auto index : referenced->second) {
+					auto &candidate = deletes[index];
+					auto &delete_file = candidate.entry.data_file;
+					if (!matches(candidate)) {
+						if (!AppliesByPathAlone(candidate, data_manifest, data_entry)) {
+							continue;
+						}
+						//! The scan skips this vector, so it still applies the position delete files
+						if (delete_file.IsDeletionVector()) {
+							applies[index] = true;
+						} else {
+							position_deletes.push_back(index);
+						}
+						continue;
+					}
+					if (delete_file.content != IcebergManifestEntryContentType::POSITION_DELETES) {
+						applies[index] = true;
+					} else if (delete_file.IsDeletionVector()) {
+						applies[index] = true;
+						has_deletion_vector = true;
+					} else {
+						position_deletes.push_back(index);
+					}
+				}
+			}
+			if (!has_deletion_vector) {
+				for (auto index : position_deletes) {
+					applies[index] = true;
+				}
+			}
+			for (auto &spec_deletes : pending) {
+				if (open_deletes == 0) {
+					break;
+				}
+				//! As in the scan, only the deletes the candidate index has for this data file are compared with it
+				auto buckets = spec_deletes.candidates->Lookup(data_file.file_path, data_manifest.partition_spec_id,
+				                                               partition_values);
+				for (auto &bucket : buckets) {
+					auto &open = spec_deletes.OpenDeletes(bucket);
+					idx_t still_open = 0;
+					for (idx_t position = 0; position < open.size(); position++) {
+						auto index = open[position];
+						if (applies[index] || too_old[index]) {
+							continue;
+						}
+						auto &candidate = deletes[index];
+						if (TooOldFor(candidate, kept_file.sequence_number)) {
+							too_old[index] = true;
+							open_deletes--;
+							continue;
+						}
+						const bool superseded =
+						    has_deletion_vector &&
+						    candidate.entry.data_file.content == IcebergManifestEntryContentType::POSITION_DELETES;
+						if (!superseded && matches(candidate)) {
+							applies[index] = true;
+							open_deletes--;
+							continue;
+						}
+						open[still_open++] = index;
+					}
+					open.resize(still_open);
+				}
+			}
+		}
+		//! A delete file that several entries list is removed only when none of them applies
+		unordered_set<IcebergFileIdentity, IcebergFileIdentityHash> decided;
+		for (idx_t index = 0; index < deletes.size(); index++) {
+			if (applies[index]) {
+				auto &delete_file = deletes[index].entry.data_file;
+				decided.emplace(delete_file.file_path, delete_file.content_offset);
+			}
+		}
+		for (auto &candidate : deletes) {
+			auto &delete_file = candidate.entry.data_file;
+			IcebergFileIdentity identity(delete_file.file_path, delete_file.content_offset);
+			if (decided.insert(identity).second) {
+				dangling.push_back(std::move(identity));
+			}
+		}
+		return dangling;
+	}
+
 	//! How many delete files were checked against a data file, for the planning log
 	idx_t CandidateChecks() const {
 		return candidate_checks;
@@ -344,8 +513,96 @@ private:
 		unique_ptr<IcebergEqualityDeleteBounds> equality_bounds;
 	};
 
+	//! A data file the rewrite keeps
+	struct KeptDataFile {
+		reference<const IcebergManifest> manifest;
+		reference<const IcebergManifestEntry> entry;
+		sequence_number_t sequence_number;
+	};
+
+	//! The deletes of one partition spec that name no data file, in the candidate index of the scan
+	struct PendingDeletes {
+		//! The deletes of a bucket of the index that can still apply to a data file
+		vector<idx_t> &OpenDeletes(const vector<idx_t> &bucket) {
+			auto entry = open.find(bucket);
+			if (entry == open.end()) {
+				vector<idx_t> bucket_deletes;
+				bucket_deletes.reserve(bucket.size());
+				for (auto entry_index : bucket) {
+					bucket_deletes.push_back(delete_indexes[entry_index]);
+				}
+				entry = open.emplace(bucket, std::move(bucket_deletes)).first;
+			}
+			return entry->second;
+		}
+
+		//! The position in `deletes` of each entry of the index
+		vector<idx_t> delete_indexes;
+		unique_ptr<IcebergDeleteCandidateIndex> candidates;
+		//! By bucket of the index, once a data file has it
+		reference_map_t<const vector<idx_t>, vector<idx_t>> open;
+	};
+
+	//! The deletes that name no data file and do not apply by `applies`, indexed per partition spec
+	vector<PendingDeletes> IndexPendingDeletes(const vector<bool> &applies) const {
+		std::map<int32_t, vector<idx_t>> by_spec;
+		for (auto index : unreferenced) {
+			if (!applies[index]) {
+				by_spec[deletes[index].manifest.partition_spec_id].push_back(index);
+			}
+		}
+		vector<PendingDeletes> result;
+		for (auto &spec_deletes : by_spec) {
+			//! The index owns its entries
+			vector<IcebergManifestEntry> entries;
+			entries.reserve(spec_deletes.second.size());
+			for (auto index : spec_deletes.second) {
+				entries.push_back(deletes[index].entry);
+			}
+			PendingDeletes pending;
+			pending.candidates = make_uniq<IcebergDeleteCandidateIndex>(
+			    context, std::move(entries), *metadata.FindPartitionSpecById(spec_deletes.first));
+			pending.delete_indexes = std::move(spec_deletes.second);
+			result.push_back(std::move(pending));
+		}
+		return result;
+	}
+
+	//! Whether the sequence number rule of the scan (DeleteFileMatchesDataFile) keeps the delete from applying to a
+	//! data file with this sequence number, and so to every data file with a higher one
+	static bool TooOldFor(const DeleteCandidate &candidate, sequence_number_t data_sequence_number) {
+		auto delete_sequence_number = candidate.entry.GetSequenceNumber(candidate.manifest);
+		if (candidate.entry.data_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES) {
+			return delete_sequence_number <= data_sequence_number;
+		}
+		return delete_sequence_number < data_sequence_number;
+	}
+
+	//! Whether a position delete file or deletion vector that names this data file is not older than it. One that
+	//! the scan's matcher skips is then listed under another partition spec or partition than the data file. A reader
+	//! that matches such a file by path and sequence number alone still applies it, as Iceberg Java does up to 1.11
+	//! (DeleteFileIndex.findPathDeletes), so it is not dangling.
+	static bool AppliesByPathAlone(const DeleteCandidate &candidate, const IcebergManifest &data_manifest,
+	                               const IcebergManifestEntry &data_entry) {
+		return candidate.entry.data_file.content == IcebergManifestEntryContentType::POSITION_DELETES &&
+		       candidate.entry.GetSequenceNumber(candidate.manifest) >= data_entry.GetSequenceNumber(data_manifest);
+	}
+
+	//! Whether the entry has a value for every field of its partition spec
+	bool HasEveryPartitionValue(const DeleteCandidate &candidate) const {
+		auto spec = metadata.FindPartitionSpecById(candidate.manifest.partition_spec_id);
+		for (auto &field : spec->GetFields()) {
+			if (!PartitionFieldValue(candidate.entry.data_file.partition_info, field.partition_field_id)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	mutable idx_t candidate_checks = 0;
 
+	ClientContext &context;
+	const IcebergTableMetadata &metadata;
 	IcebergTableFilters no_filters;
 	IcebergFilePruner pruner;
 	vector<DeleteCandidate> deletes;
@@ -433,15 +690,6 @@ void CollectPartitionedCandidates(std::map<string, RewriteBucket> &per_partition
 			ConsiderCandidate(bucket, std::move(*cand), input, too_many_deletes);
 		}
 	}
-}
-
-const Value *PartitionFieldValue(const vector<IcebergPartitionInfo> &partition_info, uint64_t field_id) {
-	for (auto &partition : partition_info) {
-		if (partition.field_id == field_id) {
-			return &partition.value;
-		}
-	}
-	return nullptr;
 }
 
 enum class DeleteApplyMatch { NO, YES, AMBIGUOUS };
@@ -747,18 +995,19 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		return plan;
 	}
 
-	//! rewrite_all selects every file, so it doesn't need the deletes of each.
+	//! rewrite_all selects every file, so the selection doesn't need the deletes of each.
 	unique_ptr<RewriteDeleteIndex> delete_index;
-	if (!input.rewrite_all) {
+	if (!input.rewrite_all || input.remove_dangling_deletes) {
 		delete_index = make_uniq<RewriteDeleteIndex>(context, table_metadata, manifest_files);
 	}
+	optional_ptr<const RewriteDeleteIndex> selection_index = input.rewrite_all ? nullptr : delete_index.get();
 
 	const bool unpartitioned = !table_metadata.HasPartitionSpec();
 	if (unpartitioned) {
 		//! All files share the same output partition, including files written before partitioning was removed.
 		//! Apply size/count gating and the rewrite cap to that single group.
 		RewriteBucket bucket;
-		CollectUnpartitionedCandidates(bucket, manifest_files, input, plan.target_file_size_bytes, delete_index.get());
+		CollectUnpartitionedCandidates(bucket, manifest_files, input, plan.target_file_size_bytes, selection_index);
 		SelectCandidates(plan, input, bucket);
 	} else {
 		//! Files already on the output spec keep per-partition gating. Every other spec shares one group,
@@ -766,15 +1015,20 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		RewriteBucket other_specs;
 		std::map<string, RewriteBucket> per_partition;
 		CollectPartitionedCandidates(per_partition, other_specs, manifest_files, input, output_spec_id,
-		                             delete_index.get());
+		                             selection_index);
 		SelectCandidates(plan, input, per_partition, other_specs);
+	}
+
+	if (input.remove_dangling_deletes) {
+		//! These include the delete files whose data files were all selected
+		plan.delete_files_to_remove = delete_index->CollectDanglingDeletes(manifest_files, plan.selected_candidates);
+	} else {
+		CollectFullyAppliedDeleteFiles(plan, table_metadata, manifest_files);
 	}
 	if (delete_index) {
 		DUCKDB_LOG(context, IcebergLogType, "iceberg_rewrite_data_files: delete_candidate_checks=%llu",
 		           delete_index->CandidateChecks());
 	}
-
-	CollectFullyAppliedDeleteFiles(plan, table_metadata, manifest_files);
 	BoundRewrittenRows(context, plan, table_metadata, manifest_files);
 	return plan;
 }

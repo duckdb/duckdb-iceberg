@@ -42,8 +42,9 @@ struct RewritePlan {
 	shared_ptr<IcebergTable> table_info;
 	//! Files selected for rewrite after per-partition size / min_input_files gating.
 	vector<RewriteCandidate> selected_candidates;
-	//! Distinct delete files whose referenced data files were all selected; a deletion vector is identified by its
-	//! Puffin path and offset. Invalidated on the same REPLACE commit as the rewritten data files.
+	//! Distinct delete files whose referenced data files were all selected, or with remove_dangling_deletes every
+	//! delete file that applies to no data file the rewrite keeps; a deletion vector is identified by its Puffin path
+	//! and offset. Invalidated on the same REPLACE commit as the rewritten data files.
 	vector<IcebergFileIdentity> delete_files_to_remove;
 	//! The rows the selected files hold before deletes: the most the rewrite can write
 	int64_t selected_record_count = 0;
@@ -69,6 +70,9 @@ struct RewriteDataFilesPlanInput {
 	//! A file whose file-scoped deletes remove at least this share of its rows is rewritten whatever its size.
 	double delete_ratio_threshold = 0.3;
 	bool rewrite_all = false;
+	//! Also remove the delete files that apply to no data file the rewrite keeps, in the same snapshot. Spark's
+	//! remove-dangling-deletes, which removes them in a snapshot of its own.
+	bool remove_dangling_deletes = false;
 	//! Spec to rewrite into. Defaults to the table's current default spec (default_spec_id).
 	optional<int32_t> output_spec_id;
 };

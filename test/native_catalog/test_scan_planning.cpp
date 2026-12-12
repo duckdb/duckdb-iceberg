@@ -838,6 +838,24 @@ TEST_CASE("Iceberg delete candidate buckets preserve paths partitions and conser
 	IcebergDeleteCandidateIndex unsupported(context, {DeleteEntry(0, Value(list.type())), DeleteEntry(1, list)}, spec);
 	data.partition_info = {{1000, Value(list.type())}};
 	REQUIRE(Candidates(unsupported, data, 17) == vector<idx_t> {0, 1});
+
+	// No entry has a value in a column that stayed untyped, so there only a NULL can match.
+	IcebergDeleteCandidateIndex untyped(context, {DeleteEntry(0, Value()), DeleteEntry(1, Value())}, spec);
+	data.partition_info = {{1000, Value::DOUBLE(1)}};
+	REQUIRE(Candidates(untyped, data, 17).empty());
+	data.partition_info = {{1000, Value(LogicalType::DOUBLE)}};
+	REQUIRE(Candidates(untyped, data, 17) == vector<idx_t> {0, 1});
+	data.partition_info.clear();
+	REQUIRE(Candidates(untyped, data, 17) == vector<idx_t> {0, 1});
+	// A typed column does not hide an untyped one.
+	spec.fields.push_back(second_field);
+	auto half_typed = DeleteEntry(0, Value::DOUBLE(1));
+	half_typed.data_file.partition_info.push_back({1001, Value()});
+	IcebergDeleteCandidateIndex half_untyped(context, {half_typed}, spec);
+	data.partition_info = {{1000, Value::DOUBLE(1)}, {1001, Value("b")}};
+	REQUIRE(Candidates(half_untyped, data, 17).empty());
+	data.partition_info[1].value = Value(LogicalType::VARCHAR);
+	REQUIRE(Candidates(half_untyped, data, 17) == vector<idx_t> {0});
 }
 
 TEST_CASE("Iceberg partition groups retain duplicate entries across growth and concurrent lookups",
@@ -955,17 +973,19 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 	auto spec = PartitionSpec();
 	metadata.partition_specs.emplace(spec.spec_id, spec);
 	metadata.partition_specs.emplace(18, IcebergPartitionSpec(18));
+	metadata.partition_specs.emplace(19, spec).first->second.spec_id = 19;
 	IcebergTableFilters filters;
 	IcebergFilePruner pruner(*test.connection.context, metadata, base.GetSchema(), filters);
 	vector<Value> values {Value::DOUBLE(1),           Value::DOUBLE(2),
 	                      Value(LogicalType::DOUBLE), Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()),
 	                      Value::DOUBLE(-0.0),        Value::INTEGER(1)};
-	for (auto delete_spec_id : {0, 17, 18}) {
+	for (auto delete_spec_id : {0, 17, 18, 19}) {
 		vector<IcebergManifestEntry> entries;
 		for (auto &value : values) {
 			for (auto content : {IcebergManifestEntryContentType::POSITION_DELETES,
 			                     IcebergManifestEntryContentType::EQUALITY_DELETES}) {
-				auto entry = DeleteEntry(entries.size(), value);
+				// Spec 19: only the entries that name a data file have a value, so the index column stays untyped.
+				auto entry = DeleteEntry(entries.size(), delete_spec_id == 19 ? Value(LogicalType::DOUBLE) : value);
 				entry.data_file.content = content;
 				entry.data_file.file_format = "parquet";
 				entry.data_file.equality_ids = {1}; // missing bounds must stay conservative
@@ -976,12 +996,13 @@ TEST_CASE("Iceberg indexed candidates agree with exhaustive delete applicability
 					entries.push_back(std::move(bounded));
 				}
 				entry.data_file.referenced_data_file = "data.parquet";
+				entry.data_file.partition_info[0].value = value;
 				entries.push_back(std::move(entry));
 			}
 		}
 		IcebergDeleteCandidateIndex index(*test.connection.context, std::move(entries),
 		                                  metadata.partition_specs.at(delete_spec_id));
-		for (auto data_spec_id : {0, 17, 18}) {
+		for (auto data_spec_id : {0, 17, 18, 19}) {
 			for (auto &value : values) {
 				auto data_entry = DeleteEntry(0, value);
 				data_entry.data_file.file_path = "data.parquet";
