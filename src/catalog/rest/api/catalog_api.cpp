@@ -843,9 +843,9 @@ rest_api_objects::CatalogConfig IRCAPI::GetCatalogConfig(ClientContext &context,
 	auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers, body);
 	if (response->status != HTTPStatusCode::OK_200) {
 		// Attach-time config read (not a commit path), so this keeps InvalidConfigurationException.
-		throw InvalidConfigurationException("Request to '%s' returned a non-200 status code (%s), with reason: %s",
-		                                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
-		                                    response->reason);
+		throw InvalidConfigurationException(
+		    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
 	}
 	auto doc = ICUtils::APIResultToDoc(response->body);
 	auto root = doc->GetRoot();
