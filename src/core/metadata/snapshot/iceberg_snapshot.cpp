@@ -4,6 +4,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 
+#include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "common/iceberg_utils.hpp"
@@ -42,7 +43,7 @@ static string OperationTypeToString(IcebergSnapshotOperationType type) {
 	}
 }
 
-rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject() const {
+rest_api_objects::Snapshot IcebergSnapshot::ToMetadataObject() const {
 	rest_api_objects::Snapshot res;
 
 	res.snapshot_id = snapshot_id;
@@ -56,7 +57,8 @@ rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject() const {
 	}
 
 	res.summary.operation = OperationTypeToString(operation);
-	res.summary.additional_properties = metrics.ToString();
+	// Keep the summary as committed (it may hold properties of other engines), unless there is none yet
+	res.summary.additional_properties = summary.empty() ? metrics.ToString() : summary;
 
 	if (parent_snapshot_id) {
 		res.parent_snapshot_id = *parent_snapshot_id;
@@ -70,10 +72,23 @@ rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject() const {
 
 	res.schema_id = schema_id;
 
+	// Snapshots committed before a table was upgraded to v3 have no first-row-id
 	if (first_row_id) {
 		res.first_row_id = *first_row_id;
 	}
 
+	return res;
+}
+
+rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject(const IcebergTableMetadata &table_metadata) const {
+	if (manifest_list.empty()) {
+		throw InvalidConfigurationException("Writing snapshots without a manifest list is not supported");
+	}
+	auto res = ToMetadataObject();
+	res.summary.additional_properties = metrics.ToString();
+	if (!first_row_id && table_metadata.iceberg_version >= 3) {
+		throw InvalidConfigurationException("first-row-id required for V3 tables!");
+	}
 	return res;
 }
 

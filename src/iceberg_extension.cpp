@@ -1,4 +1,5 @@
 #include "iceberg_extension.hpp"
+#include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -133,6 +134,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "structural Puffin footer verification. Set to false to require a valid Puffin footer; this rejects "
 	    "Delta deletion-vector files referenced by UniForm and legacy DuckDB bare-blob files.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_SKIP_PUFFIN_VERIFICATION), nullptr, SetScope::GLOBAL);
+	config.AddExtensionOption(IcebergClientCommitVerifier::SETTING_NAME,
+	                          "DEBUG SETTING: also apply every table commit sent to a REST catalog client-side, and "
+	                          "verify that the result matches the table metadata the catalog produced",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	config.AddExtensionOption("iceberg_test_force_token_expiry",
 	                          "DEBUG SETTING: force OAuth2 token expiry for testing automatic refresh",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
