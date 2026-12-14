@@ -1,0 +1,13 @@
+# name: benchmark/performance/merge_on_read_merge_insert_v3_spread.benchmark
+# description: Merge-on-read MERGE of 40% of the rows, spread over every data file, plus 10% new rows, v3
+# group: [performance]
+
+template benchmark/performance/merge_on_read_merge_insert.benchmark.in
+OPERATION=merge
+FORMAT_VERSION=3
+LOCALITY=spread
+TABLE=mor_merge_insert_v3_spread
+PREDICATE=(id * 7919) % 10007 < 4003
+EXPECTED=6400320
+DELETE_FILES=8
+TOTAL=8000320
