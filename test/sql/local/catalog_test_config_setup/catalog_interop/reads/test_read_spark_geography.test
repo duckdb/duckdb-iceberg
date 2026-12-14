@@ -20,7 +20,7 @@ g	GEOGRAPHY('OGC:CRS84')
 s	STRUCT("label" VARCHAR, g GEOGRAPHY('OGC:CRS84'))
 l	GEOGRAPHY('OGC:CRS84')[]
 
-# Row 5 is removed by Spark's DELETE
+# Row 5 is removed by Spark's merge-on-read DELETE
 query IIII
 SELECT id, g, s, l FROM my_datalake.default.spark_geography ORDER BY id;
 ----
@@ -28,6 +28,12 @@ SELECT id, g, s, l FROM my_datalake.default.spark_geography ORDER BY id;
 2	LINESTRING (170 0, -170 0)	{'label': line, 'g': 'LINESTRING (170 0, -170 0)'}	[]
 3	NULL	NULL	NULL
 4	POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))	{'label': polygon, 'g': 'POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))'}	['POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))']
+
+# The DELETE wrote a deletion vector instead of rewriting the data file
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.spark_geography) WHERE content <> 'DATA';
+----
+1
 
 # The WKB is the one Spark was given
 query II

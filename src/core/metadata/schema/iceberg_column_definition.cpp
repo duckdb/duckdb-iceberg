@@ -156,7 +156,7 @@ static LogicalType ParseGeographyType(const string &type_str) {
 		}
 	}
 	if (!StringUtil::CIEquals(algorithm, IcebergConstants::DefaultGeographyAlgorithm)) {
-		return IcebergGeographyType::Get(type_str);
+		return IcebergGeographyType::Get(type_str, algorithm);
 	}
 	return LogicalType::GEOGRAPHY(DuckDBCRS(crs));
 }

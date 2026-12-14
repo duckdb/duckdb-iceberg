@@ -3,7 +3,7 @@ from scripts.data_generators.tests.base import IcebergTest
 
 @IcebergTest.register()
 class Test(IcebergTest):
-    # Spark has a geography type from 4.1 on
+    # Needs a Spark runtime with a geography type (4.1 and later) and a catalog config with GEOGRAPHY_SUPPORT
     required_capabilities = frozenset({"geography"})
 
     def __init__(self):

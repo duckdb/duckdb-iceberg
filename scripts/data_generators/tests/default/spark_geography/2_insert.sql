@@ -1,5 +1,9 @@
--- POINT (1 2), LINESTRING (170 0, -170 0) across the antimeridian, and a NULL
-INSERT INTO default.spark_geography VALUES
-	(1, st_setsrid(st_geogfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326), named_struct('label', 'point', 'g', st_setsrid(st_geogfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326)), array(st_setsrid(st_geogfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326), st_setsrid(st_geogfromwkb(X'0102000000020000000000000000406540000000000000000000000000004065C00000000000000000'), 4326))),
-	(2, st_setsrid(st_geogfromwkb(X'0102000000020000000000000000406540000000000000000000000000004065C00000000000000000'), 4326), named_struct('label', 'line', 'g', st_setsrid(st_geogfromwkb(X'0102000000020000000000000000406540000000000000000000000000004065C00000000000000000'), 4326)), array()),
-	(3, NULL, NULL, NULL);
+-- The first data file: a point, a line and a row of NULLs
+INSERT INTO default.spark_geography
+SELECT /*+ COALESCE(1) */ * FROM (
+	SELECT 1, point, named_struct('label', 'point', 'g', point), array(point, line) FROM spark_geography_shapes
+	UNION ALL
+	SELECT 2, line, named_struct('label', 'line', 'g', line), array() FROM spark_geography_shapes
+	UNION ALL
+	SELECT 3, NULL, NULL, NULL
+);

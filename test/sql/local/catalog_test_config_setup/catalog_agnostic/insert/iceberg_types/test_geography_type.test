@@ -246,6 +246,13 @@ select id, g, s from my_datalake.default.geography_dml order by id;
 3	POINT (3 3)	{'a': 3, 'g': NULL}
 5	POINT (5 5)	{'a': 5, 'g': 'POINT (5 5)'}
 
+# Merge-on-read wrote delete files, copy-on-write rewrote the data files instead
+query I
+select (count(*) > 0) = ('{mode}' = 'merge-on-read')
+from iceberg_metadata(my_datalake.default.geography_dml) where content <> 'DATA';
+----
+true
+
 statement ok
 drop table my_datalake.default.geography_dml;
 

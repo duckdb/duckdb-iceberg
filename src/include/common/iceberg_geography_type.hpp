@@ -8,7 +8,8 @@ namespace duckdb {
 //! a BLOB aliased to its Iceberg type, e.g. `geography(OGC:CRS84, vincenty)`, so the rest of the table stays usable
 //! and the field can't be read or written. The alias isn't a registered type, so it can't be declared in SQL.
 struct IcebergGeographyType {
-	static LogicalType Get(const string &iceberg_type);
+	//! The placeholder for `iceberg_type`, a geography with the non-spherical edge `algorithm` parsed from it
+	static LogicalType Get(const string &iceberg_type, const string &algorithm);
 	static bool IsGeography(const LogicalType &type);
 	static bool ContainsGeography(const LogicalType &type);
 	static string GetIcebergType(const LogicalType &type);

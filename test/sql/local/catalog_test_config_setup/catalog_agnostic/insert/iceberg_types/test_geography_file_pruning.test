@@ -91,15 +91,30 @@ where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''
 ----
 2
 
-# A constant in another CRS is not transformed: OGC:CRS83 coordinates are compared with the OGC:CRS84 column as they
-# are, without an error. This pins down the current behaviour.
+# A query box that crosses the antimeridian itself: as a box from -175 to 175 it would hold file 1's x, but wrapped it
+# only holds file 2's
 statement ok
 CALL truncate_duckdb_logs();
 
 query I
-select id from my_datalake.default.geography_pruning where g && 'POINT (1 2)'::GEOGRAPHY('OGC:CRS83');
+select id from my_datalake.default.geography_pruning where g && 'LINESTRING (175 0, -175 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
 ----
 1
+
+# On the antimeridian itself
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (180 0)'::GEOGRAPHY;
+----
+3
 
 query I
 select count(*) from duckdb_logs()
