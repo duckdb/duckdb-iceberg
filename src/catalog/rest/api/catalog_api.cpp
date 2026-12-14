@@ -196,6 +196,28 @@ bool IRCAPI::VerifyTableExistence(ClientContext &context, IcebergCatalog &catalo
 	return VerifyResponse(context, catalog, url_builder, execute_head);
 }
 
+bool IRCAPI::TryVerifyTableExistence(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
+                                     const string &table) {
+	auto url = GetTableEndpoint(catalog, schema.namespace_items, table);
+	auto method = catalog.supported_urls.count("HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}")
+	                  ? RequestType::HEAD_REQUEST
+	                  : RequestType::GET_REQUEST;
+	HTTPHeaders headers(*context.db);
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = catalog.auth_handler->Request(method, context, url, headers);
+	} catch (const HTTPException &) {
+		context.InterruptCheck();
+		return false;
+	} catch (const IOException &) {
+		context.InterruptCheck();
+		return false;
+	}
+	context.InterruptCheck();
+	return !response->HasRequestError() &&
+	       (response->status == HTTPStatusCode::OK_200 || response->status == HTTPStatusCode::NoContent_204);
+}
+
 IcebergLoadTableRequest::IcebergLoadTableRequest(vector<string> namespace_items, string table_name,
                                                  optional_ptr<const LoadTableCachePublication> publication)
     : namespace_items(std::move(namespace_items)), table_name(std::move(table_name)) {
