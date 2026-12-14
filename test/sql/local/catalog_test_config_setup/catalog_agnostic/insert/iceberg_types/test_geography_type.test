@@ -101,7 +101,7 @@ drop table my_datalake.default.geography_ctas;
 statement error
 create table my_datalake.default.geography_default (g GEOGRAPHY DEFAULT 'POINT (1 2)') with ('format-version'='3');
 ----
-Non-null DEFAULT values are not accepted for columns of type geography(ogc:crs84)
+Non-null DEFAULT values are not accepted for columns of type geography(OGC:CRS84, spherical)
 
 statement error
 alter table my_datalake.default.geography_type alter column g set default 'POINT (1 2)';

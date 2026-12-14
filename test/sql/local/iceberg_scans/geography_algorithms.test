@@ -15,7 +15,22 @@ CREATE MACRO geography_metadata(algorithm) AS (
 	FROM read_text('{WORKING_DIRECTORY}/data/persistent/variant_null_value/metadata/v1.metadata.json')
 );
 
-foreach algorithm spherical vincenty thomas andoyer karney KaRnEy
+# A spherical geography is a DuckDB GEOGRAPHY, in any letter case
+foreach algorithm spherical SpHeRiCaL
+
+statement ok
+COPY (SELECT geography_metadata('{algorithm}'))
+TO '{TEST_DIR}/geography_algorithm.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT type FROM iceberg_schemas('{TEST_DIR}/geography_algorithm.metadata.json') WHERE name = 'v';
+----
+GEOGRAPHY('EPSG:4326')
+
+endloop
+
+# The other algorithms keep their Iceberg type, which DuckDB can't read or write
+foreach algorithm vincenty thomas andoyer karney KaRnEy
 
 statement ok
 COPY (SELECT geography_metadata('{algorithm}'))

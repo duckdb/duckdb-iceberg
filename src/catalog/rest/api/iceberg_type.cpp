@@ -111,11 +111,10 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 		return "geometry(" + StringUtil::Lower(IcebergConstants::DefaultGeometryCRS) + ")";
 	}
 	case LogicalTypeId::GEOGRAPHY: {
-		// Spherical, the only edge algorithm DuckDB supports, is Iceberg's default, so it's left out
-		if (GeoType::HasCRS(type)) {
-			return StringUtil::Format("geography(%s)", GeoType::GetCRS(type).GetIdentifier());
-		}
-		return "geography(" + StringUtil::Lower(IcebergConstants::DefaultGeometryCRS) + ")";
+		// Spherical is the only edge algorithm DuckDB supports. It's Iceberg's default, but it's written out, like the
+		// CRS, as for the geography fields DuckDB can't read
+		auto crs = GeoType::HasCRS(type) ? GeoType::GetCRS(type).GetIdentifier() : IcebergConstants::DefaultGeometryCRS;
+		return StringUtil::Format("geography(%s, %s)", crs, IcebergConstants::DefaultGeographyAlgorithm);
 	}
 	case LogicalTypeId::SQLNULL: {
 		return "unknown";

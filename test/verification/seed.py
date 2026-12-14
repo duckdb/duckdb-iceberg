@@ -41,6 +41,13 @@ def quote(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def geography_type(crs, algorithm):
+    """A spherical geography is a DuckDB GEOGRAPHY; the other algorithms keep their Iceberg type."""
+    if algorithm.lower() == 'spherical':
+        return f'GEOGRAPHY({quote(crs)})'
+    return f'geography({crs}, {algorithm})'
+
+
 def sql_type(t):
     """Map the oracle's decoded type to the spelling of a DuckDB logical type."""
     if isinstance(t, dict):
@@ -52,7 +59,7 @@ def sql_type(t):
         if kind == 'geometry':
             return f"GEOMETRY({quote(t['crs'])})"
         if kind == 'geography':
-            return f"geography({t['crs']}, {t['algorithm']})"
+            return geography_type(t['crs'], t['algorithm'])
         return SQL_TYPES[kind]
     if t.startswith('decimal('):
         return t.upper().replace(' ', '')
@@ -61,7 +68,8 @@ def sql_type(t):
     if t.startswith('geometry('):
         return f'GEOMETRY({quote(t[9:-1])})'
     if t.startswith('geography('):
-        return t
+        crs, _, algorithm = t[10:-1].partition(',')
+        return geography_type(crs.strip(), algorithm.strip() or 'spherical')
     return SQL_TYPES[t]
 
 
