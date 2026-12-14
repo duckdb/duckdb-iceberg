@@ -1,0 +1,101 @@
+# name: test/sql/local/iceberg_scans/v4_manifest_pruning.test
+# description: Filter V4 root entries before opening Parquet leaves and carried-forward Avro manifests
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+COPY (SELECT id FROM (VALUES (3), (20)) t(id)) TO '{TEMP_DIR}/direct.parquet' (FIELD_IDS {id:1});
+
+statement ok
+COPY (SELECT 20 AS id) TO '{TEMP_DIR}/child-data.parquet' (FIELD_IDS {id:1});
+
+statement ok
+CREATE MACRO tracking(seq, first_id) AS {'status':1, 'snap':1::BIGINT, 'seq':seq::BIGINT,
+	'file_seq':seq::BIGINT, 'first_id':first_id::BIGINT};
+
+statement ok
+SET VARIABLE ids = {kind:134, path:100, fmt:101, bytes:104, rows:103,
+	tracking:{__duckdb_field_id:147, status:0, snap:1, seq:3, file_seq:4, first_id:142}};
+
+statement ok
+COPY (SELECT 0 AS kind, 'child-data.parquet' AS path, 'parquet' AS fmt, size AS bytes, 1::BIGINT AS rows,
+	struct_update(tracking(1,NULL), status:=4) AS tracking FROM read_blob('{TEMP_DIR}/child-data.parquet'))
+	TO '{TEMP_DIR}/leaf.parquet' (FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+# Every child has one physical entry. The real leaf contributes a MODIFIED entry. The last two children
+# contain only tombstones. No child advertises a spec ID. Bounds use the table field ID despite the name.
+statement ok
+COPY (SELECT kind, path, fmt, coalesce(f.size, 1)::BIGINT AS bytes, IF(kind=0, 2, 1)::BIGINT AS rows,
+	tracking(1,first_id) AS tracking, {'renamed':{'lo':lo,'hi':hi,'nulls':0::BIGINT}} AS stats,
+	CASE WHEN path LIKE 'missing-%' THEN true END AS tight,
+	CASE WHEN kind<>0 THEN {'v':IF(fmt='avro',0,4),'a':(status=1)::INT,'e':0,'m':(status=4)::INT,
+	'd':(status=2)::INT,'r':(status=3)::INT,'ar':(status=1)::BIGINT,'er':0::BIGINT,'mr':(status=4)::BIGINT,
+	'dr':(status=2)::BIGINT,'rr':(status=3)::BIGINT,'seq':1::BIGINT} END AS info
+	FROM (VALUES (0,'direct.parquet','parquet',0,3,20,1), (3,'leaf.parquet','parquet',2,20,20,4),
+	(3,'missing-leaf.parquet','parquet',3,1,1,1), (3,'missing-data.avro','avro',4,2,2,1),
+	(4,'missing-delete.avro','avro',NULL,3,3,1), (3,'replaced.parquet','parquet',5,NULL,NULL,3),
+	(4,'deleted.avro','avro',NULL,NULL,NULL,2)) t(kind,path,fmt,first_id,lo,hi,status)
+	LEFT JOIN read_blob(['{TEMP_DIR}/direct.parquet','{TEMP_DIR}/leaf.parquet']) f ON parse_filename(f.filename)=t.path)
+	TO '{TEMP_DIR}/root.parquet' (FIELD_IDS struct_insert(getvariable('ids'),
+	tight:=151,stats:={__duckdb_field_id:146,renamed:{__duckdb_field_id:10200,lo:10201,hi:10202,nulls:10204}},
+	info:={__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,ar:512,er:513,mr:526,dr:514,rr:524,seq:516}),
+	KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT json_merge_patch(content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}',
+	'current-snapshot-id',1,'last-sequence-number',1,'next-row-id',6,
+	'schemas',[{'schema-id':0,'type':'struct','fields':[{'id':1,'name':'id','type':'int','required':false}]}],
+	'snapshots',[{'snapshot-id':1,'sequence-number':1,'timestamp-ms':500,'schema-id':0,'summary':{'operation':'append'},
+	'root-manifest':'root.parquet','first-row-id':0,'added-rows':5}]))
+	FROM read_text('data/persistent/format_version_4/metadata/v1.metadata.json'))
+	TO '{TEMP_DIR}/v4.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach pass disabled cold warm
+
+statement ok
+SET iceberg_enable_manifest_cache = ('{pass}' <> 'disabled');
+
+# Missing children make an accidental open fail even if their data files would eventually be filtered out.
+query TI
+SELECT parse_filename(file_path), first_row_id
+FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 20') ORDER BY ALL;
+----
+child-data.parquet	2
+direct.parquet	0
+
+query I
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/v4.metadata.json') WHERE id=20;
+----
+2
+
+endloop
+
+# Tight zero null counts exclude all three missing children. The two real files still need the residual filter.
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id IS NULL');
+----
+2
+
+query I
+SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/v4.metadata.json') WHERE id IS NULL;
+----
+0
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 1');
+----
+missing-leaf.parquet
+
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 2');
+----
+missing-data.avro
+
+# The direct file contains id=3. A matching delete manifest must be opened before returning that task.
+statement error
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 3');
+----
+missing-delete.avro

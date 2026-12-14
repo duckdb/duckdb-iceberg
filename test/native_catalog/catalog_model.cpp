@@ -260,10 +260,10 @@ Json Catalog::Create(const Namespace &ns, const Json &body) {
 	int64_t version = 2;
 	if (properties.Has("format-version")) {
 		auto text = properties.At("format-version").String();
-		if (text != "2" && text != "3") {
-			Unsupported("The mock implements format-version 2 and 3");
+		if (text != "2" && text != "3" && text != "4") {
+			Unsupported("The native mock implements format-version 2 through 4");
 		}
-		version = text == "3" ? 3 : 2;
+		version = std::stoll(text);
 		properties.Erase("format-version");
 	}
 	if (!body.Get("location").IsNull() && !body.At("location").String().empty()) {
@@ -304,7 +304,7 @@ Json Catalog::Create(const Namespace &ns, const Json &body) {
 	                              {"last-sequence-number", int64_t(0)},
 	                              {"snapshot-log", Json::Array()},
 	                              {"metadata-log", Json::Array()}});
-	if (version == 3) {
+	if (version >= 3) {
 		metadata["next-row-id"] = int64_t(0);
 	}
 	Validate(metadata);
@@ -321,7 +321,7 @@ void Catalog::Validate(const Json &metadata) const {
 	for (auto &schema : metadata.At("schemas").Items()) {
 		ValidateType(schema, version);
 	}
-	if (version == 3) {
+	if (version >= 3) {
 		RowID(metadata.At("next-row-id"));
 	}
 	auto &schema = FindID(metadata.At("schemas"), "schema-id", metadata.At("current-schema-id").Integer());
@@ -462,14 +462,14 @@ void Catalog::Apply(Json &metadata, const Json &update, map<string, int64_t> &la
 		}
 	} else if (action == "upgrade-format-version") {
 		auto version = update.At("format-version").Integer();
-		if (version != 2 && version != 3) {
-			Unsupported("The mock implements format-version 2 and 3");
+		if (version < 2 || version > 4) {
+			Unsupported("The native mock implements format-version 2 through 4");
 		}
 		auto old = metadata.At("format-version").Integer();
 		if (version < old) {
 			Invalid("Cannot downgrade a table's format-version");
 		}
-		if (old == 2 && version == 3) {
+		if (old == 2 && version >= 3) {
 			metadata["next-row-id"] = int64_t(0);
 		}
 		metadata["format-version"] = version;
@@ -586,9 +586,17 @@ void Catalog::Apply(Json &metadata, const Json &update, map<string, int64_t> &la
 		if (operation != "append" && operation != "replace" && operation != "overwrite" && operation != "delete") {
 			Invalid("Unknown snapshot operation");
 		}
-		snapshot.At("manifest-list").String();
+		auto version = metadata.At("format-version").Integer();
+		if (version == 4) {
+			if (snapshot.At("root-manifest").String().empty() || snapshot.At("root-size-in-bytes").Integer() <= 0 ||
+			    snapshot.Has("manifest-list") || snapshot.Has("manifests")) {
+				Invalid("Expected a V4 snapshot with a Parquet root");
+			}
+		} else {
+			snapshot.At("manifest-list").String();
+		}
 		snapshot.At("timestamp-ms").Integer();
-		if (metadata.At("format-version").Integer() == 3) {
+		if (version >= 3) {
 			auto first = RowID(snapshot.At("first-row-id"));
 			auto added = RowID(snapshot.At("added-rows"));
 			if (first < RowID(metadata.At("next-row-id"))) {

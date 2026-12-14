@@ -36,6 +36,12 @@ void IcebergRowIdAllocator::AssignExistingManifest(IcebergManifest &manifest) {
 	manifest.first_row_id = first;
 }
 
+int64_t IcebergRowIdAllocator::AllocateDataFile(int64_t record_count) {
+	auto first = next_row_id;
+	next_row_id = AddRowIds(first, record_count);
+	return first;
+}
+
 optional<int64_t> IcebergRowIdAllocator::AllocateManifest(const IcebergPendingManifest &manifest) {
 	if (manifest.GetMetadata().content != IcebergManifestContentType::DATA) {
 		return nullopt;
@@ -53,9 +59,7 @@ optional<int64_t> IcebergRowIdAllocator::AllocateManifest(const IcebergPendingMa
 			throw InvalidConfigurationException("Invalid manifest entry status");
 		}
 	}
-	auto first = next_row_id;
-	next_row_id = AddRowIds(first, count);
-	return first;
+	return AllocateDataFile(count);
 }
 
 void IcebergRowIdAllocator::CompleteSnapshot(IcebergSnapshot &snapshot) {

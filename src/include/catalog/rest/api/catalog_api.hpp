@@ -145,6 +145,9 @@ public:
 	bool IsConflict() const {
 		return status == HTTPStatusCode::Conflict_409;
 	}
+	bool IsDefiniteRejection() const {
+		return status >= HTTPStatusCode::BadRequest_400 && status < HTTPStatusCode::InternalServerError_500;
+	}
 	void Throw(const string &url) const;
 
 public:

@@ -138,7 +138,6 @@ private:
 	const IcebergTransactionAlterUpdate *GetAlterUpdate() const;
 	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
 	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
-	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
 	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
 	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update,
@@ -216,9 +215,11 @@ private:
 //! Registers 'table_info' as changed in the transaction and applies 'callback' to its transaction-local state, while
 //! holding IcebergTransaction::table_update_lock. The lock is not recursive: 'callback' must not call ApplyTableUpdate
 void ApplyTableUpdate(ClientContext &context, IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
-                      const std::function<void(IcebergTable &)> &callback);
+                      const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 //! The same for a caller that holds the lock already: 'table_update_guard' has to own table_update_lock
 void ApplyTableUpdate(ClientContext &context, unique_lock<mutex> &table_update_guard, IcebergTable &table_info,
-                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback);
+                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 
 } // namespace duckdb

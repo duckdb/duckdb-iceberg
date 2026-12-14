@@ -1,0 +1,190 @@
+# name: test/sql/copy/mumbling.test
+# description: Read and write Iceberg Mumbling v1 bitmaps
+# group: [copy]
+
+require iceberg
+
+# Independent Java fixture from apache/iceberg-cpp's bitmap-java-fixtures.tsv.
+query I
+SELECT position FROM read_mumbling(unhex('010200000300010000a0050a')) ORDER BY position;
+----
+5
+522
+
+# Readers must accept suboptimal widths too. Encode eight descriptors [0, 1, 0, 1, 0, 1, 0, 1]
+# at each primary width, followed by a single offset in each of the four non-empty containers.
+loop width 1 9
+
+query T
+SELECT list(position ORDER BY position) FROM read_mumbling(
+	unhex('010400000800' || lpad(to_hex({width}), 2, '0') || '0000') ||
+	repeat(repeat('0', 2 * {width} - 1) || '1', 4)::BIT::BLOB ||
+	unhex('00010203'));
+----
+[256, 769, 1282, 1795]
+
+endloop
+
+statement ok
+COPY (VALUES (522), (5), (522)) TO '{TEMP_DIR}/sparse.mumbling' (FORMAT mumbling);
+
+query T
+SELECT hex(content) FROM read_blob('{TEMP_DIR}/sparse.mumbling');
+----
+010200000300010000A0050A
+
+query I
+SELECT position FROM read_mumbling('{TEMP_DIR}/sparse.mumbling') ORDER BY position;
+----
+5
+522
+
+# Another Java fixture. Two 5-bit values straddle a byte and describe a dense and a sparse container.
+statement ok
+COPY (SELECT i FROM range(32) r(i) UNION ALL VALUES (356), (456))
+TO '{TEMP_DIR}/mixed.mumbling' (FORMAT mumbling);
+
+query I
+SELECT hex(content) = '012200000200050002F000FFFFFFFF' || repeat('00', 28) || '64C8'
+FROM read_blob('{TEMP_DIR}/mixed.mumbling');
+----
+true
+
+query III
+SELECT count(*), min(position), sum(position) FROM read_mumbling('{TEMP_DIR}/mixed.mumbling');
+----
+34	0	1308
+
+# 256 descriptors with alternating lengths 1 and 2. Five larger containers require PFOR exceptions.
+# The last container needs a second descriptor chunk. Both packed arrays have an independent byte boundary.
+statement ok
+CREATE TEMP TABLE expected AS
+SELECT (i * 256 + j)::UINTEGER AS position
+FROM range(256) r(i), range(8) s(j)
+WHERE j < CASE WHEN i IN (9, 15) THEN 8 WHEN i IN (11, 17) THEN 6 WHEN i = 13 THEN 4 ELSE 1 + i % 2 END
+UNION ALL SELECT 65536::UINTEGER;
+
+statement ok
+COPY (SELECT position FROM expected ORDER BY position DESC) TO '{TEMP_DIR}/patched.mumbling' (FORMAT mumbling);
+
+query I
+SELECT starts_with(hex(content), '019701000101210501' || repeat('55', 32) || '090B0D0F11E780000001')
+FROM read_blob('{TEMP_DIR}/patched.mumbling');
+----
+true
+
+query I
+SELECT (SELECT list(position ORDER BY position) FROM expected) =
+       (SELECT list(position ORDER BY position) FROM read_mumbling('{TEMP_DIR}/patched.mumbling'));
+----
+true
+
+statement ok
+COPY (SELECT 1 WHERE false) TO '{TEMP_DIR}/empty.mumbling' (FORMAT mumbling);
+
+query T
+SELECT hex(content) FROM read_blob('{TEMP_DIR}/empty.mumbling');
+----
+010000000000
+
+query I
+SELECT count(*) FROM read_mumbling('{TEMP_DIR}/empty.mumbling');
+----
+0
+
+# At 31 set bits the payload is still sorted offsets. At 32 it becomes a 32-byte MSB-first mask.
+statement ok
+COPY (SELECT i * 8 FROM range(31) r(i) UNION ALL SELECT 256 + i * 8 FROM range(32) r(i))
+TO '{TEMP_DIR}/boundary.mumbling' (FORMAT mumbling);
+
+query I
+SELECT hex(content) = '013F0000020001001F40' ||
+	'0008101820283038404850586068707880889098A0A8B0B8C0C8D0D8E0E8F0' || repeat('80', 32)
+FROM read_blob('{TEMP_DIR}/boundary.mumbling');
+----
+true
+
+# The full bitmap exercises the three-byte cardinality, every container, and multiple scan output chunks.
+statement ok
+SET threads = 4;
+
+statement ok
+COPY (SELECT i FROM range(2097152) r(i)) TO '{TEMP_DIR}/full.mumbling' (FORMAT mumbling);
+
+query II
+SELECT size, left(hex(content), 12) FROM read_blob('{TEMP_DIR}/full.mumbling');
+----
+262246	010000200020
+
+query IIII
+SELECT count(*), count(DISTINCT position), min(position), max(position)
+FROM read_mumbling('{TEMP_DIR}/full.mumbling');
+----
+2097152	2097152	0	2097151
+
+statement error
+COPY (SELECT 1, 2) TO '{TEMP_DIR}/bad.mumbling' (FORMAT mumbling);
+----
+requires one integer column
+
+statement error
+COPY (SELECT 1.5) TO '{TEMP_DIR}/bad.mumbling' (FORMAT mumbling);
+----
+requires one integer column
+
+statement error
+COPY (SELECT NULL::INTEGER) TO '{TEMP_DIR}/bad.mumbling' (FORMAT mumbling);
+----
+cannot be NULL
+
+statement error
+COPY (SELECT CASE WHEN i = 8191 THEN -1 ELSE i END FROM range(8192) r(i))
+TO '{TEMP_DIR}/sparse.mumbling' (FORMAT mumbling);
+----
+between 0 and 2097151
+
+statement error
+COPY (SELECT 2097152::UBIGINT) TO '{TEMP_DIR}/bad.mumbling' (FORMAT mumbling);
+----
+between 0 and 2097151
+
+query T
+SELECT hex(content) FROM read_blob('{TEMP_DIR}/sparse.mumbling');
+----
+010200000300010000A0050A
+
+statement error
+SELECT * FROM read_mumbling(unhex('020000000000'));
+----
+Unsupported Mumbling bitmap version
+
+statement error
+SELECT * FROM read_mumbling(unhex('010200000300010000a005'));
+----
+Truncated Mumbling bitmap
+
+statement ok
+COPY (SELECT repeat('x', 300000)::BLOB) TO '{TEMP_DIR}/oversized.mumbling' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_mumbling('{TEMP_DIR}/oversized.mumbling');
+----
+exceeds the maximum Mumbling v1 bitmap size
+
+# A prepared file read observes the current bytes on each execution.
+statement ok
+PREPARE read_positions AS SELECT position FROM read_mumbling('{TEMP_DIR}/sparse.mumbling') ORDER BY position;
+
+query I
+EXECUTE read_positions;
+----
+5
+522
+
+statement ok
+COPY (SELECT 2097151::HUGEINT) TO '{TEMP_DIR}/sparse.mumbling' (FORMAT mumbling);
+
+query I
+EXECUTE read_positions;
+----
+2097151

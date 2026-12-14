@@ -30,6 +30,37 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
+## V4 appends and deletes
+
+On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
+or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
+publishes a Parquet root. By default, the root can track 1,000 data files directly.
+When another file would exceed the limit, DuckDB writes the full group to an
+immutable Parquet leaf and starts a new group. Existing leaf and legacy Avro
+manifest references carry forward and do not count toward the limit.
+
+Use `SET iceberg_root_manifest_max_inlined_data_files = 10` to change the limit
+for appends on the current connection. Set it to `0` to put every data file in
+a leaf. The next append applies the setting to both existing inline files and
+new files. Earlier snapshots retain their original layout.
+
+Merge-on-read `DELETE` supports data files in the Parquet root and its Parquet leaves.
+It writes the deleted row positions to a Puffin deletion vector referenced by
+the data file's manifest entry. Later deletes combine the old and new positions
+into one vector per file. Surviving rows keep their row IDs and sequence
+numbers, and earlier snapshots retain their original rows.
+
+For a leaf entry, the new root marks the old entry's position in the leaf's
+`manifest_info.dv` and `tracking.replaced_positions`. A new Parquet leaf holds
+the updated entries. If any matching data file is tracked in a legacy Avro
+manifest, or a legacy delete file would need to be retired, the entire commit fails.
+
+With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
+can retry over concurrent appends, including an append that moved a target
+from the root into a leaf. The delete applies to the rows it originally scanned.
+At the default serializable isolation level, rerun the transaction if another
+writer advances the snapshot. V4 copy-on-write deletes are currently unsupported.
+
 ## Tracking written data files
 
 Set `iceberg_store_written_files = true` before a write to collect the data files it
@@ -81,6 +112,22 @@ rows in the files it rewrites. If an earlier v3 snapshot in the transaction stil
 needs to assign a survivor's row ID or last update sequence, commit the earlier
 changes before running the statement. Removing a whole file or rewriting only
 rows with assigned lineage is supported in the same transaction.
+
+## Reading and writing manifest bitmaps
+
+`COPY ... (FORMAT mumbling)` writes one Mumbling v1 bitmap from a single integer column of
+manifest-entry positions. Positions can arrive in any order and duplicates set the same bit.
+Valid positions range from 0 through 2,097,151. COPY rejects NULL positions and an empty input
+produces an empty bitmap.
+
+```sql
+COPY (VALUES (522), (5), (522)) TO 'positions.mumbling' (FORMAT mumbling);
+SELECT position FROM read_mumbling('positions.mumbling') ORDER BY position;
+-- 5, 522
+```
+
+`read_mumbling` also accepts a `BLOB`, such as the `deleted_positions` or `replaced_positions`
+value from a V4 manifest. Both forms return one `UINTEGER` row per set position.
 
 ## Development setup
 

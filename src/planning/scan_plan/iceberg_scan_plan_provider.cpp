@@ -40,6 +40,38 @@ static ScanPlanningMode GetScanPlanningMode(optional_ptr<IcebergTableSchemaVersi
 
 } // namespace
 
+void IcebergScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
+	scan.files.clear();
+	scan.next_file = 0;
+	auto &cursor = scan.manifest_cursor;
+	while (cursor.current_batch || TryGetNextBatch(cursor)) {
+		auto &batch = *cursor.current_batch;
+		if (cursor.current_batch_offset == batch.end_index || !scan.matching_manifests[batch.manifest_idx]) {
+			cursor.current_batch = nullptr;
+			continue;
+		}
+		// Cached and server-planned batches may span a whole manifest. Bind a bounded range in file order.
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, batch.end_index - cursor.current_batch_offset);
+		scan.files.reserve(count);
+		if (cursor.parquet_files) {
+			auto start = cursor.current_batch_offset - batch.start_index;
+			for (idx_t i = 0; i < count; i++) {
+				scan.files.push_back((*cursor.parquet_files)[start + i]);
+			}
+		} else {
+			auto &manifest = scan.manifests[batch.manifest_idx];
+			for (idx_t i = 0; i < count; i++) {
+				scan.files.push_back(manifest.BindEntry(cursor.current_batch_offset + i));
+			}
+		}
+		cursor.current_batch_offset += count;
+		if (cursor.current_batch_offset == batch.end_index) {
+			cursor.current_batch = nullptr;
+		}
+		return;
+	}
+}
+
 unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanPlanState &shared_state,
                                                                     IcebergScanPlanContext context,
                                                                     optional_ptr<IcebergTableSchemaVersion> table_entry,
@@ -75,6 +107,9 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 	}
 	if (context.transaction_data) {
 		return client_plan("the table has pending changes in this transaction");
+	}
+	if (context.snapshot.HasRootManifest()) {
+		return client_plan("the snapshot uses a root manifest");
 	}
 	if (!server_side_planning_enabled) {
 		return client_plan("server-side planning is disabled for this scan");

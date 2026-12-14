@@ -2979,6 +2979,14 @@ components:
         manifest-list:
           type: string
           description: Location of the snapshot's manifest list file
+        root-manifest:
+          type: string
+          description: Location of the V4 snapshot's Parquet root manifest
+        root-size-in-bytes:
+          type: integer
+          format: int64
+        key-id:
+          type: string
         manifests:
           type: array
           deprecated: true

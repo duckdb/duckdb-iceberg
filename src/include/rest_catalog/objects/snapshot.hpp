@@ -61,6 +61,9 @@ public:
 	optional<int64_t> parent_snapshot_id;
 	optional<int64_t> sequence_number;
 	optional<string> manifest_list;
+	optional<string> root_manifest;
+	optional<int64_t> root_size_in_bytes;
+	optional<string> key_id;
 	optional<vector<string>> manifests;
 	optional<int64_t> first_row_id;
 	optional<int64_t> added_rows;

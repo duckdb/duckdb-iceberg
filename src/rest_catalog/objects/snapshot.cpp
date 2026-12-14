@@ -114,6 +114,18 @@ Snapshot Snapshot::Copy() const {
 		res.manifest_list.emplace();
 		(*res.manifest_list) = (*manifest_list);
 	}
+	if (root_manifest.has_value()) {
+		res.root_manifest.emplace();
+		(*res.root_manifest) = (*root_manifest);
+	}
+	if (root_size_in_bytes.has_value()) {
+		res.root_size_in_bytes.emplace();
+		(*res.root_size_in_bytes) = (*root_size_in_bytes);
+	}
+	if (key_id.has_value()) {
+		res.key_id.emplace();
+		(*res.key_id) = (*key_id);
+	}
 	if (manifests.has_value()) {
 		res.manifests.emplace();
 		(*res.manifests).reserve((*manifests).size());
@@ -211,6 +223,42 @@ string Snapshot::TryFromJSON(JSONValue obj) {
 			                          json_utils::GetTypeDescription(manifest_list_val).c_str());
 		}
 		manifest_list = std::move(manifest_list_tmp);
+	}
+	auto root_manifest_val = obj.GetMember("root-manifest");
+	if (root_manifest_val.IsValid()) {
+		string root_manifest_tmp;
+		if (json_utils::IsString(root_manifest_val)) {
+			root_manifest_tmp = json_utils::GetString(root_manifest_val);
+		} else {
+			return StringUtil::Format("Snapshot property 'root_manifest_tmp' is not of type 'string', found %s instead",
+			                          json_utils::GetTypeDescription(root_manifest_val).c_str());
+		}
+		root_manifest = std::move(root_manifest_tmp);
+	}
+	auto root_size_in_bytes_val = obj.GetMember("root-size-in-bytes");
+	if (root_size_in_bytes_val.IsValid()) {
+		int64_t root_size_in_bytes_tmp;
+		if (json_utils::IsInteger(root_size_in_bytes_val)) {
+			root_size_in_bytes_tmp = json_utils::GetSignedInteger(root_size_in_bytes_val);
+		} else if (json_utils::IsUnsignedInteger(root_size_in_bytes_val)) {
+			root_size_in_bytes_tmp = json_utils::GetUnsignedInteger(root_size_in_bytes_val);
+		} else {
+			return StringUtil::Format(
+			    "Snapshot property 'root_size_in_bytes_tmp' is not of type 'integer', found %s instead",
+			    json_utils::GetTypeDescription(root_size_in_bytes_val).c_str());
+		}
+		root_size_in_bytes = std::move(root_size_in_bytes_tmp);
+	}
+	auto key_id_val = obj.GetMember("key-id");
+	if (key_id_val.IsValid()) {
+		string key_id_tmp;
+		if (json_utils::IsString(key_id_val)) {
+			key_id_tmp = json_utils::GetString(key_id_val);
+		} else {
+			return StringUtil::Format("Snapshot property 'key_id_tmp' is not of type 'string', found %s instead",
+			                          json_utils::GetTypeDescription(key_id_val).c_str());
+		}
+		key_id = std::move(key_id_tmp);
 	}
 	auto manifests_val = obj.GetMember("manifests");
 	if (manifests_val.IsValid()) {
@@ -312,6 +360,27 @@ void Snapshot::PopulateJSON(JSONWriter &writer, JSONMutableValue obj) const {
 		auto &manifest_list_value = *manifest_list;
 		auto manifest_list_json = writer.CreateString(manifest_list_value);
 		obj.Add("manifest-list", manifest_list_json);
+	}
+
+	// Serialize: root-manifest
+	if (root_manifest.has_value()) {
+		auto &root_manifest_value = *root_manifest;
+		auto root_manifest_json = writer.CreateString(root_manifest_value);
+		obj.Add("root-manifest", root_manifest_json);
+	}
+
+	// Serialize: root-size-in-bytes
+	if (root_size_in_bytes.has_value()) {
+		auto &root_size_in_bytes_value = *root_size_in_bytes;
+		auto root_size_in_bytes_json = writer.CreateSignedInteger(root_size_in_bytes_value);
+		obj.Add("root-size-in-bytes", root_size_in_bytes_json);
+	}
+
+	// Serialize: key-id
+	if (key_id.has_value()) {
+		auto &key_id_value = *key_id;
+		auto key_id_json = writer.CreateString(key_id_value);
+		obj.Add("key-id", key_id_json);
 	}
 
 	// Serialize: manifests

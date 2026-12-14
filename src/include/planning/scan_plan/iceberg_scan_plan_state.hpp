@@ -14,6 +14,11 @@ class IcebergScanOrder;
 struct IcebergTableFilters;
 struct IcebergScanPlanContext;
 
+struct IcebergDeleteTarget {
+	IcebergPartition partition;
+	optional_ptr<const string> leaf_location;
+};
+
 //! Scan identity and options, configured during binding and frozen before planning or view creation.
 //! Consumers only receive a const reference; manifest caches are owned separately by IcebergManifestStore.
 struct IcebergScanConfiguration {
@@ -54,8 +59,8 @@ public:
 	IcebergManifestStore &GetManifestStore(IcebergScanPlanContext context) DUCKDB_REQUIRES(lock);
 
 	mutable annotated_mutex lock;
-	//! FIXME: these are only used by deletes, we should find a better way to do this
-	mutable unordered_map<string, IcebergPartition> data_file_partitions DUCKDB_GUARDED_BY(lock);
+	//! The DELETE operator looks up the partition and containing leaf for each matched file.
+	mutable unordered_map<string, IcebergDeleteTarget> delete_targets DUCKDB_GUARDED_BY(lock);
 	IcebergEqualityDeleteBounds &GetEqualityDeleteBounds(idx_t manifest_idx, idx_t entry_idx);
 
 private:

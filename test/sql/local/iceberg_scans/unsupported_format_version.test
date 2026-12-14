@@ -4,12 +4,25 @@
 
 include test/sql/init_requires
 
-statement error
-SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json');
+require json
+
+# A V4 table before its first snapshot is empty.
+query I
+SELECT count(*) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json');
 ----
-<REGEX>:.*Iceberg format-version 4 is not supported, the highest supported version is 3.*
+0
+
+statement ok
+COPY (SELECT json_merge_patch(content::JSON, '{"format-version":5}')::VARCHAR FROM
+	read_text('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json'))
+TO '{TEMP_DIR}/future.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 statement error
-SELECT * FROM iceberg_metadata('{WORKING_DIRECTORY}/data/persistent/format_version_4/metadata/v1.metadata.json');
+SELECT * FROM iceberg_scan('{TEMP_DIR}/future.metadata.json');
 ----
-<REGEX>:.*Iceberg format-version 4 is not supported, the highest supported version is 3.*
+<REGEX>:.*Iceberg format-version 5 is not supported, the highest supported version is 4.*
+
+statement error
+SELECT * FROM iceberg_metadata('{TEMP_DIR}/future.metadata.json');
+----
+<REGEX>:.*Iceberg format-version 5 is not supported, the highest supported version is 4.*

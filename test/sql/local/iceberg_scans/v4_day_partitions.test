@@ -1,0 +1,149 @@
+# name: test/sql/local/iceberg_scans/v4_day_partitions.test
+# description: V4 Parquet day partitions match carried-forward Avro position deletes and survive task replay
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE files AS FROM (VALUES
+	('direct',    0, 0, DATE '1970-01-02', NULL),
+	('pre_epoch', 2, 0, DATE '1969-12-31', NULL),
+	('null_day',  4, 0, NULL,              NULL),
+	('evolved',   6, 1, DATE '1970-01-02', DATE '2000-01-01')
+) f(name, first_row_id, spec_id, event_date, batch_date);
+
+foreach file direct pre_epoch null_day evolved
+
+statement ok
+COPY (SELECT 10 * first_row_id + id AS id, event_date, batch_date FROM files, (VALUES (11), (22)) t(id)
+	WHERE name='{file}' ORDER BY id) TO '{TEMP_DIR}/data-{file}.parquet' (FIELD_IDS {id:1, event_date:2, batch_date:3});
+
+endloop
+
+# The V2 position deletes belong to spec 0 and carry integer day values.
+foreach file direct pre_epoch null_day
+
+statement ok
+COPY (SELECT '{TEMP_DIR_ABSOLUTE}/data-{file}.parquet' AS file_path, 0::BIGINT AS pos)
+	TO '{TEMP_DIR}/pos-{file}.parquet' (FIELD_IDS {file_path:2147483546, pos:2147483545});
+
+endloop
+
+statement ok
+SET VARIABLE table_schema = {'schema-id':0, type:'struct', fields:[
+	{id:1,name:'id',type:'int',required:true}, {id:2,name:'event_date',type:'date',required:false},
+	{id:3,name:'batch_date',type:'date',required:false}]};
+
+statement ok
+SET VARIABLE day_field = {'source-id':2, 'field-id':1000, name:'event_day', transform:'day'};
+
+statement ok
+SET VARIABLE batch_field = {'source-id':3, 'field-id':1001, name:'batch_date', transform:'identity'};
+
+statement ok
+COPY (SELECT 1 AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+	{content:1, file_path:'{TEMP_DIR_ABSOLUTE}/pos-' || name || '.parquet', file_format:'PARQUET',
+	 partition:{event_day:event_date - DATE '1970-01-01'}, record_count:1::BIGINT, file_size_in_bytes:size} AS data_file
+	FROM files JOIN read_blob('{TEMP_DIR}/pos-*.parquet') ON parse_filename(filename)='pos-' || name || '.parquet')
+	TO '{TEMP_DIR}/deletes.avro' (FORMAT AVRO,
+	METADATA {'schema-id':'0', 'schema':to_json(getvariable('table_schema'))::VARCHAR,
+		'partition-spec-id':'0', 'partition-spec':to_json([getvariable('day_field')])::VARCHAR,
+		'format-version':'2', 'content':'deletes'},
+	FIELD_IDS {status:0, snapshot_id:1, sequence_number:3, file_sequence_number:4,
+		data_file:{__duckdb_field_id:2, content:134, file_path:100, file_format:101,
+		partition:{__duckdb_field_id:102, event_day:1000}, record_count:103, file_size_in_bytes:104}});
+
+statement ok
+CREATE MACRO tracking(seq, first_id) AS {status:1, snap:seq::BIGINT, seq:seq::BIGINT, fseq:seq::BIGINT,
+	first_id:first_id::BIGINT};
+
+statement ok
+SET VARIABLE entry_ids = {kind:134, path:100, fmt:101, bytes:104, rows:103, spec:141,
+	part:{__duckdb_field_id:102, batch:1001, p:1000},
+	tracking:{__duckdb_field_id:147, status:0, snap:1, seq:3, fseq:4, first_id:142}};
+
+statement ok
+CREATE MACRO as_date(d) AS d;
+
+statement ok
+CREATE MACRO as_epoch_days(d) AS d - DATE '1970-01-01';
+
+foreach encoding as_date as_epoch_days
+
+statement ok
+CREATE OR REPLACE VIEW data_entries AS SELECT 0 AS kind, parse_filename(filename) AS path, 'parquet' AS fmt,
+	size AS bytes, 2::BIGINT AS rows, spec_id AS spec, {batch:batch_date, p:{encoding}(event_date)} AS part,
+	tracking(1,first_row_id) AS tracking
+	FROM files JOIN read_blob('{TEMP_DIR}/data-*.parquet') ON parse_filename(filename)='data-' || name || '.parquet';
+
+statement ok
+COPY (FROM data_entries WHERE path IN ('data-pre_epoch.parquet','data-null_day.parquet') ORDER BY tracking.first_id)
+	TO '{TEMP_DIR}/leaf-{encoding}.parquet' (FIELD_IDS getvariable('entry_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM data_entries WHERE path IN ('data-direct.parquet','data-evolved.parquet')
+	UNION ALL BY NAME
+	SELECT kind, path, fmt, size AS bytes, n::BIGINT AS rows, 0 AS spec, tracking(seq,first_id) AS tracking,
+		{v:version, a:n, e:0, d:0, m:0, r:0, ar:added_rows::BIGINT, er:0::BIGINT, dr:0::BIGINT,
+		 mr:0::BIGINT, rr:0::BIGINT, minseq:seq::BIGINT} AS info
+	FROM (VALUES (3,'leaf-{encoding}.parquet','parquet',4,2,4,1,2), (4,'deletes.avro','avro',0,3,3,2,NULL))
+		t(kind,path,fmt,version,n,added_rows,seq,first_id)
+	JOIN read_blob(['{TEMP_DIR}/leaf-{encoding}.parquet','{TEMP_DIR}/deletes.avro']) ON parse_filename(filename)=path)
+	TO '{TEMP_DIR}/root-{encoding}.parquet' (FIELD_IDS struct_insert(getvariable('entry_ids'),
+		info:={__duckdb_field_id:150, v:521, a:504, e:505, d:506, m:525, r:523,
+			ar:512, er:513, dr:514, mr:526, rr:524, minseq:516}), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT json_merge_patch(metadata.content::JSON, json_object('location','{TEMP_DIR_ABSOLUTE}', 'last-column-id',3,
+	'schemas',[getvariable('table_schema')],
+	'default-spec-id',1, 'last-partition-id',1001, 'partition-specs',[
+		{'spec-id':0,fields:[getvariable('day_field')]}, {'spec-id':1,fields:[getvariable('day_field'),getvariable('batch_field')]}],
+	'current-snapshot-id',3, 'last-sequence-number',3, 'next-row-id',8,
+	'refs',{main:{'snapshot-id':3,type:'branch'}},
+	'snapshots',[{'snapshot-id':3,'sequence-number':3,'timestamp-ms':3000,'schema-id':0,'summary':{operation:'replace'},
+		'root-manifest':'root-{encoding}.parquet','root-size-in-bytes':root.size,'first-row-id':8,'added-rows':0}]))
+	FROM read_text('data/persistent/format_version_4/metadata/v1.metadata.json') metadata,
+	     read_blob('{TEMP_DIR}/root-{encoding}.parquet') root)
+	TO '{TEMP_DIR}/{encoding}.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach cache false true
+
+statement ok
+SET iceberg_enable_manifest_cache={cache};
+
+query I
+SELECT id FROM iceberg_scan('{TEMP_DIR}/{encoding}.metadata.json') ORDER BY id;
+----
+22
+42
+62
+71
+82
+
+statement ok
+SET VARIABLE tasks = (SELECT list(task) FROM iceberg_scan_plan('{TEMP_DIR}/{encoding}.metadata.json') task);
+
+# The evolved spec shares the direct file's day, but has an additional identity DATE field.
+query TIITI
+SELECT parse_filename(task.file_path), task.partition_spec_id, task.partition_values."1000",
+	task.partition_values."1001", len(task.delete_files) FROM unnest(getvariable('tasks')) t(task) ORDER BY 1;
+----
+data-direct.parquet	0	1	NULL	1
+data-evolved.parquet	1	1	2000-01-01	0
+data-null_day.parquet	0	NULL	NULL	1
+data-pre_epoch.parquet	0	-1	NULL	1
+
+query I
+SELECT id FROM iceberg_scan_tasks(getvariable('tasks')) ORDER BY id;
+----
+22
+42
+62
+71
+82
+
+endloop
+
+endloop

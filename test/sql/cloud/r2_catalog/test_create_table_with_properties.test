@@ -58,5 +58,5 @@ WITH (
     'property2'='value2'
 );
 ----
-<REGEX>:.*The highest supported iceberg version is 3.*
+<REGEX>:.*The highest supported iceberg version is 4.*
 
