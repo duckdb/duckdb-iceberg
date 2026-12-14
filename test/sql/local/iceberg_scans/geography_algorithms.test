@@ -1,0 +1,39 @@
+# name: test/sql/local/iceberg_scans/geography_algorithms.test
+# description: Iceberg geography types retain supported edge-interpolation algorithms and reject unknown ones
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+# Load iceberg explicitly: with --autoloading available, its functions and settings do not exist until it is loaded.
+statement ok
+LOAD iceberg;
+
+# Substitute the geography field into an unpartitioned v3 schema.
+statement ok
+CREATE MACRO geography_metadata(algorithm) AS (
+	SELECT replace(content, '"variant"', '"geography(EPSG:4326, ' || algorithm || ')"')
+	FROM read_text('{WORKING_DIRECTORY}/data/persistent/variant_null_value/metadata/v1.metadata.json')
+);
+
+foreach algorithm spherical vincenty thomas andoyer karney KaRnEy
+
+statement ok
+COPY (SELECT geography_metadata('{algorithm}'))
+TO '{TEST_DIR}/geography_algorithm.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT type = 'geography(EPSG:4326, {algorithm})'
+FROM iceberg_schemas('{TEST_DIR}/geography_algorithm.metadata.json') WHERE name = 'v';
+----
+true
+
+endloop
+
+statement ok
+COPY (SELECT geography_metadata('bogus'))
+TO '{TEST_DIR}/geography_algorithm.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/geography_algorithm.metadata.json');
+----
+Invalid Configuration Error: Unknown Iceberg geography edge-interpolation algorithm: bogus

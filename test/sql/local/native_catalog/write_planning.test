@@ -1,0 +1,130 @@
+# name: test/sql/local/native_catalog/write_planning.test
+# description: Planning writes does not create data directories, but execution creates missing parents
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+foreach version 2 3
+
+statement ok
+CREATE TABLE my_datalake.default.explained_insert (id INTEGER, value VARCHAR) WITH (
+	'format-version' = '{version}',
+	'write.data.path' = '{TEMP_DIR_ABSOLUTE}/write_planning_{version}_explain/parent/data'
+);
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_explain*/');
+----
+0
+
+statement ok
+EXPLAIN INSERT INTO my_datalake.default.explained_insert VALUES (1, 'one'), (2, NULL);
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_explain*/');
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.explained_insert;
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.explained_insert VALUES (1, 'one'), (2, NULL);
+
+query II
+SELECT * FROM my_datalake.default.explained_insert ORDER BY id;
+----
+1	one
+2	NULL
+
+query I
+SELECT count(*) > 0 FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_explain/parent/data/*.parquet');
+----
+true
+
+statement ok
+CREATE TABLE my_datalake.default.prepared_insert (id INTEGER, part INTEGER)
+PARTITIONED BY (part) SORTED BY (id) WITH (
+	'format-version' = '{version}',
+	'write.data.path' = '{TEMP_DIR_ABSOLUTE}/write_planning_{version}_prepare/parent/data'
+);
+
+statement ok
+PREPARE planned_insert AS INSERT INTO my_datalake.default.prepared_insert VALUES (3, 1), (1, 1), (2, NULL);
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_prepare*/');
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.prepared_insert;
+----
+0
+
+statement ok
+EXECUTE planned_insert;
+
+query II
+SELECT * FROM my_datalake.default.prepared_insert ORDER BY id;
+----
+1	1
+2	NULL
+3	1
+
+query I
+SELECT count(*) > 0 FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_prepare/parent/data/**/*.parquet');
+----
+true
+
+# A CTAS has no destination until execution resolves the catalog's create response.
+statement ok
+EXPLAIN CREATE TABLE my_datalake.default.planned_ctas
+PARTITIONED BY (part) SORTED BY (id) WITH (
+	'format-version' = '{version}',
+	'write.data.path' = '{TEMP_DIR_ABSOLUTE}/write_planning_{version}_ctas/parent/data'
+) AS SELECT * FROM (VALUES (3, 1, {'v': 'three'}), (1, 1, {'v': NULL}), (2, NULL, NULL)) t(id, part, nested);
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND table_name = 'planned_ctas';
+----
+0
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_ctas*/');
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.planned_ctas
+PARTITIONED BY (part) SORTED BY (id) WITH (
+	'format-version' = '{version}',
+	'write.data.path' = '{TEMP_DIR_ABSOLUTE}/write_planning_{version}_ctas/parent/data'
+) AS SELECT * FROM (VALUES (3, 1, {'v': 'three'}), (1, 1, {'v': NULL}), (2, NULL, NULL)) t(id, part, nested);
+
+query IIII
+SELECT id, part, nested IS NULL, nested.v FROM my_datalake.default.planned_ctas ORDER BY id;
+----
+1	1	false	NULL
+2	NULL	true	NULL
+3	1	false	three
+
+query I
+SELECT count(*) > 0 FROM glob('{TEMP_DIR_ABSOLUTE}/write_planning_{version}_ctas/parent/data/**/*.parquet');
+----
+true
+
+statement ok
+DROP TABLE my_datalake.default.explained_insert;
+
+statement ok
+DROP TABLE my_datalake.default.prepared_insert;
+
+statement ok
+DROP TABLE my_datalake.default.planned_ctas;
+
+endloop

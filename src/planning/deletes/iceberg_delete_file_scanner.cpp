@@ -7,6 +7,7 @@
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -108,54 +109,24 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	    {data_file.file_path, data_file.content_offset}, local_buffer.get(), length);
 }
 
-static optional_ptr<IcebergPositionalDeleteData> TryGetOrCreatePositionDeletes(position_delete_map_t &deletes,
-                                                                               const IcebergDeleteFile &delete_file,
-                                                                               const string &file_path) {
-	auto it = deletes.find(file_path);
-	if (it == deletes.end()) {
-		it = deletes.emplace(file_path, make_shared_ptr<IcebergPositionalDeleteData>()).first;
-	}
-	if (it->second->type != IcebergDeleteType::POSITIONAL_DELETE) {
-		return nullptr;
-	}
-	// A deletion vector written for this data file supersedes a file-scoped delete file. A partition-scoped one
-	// may still apply to other data files and stays live.
-	if (delete_file.single_referenced_data_file == file_path) {
-		it->second->source_files.push_back(delete_file.file_path);
-	}
-	return reinterpret_cast<IcebergPositionalDeleteData &>(*it->second);
-}
-
 static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &context,
                                      const IcebergDeleteScanEntry &scan_entry, DataChunk &result) {
-	auto &data_file = scan_entry.file;
 	auto names = FlatVector::GetData<string_t>(result.data[0]);
 	auto row_ids = FlatVector::GetData<int64_t>(result.data[1]);
-	if (result.size() == 0) {
-		return;
-	}
-
-	reference<const string_t> current_file_path = names[0];
-	auto initial_key = current_file_path.get().GetString();
-	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, initial_key);
-	DUCKDB_LOG(context.context, IcebergLogType,
-	           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-	           data_file.file_path, initial_key);
-
-	for (idx_t i = 0; i < result.size(); i++) {
+	for (idx_t i = 0; i < result.size();) {
 		auto &name = names[i];
-		if (name != current_file_path.get()) {
-			current_file_path = name;
-			auto key = current_file_path.get().GetString();
-			DUCKDB_LOG(context.context, IcebergLogType,
-			           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
-			           data_file.file_path, key);
-			deletes = TryGetOrCreatePositionDeletes(positional_delete_data, data_file, key);
+		auto path = name.GetString();
+		auto &deletes = scan_entry.load->positional_deletes[path];
+		if (!deletes) {
+			deletes = make_shared_ptr<IcebergPositionalDeleteData>();
 		}
-		if (deletes) {
-			deletes->AddRow(row_ids[i]);
-		}
+		DUCKDB_LOG(context.context, IcebergLogType,
+		           "Iceberg Delete Scan, read 'positional_delete_file': '%s', referencing 'data_file': '%s'",
+		           scan_entry.file.file_path, path);
+		auto &positions = static_cast<IcebergPositionalDeleteData &>(*deletes);
+		do {
+			positions.AddRow(row_ids[i++]);
+		} while (i < result.size() && names[i] == name);
 	}
 }
 
@@ -229,6 +200,22 @@ private:
 	DataChunk result;
 };
 
+//! A DATE promoted to a timestamp is read as UNION(date, timestamp) (BuildEqualityDeleteSchema). Every row of one
+//! delete file has the same member, including typed NULLs, and an absent column is entirely NULL, so the member of
+//! the first row supplies the file's keys in the type the file wrote them in.
+static void UnionMembersAsKeys(DataChunk &fields, DataChunk &result) {
+	for (auto &values : fields.data) {
+		if (values.GetType().id() == LogicalTypeId::UNION) {
+			union_tag_t tag = 0;
+			UnionVector::TryGetTag(values, 0, tag);
+			result.data.emplace_back(Vector::Ref(UnionVector::GetMember(values, tag)));
+		} else {
+			result.data.emplace_back(Vector::Ref(values));
+		}
+	}
+	result.SetCardinalityUnsafe(fields.size());
+}
+
 static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
                                    const IcebergDeleteScanEntry &scan_entry, IcebergEqualityDeleteFile &delete_file,
                                    DataChunk &source, EqualityDeleteFieldReader &field_reader) {
@@ -238,7 +225,8 @@ static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
 		return;
 	}
 
-	auto &result = field_reader.Read(source);
+	DataChunk result;
+	UnionMembersAsKeys(field_reader.Read(source), result);
 	auto &equality_values = delete_file.equality_values;
 	if (data_file.record_count < 0) {
 		throw InvalidConfigurationException("Equality delete file '%s' has a negative record count",
@@ -265,6 +253,35 @@ static void ScanEqualityDeleteFile(const IcebergDeleteExecutionContext &context,
 		}
 	}
 	equality_values.Append(result, VectorAppendMode::ERROR_ON_NO_SPACE);
+}
+
+//! A field promoted from DATE to a timestamp is read as UNION(date, timestamp): the two types have different ranges,
+//! so each delete file's keys keep the type it wrote them in and a historical date need never be converted to
+//! nanoseconds
+static void MarkDatePromotedFields(const IcebergTableMetadataSchemas &schemas,
+                                   vector<MultiFileColumnDefinition> &columns) {
+	for (auto &column : columns) {
+		if (!column.children.empty()) {
+			MarkDatePromotedFields(schemas, column.children);
+			continue;
+		}
+		if (column.identifier.IsNull()) {
+			continue;
+		}
+		auto type_id = column.type.id();
+		if (type_id != LogicalTypeId::TIMESTAMP && type_id != LogicalTypeId::TIMESTAMP_NS) {
+			continue;
+		}
+		auto field_id = column.GetIdentifierFieldId();
+		bool had_date = false;
+		schemas.ForEachSchema([&](const IcebergTableSchema &schema) {
+			auto field = schema.TryGetColumnByFieldId(field_id);
+			had_date |= field && field->type.id() == LogicalTypeId::DATE;
+		});
+		if (had_date) {
+			column.type = LogicalType::UNION({{"date", LogicalType::DATE}, {"timestamp", column.type}});
+		}
+	}
 }
 
 static vector<MultiFileColumnDefinition>
@@ -297,6 +314,7 @@ BuildEqualityDeleteSchema(const IcebergTableMetadataSchemas &schemas,
 			}
 		}
 	}
+	MarkDatePromotedFields(schemas, schema);
 	for (auto &column : schema) {
 		IcebergEqualityDeleteColumns::FinalizeColumn(column);
 	}
@@ -357,7 +375,8 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 	vector<LogicalType> input_types;
 	vector<Identifier> input_names;
 	TableFunctionRef empty;
-	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema));
+	auto delete_info = make_shared_ptr<IcebergDeleteScanInfo>(std::move(delete_file_infos), std::move(delete_schema),
+	                                                          context.metadata.mappings);
 	delete_scan_function.function_info = delete_info;
 
 	// the bind sees the function as a bound call would; nothing is read back off it afterwards
@@ -453,6 +472,15 @@ IcebergDeleteScanResult IcebergDeleteFileScanner::ScanFiles(const IcebergDeleteE
 	}
 	ScanParquetDeleteFiles(context, positional_delete_entries, IcebergManifestEntryContentType::POSITION_DELETES,
 	                       result);
+	// A filtered server plan can mention just one target of a shared delete file. Only after reading the
+	// whole Parquet file do we know whether replacing one data file supersedes every position in it.
+	for (auto &entry_ref : positional_delete_entries) {
+		auto &entry = entry_ref.get();
+		auto &targets = entry.load->positional_deletes;
+		if (targets.size() == 1) {
+			targets.begin()->second->source_files.emplace_back(entry.file.file_path);
+		}
+	}
 	ScanParquetDeleteFiles(context, equality_delete_entries, IcebergManifestEntryContentType::EQUALITY_DELETES, result);
 	return result;
 }

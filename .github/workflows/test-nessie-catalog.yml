@@ -65,8 +65,8 @@ jobs:
           make nessie-clone
 
       - name: GitHub machine compatibility
-        working-directory: .catalogs/nessie/docker
         run: |
+          cd "$(make -s nessie-repo-dir)/docker"
           # replace $ with $$ in all healthcheck lines, otherwise there are interpolation errors
           # on github machines for some reason
           sed -i '/healthcheck/,/]/ s/\$/$$/g' catalog-auth-s3/docker-compose.yml

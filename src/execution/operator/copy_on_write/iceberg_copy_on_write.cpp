@@ -351,6 +351,64 @@ protected:
 	}
 };
 
+//! Return the target's file list when every live row of each scanned file matches. Projections preserve the rows.
+//! A pushed-down filter can select only part of a file, and a dynamic filter can acquire values during execution.
+optional_ptr<IcebergMultiFileList> UnfilteredTargetFiles(LogicalOperator &match_plan) {
+	reference<LogicalOperator> op = match_plan;
+	while (op.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (op.get().children.size() != 1) {
+			return nullptr;
+		}
+		op = *op.get().children[0];
+	}
+	if (op.get().type != LogicalOperatorType::LOGICAL_GET) {
+		return nullptr;
+	}
+	auto &get = op.get().Cast<LogicalGet>();
+	if (get.table_filters.HasFilters() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
+	    get.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !get.bind_data) {
+		return nullptr;
+	}
+	auto &file_list = get.bind_data->Cast<MultiFileBindData>().file_list;
+	if (!file_list) {
+		return nullptr;
+	}
+	auto &files = file_list->Cast<IcebergMultiFileList>();
+	return files.GetTable() ? &files : nullptr;
+}
+
+//! Every matched file is replaced whole. Count the scan's rows and record their filenames before projecting the
+//! UPDATE's new values. A DELETE consumes the counter directly and writes no files.
+PhysicalOperator &PlanWholeFileRewrite(ClientContext &context, PhysicalPlanGenerator &planner,
+                                       IcebergTableSchemaVersion &table, LogicalOperator &match_plan,
+                                       IcebergMultiFileList &scanned_files, idx_t filename_index,
+                                       vector<unique_ptr<Expression>> values) {
+	const bool is_update = !values.empty();
+	auto &match = planner.CreatePlan(match_plan);
+	auto &counted =
+	    planner.Make<IcebergCopyOnWriteRowCounter>(match, filename_index).Cast<IcebergCopyOnWriteRowCounter>();
+	auto &rewrite = planner
+	                    .Make<IcebergCopyOnWriteRewrite>(table.table_info, counted, is_update ? &counted : nullptr,
+	                                                     nullptr, nullptr, scanned_files, nullptr)
+	                    .Cast<IcebergCopyOnWriteRewrite>();
+	if (!is_update) {
+		rewrite.children.push_back(counted);
+		return rewrite;
+	}
+	vector<LogicalType> written_types;
+	for (auto &value : values) {
+		written_types.push_back(value->GetReturnType());
+	}
+	auto &written =
+	    planner.Make<PhysicalProjection>(std::move(written_types), std::move(values), match.estimated_cardinality);
+	written.children.push_back(counted);
+	auto &metadata = table.table_info.GetMetadata();
+	rewrite.PlanCopy(context, planner, metadata, written, optional_idx(),
+	                 metadata.iceberg_version >= 3 ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
+	                                               : IcebergInsertVirtualColumns::NONE);
+	return rewrite;
+}
+
 //! For a MERGE: the planned MERGE, and the rows its UPDATE and DELETE actions take
 struct MergeRewrite {
 	PhysicalOperator &merge_plan;
@@ -359,12 +417,16 @@ struct MergeRewrite {
 
 //! Plans a copy-on-write DELETE (values empty), UPDATE (values: the new version of each matched row, evaluated on
 //! match_plan's output) or MERGE (merge set), see IcebergCopyOnWrite
-PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator &planner,
-                                  IcebergTableSchemaVersion &table, LogicalOperator &match_plan,
-                                  vector<idx_t> row_id_indexes, vector<LogicalType> row_id_types,
-                                  vector<unique_ptr<Expression>> values, optional_ptr<MergeRewrite> merge = nullptr);
+PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &planner, IcebergTableSchemaVersion &table,
+                              LogicalOperator &match_plan, vector<idx_t> row_id_indexes,
+                              vector<LogicalType> row_id_types, vector<unique_ptr<Expression>> values,
+                              optional_ptr<MergeRewrite> merge = nullptr);
 
 } // namespace
+
+bool IcebergCopyOnWrite::RewritesWholeFiles(LogicalOperator &match_plan) {
+	return UnfilteredTargetFiles(match_plan) != nullptr;
+}
 
 PhysicalOperator &IcebergCopyOnWrite::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  LogicalDelete &op, IcebergTableSchemaVersion &table) {
@@ -376,8 +438,8 @@ PhysicalOperator &IcebergCopyOnWrite::PlanDelete(ClientContext &context, Physica
 		row_id_indexes.push_back(ref.Index());
 		row_id_types.push_back(ref.GetReturnType());
 	}
-	return PlanJoinRewrite(context, planner, table, *op.children[0], std::move(row_id_indexes), std::move(row_id_types),
-	                       {});
+	return PlanRewrite(context, planner, table, *op.children[0], std::move(row_id_indexes), std::move(row_id_types),
+	                   {});
 }
 
 PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -398,11 +460,11 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 	                              match_column_count - lineage_column_count - 1};
 	vector<LogicalType> row_id_types {match_plan.types[row_id_indexes[0]], match_plan.types[row_id_indexes[1]]};
 
-	auto &columns = table.table_info.GetMetadata().GetLatestSchema().columns;
-	if (op.columns.size() != columns.size()) {
+	auto column_types = table.GetTypes();
+	if (op.columns.size() != column_types.size()) {
 		throw InternalException(
-		    "Copy-on-write UPDATE: expected a new value for each of the %llu table columns, got %llu", columns.size(),
-		    op.columns.size());
+		    "Copy-on-write UPDATE: expected a new value for each of the %llu table columns, got %llu",
+		    column_types.size(), op.columns.size());
 	}
 	unordered_map<idx_t, idx_t> expression_index_by_column;
 	for (idx_t i = 0; i < op.columns.size(); i++) {
@@ -413,7 +475,10 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 		auto expression_index = expression_index_by_column.at(column);
 		auto expression = op.expressions[expression_index]->Copy();
 		if (expression->GetExpressionType() == ExpressionType::VALUE_DEFAULT) {
-			expression = op.bound_defaults[expression_index]->Copy();
+			expression = op.bound_defaults[column]->Copy();
+		}
+		if (expression->GetReturnType() != column_types[column]) {
+			expression = BoundCastExpression::AddCastToType(context, std::move(expression), column_types[column]);
 		}
 		values.push_back(std::move(expression));
 	}
@@ -425,8 +490,8 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 		values.push_back(make_uniq<BoundReferenceExpression>(match_plan.types[row_id_index], row_id_index));
 		values.push_back(make_uniq<BoundConstantExpression>(Value(LogicalType::BIGINT)));
 	}
-	return PlanJoinRewrite(context, planner, table, match_plan, std::move(row_id_indexes), std::move(row_id_types),
-	                       std::move(values));
+	return PlanRewrite(context, planner, table, match_plan, std::move(row_id_indexes), std::move(row_id_types),
+	                   std::move(values));
 }
 
 PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -448,21 +513,27 @@ PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, Physical
 		delete_action.get().copy_on_write_merge_rows = merge_rows;
 	}
 	MergeRewrite merge {merge_plan, std::move(merge_rows)};
-	return PlanJoinRewrite(context, planner, table, op, {}, std::move(row_id_types), {}, merge);
+	return PlanRewrite(context, planner, table, op, {}, std::move(row_id_types), {}, merge);
 }
 
 namespace {
 
-PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator &planner,
-                                  IcebergTableSchemaVersion &table, LogicalOperator &match_plan,
-                                  vector<idx_t> row_id_indexes, vector<LogicalType> row_id_types,
-                                  vector<unique_ptr<Expression>> values, optional_ptr<MergeRewrite> merge) {
+PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &planner, IcebergTableSchemaVersion &table,
+                              LogicalOperator &match_plan, vector<idx_t> row_id_indexes,
+                              vector<LogicalType> row_id_types, vector<unique_ptr<Expression>> values,
+                              optional_ptr<MergeRewrite> merge) {
 	auto &metadata = table.table_info.GetMetadata();
 	//! A V3 rewrite carries each kept row's _row_id and _last_updated_sequence_number into the new files.
 	//! Rows inserted in this transaction carry NULL until the commit assigns their lineage.
 	const bool with_row_lineage = metadata.iceberg_version >= 3;
 	const bool is_update = !values.empty();
 	const string statement = merge ? "MERGE" : is_update ? "UPDATE" : "DELETE";
+	if (!merge) {
+		if (auto files = UnfilteredTargetFiles(match_plan)) {
+			return PlanWholeFileRewrite(context, planner, table, match_plan, *files, row_id_indexes[0],
+			                            std::move(values));
+		}
+	}
 
 	//! keep: the whole table again (on V3 followed by its row lineage columns), with its filename and file_row_number
 	//! as the last two columns
@@ -482,11 +553,6 @@ PhysicalOperator &PlanJoinRewrite(ClientContext &context, PhysicalPlanGenerator 
 	if (is_update && values.size() != column_count) {
 		throw InternalException("Copy-on-write UPDATE: got %llu new values for the %llu written columns", values.size(),
 		                        column_count);
-	}
-	for (idx_t i = 0; i < values.size(); i++) {
-		if (values[i]->GetReturnType() != column_types[i]) {
-			values[i] = BoundCastExpression::AddCastToType(context, std::move(values[i]), column_types[i]);
-		}
 	}
 	//! The CTE indexes have to be distinct from any CTE in the statement's plan: they share the physical planner.
 	//! A DELETE or UPDATE uses the CTEs raw and dict, a MERGE only merged, so merged takes raw's index.

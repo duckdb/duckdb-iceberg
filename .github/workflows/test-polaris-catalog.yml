@@ -59,7 +59,9 @@ jobs:
           python-version: '3.13'
 
       - name: Setup Polaris
+        id: polaris
         run: |
+          echo "repo=$(make -s polaris-repo-dir)" >> "$GITHUB_OUTPUT"
           make polaris-data
 
       - name: Run Polaris Specific Tests
@@ -82,11 +84,12 @@ jobs:
           python3 -m pytest -vv test/python --unittest-binary ./build/relassert/test/unittest --test-python-verbosity verbose
 
       - name: Upload Polaris Logs
-        if: always()
+        if: always() && steps.polaris.outputs.repo != ''
         uses: actions/upload-artifact@v4
         with:
           name: polaris-server-logs
           path: |
-            .catalogs/polaris/polaris-server.log
-            .catalogs/polaris/polaris-error.log
+            ${{ steps.polaris.outputs.repo }}/polaris-server.log
+            ${{ steps.polaris.outputs.repo }}/polaris-error.log
+          include-hidden-files: true
           if-no-files-found: ignore

@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/alter_commit_requirements.test
-# description: Repeated ALTERs assert each transaction-start value once, while staged creation only asserts nonexistence
+# description: Commit requirements for repeated ALTERs, snapshot updates, replacements and staged creation
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -21,6 +21,19 @@ WHERE journal.method = 'POST' AND journal.status IN (200, 204)
 	AND (journal.path = '/v1/transactions/commit'
 		OR regexp_matches(journal.path, '/v1/namespaces/[^/]+/tables/[^/]+$'));
 
+statement ok
+CREATE MACRO snapshot_requirements(target_table, single_table) AS TABLE
+SELECT json_extract_string(requirement.value, '$.ref') AS ref,
+	json_extract(requirement.value, '$."snapshot-id"') AS snapshot_id,
+	EXISTS (
+		SELECT 1 FROM json_each(request, '$.updates') AS update_entry
+		WHERE json_extract_string(update_entry.value, '$.action') = 'remove-snapshot-ref'
+	) AS replaces_table
+FROM alter_table_commits, json_each(request, '$.requirements') AS requirement
+WHERE json_extract_string(request, '$.identifier.name') = target_table
+	AND (alter_table_commits.path = '/v1/transactions/commit') = NOT single_table
+	AND json_extract_string(requirement.value, '$.type') = 'assert-ref-snapshot-id';
+
 foreach single_table true false
 
 statement ok
@@ -30,6 +43,10 @@ ATTACH '' AS requirements_catalog (TYPE ICEBERG, URI 'http://iceberg-mock.invali
 
 statement ok
 CREATE TABLE requirements_catalog.default.existing_{single_table} (a INTEGER);
+
+# Replace a published table whose main ref has never existed.
+statement ok
+CREATE OR REPLACE TABLE requirements_catalog.default.existing_{single_table} (a INTEGER);
 
 # Start the measured transaction with nonzero schema, field, partition and sort IDs.
 statement ok
@@ -140,6 +157,14 @@ SELECT * FROM requirements_catalog.default.existing_{single_table};
 ----
 1	3	4
 
+# Both the replacement and the first append must include an explicit JSON null.
+query ITI rowsort
+SELECT replaces_table, ref, json_type(snapshot_id) = 'NULL'
+FROM snapshot_requirements('existing_{single_table}', {single_table});
+----
+false	main	true
+true	main	true
+
 # A staged table has no published metadata against which to assert any of those values.
 statement ok
 BEGIN;
@@ -157,6 +182,9 @@ statement ok
 ALTER TABLE requirements_catalog.default.staged_{single_table} SET SORTED BY (b);
 
 statement ok
+INSERT INTO requirements_catalog.default.staged_{single_table} VALUES (3, 4);
+
+statement ok
 COMMIT;
 
 query T
@@ -167,12 +195,37 @@ WHERE json_extract_string(request, '$.identifier.name') = 'staged_{single_table}
 assert-create
 
 statement ok
+SET VARIABLE head_before_append = (
+	SELECT metadata."current-snapshot-id"::BIGINT
+	FROM iceberg_load_table_response('requirements_catalog.default.staged_{single_table}')
+);
+
+statement ok
 INSERT INTO requirements_catalog.default.staged_{single_table} VALUES (5, 6);
 
 query II fresh
-SELECT * FROM requirements_catalog.default.staged_{single_table};
+SELECT * FROM requirements_catalog.default.staged_{single_table} ORDER BY a;
 ----
+3	4
 5	6
+
+statement ok
+SET VARIABLE head_before_replace = (
+	SELECT metadata."current-snapshot-id"::BIGINT
+	FROM iceberg_load_table_response('requirements_catalog.default.staged_{single_table}')
+);
+
+statement ok
+CREATE OR REPLACE TABLE requirements_catalog.default.staged_{single_table} (a INTEGER);
+
+# Each commit asserts exactly one numeric ID from the head it observed.
+query ITI rowsort
+SELECT replaces_table, ref, snapshot_id = to_json(CASE WHEN replaces_table
+	THEN getvariable('head_before_replace') ELSE getvariable('head_before_append') END)
+FROM snapshot_requirements('staged_{single_table}', {single_table});
+----
+false	main	true
+true	main	true
 
 statement ok
 DROP TABLE requirements_catalog.default.existing_{single_table};

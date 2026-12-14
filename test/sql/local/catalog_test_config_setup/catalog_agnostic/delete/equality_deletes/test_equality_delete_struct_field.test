@@ -115,5 +115,34 @@ where payload.nested.deeper.even_deeper.deepest.key = 3;
 ----
 keep-3
 
+# After promotion and drop, both generations of deletes still need the original nested path.
+statement ok
+alter table my_datalake.default.equality_delete_struct_field alter column payload.nested.deeper.even_deeper.deepest.key type bigint;
+
+statement ok
+insert into my_datalake.default.equality_delete_struct_field values
+    (7, {'nested': {'deeper': {'even_deeper': {'deepest': {'key': 8589934592, 'label': 'wide'}}}}}, 'delete-wide');
+
+statement ok
+delete from my_datalake.default.equality_delete_struct_field where payload.nested.deeper.even_deeper.deepest.key = 8589934592;
+
+statement ok
+alter table my_datalake.default.equality_delete_struct_field drop column payload.nested.deeper.even_deeper.deepest.key;
+
+foreach fast_filter true false
+
+statement ok
+set iceberg_equality_delete_fast_filter = {fast_filter};
+
+query II
+select id, payload.nested.deeper.even_deeper.deepest.label from my_datalake.default.equality_delete_struct_field order by id;
+----
+1	one
+4	three
+5	NULL
+6	null-key
+
+endloop
+
 statement ok
 drop table my_datalake.default.equality_delete_struct_field;

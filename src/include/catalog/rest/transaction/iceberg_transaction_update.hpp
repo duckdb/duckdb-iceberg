@@ -18,14 +18,14 @@ public:
 	~IcebergTransactionAlterUpdate();
 
 public:
-	IcebergTable &CreateTable(const string &table_key, IcebergTable &&table);
+	IcebergTable &CreateTable(const IcebergEntryId &table_id, IcebergTable &&table);
 	IcebergTable &GetOrInitializeTable(ClientContext &context, const IcebergTable &table);
 	bool HasUpdates() const;
 
 public:
 	IcebergTransaction &transaction;
 	//! All the tables touched in this atomic block
-	unordered_map<string, reference<IcebergTable>> updated_tables;
+	unordered_map<IcebergEntryId, reference<IcebergTable>, IcebergEntryIdHash> updated_tables;
 };
 
 //! Drop a table

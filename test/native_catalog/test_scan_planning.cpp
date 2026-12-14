@@ -15,7 +15,9 @@
 #include "duckdb/storage/table/row_group_order_options.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/api/iceberg_expression.hpp"
+#include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
@@ -161,6 +163,36 @@ struct PlanningTest {
 };
 
 } // namespace
+
+TEST_CASE("Iceberg server scan planning propagates internal request errors", "[iceberg_planning]") {
+	struct FailingPlanRequest : IcebergAuthorization {
+		using IcebergAuthorization::IcebergAuthorization;
+
+		unique_ptr<HTTPResponse> Request(RequestType, ClientContext &, const IRCEndpointBuilder &endpoint,
+		                                 HTTPHeaders &, const string &) override {
+			// Errors transported through ErrorData keep their type on a generic DuckDB Exception.
+			ErrorData(ExceptionType::INTERNAL, "Injected request failure at " + endpoint.GetURLEncoded()).Throw();
+		}
+	};
+
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t AS SELECT 1 AS id");
+	Query(test.connection, "SET iceberg_use_server_side_scan_planning=true");
+	auto bound = test.Bind();
+	auto &planner = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	auto &catalog = Catalog::GetCatalog(*test.connection.context, Identifier("lake")).Cast<IcebergCatalog>();
+	catalog.supported_urls.insert(IcebergServerSideScanPlanning::PLAN_ENDPOINT);
+	catalog.auth_handler = make_uniq<FailingPlanRequest>(catalog.GetAttached(), IcebergAuthorizationType::NONE);
+
+	try {
+		planner.GetScanTask(0);
+		FAIL("Scan planning swallowed the internal request error");
+	} catch (const Exception &ex) {
+		ErrorData error(ex);
+		REQUIRE(error.Type() == ExceptionType::INTERNAL);
+		REQUIRE(StringUtil::EndsWith(error.RawMessage(), "/namespaces/default/tables/t/plan"));
+	}
+}
 
 TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-point files", "[iceberg_planning]") {
 	DuckDB database(nullptr);
@@ -539,65 +571,41 @@ IcebergPartitionSpec PartitionSpec() {
 
 } // namespace
 
-TEST_CASE("Iceberg delete loads retain owned file scope in their cache identity", "[iceberg_planning]") {
+TEST_CASE("Iceberg retires a position delete file only when all chunks reference one data file", "[iceberg_planning]") {
 	PlanningTest test;
 	auto &context = *test.connection.context;
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto delete_path = fs.JoinPath(test.root, "positions.parquet");
-	const string data_path = "data.parquet";
-	Query(test.connection, "COPY (SELECT 'data.parquet' AS file_path, 1::BIGINT AS pos) TO '" + delete_path +
-	                           "' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545})");
-	auto handle = fs.OpenFile(delete_path, FileFlags::FILE_FLAGS_READ);
-	vector<IcebergDeleteFile> descriptors;
-	{
-		auto file = DeleteEntry(0, Value(1)).data_file;
-		file.file_path = delete_path;
-		file.file_format = "parquet";
-		file.file_size_in_bytes = fs.GetFileSize(*handle);
-		file.content_offset = nullopt;
-		descriptors.emplace_back(file);
-		SetFilePathBounds(file, data_path, data_path);
-		descriptors.emplace_back(file);
-		file.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
-		descriptors.emplace_back(file);
-		SetFilePathBounds(file, data_path, data_path);
-		file.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] = Value(LogicalType::BLOB);
-		descriptors.emplace_back(file);
+	string last_target;
+	vector<IcebergFileIdentity> superseded;
+	SECTION("Single target across chunks") {
+		last_target = "a.parquet";
+		superseded.emplace_back(delete_path);
 	}
-	// Descriptors must remain usable after the manifest metadata is destroyed.
+	SECTION("The last row references another target") {
+		last_target = "b.parquet";
+	}
+	const idx_t count = STANDARD_VECTOR_SIZE + 1;
+	Query(test.connection, StringUtil::Format("COPY (SELECT CASE WHEN i = %llu THEN '%s' ELSE 'a.parquet' END AS "
+	                                          "file_path, i AS pos FROM range(%llu) t(i) ORDER BY i) TO '%s' "
+	                                          "(FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545})",
+	                                          count - 1, last_target, count, delete_path));
+	IcebergDeleteFile file;
+	file.file_path = delete_path;
+	file.file_format = "parquet";
+	file.file_size_in_bytes = fs.GetFileSize(*fs.OpenFile(delete_path, FileFlags::FILE_FLAGS_READ));
+	file.record_count = count;
 	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
 	IcebergOptions options;
 	IcebergDeleteExecutionContext execution {context, fs, test.root, options, metadata};
 	IcebergDeleteExecutionState state;
-	vector<idx_t> order;
-	SECTION("Unscoped before scoped") {
-		order = {0, 1, 0};
-	}
-	SECTION("Scoped before unscoped") {
-		order = {1, 0, 1};
-	}
-	SECTION("NULL lower bound before scoped") {
-		order = {2, 1, 2};
-	}
-	SECTION("NULL upper bound before scoped") {
-		order = {3, 1, 3};
-	}
 	Query(test.connection, "BEGIN");
 	context.transaction.SetActiveQuery(DatabaseManager::Get(context).GetNewQueryNumber());
-	for (auto index : order) {
-		auto plan = state.ProcessDeletes(execution, data_path, {descriptors[index]});
-		REQUIRE(plan.positional_deletes);
-		auto positions = state.GetExistingPositionalDeleteData(data_path);
-		REQUIRE(positions);
-		set<idx_t> rows;
-		positions->ToSet(rows);
-		REQUIRE(rows == set<idx_t> {1});
-		vector<IcebergFileIdentity> superseded;
-		if (index == 1) {
-			superseded.emplace_back(delete_path);
-		}
-		REQUIRE(positions->source_files == superseded);
-	}
+	auto plan = state.ProcessDeletes(execution, "a.parquet", {file});
+	REQUIRE(plan.positional_deletes);
+	auto positions = state.GetExistingPositionalDeleteData("a.parquet");
+	REQUIRE(positions);
+	REQUIRE(positions->source_files == superseded);
 }
 
 TEST_CASE("Iceberg Puffin validation requires an explicit reference even with equal bounds", "[iceberg_planning]") {
@@ -1674,6 +1682,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	                    Catch::Contains("more entries than its manifest-list counts"));
 	auto invalid_content = descriptors;
 	invalid_content[0].GetManifest().content = IcebergManifestContentType::DELETE;
+	IcebergManifestFileScanInfo delete_info(context, base.GetMetadata(), base.GetSnapshot(), invalid_content,
+	                                        base.GetOptions(), fs, base.GetPath(), nullptr, {0});
+	REQUIRE(ManifestCacheKey(delete_info, 0) != key);
 	REQUIRE_THROWS_WITH(read(invalid_content, {0}), Catch::Contains("header does not match"));
 
 	// Interleave two misses before either one publishes, as in concurrent scans.
@@ -2755,6 +2766,38 @@ TEST_CASE("Iceberg strict equality recognizes single-value truncated partitions"
 		CheckComparison(context, ExpressionType::COMPARE_EQUAL, boundary, MetricsBounds(boundary, boundary),
 		                Match::ROWS_MIGHT_MATCH, transform);
 	}
+}
+
+TEST_CASE("Iceberg truncate projections respect wrapped integer partitions", "[iceberg_metrics]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	using Match = IcebergMetricsMatch;
+	IcebergTransform transform("truncate[7]");
+	for (auto type : {LogicalType::INTEGER, LogicalType::BIGINT}) {
+		auto minimum = Value::MinimumValue(type);
+		auto wrapped = transform.ApplyTransform(minimum);
+		auto stats = MetricsBounds(wrapped, wrapped);
+		auto zero = Value::Numeric(type, 0);
+		CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, zero, stats, Match::ROWS_CANNOT_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, zero, stats, Match::ROWS_MUST_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, minimum, stats, Match::ROWS_CANNOT_MATCH, transform);
+
+		// At width 7 an ordinary key can sort above the wrapped INTEGER key. A mixed summary can match either side.
+		auto mixed = MetricsBounds(zero, MaxValue(wrapped, transform.ApplyTransform(Value::MaximumValue(type))));
+		CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, zero, mixed, Match::ROWS_MIGHT_MATCH, transform);
+		CheckComparison(context, ExpressionType::COMPARE_LESSTHAN, zero, mixed, Match::ROWS_MIGHT_MATCH, transform);
+	}
+	// A manifest rewritten after int -> long promotion can store the old wrapped int key in a long.
+	auto old_min = Value::BIGINT(NumericLimits<int32_t>::Minimum());
+	auto old_key = Value::BIGINT(2147483646);
+	CheckComparison(context, ExpressionType::COMPARE_EQUAL, old_min, MetricsBounds(old_key, old_key),
+	                Match::ROWS_MIGHT_MATCH, IcebergTransform("truncate[10]"));
+
+	// Older int writers could even put 2147483646 in partition -2147483647 through intermediate overflow.
+	auto legacy_key = Value::INTEGER(-2147483647);
+	CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, Value(0), MetricsBounds(legacy_key, legacy_key),
+	                Match::ROWS_MIGHT_MATCH, IcebergTransform("truncate[2147483647]"));
 }
 
 TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[iceberg_metrics]") {

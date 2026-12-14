@@ -151,10 +151,10 @@ HTTPHeaders AWSInput::SignRequest(RequestType request_type, ClientContext &conte
 	if (!session_token.empty()) {
 		signed_headers.emplace_back("x-amz-security-token", session_token);
 	}
-	if (headers.HasHeader("X-Iceberg-Access-Delegation")) {
-		auto access_delegation = headers.GetHeaderValue("X-Iceberg-Access-Delegation");
+	if (headers.HasHeader(APIUtils::ACCESS_DELEGATION_HEADER)) {
+		auto access_delegation = headers.GetHeaderValue(APIUtils::ACCESS_DELEGATION_HEADER);
 		if (!access_delegation.empty()) {
-			signed_headers.emplace_back("X-Iceberg-Access-Delegation", std::move(access_delegation));
+			signed_headers.emplace_back(APIUtils::ACCESS_DELEGATION_HEADER, std::move(access_delegation));
 		}
 	}
 

@@ -12,6 +12,14 @@
 
 namespace duckdb {
 
+const string APIUtils::ACCESS_DELEGATION_HEADER = "X-Iceberg-Access-Delegation";
+
+void APIUtils::AddAccessDelegationHeader(HTTPHeaders &headers, IRCAccessDelegationMode mode) {
+	if (mode == IRCAccessDelegationMode::VENDED_CREDENTIALS) {
+		headers.InsertIfAbsent(ACCESS_DELEGATION_HEADER, "vended-credentials");
+	}
+}
+
 void APIUtils::LoadHttpfs(ClientContext &context) {
 	if (!context.db.get()) {
 		throw InvalidConfigurationException("Context does not have database instance when loading Httpfs in Iceberg");

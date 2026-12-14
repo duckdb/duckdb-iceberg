@@ -18,6 +18,8 @@ public:
 	}
 
 public:
+	using MultiFileReader::CreateReader;
+
 	shared_ptr<MultiFileList> CreateFileList(ClientContext &context, const vector<string> &paths,
 	                                         const FileGlobInput &glob_input) override;
 	bool Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
@@ -31,6 +33,9 @@ public:
 	void FinalizeChunk(ClientContext &context, const MultiFileBindData &bind_data, BaseFileReader &reader,
 	                   const MultiFileReaderData &reader_data, DataChunk &input_chunk, DataChunk &output_chunk,
 	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> global_state) override;
+	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
+	                                        const OpenFileInfo &file, idx_t file_idx,
+	                                        const MultiFileBindData &bind_data) override;
 
 public:
 	static unique_ptr<MultiFileReader> CreateInstance(const BoundTableFunction &table);

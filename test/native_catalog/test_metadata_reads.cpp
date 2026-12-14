@@ -351,9 +351,12 @@ TEST_CASE("A manifest with an unknown content value fails with a clear error", "
 	metadata.insert("partition-spec-id", Value("0"));
 	metadata.insert("content", Value("bogus"));
 	IcebergTableMetadata table_metadata {IcebergTableMetadataSchemas()};
+	IcebergManifest descriptor(0, IcebergManifestContentType::DATA, 0);
 
-	REQUIRE_THROWS_AS(IcebergManifestMetadata::FromAvroMetadata(metadata, "manifest-0.avro", table_metadata, 0),
-	                  InvalidConfigurationException);
-	REQUIRE_THROWS_WITH(IcebergManifestMetadata::FromAvroMetadata(metadata, "manifest-0.avro", table_metadata, 0),
-	                    Catch::Contains("bogus"));
+	REQUIRE_THROWS_AS(
+	    IcebergManifestMetadata::FromAvroMetadata(metadata, "manifest-0.avro", table_metadata, descriptor),
+	    InvalidConfigurationException);
+	REQUIRE_THROWS_WITH(
+	    IcebergManifestMetadata::FromAvroMetadata(metadata, "manifest-0.avro", table_metadata, descriptor),
+	    Catch::Contains("bogus"));
 }

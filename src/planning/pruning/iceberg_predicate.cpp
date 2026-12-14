@@ -1,6 +1,7 @@
 #include "planning/pruning/iceberg_predicate.hpp"
 
 #include "common/iceberg_math.hpp"
+#include "core/expression/iceberg_hash.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -683,9 +684,63 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 	}
 }
 
+template <class T>
+static void IncludeWrappedPartition(int32_t width, int64_t first_key, int64_t last_key, int64_t &lower,
+                                    int64_t &upper) {
+	D_ASSERT(!IsPowerOfTwo(width));
+	const auto minimum = NumericLimits<T>::Minimum();
+	auto wrapped = IcebergHash::TruncateInteger(minimum, width);
+	if (wrapped < first_key || wrapped > last_key) {
+		return;
+	}
+	lower = MinValue<int64_t>(lower, minimum);
+	if (first_key == last_key) {
+		// This key represents only the partial partition below the first representable multiple of width.
+		upper = minimum - (minimum % width) - 1;
+	}
+}
+
+static IcebergPredicateStats IntegerTruncateSourceBounds(const IcebergPredicateStats &stats, int32_t width) {
+	auto first_key = stats.lower_bound->GetValue<int64_t>();
+	auto last_key = stats.upper_bound->GetValue<int64_t>();
+	IcebergPredicateStats result(stats);
+	if (width > (1 << 30) && first_key <= NumericLimits<int32_t>::Maximum() &&
+	    last_key >= NumericLimits<int32_t>::Minimum()) {
+		// Older int writers could also overflow (value % width) + width for positive inputs at these widths.
+		result.lower_bound.reset();
+		result.upper_bound.reset();
+		return result;
+	}
+	const bool is_bigint = stats.lower_bound->type().id() == LogicalTypeId::BIGINT ||
+	                       stats.upper_bound->type().id() == LogicalTypeId::BIGINT;
+	auto maximum = is_bigint ? NumericLimits<int64_t>::Maximum() : NumericLimits<int32_t>::Maximum();
+	// An ordinary partition with key k contains values in [k, k + width - 1], clipped to the source type.
+	auto lower = first_key;
+	auto upper = MinValue<int64_t>(last_key, maximum - (width - 1)) + (width - 1);
+	// A BIGINT partition tuple can still contain a wrapped INTEGER key after a column type promotion.
+	IncludeWrappedPartition<int32_t>(width, first_key, last_key, lower, upper);
+	if (is_bigint) {
+		IncludeWrappedPartition<int64_t>(width, first_key, last_key, lower, upper);
+	}
+	auto type = is_bigint ? LogicalType::BIGINT : LogicalType::INTEGER;
+	result.lower_bound = Value::Numeric(type, lower);
+	result.upper_bound = Value::Numeric(type, upper);
+	return result;
+}
+
 IcebergMetricsMatch IcebergPredicate::MatchBounds(ClientContext &context, const ExpressionFilter &filter,
                                                   const IcebergPredicateStats &stats, const IcebergTransform &transform,
                                                   bool evaluate_strict) {
+	if (transform.Type() == IcebergTransformType::TRUNCATE && !IsPowerOfTwo(transform.GetTruncateWidth()) &&
+	    !stats.HasMissingOrNullBounds()) {
+		auto type = stats.lower_bound->type().id();
+		if (type == LogicalTypeId::INTEGER || type == LogicalTypeId::BIGINT) {
+			// A range comparison on partition keys can reverse the order at the signed minimum. Compare the
+			// filter with the source values those keys can represent, for both inclusive and strict evaluation.
+			auto bounds = IntegerTruncateSourceBounds(stats, NumericCast<int32_t>(transform.GetTruncateWidth()));
+			return MatchBoundsExpression(context, filter.expr, bounds, IcebergTransform::Identity(), evaluate_strict);
+		}
+	}
 	return MatchBoundsExpression(context, filter.expr, stats, transform, evaluate_strict);
 }
 
