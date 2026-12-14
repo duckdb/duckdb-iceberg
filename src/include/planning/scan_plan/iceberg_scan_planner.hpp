@@ -63,7 +63,7 @@ public:
 	//! Statistics of a column of the scan, from the table statistics file of the scanned snapshot
 	unique_ptr<BaseStatistics> GetColumnStatistics(column_t column_index) const;
 	void GetStatistics(vector<PartitionStatistics> &result) const;
-	IcebergPartition GetPartitionForDataFile(const string &file_path) const;
+	IcebergDeleteTarget GetDeleteTarget(const string &file_path) const;
 
 private:
 	explicit IcebergScanPlanner(shared_ptr<IcebergScanPlanState> shared_state);

@@ -172,6 +172,11 @@ optional_ptr<DataChunk> ParquetManifestReader::ReadRootChunk(vector<IcebergTrack
 	return scan->Read(entries) ? &scan->scan.chunk : nullptr;
 }
 
+optional_ptr<DataChunk> ParquetManifestReader::ReadLeafChunk(vector<IcebergTrackedDataFile> &entries) {
+	entries.clear();
+	return scan->Read(entries) ? &scan->scan.chunk : nullptr;
+}
+
 IcebergRootManifest ParquetManifestReader::ReadRoot(ClientContext &context, const OpenFileInfo &file) {
 	ParquetManifestReader reader(context, file);
 	IcebergRootManifest root;

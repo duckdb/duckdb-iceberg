@@ -16,10 +16,12 @@ struct IcebergResolvedDataFile {
 	optional<sequence_number_t> sequence_number;
 	optional<int64_t> first_row_id;
 	IcebergRowLineageMode row_lineage_mode;
-	//! The planner records partition information for tombstones as well as live files.
+	//! An Avro manifest batch can also contain tombstones.
 	bool is_live;
 	//! A live V4 tracked entry can supply its own row deletes without a delete manifest.
 	shared_ptr<const IcebergDeleteFile> deletion_vector = nullptr;
+	//! Owned by the root manifest. DELETE uses this to revisit only the affected leaves.
+	optional_ptr<const string> leaf_location = nullptr;
 };
 
 } // namespace duckdb

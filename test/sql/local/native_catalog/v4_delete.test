@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/v4_delete.test
-# description: V4 deletes attach vectors to root data files and preserve existing leaves
+# description: V4 deletes attach vectors to data files in roots and Parquet leaves
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -11,21 +11,23 @@ require json
 statement ok
 SET iceberg_unsafe_skip_puffin_verification = false;
 
-statement ok
-SET iceberg_root_manifest_max_inlined_data_files = 1;
+foreach layout,limit direct,1 leaf,0
 
 statement ok
-CREATE TABLE my_datalake.default.del_direct (id INT) WITH ('format-version'=4);
+SET iceberg_root_manifest_max_inlined_data_files = {limit};
 
 statement ok
-INSERT INTO my_datalake.default.del_direct VALUES (10), (20), (30), (40);
+CREATE TABLE my_datalake.default.del_{layout} (id INT) WITH ('format-version'=4);
 
-# The inline limit controls appends. DELETE keeps the updated entries in the root.
+statement ok
+INSERT INTO my_datalake.default.del_{layout} VALUES (10), (20), (30), (40);
+
+# The inline limit controls appends. The direct case keeps its files in the root during DELETE.
 statement ok
 SET iceberg_root_manifest_max_inlined_data_files = 0;
 
 query I
-DELETE FROM my_datalake.default.del_direct WHERE id = 20;
+DELETE FROM my_datalake.default.del_{layout} WHERE id = 20;
 ----
 1
 
@@ -33,23 +35,23 @@ statement ok
 BEGIN;
 
 query I
-DELETE FROM my_datalake.default.del_direct WHERE id <= 20;
+DELETE FROM my_datalake.default.del_{layout} WHERE id <= 20;
 ----
 1
 
 # Merge both the committed vector and earlier statements' pending vectors.
 query I
-DELETE FROM my_datalake.default.del_direct WHERE id <= 30;
+DELETE FROM my_datalake.default.del_{layout} WHERE id <= 30;
 ----
 1
 
 query I
-SELECT count(*) FROM my_datalake.default.del_direct;
+SELECT count(*) FROM my_datalake.default.del_{layout};
 ----
 1
 
 query III
-SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_direct;
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_{layout};
 ----
 40	3	1
 
@@ -57,7 +59,7 @@ statement ok
 COMMIT;
 
 query I
-DELETE FROM my_datalake.default.del_direct WHERE id < 40;
+DELETE FROM my_datalake.default.del_{layout} WHERE id < 40;
 ----
 0
 
@@ -65,7 +67,7 @@ statement ok
 BEGIN;
 
 statement ok
-SET VARIABLE history = (SELECT metadata.snapshots::JSON[] FROM iceberg_load_table_response(my_datalake.default.del_direct));
+SET VARIABLE history = (SELECT metadata.snapshots::JSON[] FROM iceberg_load_table_response(my_datalake.default.del_{layout}));
 
 query IITIIII
 SELECT s->>'first-row-id', s->>'added-rows', s->'summary'->>'operation', s->'summary'->>'added-dvs',
@@ -83,19 +85,19 @@ SET VARIABLE snap = (getvariable('history')[{seq}]->>'snapshot-id')::BIGINT;
 
 query II
 SELECT list(id ORDER BY id) = [[10,20,30,40],[10,30,40],[30,40],[40]][{seq}], count(*)
-	= 5 - {seq} FROM my_datalake.default.del_direct AT (VERSION => getvariable('snap'));
+	= 5 - {seq} FROM my_datalake.default.del_{layout} AT (VERSION => getvariable('snap'));
 ----
 true	true
 
 endloop
 
 query I
-DELETE FROM my_datalake.default.del_direct;
+DELETE FROM my_datalake.default.del_{layout};
 ----
 1
 
 query I
-SELECT count(*) FROM my_datalake.default.del_direct;
+SELECT count(*) FROM my_datalake.default.del_{layout};
 ----
 0
 
@@ -103,9 +105,11 @@ statement ok
 ROLLBACK;
 
 query II
-SELECT id, (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.del_direct')) FROM my_datalake.default.del_direct;
+SELECT id, (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.del_{layout}')) FROM my_datalake.default.del_{layout};
 ----
 40	4
+
+endloop
 
 # Direct entries record both versions. Each live version keeps the data file's original lineage.
 statement ok
@@ -136,9 +140,9 @@ FROM parquet_schema(getvariable('root'));
 statement ok
 COMMIT;
 
-# One leaf file and two inline files. The two inline files share a Puffin file after the first delete.
+# Spill the first two data files into one leaf and keep the next two inline.
 statement ok
-SET iceberg_root_manifest_max_inlined_data_files = 1;
+SET iceberg_root_manifest_max_inlined_data_files = 2;
 
 statement ok
 CREATE TABLE my_datalake.default.mixed_layout (id INT, p INT) PARTITIONED BY (p) WITH ('format-version'=4);
@@ -147,30 +151,22 @@ statement ok
 INSERT INTO my_datalake.default.mixed_layout VALUES (1, 1), (2, 1);
 
 statement ok
-INSERT INTO my_datalake.default.mixed_layout VALUES (3, 2), (4, 2), (5, 2);
+INSERT INTO my_datalake.default.mixed_layout VALUES (3, 2), (4, 2);
+
+statement ok
+INSERT INTO my_datalake.default.mixed_layout VALUES (5, 3), (6, 3), (7, 3);
 
 statement ok
 SET iceberg_root_manifest_max_inlined_data_files = 10;
 
 statement ok
-INSERT INTO my_datalake.default.mixed_layout VALUES (6, 3), (7, 3), (8, 3);
+INSERT INTO my_datalake.default.mixed_layout VALUES (8, 4), (9, 4), (10, 4);
 
 statement ok
-DELETE FROM my_datalake.default.mixed_layout WHERE id IN (3, 6);
+DELETE FROM my_datalake.default.mixed_layout WHERE id IN (5, 8);
 
 statement ok
-DELETE FROM my_datalake.default.mixed_layout WHERE id = 4;
-
-# Refuse leaf-only and mixed matches. Neither failed commit may publish a partial delete.
-statement error
-DELETE FROM my_datalake.default.mixed_layout WHERE id = 1;
-----
-tracked directly in the root manifest
-
-statement error
-DELETE FROM my_datalake.default.mixed_layout WHERE id IN (1, 5);
-----
-tracked directly in the root manifest
+DELETE FROM my_datalake.default.mixed_layout WHERE id = 6;
 
 statement ok
 BEGIN;
@@ -181,14 +177,14 @@ SET VARIABLE roots = (SELECT list(metadata.location::VARCHAR || '/' || (s->>'roo
 
 query III
 SELECT len(getvariable('roots')), before.location = after.location, before.manifest_info = after.manifest_info
-FROM read_parquet(getvariable('roots')[3]) AS before, read_parquet(getvariable('roots')[5]) AS after
+FROM read_parquet(getvariable('roots')[3]) AS before, read_parquet(getvariable('roots')[6]) AS after
 WHERE before.content_type = 3 AND after.content_type = 3;
 ----
-5	true	true
+6	true	true
 
 query III
 SELECT count(*), count(DISTINCT deletion_vector.location), count(DISTINCT deletion_vector.offset)
-FROM read_parquet(getvariable('roots')[4]) WHERE content_type = 0 AND tracking.status = 4;
+FROM read_parquet(getvariable('roots')[5]) WHERE content_type = 0 AND tracking.status = 4;
 ----
 2	1	2
 
@@ -197,9 +193,11 @@ SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.mixed
 ----
 1	0	1
 2	1	1
-5	4	2
+3	2	2
+4	3	2
 7	6	3
-8	7	3
+9	8	4
+10	9	4
 
 # Replacing one blob leaves the sibling on the other inline file active.
 query III
@@ -211,27 +209,122 @@ FROM (SELECT unnest(delete_files) AS d FROM iceberg_scan_plan('my_datalake.defau
 statement ok
 COMMIT;
 
-# Commit allocates the pending file's IDs before the delete attaches its vector to the root entry.
-statement ok
-CREATE TABLE my_datalake.default.pending_delete (id INT) WITH ('format-version'=4);
+# An external writer promotes the partition source before the old leaf is modified.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/mixed_layout', json_object(
+	'requirements', [], 'updates', [
+		json_object('action', 'add-schema', 'schema', json_object('schema-id', 1, 'type', 'struct', 'fields', [
+			{'id':1, 'name':'id', 'required':false, 'type':'int'}, {'id':2, 'name':'p', 'required':false, 'type':'long'}])),
+		json_object('action', 'set-current-schema', 'schema-id', 1)]));
+----
+200
+
+# Mask one leaf entry per snapshot. The second delete also replaces an inline file's DV.
+query I
+DELETE FROM my_datalake.default.mixed_layout WHERE id = 2;
+----
+1
+
+query I
+DELETE FROM my_datalake.default.mixed_layout WHERE id IN (3, 7);
+----
+2
 
 statement ok
 BEGIN;
 
 statement ok
-INSERT INTO my_datalake.default.pending_delete VALUES (1), (2);
+SET VARIABLE roots = (SELECT list(metadata.location::VARCHAR || '/' || (s->>'root-manifest') ORDER BY (s->>'sequence-number')::INT)
+	FROM iceberg_load_table_response(my_datalake.default.mixed_layout), unnest(metadata.snapshots::JSON[]) t(s));
 
 statement ok
-DELETE FROM my_datalake.default.pending_delete WHERE id = 1;
+SET VARIABLE original_leaf = (SELECT location FROM read_parquet(getvariable('roots')[3]) WHERE content_type = 3);
+
+statement ok
+SET VARIABLE masks = (SELECT [manifest_info.dv, tracking.replaced_positions] FROM read_parquet(getvariable('roots')[8])
+	WHERE location = getvariable('original_leaf'));
+
+query II
+SELECT (SELECT list(position ORDER BY position) FROM read_mumbling(getvariable('masks')[1])),
+	(SELECT list(position) FROM read_mumbling(getvariable('masks')[2]));
+----
+[0, 1]	[1]
+
+query IIII
+SELECT tracking.status, manifest_info.existing_files_count, manifest_info.replaced_files_count, manifest_info.replaced_rows_count
+FROM read_parquet(getvariable('roots')[8]) WHERE location = getvariable('original_leaf');
+----
+4	0	2	4
+
+statement ok
+SET VARIABLE new_leaf = (SELECT metadata.location::VARCHAR || '/' || r.location
+	FROM iceberg_load_table_response(my_datalake.default.mixed_layout), read_parquet(getvariable('roots')[8]) r
+	WHERE r.content_type = 3 AND r.tracking.status = 1);
+
+query IIIIII
+SELECT tracking.status, tracking.first_row_id, tracking.sequence_number, partition.r1000,
+	typeof(partition.r1000), deletion_vector.cardinality FROM read_parquet(getvariable('new_leaf'));
+----
+4	2	2	2	INTEGER	1
+
+query II
+SELECT (SELECT decode(value) FROM parquet_kv_metadata(getvariable('roots')[8]) WHERE decode(key)='schema-id'),
+	(SELECT decode(value) FROM parquet_kv_metadata(getvariable('new_leaf')) WHERE decode(key)='schema-id');
+----
+1	0
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.mixed_layout ORDER BY id;
+----
+1	0	1
+4	3	2
+9	8	4
+10	9	4
+
+statement ok
+COMMIT;
+
+# Commit assigns row IDs to these pending files and places them in one leaf before the delete is applied.
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 0;
+
+statement ok
+CREATE TABLE my_datalake.default.pending_delete (id INT, p INT) PARTITIONED BY (p) WITH ('format-version'=4);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.pending_delete VALUES (1, 1), (2, 1), (3, 2), (4, 2), (5, 3), (6, 3);
+
+query I
+DELETE FROM my_datalake.default.pending_delete WHERE id IN (1, 3);
+----
+2
 
 statement ok
 COMMIT;
 
 statement ok
-INSERT INTO my_datalake.default.pending_delete VALUES (3);
+INSERT INTO my_datalake.default.pending_delete VALUES (7, 1);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.pending_delete) WHERE sequence_number = 1);
 
 query III
-SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.pending_delete ORDER BY id;
+WITH original AS (SELECT id, _row_id FROM my_datalake.default.pending_delete AT (VERSION => getvariable('first_snapshot')))
+SELECT t.id, t._row_id = coalesce(original._row_id, 6), t._last_updated_sequence_number
+FROM my_datalake.default.pending_delete t
+LEFT JOIN original USING (id) ORDER BY t.id;
 ----
-2	1	1
-3	2	3
+2	true	1
+4	true	1
+5	true	1
+6	true	1
+7	true	3
+
+statement ok
+COMMIT;
