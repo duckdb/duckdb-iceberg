@@ -1,0 +1,111 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/iceberg_types/test_geography_file_pruning.test
+# description: File pruning on geography bounding boxes, including boxes that cross the antimeridian
+# group: [iceberg_types]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env GEOGRAPHY_SUPPORT
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+set logging_level='debug';
+
+statement ok
+drop table if exists my_datalake.default.geography_pruning;
+
+statement ok
+create table my_datalake.default.geography_pruning (id INTEGER, g GEOGRAPHY) with ('format-version'='3');
+
+# File 1: x in [1, 5], y in [-7, 2]
+statement ok
+insert into my_datalake.default.geography_pruning values (1, 'POINT (1 2)'), (2, 'POINT (5 -7)');
+
+# File 2: x wraps from 170 to -170 across the antimeridian, y = 0
+statement ok
+insert into my_datalake.default.geography_pruning values (3, 'LINESTRING (170 0, -170 0)');
+
+# Inside the wrapped box on either side of the antimeridian: file 1 is skipped, file 2 is read
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (179 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (-175 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# Inside file 1's box, outside the wrapped box: file 2 is skipped
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (1 2)'::GEOGRAPHY;
+----
+1
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# Outside both boxes (x = 0 is not in the wrapped range): both files are skipped
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select count(*) from my_datalake.default.geography_pruning where g && 'POINT (0 0)'::GEOGRAPHY;
+----
+0
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+2
+
+# A constant in another CRS is not transformed: OGC:CRS83 coordinates are compared with the OGC:CRS84 column as they
+# are, without an error. This pins down the current behaviour.
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (1 2)'::GEOGRAPHY('OGC:CRS83');
+----
+1
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+statement ok
+drop table my_datalake.default.geography_pruning;
