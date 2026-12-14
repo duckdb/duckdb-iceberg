@@ -1043,15 +1043,22 @@ void IcebergTransaction::CleanupFiles() {
 			//! Batched per table: the keys PrepareIcebergScanFromEntry registers below belong to this table, so
 			//! the files have to be deleted before moving on to the next one.
 			vector<string> data_files;
+			vector<string> statistics_files;
 			unordered_set<string> seen_paths;
 			for (auto &update : transaction_data->updates) {
-				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
+				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT &&
+				    update->type != IcebergTableUpdateType::SET_STATISTICS) {
 					continue;
 				}
 				// we need to recreate the keys in the current context.
 				auto &ic_table_entry = table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>();
 				ic_table_entry.PrepareIcebergScanFromEntry(temp_context);
 
+				if (update->type == IcebergTableUpdateType::SET_STATISTICS) {
+					//! The statistics file this transaction wrote; the catalog never learned of it
+					statistics_files.push_back(update->Cast<SetStatistics>().statistics_file.path);
+					continue;
+				}
 				auto &add_snapshot = update->Cast<IcebergAddSnapshot>();
 				for (const auto &manifest : add_snapshot.GetPendingManifests()) {
 					for (const auto &manifest_entry : manifest.GetEntries()) {
@@ -1064,6 +1071,7 @@ void IcebergTransaction::CleanupFiles() {
 				}
 			}
 			RemoveFilesBestEffort(temp_context, fs, data_files, "data_file");
+			RemoveFilesBestEffort(temp_context, fs, statistics_files, "statistics file");
 		}
 	}
 }

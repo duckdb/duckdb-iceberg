@@ -536,6 +536,25 @@ void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapsho
 	requirements.push_back(make_uniq<AssertRefSnapshotId>(metadata.current_snapshot_id));
 }
 
+string IcebergTransactionData::TableSetStatistics(IcebergStatisticsFile statistics_file) {
+	string replaced_path;
+	for (auto entry = updates.begin(); entry != updates.end(); ++entry) {
+		auto &update = **entry;
+		if (update.type != IcebergTableUpdateType::SET_STATISTICS) {
+			continue;
+		}
+		auto &staged = update.Cast<SetStatistics>().statistics_file;
+		if (staged.snapshot_id == statistics_file.snapshot_id) {
+			//! The commit carries one statistics file for a snapshot, the last one
+			replaced_path = staged.path;
+			updates.erase(entry);
+			break;
+		}
+	}
+	updates.push_back(make_uniq<SetStatistics>(std::move(statistics_file)));
+	return replaced_path;
+}
+
 void IcebergTransactionData::TableSetLocation() {
 	updates.push_back(make_uniq<SetLocation>(table_info.GetMetadata().location));
 }
