@@ -879,6 +879,9 @@ static bool NeedsProjection(const IcebergWriteLayout &layout, const IcebergCopyI
 static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const IcebergCopyInput &copy_input) {
 	IcebergWriteLayout layout;
 	auto &schema = copy_input.schema;
+	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
+	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
+	                             WriteSequenceNumber(copy_input.virtual_columns));
 	for (auto &column : schema.columns) {
 		if (IcebergGeographyType::ContainsGeography(column->type)) {
 			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");

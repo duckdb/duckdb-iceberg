@@ -82,6 +82,22 @@ needs to assign a survivor's row ID or last update sequence, commit the earlier
 changes before running the statement. Removing a whole file or rewriting only
 rows with assigned lineage is supported in the same transaction.
 
+## Columns named like row lineage columns
+
+Iceberg tables can have columns named `_row_id` or `_last_updated_sequence_number`.
+On format version 3 and later, a scan that references such a table column gets a
+binder error. This includes `SELECT *` and references in predicates, in any
+letter case. An update that copies the old column value into a replacement row
+also reads it. You can still select other columns and use `count(*)`.
+
+A write also fails if it needs to store a lineage field with the same name as
+a table column. For example, a copy-on-write delete that rewrites surviving
+rows needs both lineage fields. Appends, `DELETE FROM t` without a predicate,
+and `TRUNCATE t` can run on the original schema. To read the conflicting table
+column or run a rewrite, rename it first, for example with
+`ALTER TABLE t RENAME COLUMN _row_id TO original_row_id`. You can then select
+`original_row_id` for the stored values and `_row_id` for Iceberg row IDs.
+
 ## Development setup
 
 Clone the repository with its DuckDB and extension tooling submodules:
