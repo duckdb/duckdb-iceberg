@@ -186,6 +186,11 @@ The response replaces that route until overwritten or cleared with
 scripted responses. This permits config and auth tests without external servers;
 the normal catalog model handles all other routes.
 
+`POST /__test/fail-commit-response` takes `{"failure":"http_500"}` or
+`{"failure":"disconnect"}`. It applies once, after the next successful table
+commit publishes its metadata. A rejected attempt leaves it armed for the retry.
+The writer receives HTTP 500 or loses the response entirely.
+
 Supported behavior and exclusions follow the
 [Python mock documentation](../../scripts/mock_rest_catalog/README.md).
 The C++ model validates requirements against published metadata and applies

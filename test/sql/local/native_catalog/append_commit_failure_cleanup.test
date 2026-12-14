@@ -31,8 +31,8 @@ INSERT INTO lake.default.append_cleanup VALUES (0);
 statement ok writer
 SET iceberg_store_written_files = true;
 
-# The append gets a 409. Refreshing the table to prepare a retry can fail in two ways.
-foreach refresh schema invalid_metadata
+# The append gets a 409. Any failure while refreshing the table leaves that rejection definitive.
+foreach refresh schema invalid_metadata http_500
 
 statement ok writer
 BEGIN;
@@ -64,6 +64,13 @@ FROM serve_response('GET', '/v1/namespaces/default/tables/append_cleanup', 200, 
 ----
 204
 
+onlyif refresh=http_500
+query I
+FROM serve_response('GET', '/v1/namespaces/default/tables/append_cleanup', 500,
+	{'error': {'message': 'refresh failed', 'type': 'InternalServerError', 'code': 500}});
+----
+204
+
 onlyif refresh=schema
 statement error writer
 COMMIT;
@@ -76,12 +83,18 @@ COMMIT;
 ----
 Iceberg metadata has a negative 'last-sequence-number'
 
+onlyif refresh=http_500
+statement error writer
+COMMIT;
+----
+HTTP 500 for HTTP GET
+
 query I writer
 SELECT (count(*) = 0) = {remove_files} FROM glob(getvariable('losing_file'));
 ----
 true
 
-onlyif refresh=invalid_metadata
+skipif refresh=schema
 query I
 SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
 ----
@@ -95,7 +108,10 @@ SELECT a, b_{refresh} FROM lake.default.append_cleanup;
 endloop
 
 # A direct 4xx rejects the write, including a status thrown by the transport (429). A 500 is uncertain.
-foreach status 400 429 500
+statement ok
+CALL set_iceberg_table_properties(lake.default.append_cleanup, {'commit.retry.num-retries': '0'});
+
+foreach status 400 409 429 500
 
 statement ok writer
 BEGIN;
