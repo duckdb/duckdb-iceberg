@@ -345,8 +345,9 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	if (!cardinality || !max_cardinality) {
 		return nullptr;
 	}
-	// The estimate subtracts delete records, which is not a bound: an equality delete record can match no row,
-	// or only rows of later files. A maximum below the real row count lets the optimizer remove a LIMIT.
+	// The estimate subtracts delete records, which is not a bound: delete records can overlap (two position delete
+	// files that delete the same rows) or match nothing (an equality delete record for a key with no older row).
+	// A maximum below the real row count lets the optimizer remove a LIMIT.
 	return make_uniq<NodeStatistics>(*cardinality, *max_cardinality);
 }
 
