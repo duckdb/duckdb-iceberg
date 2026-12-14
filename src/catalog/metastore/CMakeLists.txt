@@ -1,3 +1,5 @@
+add_subdirectory(sql)
+
 add_library(
   iceberg_catalog_metastore OBJECT
   iceberg_metastore.cpp iceberg_metastore_backend.cpp

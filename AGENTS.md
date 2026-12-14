@@ -109,7 +109,9 @@ Supported REST catalog markers are `fixture`, `lakekeeper`, `nessie`, and `polar
 
 The test-only `mock` marker is also supported for SQL tests. `make mock` / `make mock-stop` manage a Python standard-library server without Docker, using the endpoint and skip policy in `test/configs/mock.json` and fresh run directories under `.catalogs/mock/`. CI runs the catalog-agnostic SQL suite excluding `.test_slow`; the mock has no Spark generator or Python integration profile. See `scripts/mock_rest_catalog/README.md`.
 
-`make test_mock_native_reldebug` runs the same supported catalog suite using an in-process C++ HTTP provider, without services or networking. `test/configs/mock_native.json` inherits the Python mock's capabilities and skips. Native targets do not change `.catalogs/.active_catalog`. Run `build/reldebug/test/unittest_iceberg_native` for database-lifetime and publication-failure API tests. See `test/native_catalog/README.md`.
+The `sql` marker selects `test/configs/sql.json`: an Iceberg SQL catalog (`CATALOG_TYPE 'sql'`, alias `'jdbc'`) stored in a DuckDB database file under each test's temporary directory, with DuckDB writing the table metadata files itself (see `src/catalog/metastore/`). It needs no service or network. `make test_sql_catalog_<config>` runs `catalog_specifc/sql/` and the catalog-agnostic suite excluding `.test_slow`; it does not change `.catalogs/.active_catalog`. Only DuckDB database files (`URI 'duckdb:<path>'`) can hold the catalog for now.
+
+`make test_mock_native_reldebug` runs the same supported catalog suite using an in-process C++ HTTP provider, without services or networking. `test/configs/mock_native.json` inherits the Python mock's capabilities and skips. Native targets do not change `.catalogs/.active_catalog`. Run `build/reldebug/test/unittest_iceberg_native` for database-lifetime and publication-failure API tests. See `test/native_catalog/README.md`. `make test_mock_native_verify_commit_<config>` runs the catalog-agnostic suite with `iceberg_verify_client_commit`, which also applies every REST commit client-side and compares the result with the catalog's.
 
 ```shell
 make fixture-data

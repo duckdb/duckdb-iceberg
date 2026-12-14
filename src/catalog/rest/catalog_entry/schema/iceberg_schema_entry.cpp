@@ -1354,8 +1354,10 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::LookupEntry(CatalogTransaction tr
 		if (view_entry) {
 			return view_entry;
 		}
-		// verify the schema exists
-		if (!ic_catalog.GetBackend().NamespaceExists(context, IcebergNamespace(namespace_items))) {
+		// verify the schema exists, unless this transaction creates it: it is not in the catalog before the commit
+		auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
+		if (!iceberg_transaction.created_schemas.Contains(GetNamespaceKey()) &&
+		    !ic_catalog.GetBackend().NamespaceExists(context, IcebergNamespace(namespace_items))) {
 			// set exists to false here
 			// we would like to throw an error, but this code is also called when listing schemas,
 			// and throwing an error will abort the listing process.

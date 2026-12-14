@@ -3,6 +3,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 
+#include "catalog/metastore/sql/iceberg_sql_metastore.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 
@@ -82,13 +83,55 @@ void IcebergAttachInput::VerifyDefaultSchemaPolicy() const {
 	}
 }
 
+namespace {
+
+using IcebergBackendFactory = unique_ptr<IcebergCatalogBackend> (*)(IcebergAttachInput &input);
+
+//! A value of the CATALOG_TYPE option, and the backend it attaches
+struct IcebergCatalogTypeEntry {
+	const char *name;
+	IcebergBackendFactory create;
+};
+
+unique_ptr<IcebergCatalogBackend> CreateRestBackend(IcebergAttachInput &input) {
+	auto backend = make_uniq<IcebergRestBackend>(Identifier(input.name));
+	backend->Attach(input);
+	return std::move(backend);
+}
+
+const IcebergCatalogTypeEntry CATALOG_TYPES[] = {{"rest", CreateRestBackend},
+                                                 {"sql", IcebergSqlMetastore::CreateBackend},
+                                                 {"jdbc", IcebergSqlMetastore::CreateBackend}};
+
+//! Takes the CATALOG_TYPE option out of the ATTACH options, and returns the backend factory it selects (REST by
+//! default)
+IcebergBackendFactory TakeBackendFactory(unordered_map<string, Value> &client_options) {
+	auto entry = client_options.find("catalog_type");
+	if (entry == client_options.end()) {
+		return CreateRestBackend;
+	}
+	auto catalog_type = StringUtil::Lower(entry->second.ToString());
+	client_options.erase(entry);
+	for (auto &type : CATALOG_TYPES) {
+		if (catalog_type == type.name) {
+			return type.create;
+		}
+	}
+	auto accepted =
+	    StringUtil::Join(CATALOG_TYPES, ", ", [](const IcebergCatalogTypeEntry &type) { return type.name; });
+	throw InvalidConfigurationException("Unrecognized 'catalog_type' (%s), accepted options are: %s", catalog_type,
+	                                    accepted);
+}
+
+} // namespace
+
 unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
                                           AttachedDatabase &db, const string &name, AttachInfo &info,
                                           AttachOptions &options) {
 	IcebergAttachInput input(context, db, name, info, options);
 	input.client_options = NormalizeIcebergAttachOptions(info.options);
-	auto backend = make_uniq<IcebergRestBackend>(Identifier(input.name));
-	backend->Attach(input);
+	auto create_backend = TakeBackendFactory(input.client_options);
+	auto backend = create_backend(input);
 	auto catalog =
 	    make_uniq<IcebergCatalog>(db, options.access_mode, input.attach_options, info.path, std::move(backend));
 	catalog->SetAttachOptions(options.options);
