@@ -61,10 +61,14 @@ Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
 	auto optional_long = [](const optional<int64_t> &value) {
 		return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
 	};
-	vector<Value> fields {
-	    Value::INTEGER(static_cast<int32_t>(tracking.status)), optional_long(tracking.snapshot_id),
-	    optional_long(tracking.modified_snapshot_id),          optional_long(tracking.sequence_number),
-	    optional_long(tracking.file_sequence_number),          optional_long(tracking.first_row_id)};
+	vector<Value> fields {Value::INTEGER(static_cast<int32_t>(tracking.status)),
+	                      optional_long(tracking.snapshot_id),
+	                      optional_long(tracking.modified_snapshot_id),
+	                      optional_long(tracking.sequence_number),
+	                      optional_long(tracking.file_sequence_number),
+	                      optional_long(tracking.first_row_id),
+	                      tracking.snapshot_timestamp ? Value::TIMESTAMPTZ(*tracking.snapshot_timestamp)
+	                                                  : Value(LogicalType::TIMESTAMP_TZ)};
 	if (replaced_positions) {
 		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*replaced_positions)));
 	}
@@ -120,7 +124,8 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	    Field("modified_snapshot_id", 5, LogicalType::BIGINT),
 	    Field("sequence_number", manifest_file::SEQUENCE_NUMBER, LogicalType::BIGINT),
 	    Field("file_sequence_number", manifest_file::FILE_SEQUENCE_NUMBER, LogicalType::BIGINT),
-	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT)};
+	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT),
+	    Field("snapshot_timestamp", SNAPSHOT_TIMESTAMP, LogicalType::TIMESTAMP_TZ)};
 	auto info_fields = ManifestInfoFields();
 	if (replace_leaf_entries) {
 		tracking_fields.push_back(Field("replaced_positions", 7, LogicalType::BLOB));

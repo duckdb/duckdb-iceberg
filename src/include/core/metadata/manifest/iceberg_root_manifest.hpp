@@ -16,6 +16,7 @@
 namespace duckdb {
 
 namespace tracked_file {
+constexpr int32_t SNAPSHOT_TIMESTAMP = 8; // Within the tracking struct
 enum TrackedFileField : int32_t {
 	CONTENT_TYPE = 134,
 	TRACKING = 147,
@@ -52,6 +53,7 @@ struct IcebergTracking {
 	optional<int64_t> sequence_number;
 	optional<int64_t> file_sequence_number;
 	optional<int64_t> first_row_id;
+	optional<timestamp_tz_t> snapshot_timestamp;
 };
 
 struct IcebergManifestTracking : public IcebergTracking {

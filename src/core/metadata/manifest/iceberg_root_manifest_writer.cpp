@@ -13,7 +13,7 @@ using namespace tracked_file;
 namespace {
 
 void WriteLegacyManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root,
-                         const IcebergManifestListEntry &manifest) {
+                         const IcebergManifestListEntry &manifest, timestamp_tz_t parent_timestamp) {
 	const auto &file = manifest.GetFile();
 	if (file.manifest_length < 0 || file.sequence_number < 0 || file.min_sequence_number.value_or(0) < 0) {
 		throw InvalidConfigurationException("Invalid length or sequence number on manifest '%s'", file.manifest_path);
@@ -33,6 +33,8 @@ void WriteLegacyManifest(const ParquetManifestWriteContext &write, ParquetManife
 	ref.tracking.snapshot_id = file.added_snapshot_id;
 	ref.tracking.sequence_number = file.sequence_number;
 	ref.tracking.file_sequence_number = file.sequence_number;
+	// Pre-v4 manifests have no tracking timestamp. Iceberg uses the parent snapshot's commit time on upgrade.
+	ref.tracking.snapshot_timestamp = parent_timestamp;
 	const bool is_data = file.content == IcebergManifestContentType::DATA;
 	if (is_data) {
 		ref.tracking.first_row_id = file.first_row_id;
@@ -99,18 +101,23 @@ void CarryManifest(const ParquetManifestWriteContext &write, ParquetManifestWrit
 
 int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, const string &path,
                                  const IcebergTableMetadata &metadata, IcebergSnapshot &snapshot,
-                                 const optional<IcebergRootManifestRef> &parent,
+                                 optional_ptr<const IcebergSnapshot> parent,
                                  const vector<IcebergManifestListEntry> &manifests,
                                  const vector<IcebergTrackedDataFile> &files, IcebergRowDelta &delta,
                                  vector<string> &created_metadata_files) {
 	unique_ptr<ParquetManifestReader> reader;
 	vector<MultiFileColumnDefinition> parent_columns;
+	optional<timestamp_tz_t> parent_timestamp;
 	if (parent) {
-		if (parent->key_id) {
+		parent_timestamp = timestamp_tz_t(Timestamp::FromEpochMs(parent->timestamp_ms.value));
+	}
+	if (parent && parent->root_manifest) {
+		auto &ref = *parent->root_manifest;
+		if (ref.key_id) {
 			throw NotImplementedException("Encrypted Iceberg root manifests are not supported");
 		}
 		reader = make_uniq<ParquetManifestReader>(
-		    context, OpenFileInfo(IcebergUtils::ResolveTableRelativeLocation(metadata.location, parent->location)),
+		    context, OpenFileInfo(IcebergUtils::ResolveTableRelativeLocation(metadata.location, ref.location)),
 		    &parent_columns);
 		metadata.GetSchemaFromId(reader->header.schema_id);
 	}
@@ -148,6 +155,10 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 					    if (!tracking.IsLive()) {
 						    return;
 					    }
+					    // Materialize the inherited timestamp before moving the entry to a different root or leaf.
+					    if (!tracking.snapshot_timestamp) {
+						    tracking.snapshot_timestamp = parent_timestamp;
+					    }
 					    tracking.status = IcebergTrackingStatus::EXISTING;
 					    auto row = schema.FileRow(entry.CONTENT, entry);
 					    schema.CopyParentFields(row, *chunk, i);
@@ -168,7 +179,7 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 		}
 	}
 	for (const auto &manifest : manifests) {
-		WriteLegacyManifest(write, root, manifest);
+		WriteLegacyManifest(write, root, manifest, parent_timestamp.value());
 	}
 	if (!delta.deletion_vectors.empty()) {
 		throw NotImplementedException(

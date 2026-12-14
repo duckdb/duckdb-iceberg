@@ -18,7 +18,7 @@ struct IcebergRowDelta {
 //! Write the snapshot's root and leaves, tracking the metadata files created by this attempt.
 int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, const string &path,
                                  const IcebergTableMetadata &metadata, IcebergSnapshot &snapshot,
-                                 const optional<IcebergRootManifestRef> &parent,
+                                 optional_ptr<const IcebergSnapshot> parent,
                                  const vector<IcebergManifestListEntry> &manifests,
                                  const vector<IcebergTrackedDataFile> &files, IcebergRowDelta &delta,
                                  vector<string> &created_metadata_files);

@@ -69,5 +69,13 @@ FROM read_parquet(getvariable('root')) ORDER BY tracking.sequence_number;
 0	2	3	NULL
 0	3	4	NULL
 
+# Pre-v4 manifests get the last pre-upgrade snapshot's timestamp, which the next append preserves.
+query I
+SELECT count(*) FROM read_parquet(getvariable('root')) WHERE file_format='avro' AND
+	epoch_us(tracking.snapshot_timestamp) IS DISTINCT FROM
+	(SELECT epoch_us(timestamp_ms) FROM iceberg_snapshots(my_datalake.default.upgrade_append) WHERE sequence_number=2);
+----
+0
+
 statement ok
 COMMIT;

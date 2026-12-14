@@ -50,10 +50,7 @@ IcebergSnapshotWriter::IcebergSnapshotWriter(ClientContext &context, const Icebe
           IcebergUtils::GetCopyFunction(context, table_metadata.iceberg_version >= 4 ? "parquet" : "avro").function),
       created_metadata_files(created_metadata_files),
       snapshot(CreateSnapshot(context, table_metadata, schema_id, operation, sequence_number, parent)),
-      manifest_list(snapshot.manifest_list), row_ids(row_ids) {
-	if (parent) {
-		parent_root = parent->root_manifest;
-	}
+      manifest_list(snapshot.manifest_list), parent_snapshot(parent), row_ids(row_ids) {
 }
 
 void IcebergSnapshotWriter::AddExistingManifest(IcebergManifestListEntry manifest) {
@@ -172,7 +169,7 @@ IcebergWrittenSnapshot IcebergWrittenSnapshot::Create(IcebergSnapshotWriter writ
 		auto path = IcebergUtils::ResolveTableRelativeLocation(writer.table_metadata.location, ref.location);
 		ref.size_in_bytes =
 		    WriteIcebergRootManifest(writer.context, writer.metadata_copy, path, writer.table_metadata, writer.snapshot,
-		                             writer.parent_root, writer.manifest_list.GetManifestFilesConst(),
+		                             writer.parent_snapshot, writer.manifest_list.GetManifestFilesConst(),
 		                             writer.direct_files, writer.row_delta, writer.created_metadata_files);
 	} else {
 		writer.created_metadata_files.push_back(writer.snapshot.manifest_list);

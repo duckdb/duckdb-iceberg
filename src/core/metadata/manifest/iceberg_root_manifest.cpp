@@ -60,6 +60,9 @@ optional<IcebergTracking> IcebergDataManifestRef::ResolveLiveTracking(const Iceb
 		throw InvalidInputException("Missing sequence number for V4 data file '%s'", file.location);
 	}
 	resolved.snapshot_id = resolved.snapshot_id.value_or(*tracking.snapshot_id);
+	if (!resolved.snapshot_timestamp) {
+		resolved.snapshot_timestamp = tracking.snapshot_timestamp;
+	}
 	return resolved;
 }
 

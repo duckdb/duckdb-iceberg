@@ -56,7 +56,7 @@ private:
 	vector<string> &created_metadata_files;
 	IcebergSnapshot snapshot;
 	IcebergManifestList manifest_list;
-	optional<IcebergRootManifestRef> parent_root;
+	optional_ptr<const IcebergSnapshot> parent_snapshot;
 	vector<IcebergTrackedDataFile> direct_files;
 	IcebergRowIdAllocator &row_ids;
 };

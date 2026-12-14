@@ -261,11 +261,13 @@ SET VARIABLE new_leaf = (SELECT metadata.location::VARCHAR || '/' || r.location
 	FROM iceberg_load_table_response(my_datalake.default.mixed_layout), read_parquet(getvariable('roots')[8]) r
 	WHERE r.content_type = 3 AND r.tracking.status = 1);
 
-query IIIIII
+query IIIIIII
 SELECT tracking.status, tracking.first_row_id, tracking.sequence_number, partition.r1000,
-	typeof(partition.r1000), deletion_vector.cardinality FROM read_parquet(getvariable('new_leaf'));
+	typeof(partition.r1000), deletion_vector.cardinality, epoch_us(tracking.snapshot_timestamp) =
+		(SELECT epoch_us(timestamp_ms) FROM iceberg_snapshots(my_datalake.default.mixed_layout) WHERE sequence_number=2)
+FROM read_parquet(getvariable('new_leaf'));
 ----
-4	2	2	2	INTEGER	1
+4	2	2	2	INTEGER	1	true
 
 query II
 SELECT (SELECT decode(value) FROM parquet_kv_metadata(getvariable('roots')[8]) WHERE decode(key)='schema-id'),

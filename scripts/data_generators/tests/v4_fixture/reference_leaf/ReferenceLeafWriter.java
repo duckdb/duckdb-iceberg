@@ -1,6 +1,7 @@
 package org.apache.iceberg;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -196,12 +197,16 @@ public class ReferenceLeafWriter {
                 return info;
             }
         };
-        Tracking tracking = TrackingBuilder.from(manifest.tracking(), snapshotId).deletedPositions(deleted.buffer()).build();
+        TrackingBuilder tracking = TrackingBuilder.from(manifest.tracking(), snapshotId);
+        // The nightly changed both the getter and setter from ByteBuffer to ManifestBitmap.
+        Class<?> bitmapType = Tracking.class.getMethod("deletedPositions").getReturnType();
+        TrackingBuilder.class.getDeclaredMethod("deletedPositions", bitmapType)
+                .invoke(tracking, bitmapType == ByteBuffer.class ? deleted.buffer() : deleted);
         // modify() only accepts data-file DVs. Feed the manifest-DV tracking to
         // the same write method used by all of Iceberg's status-specific methods.
         var write = V4ManifestWriter.class.getDeclaredMethod("write", TrackedFile.class, Tracking.class);
         write.setAccessible(true);
-        write.invoke(root, masked, tracking);
+        write.invoke(root, masked, tracking.build());
     }
 
     private void commit(V4ManifestWriter root, long snapshotId, String operation, Map<String, String> summary) {
