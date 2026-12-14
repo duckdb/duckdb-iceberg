@@ -134,7 +134,7 @@ SPARK_RUNTIMES = {
         spark_version=Version("4.1"),
         scala_binary_version="2.13",
         iceberg_library_version="1.11.0",
-        capabilities=frozenset({"format_v3", "geography"}),
+        capabilities=frozenset({"format_v3"}),
     ),
     "4.1-nightly": SparkRuntime(
         name="4.1-nightly",
