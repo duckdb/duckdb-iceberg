@@ -255,7 +255,7 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
 	}
 	FilterCombiner combiner(context);
 	vector<IcebergFileDisjunction> disjunctions;
-	const auto use_file_disjunctions = !planner->GetTable() && planner->GetMetadata().mappings.empty();
+	const auto use_file_disjunctions = planner->GetMetadata().mappings.empty();
 	for (const auto &filter : filters) {
 		combiner.AddFilter(filter->Copy());
 		if (use_file_disjunctions) {
