@@ -474,9 +474,11 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 	if (!catalog.attach_options.stage_create_tables) {
 		iceberg_transaction.TableCreatedInCatalog(id, new_table_result);
 	}
-	auto load_table_result = new_table_result;
-	auto &table_info = alter_update.CreateTable(id, IcebergTable(catalog, schema, id.name, load_table_result));
-	catalog.table_request_cache.SetOrOverwrite(id, std::move(new_table_result));
+	auto &table_info = alter_update.CreateTable(id, IcebergTable(catalog, schema, id.name, new_table_result));
+	if (!catalog.attach_options.stage_create_tables) {
+		// Only eager creates are visible to other transactions before commit.
+		catalog.table_request_cache.SetOrOverwrite(id, std::move(new_table_result));
+	}
 
 	// if we stage created the table, we add an assert create
 	auto &transaction_data = table_info.GetOrCreateTransactionData(iceberg_transaction);
