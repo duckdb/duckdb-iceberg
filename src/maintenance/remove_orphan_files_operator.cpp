@@ -15,9 +15,9 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/main/connection.hpp"
+#include "catalog/iceberg_catalog_backend.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
-#include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -335,7 +335,7 @@ void FindOrphanNamespace(ClientContext &context, IcebergCatalog &catalog, const 
                          idx_t start, vector<string> &prefix, vector<string> &match) {
 	if (level == path.size()) {
 		context.InterruptCheck();
-		if (IRCAPI::VerifySchemaExistence(context, catalog, prefix)) {
+		if (catalog.GetBackend().NamespaceExists(context, IcebergNamespace(prefix))) {
 			if (!match.empty()) {
 				throw InvalidInputException("%s: ambiguous Iceberg namespace '%s'", REMOVE_ORPHAN_FILES_NAME,
 				                            IcebergCatalog::GetNamespaceKey(path));
@@ -409,36 +409,33 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	auto &schema =
 	    dotted_schema ? *dotted_schema : catalog.GetSchema(context, table_name.Schema()).Cast<IcebergSchemaEntry>();
 	const auto &name = table_name.Name().GetIdentifierName();
-	auto state = transaction.GetLatestTableState(schema.GetEntryId(name));
+	auto id = schema.GetEntryId(name);
+	auto state = transaction.GetLatestTableState(id);
 	if (state && !state->IsUnmodifiedCatalogTable()) {
 		throw TransactionException("%s requires an unmodified catalog table; use a new transaction for '%s'",
 		                           REMOVE_ORPHAN_FILES_NAME, name);
 	}
 	auto load_table = [&](optional_ptr<const IcebergTableMetadata> expected) {
-		auto load_result = IRCAPI::GetTable(context, catalog, schema, name);
-		if (load_result.error_) {
-			throw HTTPException(
-			    {{"status_code", std::to_string(static_cast<int>(load_result.status_))},
-			     {"iceberg_load_table_error_type", load_result.error_->_error.type}},
-			    StringUtil::Format("GetTableInformation endpoint returned response code %s with message \"%s\"",
-			                       EnumUtil::ToString(load_result.status_), load_result.error_->_error.message));
+		auto load_result = catalog.GetBackend().LoadTable(context, id);
+		if (load_result.error) {
+			load_result.error->Throw();
 		}
-		const auto &metadata = load_result.result_->result.metadata;
+		const auto &metadata = load_result.value->GetSpecMetadata();
 		if (expected && (metadata.table_uuid.empty() || metadata.table_uuid != expected->table_uuid ||
 		                 metadata.location != expected->GetLocation())) {
 			throw TransactionException("%s: table identity or location changed during orphan scanning",
 			                           REMOVE_ORPHAN_FILES_NAME);
 		}
-		return load_result.result_;
+		return load_result.value;
 	};
 	auto response = load_table(state ? &state->GetInfo().GetMetadata() : nullptr);
 	IcebergTable table_info(catalog, schema, name, response);
 	const auto &catalog_metadata = table_info.GetMetadata();
-	RequireUniqueSnapshotIds(response->result.metadata, catalog_metadata);
+	RequireUniqueSnapshotIds(response->GetSpecMetadata(), catalog_metadata);
 	if (!GCEnabled(catalog_metadata)) {
 		return RemoveOrphanFilesResult(GC_DISABLED);
 	}
-	const auto &location = response->result.metadata_location;
+	const auto location = response->GetMetadataLocation();
 	if (!location || location->empty()) {
 		return RemoveOrphanFilesResult(MISSING_METADATA_LOCATION);
 	}
@@ -481,11 +478,11 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	    IsLocalOrphanPath(scan_root) && IsLocalOrphanPath(expanded_metadata_location) ? context : *storage.context;
 	ReferencedFileCollector collector(metadata_io, &metadata_io != &context, table_location, paths, file_secret,
 	                                  references);
-	if (auto error = collector.CollectFromMetadataFile(expanded_metadata_location, response->result.metadata,
+	if (auto error = collector.CollectFromMetadataFile(expanded_metadata_location, response->GetSpecMetadata(),
 	                                                   catalog_metadata, true)) {
 		return RemoveOrphanFilesResult(error);
 	}
-	collector.CollectMetadataFiles(response->result.metadata);
+	collector.CollectMetadataFiles(response->GetSpecMetadata());
 	auto scan_result = FindOrphanFiles({io, paths, references, scan_root, older_than, !input.dry_run});
 	result.scanned_files = scan_result.scanned_count;
 	result.referenced_files = static_cast<int64_t>(references.Count());
@@ -494,28 +491,29 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		return result;
 	}
 	auto refreshed = load_table(catalog_metadata);
-	const auto &head = refreshed->result;
-	if (!head.metadata_location || head.metadata_location->empty()) {
+	const auto head_location = refreshed->GetMetadataLocation();
+	const auto &head_metadata = refreshed->GetSpecMetadata();
+	if (!head_location || head_location->empty()) {
 		result.error_code = MISSING_METADATA_LOCATION;
 		return result;
 	}
-	auto latest = IcebergTableMetadata::FromTableMetadata(head.metadata);
-	RequireUniqueSnapshotIds(head.metadata, latest);
+	auto latest = IcebergTableMetadata::FromTableMetadata(head_metadata);
+	RequireUniqueSnapshotIds(head_metadata, latest);
 	if (!GCEnabled(latest)) {
 		result.error_code = GC_DISABLED;
 		return result;
 	}
 	// Appends publish new immutable files within the retention period. Only the first head
 	// needs a manifest scan. Still protect metadata and statistics explicitly named by the new head.
-	if (*head.metadata_location != metadata_location) {
-		const auto path = ExpandStoredOrphanPath(FileSystem::GetFileSystem(metadata_io), *head.metadata_location,
-		                                         "metadata-location");
-		if (auto error = collector.CollectFromMetadataFile(path, head.metadata, latest, false)) {
+	if (*head_location != metadata_location) {
+		const auto path =
+		    ExpandStoredOrphanPath(FileSystem::GetFileSystem(metadata_io), *head_location, "metadata-location");
+		if (auto error = collector.CollectFromMetadataFile(path, head_metadata, latest, false)) {
 			result.error_code = error;
 			return result;
 		}
 	}
-	collector.CollectMetadataFiles(head.metadata);
+	collector.CollectMetadataFiles(head_metadata);
 	using Candidate = decltype(scan_result.delete_candidates)::value_type;
 	vector<const Candidate *> delete_order;
 	delete_order.reserve(scan_result.delete_candidates.size());

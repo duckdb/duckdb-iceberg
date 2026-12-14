@@ -23,7 +23,7 @@
 namespace duckdb {
 
 IcebergTablePrefetch::IcebergTablePrefetch(ClientContext &context, IcebergCatalog &catalog)
-    : executor(context, catalog) {
+    : executor(context, catalog.GetBackend()) {
 }
 
 IcebergTablePrefetch::~IcebergTablePrefetch() {
@@ -247,21 +247,21 @@ void IcebergTablePrefetch::ScheduleTables(ClientContext &context, IcebergCatalog
 		if (existing && existing->pending.count(table_id)) {
 			continue;
 		}
-		if (catalog.attach_options.max_table_staleness_micros.IsValid() &&
-		    catalog.table_request_cache.Get(context, table_id, [](shared_ptr<const IcebergLoadTableResponse>) {})) {
+		auto &backend = catalog.GetBackend();
+		auto cache = backend.GetTableCache();
+		if (cache && cache->GetCachedTable(context, table_id)) {
 			continue;
 		}
 		auto &prefetch = transaction.GetTablePrefetch(context);
 		PendingLoad load;
-		load.publication = catalog.table_request_cache.BeginLoad(table_id);
-		load.result = prefetch.executor.Schedule(
-		    IcebergLoadTableRequest(table_id.namespace_items, table_id.name, load.publication.get()));
+		load.load = backend.CreateTableLoad(table_id);
+		load.result = prefetch.executor.Schedule(IcebergLoadTableOp {load.load});
 		prefetch.pending.emplace(std::move(table_id), std::move(load));
 	}
 }
 
-bool IcebergTablePrefetch::TryTakeResult(const IcebergEntryId &table_id, IcebergLoadTableResult &result,
-                                         unique_ptr<LoadTableCachePublication> &publication) {
+bool IcebergTablePrefetch::TryTakeResult(const IcebergEntryId &table_id, IcebergLoadTableOp::Result &result,
+                                         shared_ptr<IcebergTableLoad> &table_load) {
 	auto entry = pending.find(table_id);
 	if (entry == pending.end()) {
 		return false;
@@ -278,7 +278,7 @@ bool IcebergTablePrefetch::TryTakeResult(const IcebergEntryId &table_id, Iceberg
 		//! The caller requests the table itself
 		return false;
 	}
-	publication = std::move(load.publication);
+	table_load = std::move(load.load);
 	return true;
 }
 

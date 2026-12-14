@@ -10,6 +10,7 @@
 #include "catalog/rest/transaction/iceberg_pending_schema_creates.hpp"
 #include "catalog/rest/api/iceberg_retry.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
+#include "catalog/transaction/iceberg_commit_plan.hpp"
 
 namespace duckdb {
 class IcebergCatalog;
@@ -80,6 +81,7 @@ class IcebergTransaction : public Transaction {
 public:
 	friend struct IcebergTransactionData;
 	friend struct IcebergTransactionAlterUpdate;
+	friend class IcebergCommitPlan;
 
 	IcebergTransaction(IcebergCatalog &ic_catalog, TransactionManager &manager, Context &context);
 	~IcebergTransaction() override;
@@ -92,21 +94,11 @@ public:
 	AccessMode GetAccessMode() const {
 		return access_mode;
 	}
-	void DoTableUpdates(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
-	void DoTableDeletes(IcebergTransactionDeleteUpdate &delete_update, ClientContext &context);
-	void DoTableRename(IcebergTransactionRenameUpdate &rename_update, ClientContext &context);
-	void DoSchemaCreates(ClientContext &context);
-	void DoSchemaDeletes(ClientContext &context);
-	void DoSchemaPropertyUpdates(ClientContext &context);
-	void DoViewCreates(ClientContext &context);
-	void DoViewDeletes(ClientContext &context);
 	void InvalidateViewEntry(const IcebergEntryId &view_id);
 	IcebergCatalog &GetCatalog();
 	//! LoadTable requests scheduled ahead of binding for the tables a query references, created on first use
 	IcebergTablePrefetch &GetTablePrefetch(ClientContext &context);
 	optional_ptr<IcebergTablePrefetch> TryGetTablePrefetch();
-	void DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
-	void DoSingleTableCommitUpdates(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	optional_ptr<IcebergTransactionTableState> GetLatestTableState(const IcebergEntryId &table_id);
 	IcebergTransactionTableState &SetCatalogTableState(shared_ptr<IcebergTable> table);
 	IcebergTransactionTableState &SetTransactionTableState(const IcebergEntryId &table_id, IcebergTable &&table,
@@ -119,12 +111,13 @@ public:
 	IcebergTable &RenameTable(ClientContext &context, IcebergTable &table, const string &new_name);
 	bool MultiTableCommitAvailable() const;
 	enum class RequestType : uint8_t { TABLE, NAMESPACE, VIEW };
-	//! Check before staging a write that needs a new catalog request.
+	//! Check before staging a write that needs a new catalog request. Unless the backend publishes all catalog
+	//! changes together, a transaction may contain only one
 	void VerifyCanAddRequest(RequestType request) const;
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
 	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
-	//! Register a table the catalog created without stage-create, which exists there ahead of the commit.
-	void TableCreatedInCatalog(IcebergEntryId id, shared_ptr<const IcebergLoadTableResponse> created);
+	//! Register a table the backend published at statement time, which exists ahead of the commit.
+	void TableCreatedInCatalog(IcebergEntryId id, shared_ptr<const IcebergLoadedTable> created);
 
 public:
 	//! Set while a MERGE INTO is planned: its UPDATE and DELETE actions are governed by write.merge.mode, not by
@@ -149,15 +142,10 @@ private:
 	//! Evict the touched tables' cached LoadTableResult so a retry after a failed commit (e.g. a 409
 	//! conflict) doesn't keep reusing the same stale metadata.
 	void EvictCachedTables();
-	//! Commit outcome unknown (5xx / no HTTP status); CleanupFiles() then keeps the written files.
+	//! The backend reported that the commit may have been published; CleanupFiles() then keeps the written files.
 	bool commit_state_unknown = false;
 
-	struct CreatedTable {
-		IcebergEntryId id;
-		//! The catalog's response to the create request
-		shared_ptr<const IcebergLoadTableResponse> created;
-	};
-	vector<CreatedTable> created_tables;
+	vector<IcebergCreatedTableRecord> created_tables;
 
 private:
 	DatabaseInstance &db;
