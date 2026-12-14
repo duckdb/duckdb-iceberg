@@ -38,6 +38,10 @@ IcebergCatalog::~IcebergCatalog() = default;
 void IcebergCatalog::Initialize(bool load_builtin) {
 }
 
+void IcebergCatalog::OnDetach(ClientContext &context) {
+	GetBackend().OnDetach(context);
+}
+
 void IcebergCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
 	schemas.Scan(context, [&](CatalogEntry &schema) { callback(schema.Cast<IcebergSchemaEntry>()); });
 }

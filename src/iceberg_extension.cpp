@@ -1,4 +1,5 @@
 #include "iceberg_extension.hpp"
+#include "catalog/metastore/iceberg_metastore_backend.hpp"
 #include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
@@ -138,6 +139,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "DEBUG SETTING: also apply every table commit sent to a REST catalog client-side, and "
 	                          "verify that the result matches the table metadata the catalog produced",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	config.AddExtensionOption(
+	    IcebergMetastoreBackend::FAULT_SETTING,
+	    "DEBUG SETTING: in metastore catalogs (e.g. SQL), fail after a successful change with a "
+	    "lost response ('lose_response'), and also fail checking what was applied ('unreachable')",
+	    LogicalType::VARCHAR, Value());
 	config.AddExtensionOption("iceberg_test_force_token_expiry",
 	                          "DEBUG SETTING: force OAuth2 token expiry for testing automatic refresh",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));

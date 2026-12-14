@@ -98,7 +98,7 @@ struct IcebergBackendCapabilities {
 };
 
 //! The type of a catalog backend, for typed access to the functionality of one backend type (Cast<T>())
-enum class IcebergBackendType : uint8_t { REST };
+enum class IcebergBackendType : uint8_t { REST, METASTORE };
 
 //! Optional cache of loaded table generations. PrepareLoad reserves a place in publication order before a worker
 //! can start the load. The caller publishes only after initializing its table successfully.
@@ -184,6 +184,12 @@ public:
 	virtual void Commit(ClientContext &context, IcebergCommitPlan &plan) = 0;
 	//! Undoes what was published ahead of the commit (CreatedTables of the plan). Must not throw
 	virtual void Abort(ClientContext &context, IcebergCommitPlan &plan);
+
+	//===--------------------------------------------------------------------===//
+	// Lifetime
+	//===--------------------------------------------------------------------===//
+	//! The catalog is being detached
+	virtual void OnDetach(ClientContext &context);
 
 	//===--------------------------------------------------------------------===//
 	// Optional functionality
