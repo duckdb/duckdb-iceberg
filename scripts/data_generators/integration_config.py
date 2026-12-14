@@ -104,6 +104,8 @@ class CatalogProfile:
     def capabilities(self) -> frozenset[str]:
         test_env = {entry["env_name"] for entry in load_test_config(self.unittest_config)["test_env"]}
         capabilities = {f"format_v{v}" for v in (3, 4) if f"FORMAT_V{v}_SUPPORT" in test_env}
+        if "GEOGRAPHY_SUPPORT" in test_env:
+            capabilities.add("geography")
         if self.supports_row_lineage:
             capabilities.add("row_lineage")
         if self.allows_cleanup:
@@ -132,14 +134,14 @@ SPARK_RUNTIMES = {
         spark_version=Version("4.1"),
         scala_binary_version="2.13",
         iceberg_library_version="1.11.0",
-        capabilities=frozenset({"format_v3"}),
+        capabilities=frozenset({"format_v3", "geography"}),
     ),
     "4.1-nightly": SparkRuntime(
         name="4.1-nightly",
         spark_version=Version("4.1"),
         scala_binary_version="2.13",
         iceberg_library_version="1.13.0-SNAPSHOT",
-        capabilities=frozenset({"format_v3", "format_v4"}),
+        capabilities=frozenset({"format_v3", "format_v4", "geography"}),
         package_repository="https://repository.apache.org/content/repositories/snapshots/",
     ),
 }

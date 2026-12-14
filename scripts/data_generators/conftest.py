@@ -89,11 +89,14 @@ def _generator_status(request: pytest.FixtureRequest, active_catalog: str, gener
     if supported_catalogs is not None and active_catalog not in supported_catalogs:
         pytest.skip(f"{generator_case.table} does not apply to catalog '{active_catalog}'")
 
+    requirements = set(generator_case.required_capabilities)
     if generator_case.required_format_version is not None:
-        requirement = f"format_v{generator_case.required_format_version}"
+        requirements.add(f"format_v{generator_case.required_format_version}")
+    if requirements:
         profile = REST_CATALOG_PROFILES.get(active_catalog)
-        if not profile or requirement not in profile.capabilities or requirement not in spark_runtime.capabilities:
-            pytest.skip(f"{generator_case.qualified_name} requires {requirement} on the catalog and Spark runtime")
+        for requirement in sorted(requirements):
+            if not profile or requirement not in profile.capabilities or requirement not in spark_runtime.capabilities:
+                pytest.skip(f"{generator_case.qualified_name} requires {requirement} on the catalog and Spark runtime")
 
     xfail_reason = generator_case.expected_failures.get(active_catalog)
     if xfail_reason is not None:

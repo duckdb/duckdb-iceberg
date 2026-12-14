@@ -48,6 +48,7 @@ class Test(IcebergTest):
 - If a case should be skipped for a specific catalog, set `skips = {"catalog": "reason"}`.
 - If the case only applies to some catalogs, set `supported_catalogs`.
 - Set `required_format_version = 4` for a case that needs V4 support from both the catalog and the Spark writer.
+- Set `required_capabilities` for a case that needs other support from both the catalog and the Spark writer, e.g. `frozenset({"geography"})` for Spark 4.1 and a catalog config with `GEOGRAPHY_SUPPORT`.
 - If a catalog is a known limitation, set `expected_failures = {"catalog": "reason"}` so pytest reports a strict xfail.
 
 ### To add a new connection (new iceberg catalog type to test against):
