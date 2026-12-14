@@ -13,8 +13,7 @@ namespace duckdb {
 IcebergAuthorizationType IcebergAuthorization::TypeFromString(const string &type) {
 	static const case_insensitive_map_t<IcebergAuthorizationType> mapping {{"oauth2", IcebergAuthorizationType::OAUTH2},
 	                                                                       {"sigv4", IcebergAuthorizationType::SIGV4},
-	                                                                       {"none", IcebergAuthorizationType::NONE},
-	                                                                       {"azure", IcebergAuthorizationType::AZURE}};
+	                                                                       {"none", IcebergAuthorizationType::NONE}};
 
 	for (auto it : mapping) {
 		if (StringUtil::CIEquals(it.first, type)) {

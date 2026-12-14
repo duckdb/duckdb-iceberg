@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Mock Azure token endpoint plus mock REST catalog, for AUTHORIZATION_TYPE 'azure'.
+Mock Azure token endpoint plus mock REST catalog, for OAuth2 with a duckdb-azure token secret.
 
 One port serves both sides:
 

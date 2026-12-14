@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_initial_token.test
-# description: AUTHORIZATION_TYPE 'azure' sends the token of a duckdb-azure EXPORT_TOKEN secret as the bearer token
+# description: OAuth2 sends the token of a duckdb-azure EXPORT_TOKEN secret as the bearer token
 # group: [azure_mock]
 
 # Requires: python3 scripts/azure_mock_server.py 19131, with
@@ -24,11 +24,11 @@ statement error
 ATTACH 'warehouse' AS azure_catalog (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure',
+	AUTHORIZATION_TYPE 'oauth2',
 	SECRET az_no_token
 );
 ----
-Invalid Configuration Error: Azure secret 'az_no_token' holds no token, create it with PROVIDER credential_chain and EXPORT_TOKEN true
+Invalid Configuration Error: Secret 'az_no_token' of type 'azure' holds no 'token' to use as the bearer token. For a duckdb-azure secret, create it with PROVIDER credential_chain and EXPORT_TOKEN true
 
 # ... and asked the mock for nothing
 query I
@@ -49,7 +49,7 @@ statement ok
 ATTACH 'warehouse' AS azure_catalog (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure',
+	AUTHORIZATION_TYPE 'oauth2',
 	SECRET az_mock
 );
 
@@ -67,15 +67,12 @@ azure-mock-token-1	1	0
 statement ok
 DETACH azure_catalog;
 
-# The unnamed secret is the default for AUTHORIZATION_TYPE 'azure'
-statement ok
-CREATE SECRET (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
-
+# OAuth2 is the default AUTHORIZATION_TYPE, so the secret alone is enough
 statement ok
 ATTACH 'warehouse' AS azure_default (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure'
+	SECRET az_mock
 );
 
 statement ok
@@ -84,7 +81,7 @@ SHOW ALL TABLES;
 query II
 SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
 ----
-azure-mock-token-2	2
+azure-mock-token-1	1
 
 statement ok
 DETACH azure_default;

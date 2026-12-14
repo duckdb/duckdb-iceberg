@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_token_refresh.test
-# description: AUTHORIZATION_TYPE 'azure' re-creates its secret when the token is about to expire
+# description: OAuth2 with a duckdb-azure token secret re-creates the secret when the token is about to expire
 # group: [azure_mock]
 
 # Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
@@ -32,7 +32,7 @@ statement ok
 ATTACH 'warehouse' AS refresh_catalog (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure',
+	AUTHORIZATION_TYPE 'oauth2',
 	SECRET az_refresh
 );
 

@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_401_retry.test
-# description: AUTHORIZATION_TYPE 'azure' re-runs the credential chain once when the catalog answers 401
+# description: OAuth2 with a duckdb-azure token secret re-runs the credential chain once when the catalog answers 401
 # group: [azure_mock]
 
 # Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
@@ -21,7 +21,7 @@ statement ok
 ATTACH 'warehouse' AS retry_catalog (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure',
+	AUTHORIZATION_TYPE 'oauth2',
 	SECRET az_retry
 );
 
@@ -61,7 +61,7 @@ statement error
 ATTACH 'warehouse' AS rejected_catalog (
 	TYPE ICEBERG,
 	URI 'http://127.0.0.1:19131',
-	AUTHORIZATION_TYPE 'azure',
+	AUTHORIZATION_TYPE 'oauth2',
 	SECRET az_retry
 );
 ----

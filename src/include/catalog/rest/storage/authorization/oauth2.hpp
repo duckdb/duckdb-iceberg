@@ -82,8 +82,20 @@ private:
 	string token DUCKDB_GUARDED_BY(token_mutex);
 	//! Null for a token-only configuration; credential values may be empty.
 	unique_ptr<const OAuth2Credentials> credentials DUCKDB_GUARDED_BY(token_mutex);
+	//! Set when 'secret' names a secret of another type that holds a bearer 'token', such as a duckdb-azure
+	//! secret created with EXPORT_TOKEN true. The token is read from that secret, and refreshed by re-creating the
+	//! secret from its 'refresh_info' instead of calling an OAuth2 token endpoint.
+	string token_secret DUCKDB_GUARDED_BY(token_mutex);
+	//! Whether 'token_secret' has a 'refresh_info' to re-create it from
+	bool token_secret_refreshable DUCKDB_GUARDED_BY(token_mutex) = false;
 	int64_t token_expires_at DUCKDB_GUARDED_BY(token_mutex) = 0;
 	int32_t last_expires_in DUCKDB_GUARDED_BY(token_mutex) = 0;
+
+	//! Read the token and expiry of 'token_secret' and return its entry (caller must hold token_mutex)
+	unique_ptr<SecretEntry> LoadTokenSecretUnlocked(ClientContext &context) DUCKDB_REQUIRES(token_mutex);
+	//! Re-create 'token_secret' from its 'refresh_info', unless another catalog already did (caller must hold
+	//! token_mutex)
+	void RefreshTokenSecretUnlocked(ClientContext &context) DUCKDB_REQUIRES(token_mutex);
 
 	//! Helper to update token state from OAuth2 response.
 	//! Caller must hold token_mutex, including during initialization.
