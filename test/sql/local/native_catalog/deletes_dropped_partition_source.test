@@ -205,12 +205,44 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_partition_source;
 ----
 [3, 5, 8, 9, 10, 11]
 
-# Two of the three rows of a are deleted, so a default rewrite selects it. Its commit would have to write a
-# manifest of spec 1, which cannot be written without the type of 'gone': the table is unchanged.
-statement error
+# Two of the three rows of a are deleted, which selects a file for a default rewrite. The commit would have to
+# write a manifest of spec 1, which cannot be written without the type of 'gone', so a rewrite leaves the data
+# files of spec 1 and their delete files in place, also when it is asked to rewrite every file. Each call logs it.
+statement ok
+CALL enable_logging('Iceberg');
+
+query IIIII
 CALL iceberg_rewrite_data_files('my_datalake.default.dropped_partition_source');
 ----
-with source_id 99 not found in any table schema
+0	0	0	0	0
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dropped_partition_source', rewrite_all => true);
+----
+0	0	0	0	0
+
+query IT
+SELECT count(*), message FROM duckdb_logs() WHERE message LIKE 'iceberg_rewrite_data_files: the data files%'
+GROUP BY message;
+----
+2	iceberg_rewrite_data_files: the data files of partition spec 1 are not rewritten, a partition source column of the spec is in no table schema
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.dropped_partition_source);
+----
+1
+
+query TI
+SELECT regexp_extract(file_path, 'dropped_source_data_(.)', 1) AS file, len(delete_files)
+FROM iceberg_scan_plan('my_datalake.default.dropped_partition_source') ORDER BY file;
+----
+a	3
+b	2
+c	1
+d	1
 
 query I
 SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_partition_source;

@@ -44,15 +44,10 @@ LogicalType IcebergScanTaskCodec::PartitionValuesType(ClientContext &context, co
 			//! The types the manifest reader reads a partition tuple with (IcebergDataFile::GetFieldIdToTypeMapping)
 			auto source_type =
 			    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
-			bool is_void = field.transform.Type() == IcebergTransformType::VOID_TRANSFORM;
 			if (!source_type) {
-				if (!is_void) {
-					// Nothing is filtered by a field without a source column. Leaving the ID out keeps its values
-					// out of the field of another spec that reuses the ID.
-					fields[field.partition_field_id] = FieldType {nullopt, false};
-				}
 				continue;
 			}
+			bool is_void = field.transform.Type() == IcebergTransformType::VOID_TRANSFORM;
 			auto type = field.transform.GetBoundsType(*source_type);
 			auto entry = fields.emplace(field.partition_field_id, FieldType {type, is_void});
 			auto &existing = entry.first->second;
@@ -80,6 +75,21 @@ vector<uint64_t> IcebergScanTaskCodec::PartitionValueIds(const LogicalType &part
 		ids.push_back(UBigIntValue::Get(Value(field.first).DefaultCastAs(LogicalType::UBIGINT)));
 	}
 	return ids;
+}
+
+unordered_map<int32_t, unordered_set<uint64_t>>
+IcebergScanTaskCodec::PartitionFieldsWithoutSource(ClientContext &context, const IcebergTableMetadata &metadata,
+                                                   const IcebergTableSchema &schema) {
+	unordered_map<int32_t, unordered_set<uint64_t>> result;
+	for (auto &spec : metadata.partition_specs) {
+		for (auto &field : spec.second.fields) {
+			auto source_id = NumericCast<int32_t>(field.source_id);
+			if (!IcebergPartitionConstants::GetType(context, source_id, schema, metadata.GetSchemas())) {
+				result[spec.first].insert(field.partition_field_id);
+			}
+		}
+	}
+	return result;
 }
 
 child_list_t<LogicalType> IcebergScanTaskCodec::Columns(const LogicalType &partition_type,
@@ -435,7 +445,9 @@ Value IcebergScanTaskCodec::WriteDeleteFile(const IcebergDeleteFile &file) {
 }
 
 void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileScanTask &task,
-                                     const vector<uint64_t> &partition_value_ids, DataChunk &output, idx_t row) {
+                                     const vector<uint64_t> &partition_value_ids,
+                                     const unordered_map<int32_t, unordered_set<uint64_t>> &fields_without_source,
+                                     DataChunk &output, idx_t row) {
 	output.data[FILE_PATH].SetValue(row, Value(task.file_path));
 	output.data[FILE_FORMAT].SetValue(row, Value(task.file_format));
 	output.data[FILE_SIZE].SetValue(row, Value::BIGINT(task.file_size_in_bytes));
@@ -458,10 +470,16 @@ void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileSc
 	auto &value_fields = StructType::GetChildTypes(output.data[PARTITION_VALUES].GetType());
 	auto &value_children = StructVector::GetEntries(output.data[PARTITION_VALUES]);
 	D_ASSERT(partition_value_ids.size() == value_fields.size());
+	auto without_source = fields_without_source.find(task.partition_spec_id);
 	for (idx_t field_idx = 0; field_idx < value_fields.size(); field_idx++) {
 		auto &field = value_fields[field_idx];
 		auto id = partition_value_ids[field_idx];
 		Value value(field.second);
+		if (without_source != fields_without_source.end() && without_source->second.count(id)) {
+			//! The ID has a type here because another spec reuses it. The file's own value is not of that field.
+			value_children[field_idx].SetValue(row, value);
+			continue;
+		}
 		for (auto &info : task.partition_values) {
 			if (info.field_id != id || info.value.IsNull()) {
 				continue;

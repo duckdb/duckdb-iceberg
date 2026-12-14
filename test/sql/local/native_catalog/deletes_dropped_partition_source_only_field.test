@@ -182,5 +182,26 @@ FROM iceberg_metadata(my_datalake.default.dropped_partition_only_field) WHERE st
 ----
 3	1
 
+# A rewrite of every file takes c, under the unpartitioned spec. It leaves a and b in place with their delete
+# file: no manifest of spec 1 can be written without the type of 'gone'.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dropped_partition_only_field', rewrite_all => true);
+----
+1	1	1000	0	0
+
+query TIII
+SELECT coalesce(nullif(regexp_extract(file_path, 'only_field_data_(.)', 1), ''), 'rewritten') AS file,
+	partition_spec_id, record_count, len(delete_files)
+FROM iceberg_scan_plan('my_datalake.default.dropped_partition_only_field') ORDER BY file;
+----
+a	1	3	1
+b	1	3	0
+rewritten	0	2	0
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_partition_only_field;
+----
+[2, 3, 11, 12, 13, 21, 22]
+
 statement ok
 DROP TABLE my_datalake.default.dropped_partition_only_field;

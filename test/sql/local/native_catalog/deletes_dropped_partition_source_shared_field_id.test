@@ -175,11 +175,22 @@ SET VARIABLE dropped_shared_tasks = (
 	SELECT list(t) FROM iceberg_scan_plan('my_datalake.default.dropped_source_shared_id') t
 );
 
-# Nothing is filtered by 'gone', and its values are not those of id_bucket: partition_values has no field 1001.
+# Field 1001 of partition_values has the type of id_bucket. Nothing is filtered by 'gone', and its values are not
+# those of id_bucket: the files of spec 1 have no value of field 1001.
 query T
 SELECT DISTINCT typeof(t.partition_values) FROM unnest(getvariable('dropped_shared_tasks')) u(t);
 ----
-STRUCT("1000" VARCHAR)
+STRUCT("1000" VARCHAR, "1001" INTEGER)
+
+query TITI
+SELECT regexp_extract(t.file_path, 'dropped_shared_data_(.)', 1) AS file, t.partition_spec_id,
+	t.partition_values."1000", t.partition_values."1001"
+FROM unnest(getvariable('dropped_shared_tasks')) u(t) ORDER BY file;
+----
+a	1	x	NULL
+b	1	x	NULL
+c	2	x	0
+d	2	x	1
 
 # Each equality delete file is planned for the first data file of its spec only.
 query TI
@@ -198,6 +209,50 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_source_shared_id;
 
 query I
 SELECT list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('dropped_shared_tasks'));
+----
+[1, 3, 11, 12, 13, 21, 23, 31, 32, 33]
+
+# A filter on id skips d by field 1001, as id 1 is in bucket 0, and no file of spec 1, whose field 1001 is NULL.
+# Tasks with delete files run one at a time, so the skipped file is 0 of 1.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_source_shared_id WHERE id = 1;
+----
+[1]
+
+statement ok
+CALL enable_logging('Iceberg');
+
+query I
+SELECT list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('dropped_shared_tasks')) WHERE id = 1;
+----
+[1]
+
+query I
+SELECT count(*) FROM duckdb_logs() WHERE message = 'Iceberg scan tasks filter pushdown kept 0 of 1 data files';
+----
+1
+
+statement ok
+CALL disable_logging();
+
+# A rewrite of every file takes c and d, whose spec can be written, into one file of the default spec. It leaves a
+# and b in place with their delete file: no manifest of spec 1 can be written without the type of 'gone'.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dropped_source_shared_id', rewrite_all => true);
+----
+2	1	2000	0	0
+
+query TIII
+SELECT coalesce(nullif(regexp_extract(file_path, 'dropped_shared_data_(.)', 1), ''), 'rewritten') AS file,
+	partition_spec_id, record_count, len(delete_files)
+FROM iceberg_scan_plan('my_datalake.default.dropped_source_shared_id') ORDER BY file;
+----
+a	1	3	1
+b	1	3	0
+rewritten	0	5	0
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dropped_source_shared_id;
 ----
 [1, 3, 11, 12, 13, 21, 23, 31, 32, 33]
 

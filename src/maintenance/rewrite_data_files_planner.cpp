@@ -207,6 +207,26 @@ int32_t ResolveOutputSpecId(const RewriteDataFilesPlanInput &input, const Iceber
 	return spec->spec_id;
 }
 
+//! The historical partition specs that no manifest can be written for (IcebergDataFile::CanWritePartitionSpec): a
+//! source column was dropped from the table after its partition field. Replacing a data file commits a manifest of
+//! the file's spec, so the data files of these specs are left in place, which is logged for each spec.
+//! An output spec in that state is invalid metadata, which the rewrite fails on.
+unordered_set<int32_t> UnwritableHistoricalSpecs(ClientContext &context, const IcebergTableMetadata &metadata,
+                                                 int32_t output_spec_id) {
+	unordered_set<int32_t> result;
+	for (auto &spec : metadata.GetPartitionSpecs()) {
+		if (spec.first == output_spec_id || IcebergDataFile::CanWritePartitionSpec(context, metadata, spec.second)) {
+			continue;
+		}
+		DUCKDB_LOG(context, IcebergLogType,
+		           "iceberg_rewrite_data_files: the data files of partition spec %d are not rewritten, a partition "
+		           "source column of the spec is in no table schema",
+		           spec.first);
+		result.insert(spec.first);
+	}
+	return result;
+}
+
 optional<RewriteCandidate> TryMakeRewriteCandidate(const IcebergManifestEntry &entry) {
 	if (entry.status == IcebergManifestEntryStatusType::DELETED) {
 		return nullopt;
@@ -360,9 +380,13 @@ bool TooManyDeletes(optional_ptr<const RewriteDeleteIndex> delete_index, const I
 
 void CollectUnpartitionedCandidates(RewriteBucket &bucket, const vector<IcebergManifestListEntry> &manifest_files,
                                     const RewriteDataFilesPlanInput &input, int64_t target_file_size_bytes,
-                                    optional_ptr<const RewriteDeleteIndex> delete_index) {
+                                    optional_ptr<const RewriteDeleteIndex> delete_index,
+                                    const unordered_set<int32_t> &unwritable_specs) {
 	for (const auto &list_entry : manifest_files) {
 		if (list_entry.GetFile().content != IcebergManifestContentType::DATA) {
+			continue;
+		}
+		if (unwritable_specs.count(list_entry.GetFile().partition_spec_id)) {
 			continue;
 		}
 		if (UnpartitionedCollectionComplete(bucket, input, target_file_size_bytes)) {
@@ -411,9 +435,13 @@ string PartitionBucketKey(const vector<IcebergPartitionInfo> &partition_info) {
 void CollectPartitionedCandidates(std::map<string, RewriteBucket> &per_partition, RewriteBucket &other_specs,
                                   const vector<IcebergManifestListEntry> &manifest_files,
                                   const RewriteDataFilesPlanInput &input, int32_t output_spec_id,
-                                  optional_ptr<const RewriteDeleteIndex> delete_index) {
+                                  optional_ptr<const RewriteDeleteIndex> delete_index,
+                                  const unordered_set<int32_t> &unwritable_specs) {
 	for (const auto &list_entry : manifest_files) {
 		if (list_entry.GetFile().content != IcebergManifestContentType::DATA) {
+			continue;
+		}
+		if (unwritable_specs.count(list_entry.GetFile().partition_spec_id)) {
 			continue;
 		}
 		//! Spark keeps output-spec files in per-partition buckets and groups every other spec together.
@@ -753,12 +781,14 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		delete_index = make_uniq<RewriteDeleteIndex>(context, table_metadata, manifest_files);
 	}
 
+	auto unwritable_specs = UnwritableHistoricalSpecs(context, table_metadata, output_spec_id);
 	const bool unpartitioned = !table_metadata.HasPartitionSpec();
 	if (unpartitioned) {
 		//! All files share the same output partition, including files written before partitioning was removed.
 		//! Apply size/count gating and the rewrite cap to that single group.
 		RewriteBucket bucket;
-		CollectUnpartitionedCandidates(bucket, manifest_files, input, plan.target_file_size_bytes, delete_index.get());
+		CollectUnpartitionedCandidates(bucket, manifest_files, input, plan.target_file_size_bytes, delete_index.get(),
+		                               unwritable_specs);
 		SelectCandidates(plan, input, bucket);
 	} else {
 		//! Files already on the output spec keep per-partition gating. Every other spec shares one group,
@@ -766,7 +796,7 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 		RewriteBucket other_specs;
 		std::map<string, RewriteBucket> per_partition;
 		CollectPartitionedCandidates(per_partition, other_specs, manifest_files, input, output_spec_id,
-		                             delete_index.get());
+		                             delete_index.get(), unwritable_specs);
 		SelectCandidates(plan, input, per_partition, other_specs);
 	}
 	if (delete_index) {

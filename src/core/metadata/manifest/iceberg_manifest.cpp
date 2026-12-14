@@ -286,6 +286,18 @@ IcebergDataFile::GetExtendedPartitionInfo(ClientContext &context, const IcebergT
 	return ret;
 }
 
+bool IcebergDataFile::CanWritePartitionSpec(ClientContext &context, const IcebergTableMetadata &metadata,
+                                            const IcebergPartitionSpec &spec) {
+	//! A source column that is not in this schema is looked up in every schema of the table
+	auto &schema = metadata.GetLatestSchema();
+	for (auto &field : spec.fields) {
+		if (!GetPartitionSourceType(context, field, schema, metadata)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void IcebergDataFile::SetFirstRowId(optional<int64_t> value) {
 	first_row_id = value;
 }
