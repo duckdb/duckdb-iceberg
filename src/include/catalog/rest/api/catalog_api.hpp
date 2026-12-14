@@ -184,11 +184,13 @@ public:
 	static IcebergListSchemasResult GetSchemas(ClientContext &context, IcebergCatalog &catalog,
 	                                           const vector<string> &parent);
 	static CommitResult CommitTableUpdate(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
-	                                      const string &table_name, const string &body);
+	                                      const string &table_name, const string &body,
+	                                      bool &commit_may_have_succeeded);
 	static void CommitTableDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
 	                              const string &table_name);
 	static void CommitTableRename(ClientContext &context, IcebergCatalog &catalog, const string &body);
-	static CommitResult CommitMultiTableUpdate(ClientContext &context, IcebergCatalog &catalog, const string &body);
+	static CommitResult CommitMultiTableUpdate(ClientContext &context, IcebergCatalog &catalog, const string &body,
+	                                           bool &commit_may_have_succeeded);
 	//! returns false if the namespace already exists
 	static bool CommitNamespaceCreate(ClientContext &context, IcebergCatalog &catalog, const string &schema,
 	                                  string body);

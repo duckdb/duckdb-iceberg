@@ -627,26 +627,6 @@ static bool CommitIsRetryable(bool retryable, idx_t max_retries, const CommitRes
 	return true;
 }
 
-// 4xx = definitive rejection (commit did not land) -> delete the orphan. 5xx / no HTTP status
-// (connection error/timeout) = outcome unknown (may have landed) -> keep files. Status is in
-// extra_info (HTTPException) or the message "status code (<status>)" (fallback).
-static bool CommitStateUnknown(const ErrorData &error) {
-	auto &extra = error.ExtraInfo();
-	auto it = extra.find("status_code");
-	if (it != extra.end()) {
-		return it->second.empty() || it->second[0] != '4';
-	}
-	auto &msg = error.RawMessage();
-	auto pos = msg.find("status code (");
-	if (pos != string::npos) {
-		auto digit = msg.find_first_of("0123456789", pos);
-		if (digit != string::npos) {
-			return msg[digit] != '4';
-		}
-	}
-	return true;
-}
-
 void IcebergTransaction::Commit() {
 	auto requests = CatalogRequestCount();
 	if (requests == 0) {
@@ -690,7 +670,6 @@ void IcebergTransaction::Commit() {
 		DoSchemaDeletes(*temp_con_context);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		commit_state_unknown = CommitStateUnknown(error);
 		CleanupFiles();
 		DropCreatedTables();
 		temp_con.Rollback();
@@ -761,7 +740,7 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 		}
 
 		auto transaction_json = RESTObjectToJSONString(transaction_info.request);
-		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json);
+		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json, commit_may_have_succeeded);
 		if (result.Success()) {
 			return;
 		}
@@ -799,8 +778,8 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		D_ASSERT(table_change.identifier);
 		auto &identifier = *table_change.identifier;
 		auto transaction_json = ConstructTableUpdateJSON(table_change);
-		auto result =
-		    IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name, transaction_json);
+		auto result = IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name,
+		                                        transaction_json, commit_may_have_succeeded);
 		if (result.Success()) {
 			return;
 		}
@@ -1022,8 +1001,7 @@ void IcebergTransaction::CleanupFiles() {
 		// on the aws side will result in an error.
 		return;
 	}
-	if (commit_state_unknown) {
-		// Commit may have landed (CommitStateUnknownException); keep the files.
+	if (commit_may_have_succeeded) {
 		return;
 	}
 	ScopedTransaction temp_con(db);
@@ -1040,18 +1018,13 @@ void IcebergTransaction::CleanupFiles() {
 				continue;
 			}
 			auto &transaction_data = table.transaction_data;
-			//! Batched per table: the keys PrepareIcebergScanFromEntry registers below belong to this table, so
-			//! the files have to be deleted before moving on to the next one.
+			//! Delete each table's files while its storage credentials are in scope.
 			vector<string> data_files;
 			unordered_set<string> seen_paths;
 			for (auto &update : transaction_data->updates) {
 				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
 					continue;
 				}
-				// we need to recreate the keys in the current context.
-				auto &ic_table_entry = table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>();
-				ic_table_entry.PrepareIcebergScanFromEntry(temp_context);
-
 				auto &add_snapshot = update->Cast<IcebergAddSnapshot>();
 				for (const auto &manifest : add_snapshot.GetPendingManifests()) {
 					for (const auto &manifest_entry : manifest.GetEntries()) {
@@ -1062,6 +1035,18 @@ void IcebergTransaction::CleanupFiles() {
 						}
 					}
 				}
+			}
+			if (data_files.empty()) {
+				continue;
+			}
+			try {
+				//! A failed refresh can leave the table without a usable schema entry.
+				table.LoadCredentials(temp_context);
+			} catch (std::exception &ex) {
+				DUCKDB_LOG(temp_context, IcebergLogType,
+				           "Iceberg Transaction Cleanup, failed to load credentials for %llu data_file(s): %s",
+				           static_cast<uint64_t>(data_files.size()), ex.what());
+				continue;
 			}
 			RemoveFilesBestEffort(temp_context, fs, data_files, "data_file");
 		}
@@ -1104,11 +1089,7 @@ static bool IsCreatedVersion(const rest_api_objects::LoadTableResult &current,
 }
 
 void IcebergTransaction::DropCreatedTables() {
-	if (created_tables.empty()) {
-		return;
-	}
-	if (commit_state_unknown) {
-		// Commit may have landed (CommitStateUnknownException); keep the tables.
+	if (created_tables.empty() || commit_may_have_succeeded) {
 		return;
 	}
 	ScopedTransaction temp_con(db);
