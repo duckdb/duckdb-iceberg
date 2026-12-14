@@ -15,7 +15,6 @@
 namespace duckdb {
 
 class IcebergTransaction;
-struct IcebergTable;
 
 //! One commit attempt of one or more tables, staged against their current metadata
 struct IcebergStagedCommit {
@@ -33,17 +32,15 @@ struct IcebergCreatedTableRecord {
 	shared_ptr<const IcebergLoadedTable> created;
 };
 
-//! The one table change a transaction can make besides creating tables: an update of one or more tables, a drop or
-//! a rename
-enum class IcebergTableChangeKind : uint8_t { NONE, UPDATE, DROP, RENAME };
-
 //! What a transaction publishes at commit, as a backend sees it. The plan reads the transaction; the backend calls
 //! the On...() methods after it published a change, so the catalog's in-memory state (schema set, table sets, the
 //! backend's caches) follows. Staging writes the manifests and manifest lists of an attempt and returns the spec's
 //! requirements and updates; it is independent of how the backend publishes them.
 class IcebergCommitPlan {
 public:
-	explicit IcebergCommitPlan(IcebergTransaction &transaction);
+	IcebergCommitPlan(IcebergTransaction &transaction, const IcebergCommitChanges &changes);
+
+	const IcebergCommitChanges changes;
 
 public:
 	//===--------------------------------------------------------------------===//
@@ -60,15 +57,12 @@ public:
 	//===--------------------------------------------------------------------===//
 	// Tables
 	//===--------------------------------------------------------------------===//
-	IcebergTableChangeKind TableChangeKind() const;
 	//! Whether there is a table with changes to commit (UPDATE)
 	bool HasTableUpdates() const;
-	//! Whether the updated tables can be published by one atomic multi-table commit (UPDATE)
-	bool CanCommitTablesAtomically() const;
+	//! A table replacement removes a current snapshot without writing its successor.
+	bool ReplacesTableWithoutNewSnapshot() const;
 	//! Stages one attempt of every updated table. Returns false if there is nothing to commit (UPDATE)
 	bool StageTables(ClientContext &context, IcebergStagedCommit &staged);
-	//! Stages one attempt of the one updated table. Returns false if there is nothing to commit (UPDATE)
-	bool StageTable(ClientContext &context, IcebergStagedCommit &staged);
 	//! The updated tables were published: removes the files of the snapshots they expired
 	void OnTablesUpdated(ClientContext &context);
 	//! The dropped table (DROP)
@@ -111,9 +105,6 @@ private:
 	IcebergTransaction &transaction;
 	vector<PlannedNamespace> created_namespaces;
 	vector<PlannedNamespace> dropped_namespaces;
-	//! The one updated table of a single-table commit, resolved on the first attempt
-	optional_ptr<IcebergTable> single_table;
-	bool single_table_resolved = false;
 };
 
 //! Retries a commit whose attempts fail with a CONFLICT, which the spec defines as "nothing was published": up to
@@ -121,13 +112,10 @@ private:
 //! rebased. Each attempt is staged again, against the reloaded tables. Shared by every backend.
 class IcebergCommitRetryLoop {
 public:
-	//! Stages an attempt; returns false if there is nothing to commit
-	using StageFunction = std::function<bool(IcebergStagedCommit &staged)>;
 	//! Publishes an attempt; returns the error if it failed
 	using PublishFunction = std::function<optional<IcebergCatalogError>(IcebergStagedCommit &staged)>;
 
-	static void Run(ClientContext &context, IcebergCommitPlan &plan, const StageFunction &stage,
-	                const PublishFunction &publish);
+	static void Run(ClientContext &context, IcebergCommitPlan &plan, const PublishFunction &publish);
 };
 
 } // namespace duckdb

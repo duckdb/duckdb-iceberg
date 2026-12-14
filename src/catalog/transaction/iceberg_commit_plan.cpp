@@ -207,32 +207,19 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 }
 
 //! Stages one table: writes its manifests and manifest list and builds its requirements and updates
-static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_info, ClientContext &context,
-                                   IcebergStagedCommit &info) {
+static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, ClientContext &context,
+                             IcebergStagedCommit &info) {
 	IcebergCommitState commit_state(table_info, context);
 	auto &table_change = commit_state.table_change;
-	auto &schema = table_info.schema.Cast<IcebergSchemaEntry>();
-	table_change.identifier = rest_api_objects::TableIdentifier();
-	table_change.identifier->_namespace.value = schema.namespace_items;
-	table_change.identifier->name = table_info.name;
-
 	auto &metadata = commit_state.table_info.GetMetadata();
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
-	// Nessie ignores removal of main. Without a new snapshot, it would retain the old rows under the new schema.
-	if (transaction_data.replaces_table && transaction_data.initial_snapshot_id && transaction_data.alters.empty()) {
-		auto &properties = table_info.catalog.GetCatalogProperties();
-		auto nessie = properties.find("nessie.is-nessie-catalog");
-		if (nessie != properties.end() && StringUtil::CIEquals(nessie->second, "true")) {
-			throw NotImplementedException(
-			    "Nessie cannot commit CREATE OR REPLACE TABLE without a new snapshot because it does not support "
-			    "removing the current snapshot. Use CREATE OR REPLACE TABLE AS SELECT (with WHERE false for an "
-			    "empty replacement) or insert into the replacement in the same transaction.");
-		}
-	}
-	info.retryable = transaction_data.SupportsAppendRetry();
-	info.retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
+	// One attempt shares a retry budget, and every table in it must be safe to rebase.
+	const bool first_table = info.changes.empty();
+	auto retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
+	info.retry_config = first_table ? retry_config : info.retry_config.MostLenient(retry_config);
+	info.retryable = (first_table || info.retryable) && transaction_data.SupportsAppendRetry();
 	if (!transaction_data.alters.empty()) {
 		table_info.LoadCredentials(context);
 		commit_state.LoadExistingManifests(db, std::move(transaction_data.existing_manifest_list));
@@ -251,51 +238,11 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 		set_snapshot_ref.CreateUpdate(db, context, commit_state);
 	}
 
-	info.written_files = std::move(commit_state.created_metadata_files);
+	for (auto &path : commit_state.created_metadata_files) {
+		info.written_files.push_back(std::move(path));
+	}
+	info.table_ids.insert(table_change.id);
 	info.changes.push_back(std::move(table_change));
-	info.table_ids.insert(table_info.GetEntryId());
-}
-
-static void StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterUpdate &alter_update,
-                                  ClientContext &context, IcebergStagedCommit &info) {
-	bool all_retryable = true;
-	bool saw_table = false;
-	for (auto &updated_table : alter_update.updated_tables) {
-		auto &table_info = updated_table.second.get();
-		if (!table_info.HasTransactionUpdates()) {
-			//! No changes to commit
-			continue;
-		}
-
-		IcebergStagedCommit table_transaction_info;
-		StageSingleTableCommit(db, table_info, context, table_transaction_info);
-		info.written_files.insert(info.written_files.end(), table_transaction_info.written_files.begin(),
-		                          table_transaction_info.written_files.end());
-		info.table_ids.insert(updated_table.first);
-		info.changes.push_back(std::move(table_transaction_info.changes[0]));
-		//! Tables in one atomic transaction share a single retry loop, so fold their retry policies
-		//! into the most lenient one (first table seeds it, the rest are merged in).
-		info.retry_config = saw_table ? info.retry_config.MostLenient(table_transaction_info.retry_config)
-		                              : table_transaction_info.retry_config;
-		saw_table = true;
-		all_retryable = all_retryable && table_transaction_info.retryable;
-	}
-	info.retryable = saw_table && all_retryable;
-}
-
-static optional_ptr<IcebergTable> GetSingleUpdatedTable(IcebergTransactionAlterUpdate &alter_update) {
-	optional_ptr<IcebergTable> result;
-	for (auto &entry : alter_update.updated_tables) {
-		auto &table_info = entry.second.get();
-		if (!table_info.HasTransactionUpdates()) {
-			continue;
-		}
-		if (result) {
-			throw InternalException("Single-table Iceberg commit staged multiple tables");
-		}
-		result = table_info;
-	}
-	return result;
 }
 
 } // namespace
@@ -304,7 +251,8 @@ static optional_ptr<IcebergTable> GetSingleUpdatedTable(IcebergTransactionAlterU
 // IcebergCommitPlan
 //===--------------------------------------------------------------------===//
 
-IcebergCommitPlan::IcebergCommitPlan(IcebergTransaction &transaction) : transaction(transaction) {
+IcebergCommitPlan::IcebergCommitPlan(IcebergTransaction &transaction, const IcebergCommitChanges &changes)
+    : changes(changes), transaction(transaction) {
 	auto &backend = transaction.GetCatalog().GetBackend();
 	for (auto &created_schema : transaction.created_schemas) {
 		created_namespaces.push_back({created_schema.first, backend.ParseNamespace(created_schema.first)});
@@ -364,51 +312,37 @@ void IcebergCommitPlan::OnNamespacesDropped() {
 	transaction.deleted_schemas.clear();
 }
 
-IcebergTableChangeKind IcebergCommitPlan::TableChangeKind() const {
-	return std::visit(
-	    [](auto &update) {
-		    using T = std::decay_t<decltype(update)>;
-		    if constexpr (std::is_same_v<T, IcebergTransactionAlterUpdate>) {
-			    return IcebergTableChangeKind::UPDATE;
-		    } else if constexpr (std::is_same_v<T, IcebergTransactionDeleteUpdate>) {
-			    return IcebergTableChangeKind::DROP;
-		    } else if constexpr (std::is_same_v<T, IcebergTransactionRenameUpdate>) {
-			    return IcebergTableChangeKind::RENAME;
-		    } else {
-			    return IcebergTableChangeKind::NONE;
-		    }
-	    },
-	    transaction.transaction_update);
-}
-
 bool IcebergCommitPlan::HasTableUpdates() const {
 	auto alter_update = transaction.GetAlterUpdate();
 	return alter_update && alter_update->HasUpdates();
 }
 
-bool IcebergCommitPlan::CanCommitTablesAtomically() const {
-	return transaction.CanUseMultiTableCommit(*transaction.GetAlterUpdate());
+bool IcebergCommitPlan::ReplacesTableWithoutNewSnapshot() const {
+	auto updates = transaction.GetAlterUpdate();
+	if (!updates) {
+		return false;
+	}
+	for (const auto &entry : updates->updated_tables) {
+		const auto &data = entry.second.get().transaction_data;
+		if (data && data->replaces_table && data->initial_snapshot_id && data->alters.empty()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool IcebergCommitPlan::StageTables(ClientContext &context, IcebergStagedCommit &staged) {
 	auto &alter_update = *transaction.GetAlterUpdate();
-	StageMultiTableCommit(transaction.db, alter_update, context, staged);
+	for (auto &entry : alter_update.updated_tables) {
+		auto &table = entry.second.get();
+		if (table.HasTransactionUpdates()) {
+			StageTableCommit(transaction.db, table, context, staged);
+		}
+	}
 	if (staged.changes.empty()) {
 		alter_update.updated_tables.clear();
 		return false;
 	}
-	return true;
-}
-
-bool IcebergCommitPlan::StageTable(ClientContext &context, IcebergStagedCommit &staged) {
-	if (!single_table_resolved) {
-		single_table = GetSingleUpdatedTable(*transaction.GetAlterUpdate());
-		single_table_resolved = true;
-	}
-	if (!single_table) {
-		return false;
-	}
-	StageSingleTableCommit(transaction.db, *single_table, context, staged);
 	return true;
 }
 
@@ -542,14 +476,13 @@ static bool CommitIsRetryable(const IcebergStagedCommit &staged, const IcebergCa
 	return true;
 }
 
-void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan, const StageFunction &stage,
-                                 const PublishFunction &publish) {
+void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan, const PublishFunction &publish) {
 	//! The retry policy is stable across attempts (same tables), so the backoff state is created once, lazily, from
 	//! the first staged attempt and reused for every retry.
 	std::optional<IcebergRetryBackoff> backoff;
 	for (idx_t attempt = 0;; attempt++) {
 		IcebergStagedCommit staged;
-		if (!stage(staged)) {
+		if (!plan.StageTables(context, staged)) {
 			return;
 		}
 		if (!backoff) {

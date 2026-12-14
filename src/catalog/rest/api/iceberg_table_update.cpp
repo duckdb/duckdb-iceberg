@@ -56,7 +56,7 @@ static unique_ptr<IcebergTableMetadata> CreateFormatMetadata(const IcebergTable 
 
 IcebergCommitState::IcebergCommitState(const IcebergTable &table_info, ClientContext &context)
     : format_metadata(CreateFormatMetadata(table_info)), table_info(table_info), context(context),
-      last_sequence_number(GetTableMetadata().last_sequence_number),
+      table_change(table_info.GetEntryId()), last_sequence_number(GetTableMetadata().last_sequence_number),
       row_ids(GetTableMetadata().iceberg_version >= 3 ? GetTableMetadata().next_row_id.value_or(0) : 0) {
 }
 

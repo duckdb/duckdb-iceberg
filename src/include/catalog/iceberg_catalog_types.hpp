@@ -20,8 +20,9 @@
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/sort/iceberg_sort_order.hpp"
-#include "rest_catalog/objects/commit_table_request.hpp"
 #include "rest_catalog/objects/table_metadata.hpp"
+#include "rest_catalog/objects/table_requirement.hpp"
+#include "rest_catalog/objects/table_update.hpp"
 #include "rest_catalog/objects/view_metadata.hpp"
 
 //! The types a catalog backend exchanges with the rest of the extension. They name catalog concepts (namespaces,
@@ -225,7 +226,30 @@ public:
 };
 
 //! The spec's change of one table: its identifier, requirements and updates
-using IcebergTableChange = rest_api_objects::CommitTableRequest;
+struct IcebergTableChange {
+	explicit IcebergTableChange(IcebergEntryId id) : id(std::move(id)) {
+	}
+
+	IcebergEntryId id;
+	vector<rest_api_objects::TableRequirement> requirements;
+	vector<rest_api_objects::TableUpdate> updates;
+};
+
+enum class IcebergTableChangeKind : uint8_t { NONE, UPDATE, DROP, RENAME };
+enum class IcebergCatalogChange : uint8_t { UPDATE_TABLE, DROP_TABLE, RENAME_TABLE, NAMESPACE, VIEW };
+
+//! What is pending before a statement adds a change, or when the transaction commits.
+struct IcebergCommitChanges {
+	IcebergTableChangeKind table_change = IcebergTableChangeKind::NONE;
+	idx_t updated_tables = 0;
+	bool has_assert_create = false;
+	idx_t namespace_changes = 0;
+	idx_t view_changes = 0;
+
+	bool Empty() const {
+		return table_change == IcebergTableChangeKind::NONE && namespace_changes == 0 && view_changes == 0;
+	}
+};
 
 //! A table to create; everything DuckDB decides about it
 struct IcebergNewTable {

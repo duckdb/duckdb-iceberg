@@ -13,11 +13,11 @@ IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(ClientContext 
 	auto table_id = table.GetEntryId();
 	auto it = updated_tables.find(table_id);
 	if (it == updated_tables.end()) {
+		transaction.ValidateCommit(IcebergCatalogChange::UPDATE_TABLE);
 		auto state = transaction.GetLatestTableState(table_id);
 		auto &transaction_state = state ? *state : transaction.GetOrCreateTransactionTableState(context, table);
 		auto &updated_table = transaction_state.GetOrCreateTransactionInfo(context);
 		it = updated_tables.emplace(table_id, updated_table).first;
-		transaction.VerifyAlterUpdateAtomicity(*this);
 	}
 	auto &result = it->second.get();
 	transaction.SetLatestTableState(table_id, IcebergTableStatus::ALIVE);
@@ -41,7 +41,6 @@ IcebergTable &IcebergTransactionAlterUpdate::CreateTable(const IcebergEntryId &t
 	if (!emplace_res.second) {
 		throw InternalException("Table %s was already created somehow?", table_id.ToString());
 	}
-	transaction.VerifyAlterUpdateAtomicity(*this);
 	return created_table;
 }
 

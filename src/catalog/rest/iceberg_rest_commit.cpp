@@ -77,7 +77,7 @@ void IcebergRestCommit::DropNamespaces() {
 //===--------------------------------------------------------------------===//
 
 void IcebergRestCommit::CommitTables() {
-	switch (plan.TableChangeKind()) {
+	switch (plan.changes.table_change) {
 	case IcebergTableChangeKind::NONE:
 		return;
 	case IcebergTableChangeKind::UPDATE:
@@ -108,16 +108,19 @@ void IcebergRestCommit::CommitTableUpdates() {
 	if (!plan.HasTableUpdates()) {
 		return;
 	}
-	if (plan.CanCommitTablesAtomically()) {
-		IcebergCommitRetryLoop::Run(
-		    context, plan, [&](IcebergStagedCommit &staged) { return plan.StageTables(context, staged); },
-		    [&](IcebergStagedCommit &staged) { return PublishTransaction(staged); });
-	} else {
-		D_ASSERT(backend.supported_urls.count("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"));
-		IcebergCommitRetryLoop::Run(
-		    context, plan, [&](IcebergStagedCommit &staged) { return plan.StageTable(context, staged); },
-		    [&](IcebergStagedCommit &staged) { return PublishTable(staged); });
+	// Nessie ignores removal of main. Without a new snapshot it would retain the old rows under the new schema.
+	auto nessie = backend.catalog_properties.find("nessie.is-nessie-catalog");
+	if (nessie != backend.catalog_properties.end() && StringUtil::CIEquals(nessie->second, "true") &&
+	    plan.ReplacesTableWithoutNewSnapshot()) {
+		throw NotImplementedException(
+		    "Nessie cannot commit CREATE OR REPLACE TABLE without a new snapshot because it does not support "
+		    "removing the current snapshot. Use CREATE OR REPLACE TABLE AS SELECT (with WHERE false for an "
+		    "empty replacement) or insert into the replacement in the same transaction.");
 	}
+	const bool multi_table = backend.CanUseMultiTableCommit(plan.changes);
+	IcebergCommitRetryLoop::Run(context, plan, [&](IcebergStagedCommit &staged) {
+		return multi_table ? PublishTransaction(staged) : PublishTable(staged);
+	});
 	plan.OnTablesUpdated(context);
 }
 
@@ -133,10 +136,20 @@ static IcebergCatalogError CommitError(IcebergRestBackend &backend, const Commit
 	                           result.error_ ? result.error_->_error.type : string());
 }
 
+static rest_api_objects::CommitTableRequest ToCommitTableRequest(IcebergTableChange &&change) {
+	rest_api_objects::CommitTableRequest request;
+	request.identifier = rest_api_objects::TableIdentifier();
+	request.identifier->_namespace.value = std::move(change.id.ns.levels);
+	request.identifier->name = std::move(change.id.name);
+	request.requirements = std::move(change.requirements);
+	request.updates = std::move(change.updates);
+	return request;
+}
+
 optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStagedCommit &staged) {
 	rest_api_objects::CommitTransactionRequest request;
 	for (auto &change : staged.changes) {
-		request.table_changes.push_back(std::move(change));
+		request.table_changes.push_back(ToCommitTableRequest(std::move(change)));
 	}
 	auto result = IRCAPI::CommitMultiTableUpdate(context, backend, RESTObjectToJSONString(request));
 	if (result.Success()) {
@@ -146,9 +159,11 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStage
 }
 
 optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommit &staged) {
-	D_ASSERT(staged.changes.size() == 1);
-	auto &table_change = staged.changes[0];
-	D_ASSERT(table_change.identifier);
+	D_ASSERT(backend.supported_urls.count("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"));
+	if (staged.changes.size() != 1) {
+		throw InternalException("Single-table Iceberg commit requires exactly one staged table");
+	}
+	auto table_change = ToCommitTableRequest(std::move(staged.changes[0]));
 	auto &identifier = *table_change.identifier;
 	auto result = IRCAPI::CommitTableUpdate(context, backend, identifier._namespace.value, identifier.name,
 	                                        RESTObjectToJSONString(table_change));

@@ -219,7 +219,7 @@ void IcebergSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool 
 		if (delete_entry) {
 			transaction.InvalidateViewEntry(view_id);
 		} else {
-			transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
+			transaction.ValidateCommit(IcebergCatalogChange::VIEW);
 			transaction.deleted_views.insert(std::move(view_id));
 		}
 		return;
@@ -309,7 +309,7 @@ optional_ptr<CatalogEntry> IcebergSchemaEntry::CreateView(CatalogTransaction tra
 
 	// Track the view in the transaction
 	auto &iceberg_transaction = GetICTransaction(transaction);
-	iceberg_transaction.VerifyCanAddRequest(IcebergTransaction::RequestType::VIEW);
+	iceberg_transaction.ValidateCommit(IcebergCatalogChange::VIEW);
 	auto view_id = GetEntryId(info.GetViewName().GetIdentifierName());
 
 	auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info.Copy());
