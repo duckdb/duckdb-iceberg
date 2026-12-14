@@ -142,7 +142,7 @@ unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &con
 	bool cleanup_enabled = false;
 	if (overwrite) {
 		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
-		cleanup_enabled = table_info.catalog.attach_options.remove_files_on_delete;
+		cleanup_enabled = table_info.catalog.GetBackend().Capabilities().delete_written_files;
 	}
 	return make_uniq<IcebergInsertGlobalState>(context, cleanup_enabled);
 }
