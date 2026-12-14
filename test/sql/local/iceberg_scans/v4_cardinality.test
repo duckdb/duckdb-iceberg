@@ -6,6 +6,9 @@ include test/sql/init_requires
 
 require json
 
+statement ok
+LOAD iceberg;
+
 foreach name,start,stop direct,0,10 a,10,12 b,12,15
 
 statement ok

@@ -7,6 +7,9 @@ include test/sql/init_requires
 require json
 
 statement ok
+LOAD iceberg;
+
+statement ok
 CREATE MACRO local_path(name) AS replace('{TEMP_DIR_ABSOLUTE}', '\', '/') || '/' || name;
 
 statement ok

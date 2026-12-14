@@ -4,6 +4,9 @@
 
 require iceberg
 
+statement ok
+LOAD iceberg;
+
 # Independent Java fixture from apache/iceberg-cpp's bitmap-java-fixtures.tsv.
 query I
 SELECT position FROM read_mumbling(unhex('010200000300010000a0050a')) ORDER BY position;

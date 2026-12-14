@@ -7,6 +7,9 @@ include test/sql/init_requires
 require json
 
 statement ok
+LOAD iceberg;
+
+statement ok
 COPY (SELECT id FROM (VALUES (3), (20)) t(id)) TO '{TEMP_DIR}/direct.parquet' (FIELD_IDS {id:1});
 
 statement ok

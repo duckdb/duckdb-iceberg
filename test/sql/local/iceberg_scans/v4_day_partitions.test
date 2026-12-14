@@ -7,6 +7,9 @@ include test/sql/init_requires
 require json
 
 statement ok
+LOAD iceberg;
+
+statement ok
 CREATE TABLE files AS FROM (VALUES
 	('direct',    0, 0, DATE '1970-01-02', NULL),
 	('pre_epoch', 2, 0, DATE '1969-12-31', NULL),
