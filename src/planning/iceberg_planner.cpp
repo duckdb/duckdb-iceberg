@@ -17,6 +17,7 @@
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -24,9 +25,12 @@
 
 namespace duckdb {
 
-void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op) {
+void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op, TableIndex delete_target) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		VisitScan(op);
+		VisitScan(op, delete_target);
+	} else if (op.type == LogicalOperatorType::LOGICAL_DELETE && !op.expressions.empty() &&
+	           op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		delete_target = op.expressions.front()->Cast<BoundColumnRefExpression>().Binding().table_index;
 	}
 	// Post-bind runs before subqueries are lowered into operator children.
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
@@ -38,13 +42,13 @@ void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperato
 		    });
 	});
 	for (auto &child : op.children) {
-		VisitOperator(context, *child);
+		VisitOperator(context, *child, delete_target);
 	}
 	// Finalize scan restrictions before cardinality estimates can freeze the configuration.
 	IcebergOptimizer::TryEnableLateMaterialization(context, op);
 }
 
-void IcebergPlannerRoutine::VisitScan(LogicalOperator &op) {
+void IcebergPlannerRoutine::VisitScan(LogicalOperator &op, TableIndex delete_target) {
 	auto &get = op.Cast<LogicalGet>();
 	// Identify our iceberg scan by the multi file reader it installs, not by
 	// function name alone. Other extensions might create their own
@@ -63,8 +67,12 @@ void IcebergPlannerRoutine::VisitScan(LogicalOperator &op) {
 	}
 	auto &iceberg_list = mfbd.file_list->Cast<IcebergMultiFileList>();
 	auto &planner = iceberg_list.GetScanPlanner();
-	if (planner.GetMetadata().iceberg_version >= 3) {
+	const auto format_version = planner.GetMetadata().iceberg_version;
+	if (format_version >= 3) {
 		planner.GetSchema().VerifyRowLineageRead(get.GetColumnIds());
+	}
+	if (get.table_index == delete_target && format_version >= 4) {
+		planner.RequireCompleteDeleteFiles();
 	}
 	// Server scan tasks provide the partition and delete-file metadata needed by writes.
 	// Real inherited sequence numbers still require manifest-based planning.

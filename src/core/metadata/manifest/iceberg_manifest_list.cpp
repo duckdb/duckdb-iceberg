@@ -31,6 +31,29 @@
 
 namespace duckdb {
 
+IcebergManifestFile IcebergManifestFile::FromRootReference(const string &table_location,
+                                                           const IcebergTableMetadata &metadata,
+                                                           shared_ptr<const IcebergManifestRef> owner,
+                                                           IcebergManifestContentType content) {
+	auto &ref = *owner;
+	if (ref.key_metadata) {
+		throw NotImplementedException("Scanning encrypted Avro %s manifest '%s' is not supported",
+		                              content == IcebergManifestContentType::DATA ? "data" : "delete", ref.location);
+	}
+	if (ref.spec_id && !metadata.FindPartitionSpecById(*ref.spec_id)) {
+		throw InvalidConfigurationException("Avro manifest '%s' references unknown spec_id %d", ref.location,
+		                                    *ref.spec_id);
+	}
+	IcebergManifest descriptor(ref.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID), content,
+	                           *ref.tracking.sequence_number);
+	descriptor.first_row_id = ref.tracking.first_row_id;
+	descriptor.min_sequence_number = ref.manifest_info.min_sequence_number;
+	IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(table_location, ref.location),
+	                          ref.file_size_in_bytes, *ref.tracking.snapshot_id, std::move(descriptor));
+	child.root_reference = std::move(owner);
+	return child;
+}
+
 optional<idx_t> IcebergManifestFile::DeclaredEntryCount() const {
 	if (root_reference) {
 		return NumericCast<idx_t>(root_reference->record_count);

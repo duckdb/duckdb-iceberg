@@ -152,6 +152,9 @@ struct IcebergManifestFile : public IcebergManifest {
 	//! ADDED entries become EXISTING and explicit identities are preserved. Previously DELETED entries are
 	//! dropped: a tombstone belongs only to the snapshot that deleted the file (Apache Iceberg semantics).
 	vector<IcebergManifestEntry> PrepareEntriesForRewrite(vector<IcebergManifestEntry> entries) const;
+	static IcebergManifestFile FromRootReference(const string &table_location, const IcebergTableMetadata &metadata,
+	                                             shared_ptr<const IcebergManifestRef> ref,
+	                                             IcebergManifestContentType content);
 	optional<idx_t> DeclaredEntryCount() const;
 	void ValidateHeader(const IcebergManifestMetadata &header) const;
 	void ValidateRootEntryCount(idx_t actual) const;

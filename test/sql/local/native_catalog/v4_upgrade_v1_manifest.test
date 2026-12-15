@@ -116,3 +116,39 @@ GROUP BY r.content_type ORDER BY r.content_type;
 
 statement ok
 COMMIT;
+
+# Consolidate the V2 position delete with the newly deleted row from the V1 data manifest.
+query I
+DELETE FROM my_datalake.default.legacy_append WHERE id=20;
+----
+1
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.legacy_append ORDER BY id;
+----
+30	2	4
+40	3	5
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+	FROM iceberg_load_table_response(my_datalake.default.legacy_append));
+
+statement ok
+SET VARIABLE leaf = (SELECT getvariable('base') || '/' || location FROM read_parquet(getvariable('root')) WHERE manifest_info.format_version=4);
+
+query IIII
+SELECT tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id, deletion_vector.cardinality
+FROM read_parquet(getvariable('leaf'));
+----
+0	0	0	2
+
+query II
+SELECT manifest_info.format_version, manifest_info.dv IS NULL FROM read_parquet(getvariable('root')) WHERE content_type=4;
+----
+0	true
+
+statement ok
+COMMIT;

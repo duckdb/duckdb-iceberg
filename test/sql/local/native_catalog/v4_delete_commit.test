@@ -129,6 +129,11 @@ DELETE FROM my_datalake.default.del_upgrade WHERE id=1;
 statement ok
 ALTER TABLE my_datalake.default.del_upgrade SET ('format-version'=4);
 
+statement error
+DELETE FROM my_datalake.default.del_upgrade WHERE id=2;
+----
+Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
+
 statement ok
 SET iceberg_root_manifest_max_inlined_data_files = 0;
 
@@ -141,7 +146,7 @@ DELETE FROM my_datalake.default.del_upgrade WHERE id=3;
 statement error
 DELETE FROM my_datalake.default.del_upgrade WHERE id IN (2, 4);
 ----
-target data files to be tracked by Parquet manifests
+Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
 
 query III
 SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_upgrade ORDER BY id;
@@ -155,7 +160,7 @@ BEGIN;
 statement ok
 SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_upgrade));
 
-# The local failure removed the attempted Puffin file, replacement leaf, and root.
+# Refusing the legacy vector leaves only the files from successful writes.
 query III
 SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.parquet')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
