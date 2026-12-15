@@ -24,6 +24,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "FORMAT_V4_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "COLUMN_DEFAULT_SUPPORT",
 			"env_value": "true"
 		},

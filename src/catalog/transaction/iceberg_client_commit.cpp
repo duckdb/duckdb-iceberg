@@ -244,7 +244,8 @@ void ApplyUpdate(IcebergTableMetadata &metadata, const rest_api_objects::TableUp
 		}
 	} else if (update.upgrade_format_version_update) {
 		auto format_version = update.upgrade_format_version_update->format_version;
-		if (format_version > MAX_ICEBERG_WRITE_VERSION) {
+		// Creating a table and upgrading one accept every version the writers can append to
+		if (format_version > MAX_ICEBERG_APPEND_VERSION) {
 			throw NotImplementedException("Iceberg format-version %d is not supported", format_version);
 		}
 		if (format_version < metadata.iceberg_version) {
