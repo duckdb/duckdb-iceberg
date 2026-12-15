@@ -89,9 +89,6 @@ rest_api_objects::Snapshot IcebergSnapshot::ToMetadataObject() const {
 }
 
 rest_api_objects::Snapshot IcebergSnapshot::ToRESTObject(const IcebergTableMetadata &table_metadata) const {
-	if (manifest_list.empty()) {
-		throw InvalidConfigurationException("Writing snapshots without a manifest list is not supported");
-	}
 	auto res = ToMetadataObject();
 	res.summary.additional_properties = metrics.ToString();
 	if (!first_row_id && table_metadata.iceberg_version >= 3) {
