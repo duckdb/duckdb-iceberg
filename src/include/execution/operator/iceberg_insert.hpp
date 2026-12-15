@@ -102,7 +102,7 @@ public:
 	vector<IcebergManifestEntry> written_files;
 	atomic<idx_t> insert_count;
 	vector<string> produced_paths;
-	//! INSERT OVERWRITE: what the copy returned for the files it wrote, interpreted by Finalize
+	//! Finalize interprets these COPY statistics after Sink has registered all output paths for cleanup.
 	unique_ptr<ColumnDataCollection> returned_files;
 	//! The catalog's cleanup policy, captured while the table is alive.
 	const bool cleanup_enabled = false;
@@ -161,6 +161,9 @@ public:
 
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    IcebergTableSchemaVersion &table);
+	//! Stage the replacement rows together with the materialized deletes and transfer file ownership to the
+	//! transaction.
+	void StageUpdate(ClientContext &context) const;
 	static vector<IcebergManifestEntry> GetInsertManifestEntries(IcebergInsertGlobalState &global_state);
 	static void AddWrittenFiles(IcebergInsertGlobalState &global_state, DataChunk &chunk,
 	                            optional_ptr<TableCatalogEntry> table);

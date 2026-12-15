@@ -40,10 +40,6 @@ COPY (SELECT e.kind, e.path, e.fmt, coalesce(f.bytes,e.bytes) AS bytes, coalesce
 	 KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT * REPLACE (tracking(0,20,NULL,0) AS tracking) FROM entries(1)) TO '{TEMP_DIR}/missing-seq.parquet'
-	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
-
-statement ok
 SET VARIABLE root_ids = struct_insert(getvariable('ids'), info := {__duckdb_field_id:150,v:521,a:504,e:505,d:506,r:523,
 	m:525,ar:512,er:513,dr:514,rr:524,mr:526,seq:516});
 
@@ -117,9 +113,21 @@ COPY (SELECT *, [{'loc':'cols.parquet','ids':[1],'fmt':'parquet','bytes':1::BIGI
 	(FIELD_IDS struct_insert(getvariable('root_ids'), cols := {__duckdb_field_id:158,element:{__duckdb_field_id:159,
 	loc:160,ids:{__duckdb_field_id:161,element:162},fmt:163,bytes:164}}), KV_METADATA {'schema-id':'0','format-version':'4'});
 
+# EXISTING requires both sequences. MODIFIED may inherit its data sequence only.
+foreach scenario,state,data_seq,file_seq existing,0,NULL,3 modified,4,7,NULL
+
 statement ok
-COPY (FROM single_leaf('missing-seq.parquet',1,100)) TO '{TEMP_DIR}/missing-seq-root.parquet'
+COPY (SELECT * REPLACE (struct_update(tracking({state},20,{data_seq},100), file_seq:={file_seq}::BIGINT) AS tracking)
+	FROM entries(1)) TO '{TEMP_DIR}/missing-seq-{scenario}.parquet'
+	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT * REPLACE (struct_update(info, a:=0, ar:=0::BIGINT, e:=({state}=0)::INT, er:=({state}=0)::BIGINT,
+	m:=({state}=4)::INT, mr:=({state}=4)::BIGINT) AS info) FROM single_leaf('missing-seq-{scenario}.parquet',1,100))
+	TO '{TEMP_DIR}/missing-seq-{scenario}-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+endloop
 
 statement ok
 CREATE MACRO snapshot(root, sid, seq) AS {'snapshot-id':sid,'sequence-number':seq,'timestamp-ms':sid*100,'schema-id':0,
@@ -137,7 +145,7 @@ COPY (SELECT json_merge_patch(metadata('dv-22-root.parquet'), json_object('snaps
 	to_json(struct_insert(snapshot('dv-22-root.parquet',22,7), "parent-snapshot-id":=21))])))
 	TO '{TEMP_DIR}/dv-history.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
-foreach scenario wrong-count truncated overflow lazy encrypted columns missing-seq full partial
+foreach scenario wrong-count truncated overflow lazy encrypted columns missing-seq-existing missing-seq-modified full partial
 
 statement ok
 COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
@@ -314,10 +322,14 @@ SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/columns.metadata.json');
 ----
 <REGEX>:.*Scanning V4 leaf manifest.*with column files is not supported.*
 
+foreach scenario existing modified
+
 statement error
-SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/missing-seq.metadata.json');
+SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/missing-seq-{scenario}.metadata.json');
 ----
 Missing sequence number for V4 data file
+
+endloop
 
 # The Avro child has one physical entry. A root claiming more or fewer must fail
 # whether the scan prepares a parsed cache entry or only streams its batches.

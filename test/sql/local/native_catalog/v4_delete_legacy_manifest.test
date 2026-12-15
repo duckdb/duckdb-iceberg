@@ -176,10 +176,11 @@ COPY (SELECT content_type, struct_update(tracking, status:=0, deleted_positions:
 	CASE WHEN content_type=4 AND record_count=1 THEN struct_update(manifest_info, dv:=NULL::BLOB,
 		added_files_count:=1, added_rows_count:=1::BIGINT, deleted_files_count:=0, deleted_rows_count:=0::BIGINT,
 		min_sequence_number:=tracking.sequence_number) ELSE manifest_info END AS manifest_info,
-	CASE WHEN content_type=4 THEN {'id': {'lo':-3, 'hi':-1}} END AS content_stats
+	CASE WHEN content_type=4 AND record_count=1 THEN {'id': {'lo':-3, 'hi':-3}}
+		WHEN content_type=4 THEN {'id': {'lo':-2, 'hi':-1}} END AS content_stats, content_type=4 AS tight_stats
 	FROM read_parquet(getvariable('base') || '/' || (getvariable('parent')->>'root-manifest')))
 TO (getvariable('base') || '/metadata/with-delete-bounds.parquet') (KV_METADATA {'schema-id':'0','format-version':'4'},
-	FIELD_IDS {content_type:134, location:100, file_format:101, file_size_in_bytes:104, record_count:103, spec_id:141,
+	FIELD_IDS {tight_stats:151, content_type:134, location:100, file_format:101, file_size_in_bytes:104, record_count:103, spec_id:141,
 	tracking:{__duckdb_field_id:147,status:0,snapshot_id:1,modified_snapshot_id:5,sequence_number:3,file_sequence_number:4,first_row_id:142,deleted_positions:6,replaced_positions:7,snapshot_timestamp:8},
 	manifest_info:{__duckdb_field_id:150,format_version:521,added_files_count:504,existing_files_count:505,modified_files_count:525,deleted_files_count:506,
 	replaced_files_count:523,added_rows_count:512,existing_rows_count:513,modified_rows_count:526,deleted_rows_count:514,replaced_rows_count:524,min_sequence_number:516,dv:522},
@@ -262,12 +263,12 @@ statement ok
 SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || (getvariable('commits')[{n}]->>'root-manifest')
 	FROM iceberg_load_table_response(my_datalake.default.legacy_dv));
 
-query IIIIII
+query IIIIIII
 SELECT tracking.status, tracking.modified_snapshot_id=(getvariable('commits')[{n}]->>'snapshot-id')::BIGINT,
 	tracking.replaced_positions IS NULL, manifest_info.added_files_count=2-{n}, manifest_info.deleted_files_count={n},
-	manifest_info.deleted_rows_count={n} FROM read_parquet(getvariable('root')) WHERE content_type=4 AND record_count=2;
+	manifest_info.deleted_rows_count={n}, tight_stats FROM read_parquet(getvariable('root')) WHERE content_type=4 AND record_count=2;
 ----
-4	true	true	true	true	true
+4	true	true	true	true	true	false
 
 statement ok
 SET VARIABLE masks_{n} = (SELECT [manifest_info.dv, tracking.deleted_positions] FROM read_parquet(getvariable('root')) WHERE content_type=4 AND record_count=2);
