@@ -10,11 +10,11 @@ statement ok
 DROP TABLE IF EXISTS my_datalake.default.unsupported_format_version;
 
 statement error
-CREATE TABLE my_datalake.default.unsupported_format_version (a INTEGER) WITH ('format-version' = '4');
+CREATE TABLE my_datalake.default.unsupported_format_version (a INTEGER) WITH ('format-version' = '5');
 ----
-<REGEX>:.*The highest supported iceberg version is 3.*
+<REGEX>:.*The highest supported iceberg version is 4.*
 
 statement error
-CREATE TABLE my_datalake.default.unsupported_format_version WITH ('format-version' = '4') AS SELECT 1 AS a;
+CREATE TABLE my_datalake.default.unsupported_format_version WITH ('format-version' = '5') AS SELECT 1 AS a;
 ----
-<REGEX>:.*The highest supported iceberg version is 3.*
+<REGEX>:.*The highest supported iceberg version is 4.*

@@ -12,6 +12,7 @@ struct IcebergSnapshotScanInfo {
 	optional_ptr<const IcebergSnapshot> snapshot;
 	//! The schema id assigned to the scan (either from table metadata or the snapshot)
 	int32_t schema_id;
+	bool HasRootManifest() const;
 };
 
 } // namespace duckdb

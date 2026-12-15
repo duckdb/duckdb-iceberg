@@ -20,8 +20,10 @@ public:
 	static vector<TableFunctionSet> GetTableFunctions(ExtensionLoader &loader);
 	static vector<ScalarFunctionSet> GetScalarFunctions();
 	static TableFunctionSet GetIcebergDeletesScanFunction(ClientContext &context);
+	static CopyFunction GetMumblingCopyFunction();
 
 private:
+	static TableFunctionSet GetReadMumblingFunction();
 	static ScalarFunctionSet GetIcebergBucketFunction();
 	static ScalarFunctionSet GetIcebergTruncateFunction();
 

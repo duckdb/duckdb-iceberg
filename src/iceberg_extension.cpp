@@ -1,4 +1,5 @@
 #include "iceberg_extension.hpp"
+#include "catalog/rest/iceberg_rest_backend.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
 
@@ -40,10 +41,10 @@ namespace duckdb {
 static void SetDefaultFormatVersion(ClientContext &context, SetScope scope, Value &parameter) {
 	auto version = parameter.GetValue<uint64_t>();
 	if (version == 1) {
-		throw NotImplementedException("Writing Iceberg tables with format-version 1 is not supported, use 2 or 3");
+		throw NotImplementedException("Writing Iceberg tables with format-version 1 is not supported, use 2, 3 or 4");
 	}
-	if (version < 2 || version > 3) {
-		throw InvalidConfigurationException("'%s' must be 2 or 3, got %llu", DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
+	if (version < 2 || version > MAX_ICEBERG_APPEND_VERSION) {
+		throw InvalidConfigurationException("'%s' must be 2, 3 or 4, got %llu", DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
 		                                    version);
 	}
 }
@@ -138,7 +139,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	config.AddExtensionOption(
 	    DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE,
 	    "The Iceberg format version used when creating a new table without an explicit 'format-version' property. "
-	    "Valid values are 2 and 3.",
+	    "Valid values are 2, 3 and 4.",
 	    LogicalType::UBIGINT, Value::UBIGINT(DEFAULT_ICEBERG_FORMAT_VERSION), SetDefaultFormatVersion);
 	config.AddExtensionOption(
 	    "iceberg_use_metadata_log",
@@ -151,6 +152,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "far after transaction start is considered visible. Set to 0 for strict timestamp comparisons.",
 	    LogicalType::BIGINT, Value::BIGINT(DEFAULT_METADATA_LOG_CLOCK_SKEW_MS), SetMetadataLogClockSkew,
 	    SetScope::GLOBAL);
+	config.AddExtensionOption(
+	    ROOT_MANIFEST_MAX_INLINED_DATA_FILES,
+	    "Maximum number of live data files to inline in a V4 root manifest on append. Set to 0 to write all data "
+	    "files to leaf manifests.",
+	    LogicalType::UBIGINT, Value::UBIGINT(DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES));
 	config.AddExtensionOption(
 	    MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE,
 	    "The maximum number of manifest entries the manifest-list file counts may reserve up front for a single "
@@ -225,6 +231,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	// Iceberg COPY Function
 	loader.RegisterFunction(IcebergCopyFunction::Create());
+	loader.RegisterFunction(IcebergFunctions::GetMumblingCopyFunction());
 
 	SecretType secret_type;
 	secret_type.name = "iceberg";

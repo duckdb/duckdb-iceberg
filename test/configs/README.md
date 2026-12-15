@@ -82,28 +82,50 @@ Transaction-start reconstruction can require both `METADATA_LOG_SUPPORT` and
 because they read an older transaction state. Tests using V3 types/defaults
 declare the particular feature as well as format support where applicable.
 
-## Testing V4 appends
+## Testing Spark-written V4 snapshots
 
-`fixture-latest` can host a populated V4 table. The generator creates
-`v4_fixture.reference_append`, inserts `11` and `42`, reloads the table, checks
-its current snapshot for a Parquet `root-manifest`, and reads both rows with
-Spark. The catalog SQL test exercises DuckDB's current V3 ceiling on that table.
+`v4_fixture.reference_append` has two Spark appends with a renamed column and a
+partition-spec change between them. The generator checks the Parquet root and
+reads the rows and their lineage in Spark. DuckDB checks the same values, the
+first snapshot, partition and metrics pruning, and the scan tasks.
+
+`v4_fixture.reference_leaf` stages a Spark append with 2,052 files. Iceberg's
+JVM manifest writer publishes those files through a mixed root, then commits a
+second root that masks positions 0 and 2,048 in the same leaf. Spark and DuckDB
+read both snapshots and check row IDs and sequence numbers across the mask.
+The generator compiles its helper against the Spark driver's Iceberg jar using
+the JDK's `javac`. The helper uses Iceberg's internal write method for the mask
+because its `modify` method currently accepts only data-file deletion vectors.
+
+`v4_fixture.reference_upgrade` starts with a V3 append. Spark upgrades the table
+to V4 and appends again, carrying the original Avro data manifest into the new
+root. The JVM writer then masks the first Avro file entry and puts the direct data
+file in a Parquet leaf. DuckDB reads all three snapshots and checks the surviving
+files' row IDs, sequence numbers, and scan tasks.
+
+`v4_fixture.reference_delete_manifest` carries V2 position and equality deletes
+and a V3 Puffin deletion vector into a V4 root. A later root masks one of two
+entries in the same Avro equality-delete manifest. DuckDB checks both snapshots
+with the manifest cache enabled and disabled and reads the planned scan tasks.
+
+The native planner's concurrency test reads two JVM-written leaves from
+`data/persistent/leaf_planning_manifests`. Regeneration instructions are in
+`scripts/persistent/LeafPlanningManifests.java`.
 
 `fixture-latest.json` enables server-side scan planning. On the verified image,
 `POST .../reference_append/plan` returned HTTP 406 with
-`Cannot read using unregistered internal data format: PARQUET`. The V4 test
-sets `iceberg_use_server_side_scan_planning = false` for its connection so
-future DuckDB read assertions exercise the client-side manifest reader.
+`Cannot read using unregistered internal data format: PARQUET`. DuckDB selects
+client-side planning for snapshots with a Parquet root.
 
 ```sh
 docker pull apache/iceberg-rest-fixture:latest
-TEST=reference_append make fixture-latest-data
+TEST=v4_fixture make fixture-latest-data
 ./build/reldebug/test/unittest --test-config "$(scripts/catalog_test_config.sh)" \
-  test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_append.test
+  'test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference*'
 ```
 
-To regenerate just the table with an already-running `fixture-latest` and its
-PySpark 4.1 environment, run `python -m pytest scripts/data_generators/test_generate_data.py -k reference_append`
+To regenerate just these tables with an already-running `fixture-latest` and its
+PySpark 4.1 environment, run `python -m pytest scripts/data_generators/test_generate_data.py -k v4_fixture`
 from the repository root.
 
 | Writer or catalog | Evidence as of December 2, 2026 |
@@ -113,8 +135,10 @@ from the repository root.
 | PyIceberg and Trino | The pinned PyIceberg 0.11.1 table metadata model ends at V3. Trino's Iceberg connector caps table creation at V3. [PyIceberg metadata types](https://github.com/apache/iceberg-python/blob/pyiceberg-0.11.1/pyiceberg/table/metadata.py) · [Trino format version limits](https://github.com/trinodb/trino/blob/master/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java) |
 | Other configured REST catalogs | The standard fixture uses Iceberg 1.10.1. The pinned Polaris, Nessie and Gravitino builds use Iceberg 1.11.0. Lakekeeper's pinned image defaults its allowed formats to 1, 2 and 3. V4 root-manifest commits on these deployments remain unverified. [Polaris](https://github.com/apache/polaris/blob/c6a42c47007f1515308ff63cc3c4da392a2c7c7d/gradle/libs.versions.toml) · [Nessie](https://github.com/projectnessie/nessie/blob/d33d8fe635b9d9b9d1a0687009092ad4d2fcd629/gradle/libs.versions.toml) · [Gravitino](https://github.com/apache/gravitino/blob/v1.3.1-rc3/gradle/libs.versions.toml) · [Lakekeeper warehouse policy](https://github.com/lakekeeper/lakekeeper/blob/v0.14.1/crates/lakekeeper-storage-postgres/migrations/20260529120000_warehouse_format_version_policy.sql) |
 
-The verified snapshot predates the draft's `root-size-in-bytes` field. The
-fixture covers a simple append with data files in the root. [V4 snapshot spec change](https://github.com/apache/iceberg/pull/18780)
+`test/python/test_v4_root_append.py` checks DuckDB and Spark appending to the same V4 table. DuckDB reads upgraded tables with legacy deletes, and the JVM manifest reader verifies the original data and delete manifest references in each new root. The tested Spark nightly cannot plan row scans of V4 roots containing legacy delete manifests.
+
+The tested `fixture-latest` image omits `root-size-in-bytes` from its persisted metadata, including when DuckDB supplies it in the commit. The native catalog verifies that the committed size matches the Parquet file on disk. The verified reference writer predates this draft field. Its
+Spark append path writes new data files directly into the root. [Reference append implementation](https://github.com/apache/iceberg/pull/19030) · [V4 snapshot spec change](https://github.com/apache/iceberg/pull/18780)
 
 ## Absence coverage
 

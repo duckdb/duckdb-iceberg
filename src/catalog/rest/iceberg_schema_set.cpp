@@ -4,7 +4,6 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
-#include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_request_executor.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
@@ -73,7 +72,8 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 		auto lookup_name = Identifier(name);
 		if (lookup_name == default_schema) {
 			// Verify the default schema does exist
-			if (!IRCAPI::VerifySchemaExistence(context, ic_catalog, name)) {
+			auto &backend = ic_catalog.GetBackend();
+			if (!backend.NamespaceExists(context, backend.ParseNamespace(name))) {
 				if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 					return nullptr;
 				}
@@ -87,7 +87,7 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 			}
 		}
 		// assume schema exists to avoid extra roundtrip
-		auto schema_entry = MakeEntryInternal(iceberg_transaction, IRCAPI::ParseSchemaName(name));
+		auto schema_entry = MakeEntryInternal(iceberg_transaction, ic_catalog.GetBackend().ParseNamespace(name).levels);
 		auto inserted_entry = CreateEntryInternal(std::move(schema_entry));
 		iceberg_transaction.schemas.emplace(name, inserted_entry);
 		return inserted_entry.get();
@@ -195,8 +195,8 @@ void IcebergSchemaSet::LoadEntriesInternal(ClientContext &context) {
 		return;
 	}
 	// The local executor drains on scope exit; the task retains its result storage until it finishes.
-	IcebergRequestExecutor executor(context, ic_catalog);
-	auto result = executor.Schedule(IcebergListSchemasRequest({}));
+	IcebergRequestExecutor executor(context, ic_catalog.GetBackend());
+	auto result = executor.Schedule(IcebergListNamespacesOp {IcebergNamespace()});
 	auto schemas = executor.WaitAndTakeResult(*result);
 	if (context.IsInterrupted()) {
 		throw InterruptException();
@@ -205,17 +205,17 @@ void IcebergSchemaSet::LoadEntriesInternal(ClientContext &context) {
 	iceberg_transaction.called_list_schemas = true;
 }
 
-void IcebergSchemaSet::ApplyListResult(IcebergTransaction &transaction, IcebergListSchemasResult schemas) {
+void IcebergSchemaSet::ApplyListResult(IcebergTransaction &transaction, vector<IcebergNamespace> schemas) {
 	// parents first, so that a nested namespace links to the entry of its parent
-	std::stable_sort(schemas.begin(), schemas.end(), [](const IRCAPISchema &lhs, const IRCAPISchema &rhs) {
-		return lhs.items.size() < rhs.items.size();
+	std::stable_sort(schemas.begin(), schemas.end(), [](const IcebergNamespace &lhs, const IcebergNamespace &rhs) {
+		return lhs.levels.size() < rhs.levels.size();
 	});
 	for (auto &schema : schemas) {
-		if (schema.items.empty() ||
-		    std::any_of(schema.items.begin(), schema.items.end(), [](const string &item) { return item.empty(); })) {
+		if (schema.levels.empty() ||
+		    std::any_of(schema.levels.begin(), schema.levels.end(), [](const string &item) { return item.empty(); })) {
 			throw InvalidConfigurationException("Iceberg catalog returned an empty namespace name");
 		}
-		CreateEntryInternal(MakeEntryInternal(transaction, std::move(schema.items)));
+		CreateEntryInternal(MakeEntryInternal(transaction, std::move(schema.levels)));
 	}
 }
 
