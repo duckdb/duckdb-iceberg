@@ -39,6 +39,11 @@ jobs:
           sudo --preserve-env=ASAN_SYMBOLIZER_PATH,ASAN_OPTIONS,LSAN_OPTIONS,UBSAN_OPTIONS \
             unshare --net -- make test_mock_native_relassert
 
+      - name: Run SQL catalog tests in an empty network namespace
+        run: |
+          sudo --preserve-env=ASAN_SYMBOLIZER_PATH,ASAN_OPTIONS,LSAN_OPTIONS,UBSAN_OPTIONS \
+            unshare --net -- make test_sql_catalog_relassert
+
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
