@@ -149,8 +149,8 @@ private:
 	//! Evict the touched tables' cached LoadTableResult so a retry after a failed commit (e.g. a 409
 	//! conflict) doesn't keep reusing the same stale metadata.
 	void EvictCachedTables();
-	//! Commit outcome unknown (5xx / no HTTP status); CleanupFiles() then keeps the written files.
-	bool commit_state_unknown = false;
+	//! A table commit was sent and may have published the pending files and tables.
+	bool commit_may_have_succeeded = false;
 
 	struct CreatedTable {
 		IcebergEntryId id;

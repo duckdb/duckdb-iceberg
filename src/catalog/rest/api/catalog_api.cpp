@@ -7,6 +7,7 @@
 #include "duckdb/common/http_util.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "iceberg_logging.hpp"
@@ -30,7 +31,6 @@ void CommitResult::Throw(const string &url) const {
 	if (success) {
 		return;
 	}
-	// Throw HTTPException so the status lands in ExtraInfo()["status_code"] for commit-state classification.
 	if (error_) {
 		auto error_copy = error_->Copy();
 		error_copy._error.stack = vector<string>();
@@ -494,7 +494,37 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
 	return result;
 }
 
-static CommitResult BuildCommitResult(ClientContext &context, const unique_ptr<HTTPResponse> &response) {
+static bool CommitMayHaveSucceeded(HTTPStatusCode status) {
+	return status < HTTPStatusCode::BadRequest_400 || status >= HTTPStatusCode::InternalServerError_500;
+}
+
+static CommitResult PostTableCommit(ClientContext &context, IcebergCatalog &catalog,
+                                    const IRCEndpointBuilder &url_builder, const string &body,
+                                    bool &commit_may_have_succeeded) {
+	HTTPHeaders headers(*context.db);
+	headers.Insert("Content-Type", "application/json");
+	// Some catalogs (e.g. BigLake) require this header on the commit request itself.
+	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
+	ICUtils::LogPostBody(context, url_builder, body);
+
+	// Each POST can publish the files. Only a definite rejection makes them safe to delete again.
+	unique_ptr<HTTPResponse> response;
+	commit_may_have_succeeded = true;
+	try {
+		response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+	} catch (HTTPException &ex) {
+		// The transport can throw a received status (e.g. HTTP 429) instead of returning a response.
+		ErrorData error(ex);
+		auto &info = error.ExtraInfo();
+		auto status = info.find("status_code");
+		uint16_t code;
+		if (status != info.end() && TryCast::Operation<string_t, uint16_t>(string_t(status->second), code)) {
+			commit_may_have_succeeded = CommitMayHaveSucceeded(static_cast<HTTPStatusCode>(code));
+		}
+		throw;
+	}
+	commit_may_have_succeeded = CommitMayHaveSucceeded(response->status);
+
 	CommitResult result;
 	result.status = response->status;
 	result.reason = response->reason;
@@ -520,37 +550,19 @@ static CommitResult BuildCommitResult(ClientContext &context, const unique_ptr<H
 	return result;
 }
 
-CommitResult IRCAPI::CommitMultiTableUpdate(ClientContext &context, IcebergCatalog &catalog, const string &body) {
+CommitResult IRCAPI::CommitMultiTableUpdate(ClientContext &context, IcebergCatalog &catalog, const string &body,
+                                            bool &commit_may_have_succeeded) {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("transactions"));
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("commit"));
-	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
-	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
-	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
-	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
-	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
-	return BuildCommitResult(context, response);
+	return PostTableCommit(context, catalog, url_builder, body, commit_may_have_succeeded);
 }
 
 CommitResult IRCAPI::CommitTableUpdate(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
-                                       const string &table, const string &body) {
-	auto url_builder = catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(IRCPathComponent::NamespaceComponent(schema, catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(table));
-	HTTPHeaders headers(*context.db);
-	headers.Insert("Content-Type", "application/json");
-	// Some catalogs (e.g. BigLake) require this header on the commit request itself, not just on
-	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
-	APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
-	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
-	return BuildCommitResult(context, response);
+                                       const string &table, const string &body, bool &commit_may_have_succeeded) {
+	auto url_builder = GetTableEndpoint(catalog, schema, table);
+	return PostTableCommit(context, catalog, url_builder, body, commit_may_have_succeeded);
 }
 
 void IRCAPI::CommitTableDelete(ClientContext &context, IcebergCatalog &catalog, const vector<string> &schema,
