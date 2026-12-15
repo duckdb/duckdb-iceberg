@@ -87,17 +87,19 @@ unique_ptr<IcebergScanPlanProvider> IcebergScanPlanProvider::Create(IcebergScanP
 	request.snapshot_id = context.snapshot.snapshot->snapshot_id;
 	request.case_sensitive = true;
 	request.use_snapshot_schema = context.snapshot.snapshot->snapshot_id != context.metadata.current_snapshot_id;
-	unique_ptr<rest_api_objects::Predicate> server_side_filter;
-	for (auto &filter : table_filters) {
-		auto primary_index = filter.first.GetPrimaryIndex();
-		if (primary_index >= context.schema.columns.size()) {
-			continue;
+	// A filtered server plan can omit positional deletes outside the predicate. A replacement deletion
+	// vector must retain those positions too. The filtered view still applies the predicate locally.
+	if (!shared_state.Configuration().merge_on_read_target || context.metadata.iceberg_version < 3) {
+		for (auto &filter : table_filters) {
+			auto primary_index = filter.first.GetPrimaryIndex();
+			if (primary_index >= context.schema.columns.size()) {
+				continue;
+			}
+			auto converted =
+			    IcebergExpression::TryConvertFilter(*filter.second->expr, context.schema.columns[primary_index]->name);
+			request.filter = IcebergExpression::AndExpression(std::move(request.filter), std::move(converted));
 		}
-		auto converted =
-		    IcebergExpression::TryConvertFilter(*filter.second->expr, context.schema.columns[primary_index]->name);
-		server_side_filter = IcebergExpression::AndExpression(std::move(server_side_filter), std::move(converted));
 	}
-	request.filter = std::move(server_side_filter);
 
 	auto scan_order_options = scan_order.GetOptions();
 	if (scan_order_options) {

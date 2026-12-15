@@ -39,30 +39,11 @@ class IcebergDeleteGlobalState;
 class IcebergTableSchemaVersion;
 
 static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
-	if (scan.function.GetName() != "iceberg_scan") {
+	if (scan.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !scan.bind_data) {
 		return false;
 	}
-	if (scan.column_ids.size() < 2) {
-		return false;
-	}
-
-	bool has_file_name = false;
-	bool has_file_row_number = false;
-	for (auto &column : scan.column_ids) {
-		if (!column.HasPrimaryIndex()) {
-			continue;
-		}
-		auto index = column.GetPrimaryIndex();
-		if (index == MultiFileReader::COLUMN_IDENTIFIER_FILENAME) {
-			has_file_name = true;
-		} else if (index == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
-			has_file_row_number = true;
-		}
-		if (has_file_name && has_file_row_number) {
-			return true;
-		}
-	}
-	return false;
+	auto &data = scan.bind_data->Cast<MultiFileBindData>();
+	return data.file_list && data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().IsMergeOnReadTarget();
 }
 
 optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan) {
@@ -73,7 +54,6 @@ optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator 
 		return merge_input ? FindIcebergScan(*merge_input) : nullptr;
 	}
 	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
-		// does this emit the virtual columns?
 		auto &scan = plan.Cast<PhysicalTableScan>();
 
 		if (IsScanCreatedByDelete(scan)) {
