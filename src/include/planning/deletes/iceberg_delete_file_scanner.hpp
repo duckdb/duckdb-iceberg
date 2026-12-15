@@ -23,9 +23,10 @@ struct IcebergDeleteExecutionContext {
 	ClientContext &context;
 	FileSystem &fs;
 	const string &table_path;
-	const IcebergOptions &options;
+	bool allow_moved_paths;
 	const IcebergTableMetadata &metadata;
 	IcebergFileSecret file_secret;
+	bool qualify_delete_paths = false;
 };
 
 class TaskExecutor;
@@ -37,6 +38,7 @@ struct IcebergDeleteFileLoadState {
 	mutex lock;
 	std::condition_variable cv;
 	bool complete = false;
+	bool qualify_delete_paths = false;
 	ErrorData error;
 	shared_ptr<IcebergEqualityDeleteFile> equality_delete;
 	position_delete_map_t positional_deletes;

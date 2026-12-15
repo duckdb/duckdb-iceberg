@@ -1,0 +1,118 @@
+# name: test/sql/local/native_catalog/v4_upgrade_v1_manifest.test
+# description: Append after upgrading a V2 table with an ID-less V1 data manifest and V2 position deletes
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.legacy_append (id INTEGER) WITH ('format-version'=2);
+
+statement ok
+INSERT INTO my_datalake.default.legacy_append VALUES (10), (20);
+
+statement ok
+DELETE FROM my_datalake.default.legacy_append WHERE id=10;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.legacy_append));
+
+statement ok
+SET VARIABLE legacy_data = getvariable('base') || '/metadata/v1-data.avro';
+
+statement ok
+SET VARIABLE parent = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE sequence_number=2);
+
+statement ok
+SET VARIABLE parent_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE sequence_number=2);
+
+# A V2 list can reference a V1 data manifest. V1 requires the writer schema JSON, but both schema IDs are optional.
+statement ok
+COPY (SELECT 1 AS status, (SELECT added_snapshot_id FROM read_avro(getvariable('parent_list')) WHERE content = 0) AS snapshot_id,
+	{file_path: file_path, file_format: file_format, partition: {}, record_count: record_count,
+	 file_size_in_bytes: file_size_in_bytes, block_size_in_bytes: 67108864::BIGINT} AS data_file
+	FROM iceberg_files(my_datalake.default.legacy_append) WHERE content = 0)
+TO (getvariable('legacy_data')) (FORMAT AVRO,
+	METADATA {'schema': '{"type":"struct","fields":[{"id":1,"name":"id","required":false,"type":"int"}]}', 'partition-spec': '[]'},
+	FIELD_IDS {status: 0, snapshot_id: 1, data_file: {__duckdb_field_id: 2, file_path: 100, file_format: 101,
+		partition: 102, record_count: 103, file_size_in_bytes: 104, block_size_in_bytes: 105}});
+
+statement ok
+SET VARIABLE legacy_list = getvariable('base') || '/metadata/v2-list.avro';
+
+statement ok
+COPY (SELECT IF(content = 0, getvariable('legacy_data'), manifest_path) AS manifest_path,
+	IF(content = 0, size, manifest_length) AS manifest_length, partition_spec_id, content,
+	IF(content = 0, 0, sequence_number) AS sequence_number, IF(content = 0, 0, min_sequence_number) AS min_sequence_number, added_snapshot_id,
+	added_files_count, existing_files_count, deleted_files_count, added_rows_count, existing_rows_count, deleted_rows_count
+	FROM read_avro(getvariable('parent_list')), (SELECT size FROM read_blob(getvariable('legacy_data'))))
+TO (getvariable('legacy_list')) (FORMAT AVRO, FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+	content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504,
+	existing_files_count: 505, deleted_files_count: 506, added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514});
+
+statement ok
+COMMIT;
+
+# Without the optional total-files-size summary, the first V4 append opens the V1 manifest during commit.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/legacy_append',
+	json_object('requirements', [], 'updates', [
+		json_object('action', 'add-snapshot', 'snapshot', json_object('snapshot-id', 33, 'parent-snapshot-id', getvariable('parent'),
+			'sequence-number', 3, 'schema-id', 0, 'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', getvariable('legacy_list'),
+			'summary', json_object('operation', 'replace'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 33)]));
+----
+200
+
+statement ok
+ALTER TABLE my_datalake.default.legacy_append SET ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.legacy_append VALUES (30);
+
+statement ok
+INSERT INTO my_datalake.default.legacy_append VALUES (40);
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.legacy_append ORDER BY id;
+----
+20	1	0
+30	2	4
+40	3	5
+
+query II
+SELECT id, _row_id FROM my_datalake.default.legacy_append AT (VERSION => 33);
+----
+20	NULL
+
+# Both Parquet roots point to the same two physical Avro manifests as the last V2 snapshot.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE roots = (SELECT list(metadata.location::VARCHAR || '/' || (s->>'root-manifest'))
+	FROM iceberg_load_table_response(my_datalake.default.legacy_append), unnest(metadata.snapshots::JSON[]) t(s)
+	WHERE (s->>'root-manifest') IS NOT NULL);
+
+statement ok
+SET VARIABLE old_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE snapshot_id=33);
+
+# Legacy local paths can use Windows separators. V4 relative locations use '/'.
+query IIII
+SELECT r.content_type, count(DISTINCT r.filename),
+	bool_and(replace(getvariable('base'), chr(92), '/') || '/' || r.location = replace(m.manifest_path, chr(92), '/')),
+	bool_and(r.tracking.snapshot_id = m.added_snapshot_id AND r.tracking.sequence_number = m.sequence_number)
+FROM read_parquet(getvariable('roots')) r JOIN read_avro(getvariable('old_list')) m ON r.content_type = m.content + 3
+GROUP BY r.content_type ORDER BY r.content_type;
+----
+3	2	true	true
+4	2	true	true
+
+statement ok
+COMMIT;

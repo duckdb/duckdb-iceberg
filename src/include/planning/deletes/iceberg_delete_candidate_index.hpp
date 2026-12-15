@@ -15,12 +15,16 @@ public:
 	                            const IcebergPartitionSpec &spec);
 	~IcebergDeleteCandidateIndex();
 
-	//! At most three borrowed buckets: original referenced path, partition and fallback.
+	//! At most three borrowed buckets: qualified referenced path, partition and fallback. A historical snapshot
+	//! checks the stored spelling of a file-scoped reference before applying it.
 	//! Keep the index alive while using these references.
 	vector<reference<const vector<idx_t>>> Lookup(const string &original_data_path, int32_t data_spec_id,
 	                                              const partition_value_map_t &partition_values) const;
 	const vector<IcebergManifestEntry> &Entries() const {
 		return *entries;
+	}
+	int32_t PartitionSpecId() const {
+		return spec_id;
 	}
 	//! Frozen index allocations only; the payload accounts for the shared entries.
 	idx_t EstimatedIndexMemory() const;

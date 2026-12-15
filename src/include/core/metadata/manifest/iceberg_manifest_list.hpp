@@ -20,6 +20,7 @@ namespace duckdb {
 
 struct IcebergPartitionSpec;
 struct IcebergManifest;
+struct IcebergManifestRef;
 
 using sequence_number_t = int64_t;
 
@@ -151,10 +152,17 @@ struct IcebergManifestFile : public IcebergManifest {
 	//! ADDED entries become EXISTING and explicit identities are preserved. Previously DELETED entries are
 	//! dropped: a tombstone belongs only to the snapshot that deleted the file (Apache Iceberg semantics).
 	vector<IcebergManifestEntry> PrepareEntriesForRewrite(vector<IcebergManifestEntry> entries) const;
+	optional<idx_t> DeclaredEntryCount() const;
+	void ValidateHeader(const IcebergManifestMetadata &header) const;
+	void ValidateRootEntryCount(idx_t actual) const;
 
 	string manifest_path;
 	int64_t manifest_length;
 	int64_t added_snapshot_id;
+	//! The Avro manifest's encryption metadata, retained when carrying its reference into a V4 root.
+	Value key_metadata;
+	//! For an Avro child of a Parquet root, the entry count and visibility bitmap belong to this snapshot.
+	shared_ptr<const IcebergManifestRef> root_reference;
 };
 
 struct IcebergManifestListEntry {
@@ -226,6 +234,9 @@ public:
 			throw InternalException("In-memory manifest content has no Avro file");
 		}
 		return std::get<IcebergManifestFile>(manifest);
+	}
+	optional_ptr<const IcebergManifestRef> GetRootReference() const {
+		return HasFile() ? GetFile().root_reference.get() : nullptr;
 	}
 	IcebergManifest &GetManifest() {
 		return HasFile() ? std::get<IcebergManifestFile>(manifest) : std::get<IcebergManifest>(manifest);

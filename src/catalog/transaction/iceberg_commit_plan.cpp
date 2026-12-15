@@ -209,7 +209,7 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 //! Stages one table: writes its manifests and manifest list and builds its requirements and updates
 static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_info, ClientContext &context,
                                    IcebergStagedCommit &info) {
-	IcebergCommitState commit_state(table_info, context);
+	IcebergCommitState commit_state(table_info, context, info.written_files);
 	auto &table_change = commit_state.table_change;
 	auto &schema = table_info.schema.Cast<IcebergSchemaEntry>();
 	table_change.identifier = rest_api_objects::TableIdentifier();
@@ -217,6 +217,7 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 	table_change.identifier->name = table_info.name;
 
 	auto &metadata = commit_state.table_info.GetMetadata();
+	metadata.RequireWritableVersion(MAX_ICEBERG_APPEND_VERSION);
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
@@ -231,8 +232,9 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 			    "empty replacement) or insert into the replacement in the same transaction.");
 		}
 	}
-	info.retryable = transaction_data.SupportsAppendRetry();
-	info.retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
+	auto retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
+	info.retryable = (info.changes.empty() || info.retryable) && transaction_data.SupportsAppendRetry();
+	info.retry_config = info.changes.empty() ? retry_config : info.retry_config.MostLenient(retry_config);
 	if (!transaction_data.alters.empty()) {
 		table_info.LoadCredentials(context);
 		commit_state.LoadExistingManifests(db, std::move(transaction_data.existing_manifest_list));
@@ -251,15 +253,12 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 		set_snapshot_ref.CreateUpdate(db, context, commit_state);
 	}
 
-	info.written_files = std::move(commit_state.created_metadata_files);
 	info.changes.push_back(std::move(table_change));
 	info.table_ids.insert(table_info.GetEntryId());
 }
 
 static void StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterUpdate &alter_update,
                                   ClientContext &context, IcebergStagedCommit &info) {
-	bool all_retryable = true;
-	bool saw_table = false;
 	for (auto &updated_table : alter_update.updated_tables) {
 		auto &table_info = updated_table.second.get();
 		if (!table_info.HasTransactionUpdates()) {
@@ -267,20 +266,8 @@ static void StageMultiTableCommit(DatabaseInstance &db, IcebergTransactionAlterU
 			continue;
 		}
 
-		IcebergStagedCommit table_transaction_info;
-		StageSingleTableCommit(db, table_info, context, table_transaction_info);
-		info.written_files.insert(info.written_files.end(), table_transaction_info.written_files.begin(),
-		                          table_transaction_info.written_files.end());
-		info.table_ids.insert(updated_table.first);
-		info.changes.push_back(std::move(table_transaction_info.changes[0]));
-		//! Tables in one atomic transaction share a single retry loop, so fold their retry policies
-		//! into the most lenient one (first table seeds it, the rest are merged in).
-		info.retry_config = saw_table ? info.retry_config.MostLenient(table_transaction_info.retry_config)
-		                              : table_transaction_info.retry_config;
-		saw_table = true;
-		all_retryable = all_retryable && table_transaction_info.retryable;
+		StageSingleTableCommit(db, table_info, context, info);
 	}
-	info.retryable = saw_table && all_retryable;
 }
 
 static optional_ptr<IcebergTable> GetSingleUpdatedTable(IcebergTransactionAlterUpdate &alter_update) {
@@ -513,6 +500,10 @@ void IcebergCommitPlan::RemoveWrittenFiles(ClientContext &context, const vector<
 	transaction.CleanupMetadataFiles(context, paths);
 }
 
+optional<bool> &IcebergCommitPlan::TableUpdatePublished() {
+	return transaction.GetAlterUpdate()->published;
+}
+
 void IcebergCommitPlan::RefreshForRetry(ClientContext &context,
                                         const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids) {
 	transaction.RefreshRetryTables(*transaction.GetAlterUpdate(), table_ids, context);
@@ -547,22 +538,36 @@ void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan
 	//! The retry policy is stable across attempts (same tables), so the backoff state is created once, lazily, from
 	//! the first staged attempt and reused for every retry.
 	std::optional<IcebergRetryBackoff> backoff;
+	auto &published = plan.TableUpdatePublished();
 	for (idx_t attempt = 0;; attempt++) {
 		IcebergStagedCommit staged;
-		if (!stage(staged)) {
-			return;
+		published = false;
+		optional<IcebergCatalogError> error;
+		try {
+			if (!stage(staged)) {
+				return;
+			}
+			if (!backoff) {
+				backoff.emplace(staged.retry_config);
+			}
+			error = publish(staged);
+		} catch (...) {
+			if (published == false) {
+				plan.RemoveWrittenFiles(context, staged.written_files);
+			}
+			throw;
 		}
-		if (!backoff) {
-			backoff.emplace(staged.retry_config);
-		}
-		auto error = publish(staged);
 		if (!error) {
+			published = true;
 			return;
+		}
+		if (error->status != IcebergCatalogStatus::UNKNOWN_OUTCOME) {
+			published = false;
+			plan.RemoveWrittenFiles(context, staged.written_files);
 		}
 		if (!CommitIsRetryable(staged, *error, attempt)) {
 			error->Throw();
 		}
-		plan.RemoveWrittenFiles(context, staged.written_files);
 		plan.RefreshForRetry(context, staged.table_ids);
 		//! Back off before the next attempt to de-synchronize concurrent writers; stop if the
 		//! cumulative retry budget (commit.retry.total-timeout-ms) would be exceeded.

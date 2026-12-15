@@ -45,7 +45,8 @@ public:
 	                 vector<IcebergManifestEntry> &&data_files, IcebergManifestDeletes &&altered_manifests,
 	                 bool merge_action = false);
 	void AddDeleteSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
-	                       IcebergManifestDeletes &&altered_manifests, bool merge_action = false);
+	                       IcebergManifestDeletes &&altered_manifests, bool merge_action = false,
+	                       unordered_set<string> updated_leaves = {});
 	void AddUpdateSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
 	                       vector<IcebergManifestEntry> &&data_files, IcebergManifestDeletes &&altered_manifests,
 	                       bool merge_action = false);
