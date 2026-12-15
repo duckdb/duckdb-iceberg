@@ -336,6 +336,12 @@ void IcebergMetastoreCommitRun::CommitTables(IcebergMetastoreCommit &commit, Ice
 		const bool creates_table = IcebergClientCommit::CreatesTable(change);
 		unique_ptr<IcebergTableMetadata> base;
 		string base_location;
+		if (creates_table && !commit.NamespaceExists(change.id.ns)) {
+			// A concurrent transaction dropped the namespace after the table was staged in it. The namespaces this
+			// transaction creates exist already, and a JDBC catalog would bring the namespace back with the table.
+			throw CatalogException("Cannot create table %s: Namespace does not exist (it was dropped concurrently)",
+			                       change.id.ToString());
+		}
 		if (!creates_table) {
 			base_location = commit.LoadMetadataLocation(change.id, IcebergEntryKind::TABLE);
 			if (base_location.empty()) {
