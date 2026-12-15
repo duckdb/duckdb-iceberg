@@ -21,7 +21,8 @@ static IcebergSnapshot CreateSnapshot(ClientContext &context, const IcebergTable
 	auto uuid = UUID::ToString(UUID::GenerateRandomUUID());
 	auto base = fs.JoinPath(metadata.GetMetadataPath(fs), "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid);
 	if (metadata.iceberg_version >= 4) {
-		if (operation != IcebergSnapshotOperationType::APPEND && operation != IcebergSnapshotOperationType::DELETE) {
+		if (operation != IcebergSnapshotOperationType::APPEND && operation != IcebergSnapshotOperationType::DELETE &&
+		    operation != IcebergSnapshotOperationType::OVERWRITE) {
 			throw NotImplementedException("Unsupported snapshot operation for Iceberg V4");
 		}
 		snapshot.root_manifest = IcebergRootManifestRef {

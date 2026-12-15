@@ -38,9 +38,15 @@ class IcebergDeleteLocalState;
 class IcebergDeleteGlobalState;
 class IcebergTableSchemaVersion;
 
-static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
-	if (scan.function.GetName() != "iceberg_scan") {
+static bool IsScanCreatedByDelete(const PhysicalTableScan &scan, bool require_marked_target) {
+	if (scan.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !scan.bind_data) {
 		return false;
+	}
+	if (require_marked_target) {
+		// An UPDATE FROM source can project the same physical row identifiers as the target.
+		const auto &data = scan.bind_data->Cast<MultiFileBindData>();
+		return data.file_list &&
+		       data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().Configuration().complete_delete_files;
 	}
 	if (scan.column_ids.size() < 2) {
 		return false;
@@ -65,25 +71,25 @@ static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
 	return false;
 }
 
-optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan) {
+optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan, bool require_marked_target) {
 	if (plan.type == PhysicalOperatorType::MERGE_ACTION_SOURCE) {
 		// the rows of a merge action are pushed into the source by the merge into - look for the scan in the plan
 		// that the merge into reads from
 		auto &merge_input = plan.Cast<PhysicalMergeActionSource>().merge_input;
-		return merge_input ? FindIcebergScan(*merge_input) : nullptr;
+		return merge_input ? FindIcebergScan(*merge_input, require_marked_target) : nullptr;
 	}
 	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
 		// does this emit the virtual columns?
 		auto &scan = plan.Cast<PhysicalTableScan>();
 
-		if (IsScanCreatedByDelete(scan)) {
+		if (IsScanCreatedByDelete(scan, require_marked_target)) {
 			return scan;
 		}
 		return nullptr;
 	}
 
 	for (auto &children : plan.children) {
-		auto result = FindIcebergScan(children.get());
+		auto result = FindIcebergScan(children.get(), require_marked_target);
 		if (result) {
 			return result;
 		}
@@ -735,7 +741,7 @@ PhysicalOperator &IcebergDelete::PlanDelete(ClientContext &context, PhysicalPlan
                                             vector<idx_t> &&row_id_indexes) {
 	// DELETE, UPDATE and MERGE all plan their delete files here.
 	table.table_info.GetMetadata().VerifyDeleteFileFormat();
-	auto scan = FindIcebergScan(child_plan);
+	auto scan = FindIcebergScan(child_plan, table.table_info.GetMetadata().iceberg_version >= 4);
 
 	optional_ptr<IcebergMultiFileList> multi_file_list;
 	if (scan) {

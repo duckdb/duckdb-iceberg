@@ -1,0 +1,70 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/update/test_v4_merge_on_read_update.test
+# description: V4 UPDATE FROM targets the correct scan, moves rows across partitions, and sees prior writes
+# group: [update]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.v4_update_from;
+
+statement ok
+CREATE TABLE my_datalake.default.v4_update_from (id INT, val INT, p INT) PARTITIONED BY (p)
+WITH ('format-version'=3, 'write.update.mode'='merge-on-read', 'write.delete.mode'='merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.v4_update_from VALUES (0, 0, 0), (1, 10, 0), (2, 20, 0);
+
+statement ok
+DELETE FROM my_datalake.default.v4_update_from WHERE id=0;
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE my_datalake.default.v4_update_from SET ('format-version'=4);
+
+# Both inputs project filename and file_row_number. Only d supplies the positions for the replacement vector.
+statement ok
+PREPARE move_row AS UPDATE my_datalake.default.v4_update_from d SET val=s.val+s.file_row_number, p=1
+FROM my_datalake.default.v4_update_from s WHERE d.id=2 AND s.id=1 AND length(s.filename)>0;
+
+query I
+EXECUTE move_row;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.v4_update_from VALUES (3, 30, 1);
+
+query I
+UPDATE my_datalake.default.v4_update_from SET val=val+5 WHERE p=1;
+----
+2
+
+query IIIII
+SELECT id, val, p, _row_id, _last_updated_sequence_number FROM my_datalake.default.v4_update_from ORDER BY id;
+----
+1	10	0	1	1
+2	16	1	2	NULL
+3	35	1	NULL	NULL
+
+query I
+UPDATE my_datalake.default.v4_update_from SET val=val+1;
+----
+3
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT id, val, p FROM my_datalake.default.v4_update_from ORDER BY id;
+----
+1	10	0
+2	20	0
+
+statement ok
+DROP TABLE my_datalake.default.v4_update_from;

@@ -42,6 +42,7 @@ public:
 	void DisableServerSidePlanning();
 	void RequireRowIds();
 	void RequireCompleteDeleteFiles();
+	const IcebergScanConfiguration &Configuration() const;
 
 	const IcebergTableFilters &Filters() const;
 

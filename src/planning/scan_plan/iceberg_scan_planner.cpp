@@ -132,6 +132,10 @@ void IcebergScanPlanner::RequireCompleteDeleteFiles() {
 	shared_state->RequireCompleteDeleteFiles();
 }
 
+const IcebergScanConfiguration &IcebergScanPlanner::Configuration() const {
+	return shared_state->Configuration();
+}
+
 const IcebergTableFilters &IcebergScanPlanner::Filters() const {
 	return table_filters;
 }

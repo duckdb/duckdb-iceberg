@@ -28,7 +28,7 @@ struct IcebergScanConfiguration {
 	IcebergOptions options;
 	bool server_side_planning_enabled = true;
 	bool row_ids_required = false;
-	//! A replacement DV must account for earlier deletes even when they fall outside the DELETE predicate.
+	//! The target of a V4 DELETE or UPDATE needs all prior deletes to build a replacement vector.
 	bool complete_delete_files = false;
 };
 

@@ -174,7 +174,8 @@ optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWri
 		}
 		replacements.Add(file, position++, [&] {
 			if (data.has_key_metadata) {
-				throw NotImplementedException("V4 DELETE of encrypted data file '%s' is not supported", data.file_path);
+				throw NotImplementedException("Changing rows in encrypted data file '%s' is not supported",
+				                              data.file_path);
 			}
 			file.file_format = StringUtil::Lower(data.file_format);
 			file.file_size_in_bytes = data.file_size_in_bytes;
