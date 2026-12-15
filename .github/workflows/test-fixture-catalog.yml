@@ -11,11 +11,6 @@ on:
         required: false
         type: string
         default: ""
-      equality-delete-writes-enabled:
-        description: "Whether the downloaded artifact was built with ICEBERG_ENABLE_EQUALITY_DELETE_WRITES enabled (i.e. the Iceberg equality-delete write path is compiled in)."
-        required: false
-        type: number
-        default: 0
       build-path:
         description: "The path to the build artifact"
         required: true
@@ -114,7 +109,6 @@ jobs:
         if: inputs.local-extension-repo == ''
         env:
           FIXTURE_SERVER_AVAILABLE: 1
-          EQUALITY_DELETE_WRITES_ENABLED: ${{ inputs.equality-delete-writes-enabled }}
         run: |
           ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --list-test-names-only || true
           ${{ inputs.build-path }}/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json
@@ -155,7 +149,6 @@ jobs:
         if: inputs.local-extension-repo == ''
         env:
           FIXTURE_SERVER_AVAILABLE: 1
-          EQUALITY_DELETE_WRITES_ENABLED: ${{ inputs.equality-delete-writes-enabled }}
         run: |
           # Only one SparkContext can live per JVM/process, so to genuinely test
           # multiple Iceberg runtimes we run the suite once per runtime, isolated

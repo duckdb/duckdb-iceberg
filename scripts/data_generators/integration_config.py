@@ -17,7 +17,7 @@ DATA_GENERATORS_DIR = REPO_ROOT / "scripts" / "data_generators"
 ACTIVE_CATALOG_FILE = REPO_ROOT / ".catalogs" / ".active_catalog"
 # Google's mirror of Maven Central. Spark resolves the Iceberg packages from Maven Central, which intermittently
 # refuses downloads from CI runners; Ivy then reports the package as "not found". The mirror is a second source.
-MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+MAVEN_CENTRAL_MIRROR = (DATA_GENERATORS_DIR / "maven-central-mirror.txt").read_text(encoding="utf-8").strip()
 
 REST_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "polaris", "nessie")
 GENERATOR_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "local", "polaris", "nessie")
