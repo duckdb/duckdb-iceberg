@@ -44,7 +44,8 @@ for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
 
-Merge-on-read `DELETE` supports data files in the Parquet root and its Parquet leaves.
+Merge-on-read `DELETE` supports data files tracked in the Parquet root, Parquet
+leaves, and legacy Avro data manifests.
 It writes the deleted row positions to a Puffin deletion vector referenced by
 the data file's manifest entry. Later deletes combine the old and new positions
 into one vector per file. Surviving rows keep their row IDs and sequence
@@ -52,8 +53,11 @@ numbers, and earlier snapshots retain their original rows.
 
 For a leaf entry, the new root marks the old entry's position in the leaf's
 `manifest_info.dv` and `tracking.replaced_positions`. A new Parquet leaf holds
-the updated entries. If any matching data file is tracked in a legacy Avro
-manifest, or a legacy delete file would need to be retired, the entire commit fails.
+the updated entries. On upgraded tables, the same mechanism applies to legacy
+Avro data manifests, including when `DELETE` creates the first V4 root. The
+new vector incorporates applicable legacy position deletes. If a matched data
+file already has a deletion vector in a legacy delete manifest, `DELETE`
+raises a not-implemented error and publishes no changes.
 
 With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
 can retry over concurrent appends, including an append that moved a target

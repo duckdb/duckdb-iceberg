@@ -1,0 +1,74 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_v4_legacy_manifest_delete.test
+# description: V4 DELETE of legacy data files merges staged row positions and refuses legacy vector retirement
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.legacy_manifest_delete;
+
+# Replay would write the first delete into a V3 delete manifest before upgrading.
+statement ok
+CREATE TABLE my_datalake.default.legacy_manifest_delete (id INT) WITH ('format-version'=3, 'write.delete.mode'='merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.legacy_manifest_delete VALUES (1), (2), (3);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM my_datalake.default.legacy_manifest_delete WHERE id=1;
+
+statement ok
+ALTER TABLE my_datalake.default.legacy_manifest_delete SET ('format-version'=4);
+
+statement error
+DELETE FROM my_datalake.default.legacy_manifest_delete WHERE id=2;
+----
+Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.legacy_manifest_delete;
+----
+[1, 2, 3]
+
+# Both statements target one legacy data file. The second sees the pending V4 vector from the first.
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE my_datalake.default.legacy_manifest_delete SET ('format-version'=4);
+
+query I
+DELETE FROM my_datalake.default.legacy_manifest_delete WHERE id=1;
+----
+1
+
+query I
+DELETE FROM my_datalake.default.legacy_manifest_delete WHERE id<=2;
+----
+1
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.legacy_manifest_delete;
+----
+3	2	1
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.legacy_manifest_delete;
+----
+[1, 2, 3]
+
+statement ok
+DROP TABLE my_datalake.default.legacy_manifest_delete;

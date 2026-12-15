@@ -17,6 +17,8 @@ struct IcebergScanPlanContext;
 struct IcebergDeleteTarget {
 	IcebergPartition partition;
 	optional_ptr<const string> leaf_location;
+	//! Includes a V4 vector staged by an earlier statement in this transaction.
+	bool has_colocated_dv;
 };
 
 //! Scan identity and options, configured during binding and frozen before planning or view creation.
@@ -28,6 +30,8 @@ struct IcebergScanConfiguration {
 	IcebergOptions options;
 	bool server_side_planning_enabled = true;
 	bool row_ids_required = false;
+	//! A replacement DV must account for earlier deletes even when they fall outside the DELETE predicate.
+	bool complete_delete_files = false;
 };
 
 //! Metadata-planning state shared by filtered views of one Iceberg scan.
@@ -52,6 +56,7 @@ public:
 	void SetTable(IcebergTableSchemaVersion &table) DUCKDB_REQUIRES(lock);
 	void DisableServerSidePlanning() DUCKDB_REQUIRES(lock);
 	void RequireRowIds() DUCKDB_REQUIRES(lock);
+	void RequireCompleteDeleteFiles() DUCKDB_REQUIRES(lock);
 	void FreezeConfiguration() DUCKDB_REQUIRES(lock);
 	//! The first planning request selects the provider; subsequent filtered views reuse it.
 	IcebergScanPlanProvider &GetScanPlanProvider(const IcebergTableFilters &filters, const IcebergScanOrder &scan_order)

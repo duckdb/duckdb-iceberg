@@ -11,7 +11,6 @@
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
@@ -40,20 +39,8 @@ static void LoadMissingManifestCounts(ClientContext &context, const IcebergTable
 	if (counts && counts->Complete()) {
 		return;
 	}
-	vector<IcebergManifestListEntry> manifest_files;
-	manifest_files.push_back(manifest_list_entry);
-	manifest_files[0].ResetManifestEntries();
-
-	IcebergOptions options;
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto scan = AvroScan::ScanManifest(snapshot_info, manifest_files, options, fs, "", metadata, context);
-	auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
-	while (!reader->Finished()) {
-		reader->Read();
-	}
-	scan->Complete();
-
-	manifest_list_entry = std::move(manifest_files[0]);
+	manifest_list_entry =
+	    manifest_file::ManifestReader::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
 	manifest_list_entry.GetManifest().SetCountsFromEntries(manifest_list_entry.GetManifestEntries());
 }
 

@@ -127,6 +127,11 @@ void IcebergScanPlanner::RequireRowIds() {
 	shared_state->RequireRowIds();
 }
 
+void IcebergScanPlanner::RequireCompleteDeleteFiles() {
+	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+	shared_state->RequireCompleteDeleteFiles();
+}
+
 const IcebergTableFilters &IcebergScanPlanner::Filters() const {
 	return table_filters;
 }
@@ -171,9 +176,14 @@ void IcebergScanPlanner::InitializeView() const {
 	provider.AppendParquetManifestMatches(pruner, data_scan.matching_manifests);
 	auto &committed_deletes = provider.DeleteManifests();
 	bool has_matching_deletes = false;
+	// A V4 DELETE must find earlier positional deletes for each target file, even when the
+	// deleted rows fall outside WHERE. Its new vector supersedes those positions for future reads.
+	IcebergTableFilters unfiltered;
+	IcebergFilePruner delete_pruner(context, GetMetadata(), GetSchema(),
+	                                shared_state->Configuration().complete_delete_files ? unfiltered : table_filters);
 	for (auto &manifest : committed_deletes) {
 		delete_manifests.emplace_back(manifest);
-		auto matches = pruner.ManifestMatchesFilter(manifest);
+		auto matches = delete_pruner.ManifestMatchesFilter(manifest);
 		delete_manifest_matches.push_back(matches);
 		has_matching_deletes |= matches;
 	}
@@ -208,7 +218,8 @@ bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanPr
 		            .FileMatchesFilter(data.partition_spec_id, file) == IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
 			continue;
 		}
-		IcebergDeleteTarget target {{data.partition_spec_id, file.partition_info}, data.leaf_location};
+		IcebergDeleteTarget target {
+		    {data.partition_spec_id, file.partition_info}, data.leaf_location, data.deletion_vector != nullptr};
 		if (ShouldRelocateFiles()) {
 			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {

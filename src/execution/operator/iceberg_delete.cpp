@@ -306,8 +306,14 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	return delete_file;
 }
 
-static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergDeleteData &delete_data) {
+static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergDeleteData &delete_data,
+                                     idx_t format_version) {
 	for (auto &file : delete_data.source_files) {
+		// The colocated V4 vector includes all matching positions. Legacy position-delete files can stay
+		// in their original manifests, including files that also apply to other data files.
+		if (format_version >= 4 && !file.content_offset) {
+			continue;
+		}
 		out.InvalidateFile(file);
 	}
 }
@@ -363,7 +369,8 @@ void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergD
 				result.updated_leaves.insert(*write.leaf_location);
 			}
 			if (write.superseded_deletes) {
-				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes);
+				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes,
+				                         op.table.table_info.GetMetadata().iceberg_version);
 			}
 			auto data_file_path = write.delete_file.data_file_path;
 			result.written_files.emplace(std::move(data_file_path), std::move(write.delete_file));
@@ -563,8 +570,10 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 
 IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context, const string &filename,
                                                          const vector<idx_t> &deleted_rows) const {
-	bool write_deletion_vector = table.table_info.GetMetadata().iceberg_version >= 3;
+	auto format_version = table.table_info.GetMetadata().iceberg_version;
+	bool write_deletion_vector = format_version >= 3;
 	IcebergDeleteFileWrite result;
+	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
 
 	// Check newly selected positions before adding existing deletes: only new duplicate matches are errors.
 	set<idx_t> sorted_deletes;
@@ -576,16 +585,20 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 		                              "Iceberg. Eliminate duplicate matches prior to running the UPDATE");
 	}
 	if (write_deletion_vector) {
-		// A v3 vector must also retain all positions already deleted from this data file.
+		// A new vector must retain all positions already deleted from this data file.
 		result.superseded_deletes = multi_file_list->GetExistingPositionalDeleteData(filename);
 		if (result.superseded_deletes) {
+			if (format_version >= 4 && !target.has_colocated_dv &&
+			    result.superseded_deletes->type == IcebergDeleteType::DELETION_VECTOR) {
+				throw NotImplementedException(
+				    "V4 DELETE cannot retire a deletion vector from a legacy delete manifest");
+			}
 			result.superseded_deletes->ToSet(sorted_deletes);
 		}
 	}
 
 	IcebergDeleteFileInfo delete_file;
 	delete_file.data_file_path = filename;
-	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
 	delete_file.partition_info = std::move(target.partition);
 	result.leaf_location = target.leaf_location;
 

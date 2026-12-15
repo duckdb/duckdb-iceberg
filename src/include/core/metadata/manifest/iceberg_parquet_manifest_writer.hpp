@@ -14,12 +14,18 @@ struct IcebergRowDelta;
 
 enum class ParquetManifestKind : uint8_t { ROOT, LEAF };
 
+struct ParquetManifestWriteOptions {
+	bool has_legacy_manifests = false;
+	bool write_deletion_vectors = false;
+	bool replace_leaf_entries = false;
+	optional_ptr<const IcebergPartitionSpec> legacy_data_spec;
+};
+
 //! One physical schema for the root and its leaves, including optional fields from the parent root.
 class ParquetManifestWriteSchema {
 public:
 	ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata, int32_t schema_id,
-	                           const vector<MultiFileColumnDefinition> &parent, bool has_legacy_manifests,
-	                           bool write_deletion_vectors, bool replace_leaf_entries = false);
+	                           const vector<MultiFileColumnDefinition> &parent, ParquetManifestWriteOptions options);
 	const int32_t schema_id;
 
 	//! Append fills in tracking once the root or leaf placement is known.
@@ -37,6 +43,7 @@ public:
 private:
 	vector<MultiFileColumnDefinition> columns;
 	optional_idx partition_index, key_index, parent_info, deletion_vector_index, tight_stats_index;
+	optional_idx legacy_split_offsets_index;
 	unordered_map<idx_t, idx_t> partition_fields;
 	vector<pair<idx_t, idx_t>> copied_columns;
 	vector<idx_t> parent_info_indexes;
