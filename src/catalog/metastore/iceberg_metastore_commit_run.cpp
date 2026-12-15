@@ -244,13 +244,19 @@ void IcebergMetastoreCommitRun::FinishAttempt(IcebergMetastoreCommit &commit) {
 
 void IcebergMetastoreCommitRun::CreateNamespaces(IcebergMetastoreCommit &commit) {
 	auto namespaces = plan.CreatedNamespaces();
+	// A namespace that exists already and conflicts with its CREATE SCHEMA fails the attempt before anything is
+	// published; the schema entries are only published after the commit succeeded
+	vector<bool> exists;
 	for (idx_t i = 0; i < namespaces.size(); i++) {
-		auto &ns = namespaces[i];
-		const bool exists = commit.NamespaceExists(ns);
-		if (!exists) {
-			commit.CreateNamespace(ns);
+		exists.push_back(commit.NamespaceExists(namespaces[i]));
+		plan.CheckNamespaceCreate(i, exists[i]);
+	}
+	for (idx_t i = 0; i < namespaces.size(); i++) {
+		const bool already_existed = exists[i];
+		if (!already_existed) {
+			commit.CreateNamespace(namespaces[i]);
 		}
-		on_commit.push_back([this, i, exists]() { plan.OnNamespaceCreated(i, exists); });
+		on_commit.push_back([this, i, already_existed]() { plan.OnNamespaceCreated(i, already_existed); });
 	}
 }
 
