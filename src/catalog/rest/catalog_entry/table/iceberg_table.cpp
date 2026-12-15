@@ -56,7 +56,8 @@ void IcebergTable::VerifyReadEncryptionSupported() const {
 	}
 }
 
-void IcebergTable::VerifyWriteEncryptionSupported() const {
+void IcebergTable::VerifyWriteSupported(int32_t max_version) const {
+	GetMetadata().RequireWritableVersion(max_version);
 	for (auto &sse_type : GetS3EncryptionTypes()) {
 		// SSE-S3 needs no key, and S3 encrypts every new object with at least SSE-S3, so the files
 		// are encrypted even though the x-amz-server-side-encryption header is not sent
@@ -813,7 +814,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 	const char *scope_source;
 	auto data_path = GetMetadata().table_properties.find("write.data.path");
 	if (data_path != GetMetadata().table_properties.end()) {
-		storage_scope = data_path->second;
+		storage_scope = GetMetadata().GetDataPath(fs);
 		scope_source = "write.data.path";
 	} else {
 		storage_scope = GetMetadata().GetLocation();
@@ -938,7 +939,7 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 	    IcebergFileCredentialsCallback::GetFileInfo(context, *this, log[log_item_index.GetIndex()].metadata_file);
 	auto parsed_metadata = IcebergTableMetadata::Parse(metadata_file, fs, "", context.GetContext());
 
-	return IcebergTableMetadata::FromTableMetadata(parsed_metadata);
+	return IcebergTableMetadata::FromTableMetadata(parsed_metadata, GetMetadata().GetLocation());
 }
 
 IcebergTable IcebergTable::Copy(ClientContext &context) const {

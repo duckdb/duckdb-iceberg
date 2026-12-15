@@ -287,7 +287,7 @@ struct ReplacedFileCollector {
 		}
 		auto match = MatchPartitionValues(manifest, entry.data_file);
 		if (match == IcebergMetricsMatch::ROWS_MIGHT_MATCH) {
-			match = pruner.FileMatchesFilter(manifest, entry, true);
+			match = pruner.FileMatchesFilter(manifest.partition_spec_id, entry.data_file, true);
 		}
 		switch (match) {
 		case IcebergMetricsMatch::ROWS_MUST_MATCH:

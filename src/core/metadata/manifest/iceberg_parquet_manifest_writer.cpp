@@ -1,0 +1,389 @@
+#include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
+
+#include "core/metadata/iceberg_table_metadata.hpp"
+#include "common/iceberg_utils.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
+
+namespace duckdb {
+
+using namespace tracked_file;
+
+namespace {
+
+using Column = MultiFileColumnDefinition;
+constexpr idx_t TRACKING_INDEX = 1;
+
+Column Field(const string &name, int32_t id, LogicalType type) {
+	Column result(name, std::move(type));
+	result.identifier = Value::INTEGER(id);
+	return result;
+}
+
+Column Struct(const string &name, int32_t id, vector<Column> fields) {
+	child_list_t<LogicalType> types;
+	for (auto &field : fields) {
+		types.emplace_back(field.name, field.type);
+	}
+	auto column = Field(name, id, LogicalType::STRUCT(std::move(types)));
+	column.children = std::move(fields);
+	return column;
+}
+
+Value FieldIds(const Column &field) {
+	if (field.children.empty()) {
+		return field.identifier;
+	}
+	child_list_t<Value> children {{"__duckdb_field_id", field.identifier}};
+	for (const auto &child : field.children) {
+		children.emplace_back(field.type.id() == LogicalTypeId::LIST ? "element" : child.name.GetIdentifierName(),
+		                      FieldIds(child));
+	}
+	return Value::STRUCT(std::move(children));
+}
+
+vector<Column> ManifestInfoFields() {
+	return {Field("format_version", 521, LogicalType::INTEGER),
+	        Field("added_files_count", 504, LogicalType::INTEGER),
+	        Field("existing_files_count", 505, LogicalType::INTEGER),
+	        Field("modified_files_count", 525, LogicalType::INTEGER),
+	        Field("deleted_files_count", 506, LogicalType::INTEGER),
+	        Field("replaced_files_count", 523, LogicalType::INTEGER),
+	        Field("added_rows_count", 512, LogicalType::BIGINT),
+	        Field("existing_rows_count", 513, LogicalType::BIGINT),
+	        Field("modified_rows_count", 526, LogicalType::BIGINT),
+	        Field("deleted_rows_count", 514, LogicalType::BIGINT),
+	        Field("replaced_rows_count", 524, LogicalType::BIGINT),
+	        Field("min_sequence_number", 516, LogicalType::BIGINT)};
+}
+
+Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
+                    const optional<roaring::Roaring> &replaced_positions) {
+	auto optional_long = [](const optional<int64_t> &value) {
+		return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
+	};
+	vector<Value> fields {Value::INTEGER(static_cast<int32_t>(tracking.status)),
+	                      optional_long(tracking.snapshot_id),
+	                      optional_long(tracking.modified_snapshot_id),
+	                      optional_long(tracking.sequence_number),
+	                      optional_long(tracking.file_sequence_number),
+	                      optional_long(tracking.first_row_id),
+	                      tracking.snapshot_timestamp ? Value::TIMESTAMPTZ(*tracking.snapshot_timestamp)
+	                                                  : Value(LogicalType::TIMESTAMP_TZ)};
+	if (replaced_positions) {
+		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*replaced_positions)));
+	}
+	fields.resize(StructType::GetChildCount(type));
+	return Value::STRUCT(type, std::move(fields));
+}
+
+} // namespace
+
+optional<IcebergDeletionVectorRef>
+ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &file) const {
+	if (delta.deletion_vectors.empty()) {
+		return nullopt;
+	}
+	auto path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.location);
+	auto it = delta.deletion_vectors.find(IcebergUtils::DeletePathKey(path));
+	if (it == delta.deletion_vectors.end()) {
+		return nullopt;
+	}
+	const auto &dv = it->second;
+	if (dv.cardinality > file.record_count ||
+	    dv.cardinality <= (file.deletion_vector ? file.deletion_vector->cardinality : 0)) {
+		throw InvalidConfigurationException("Invalid replacement deletion vector cardinality for '%s'", path);
+	}
+	if (file.deletion_vector) {
+		auto old_path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
+		if (!delta.superseded_files.erase({IcebergUtils::DeletePathKey(old_path), file.deletion_vector->offset})) {
+			throw InvalidConfigurationException("DELETE did not read the previous deletion vector for '%s'", path);
+		}
+		snapshot.metrics.RemoveDeletionVector(file.deletion_vector->size_in_bytes, file.deletion_vector->cardinality);
+	}
+	auto replacement = std::move(it->second);
+	delta.deletion_vectors.erase(it);
+	return replacement;
+}
+
+void ParquetManifestWriteContext::ModifyDataFile(IcebergTracking &tracking, vector<Value> &row,
+                                                 const IcebergDeletionVectorRef &dv) const {
+	schema.SetDeletionVector(row, dv);
+	schema.ClearTightStats(row);
+	tracking.status = IcebergTrackingStatus::MODIFIED;
+	tracking.modified_snapshot_id = snapshot.snapshot_id;
+}
+
+ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata,
+                                                       int32_t schema_id_p, const vector<Column> &parent,
+                                                       bool has_legacy_manifests, bool write_deletion_vectors,
+                                                       bool replace_leaf_entries)
+    : schema_id(schema_id_p) {
+	vector<Column> tracking_fields {
+	    Field("status", manifest_file::STATUS, LogicalType::INTEGER),
+	    Field("snapshot_id", manifest_file::SNAPSHOT_ID, LogicalType::BIGINT),
+	    Field("modified_snapshot_id", 5, LogicalType::BIGINT),
+	    Field("sequence_number", manifest_file::SEQUENCE_NUMBER, LogicalType::BIGINT),
+	    Field("file_sequence_number", manifest_file::FILE_SEQUENCE_NUMBER, LogicalType::BIGINT),
+	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT),
+	    Field("snapshot_timestamp", SNAPSHOT_TIMESTAMP, LogicalType::TIMESTAMP_TZ)};
+	auto info_fields = ManifestInfoFields();
+	if (replace_leaf_entries) {
+		tracking_fields.push_back(Field("replaced_positions", 7, LogicalType::BLOB));
+		info_fields.push_back(Field("dv", 522, LogicalType::BLOB));
+	}
+	columns = {Field("content_type", CONTENT_TYPE, LogicalType::INTEGER),
+	           Struct("tracking", TRACKING, std::move(tracking_fields)),
+	           Field("location", LOCATION, LogicalType::VARCHAR),
+	           Field("file_format", FILE_FORMAT, LogicalType::VARCHAR),
+	           Field("file_size_in_bytes", FILE_SIZE, LogicalType::BIGINT),
+	           Field("record_count", RECORD_COUNT, LogicalType::BIGINT),
+	           Field("spec_id", SPEC_ID, LogicalType::INTEGER),
+	           Field("sort_order_id", SORT_ORDER_ID, LogicalType::INTEGER)};
+
+	const auto &spec = metadata.GetLatestPartitionSpec();
+	auto fields = IcebergDataFile::GetFieldIdToTypeMapping(context, {nullptr, schema_id}, metadata, spec);
+	for (const auto &field : spec.fields) {
+		if (field.transform.Type() == IcebergTransformType::DAY) {
+			fields[field.partition_field_id] = LogicalType::DATE;
+		}
+	}
+	for (const auto &column : parent) {
+		if (column.GetIdentifierFieldId() == manifest_file::PARTITION) {
+			for (auto &child : column.children) {
+				fields.emplace(child.GetIdentifierFieldId(), child.type);
+			}
+		}
+	}
+	if (!fields.empty()) {
+		vector<Column> children;
+		for (const auto &field : fields) {
+			partition_fields.emplace(field.first, children.size());
+			children.push_back(
+			    Field("r" + std::to_string(field.first), NumericCast<int32_t>(field.first), field.second));
+		}
+		partition_index = columns.size();
+		columns.push_back(Struct("partition", manifest_file::PARTITION, std::move(children)));
+	}
+	// Copy these columns in their original physical types. In particular, stats can contain fields from
+	// historical schemas, and a child manifest's visibility depends on its exact manifest_info.dv.
+	static const pair<int32_t, const char *> passthrough[] = {{KEY_METADATA, "key_metadata"},
+	                                                          {SPLIT_OFFSETS, "split_offsets"},
+	                                                          {CONTENT_STATS, "content_stats"},
+	                                                          {TIGHT_STATS, "tight_stats"},
+	                                                          {COLUMN_FILES, "column_files"}};
+	for (idx_t i = 0; i < parent.size(); i++) {
+		if (parent[i].GetIdentifierFieldId() == DELETION_VECTOR) {
+			write_deletion_vectors = true;
+		}
+		if (parent[i].GetIdentifierFieldId() == MANIFEST_INFO) {
+			parent_info = i;
+			// Map by field ID: another writer can reorder or rename the fields. Preserve optional
+			// children (especially the cumulative DV) as their original physical values.
+			for (auto &child : parent[i].children) {
+				auto id = child.GetIdentifierFieldId();
+				idx_t target = 0;
+				while (target < info_fields.size() && info_fields[target].GetIdentifierFieldId() != id) {
+					target++;
+				}
+				if (target == info_fields.size()) {
+					info_fields.push_back(child);
+					info_fields.back().name = Identifier(id == 522 ? "dv" : "field_" + std::to_string(id));
+				}
+				parent_info_indexes.push_back(target);
+			}
+		}
+		for (auto &field : passthrough) {
+			if (parent[i].GetIdentifierFieldId() == field.first) {
+				if (field.first == KEY_METADATA) {
+					key_index = columns.size();
+				} else if (field.first == TIGHT_STATS) {
+					tight_stats_index = columns.size();
+				}
+				copied_columns.emplace_back(i, columns.size());
+				columns.push_back(parent[i]);
+				columns.back().name = Identifier(field.second);
+			}
+		}
+	}
+	if (has_legacy_manifests && !key_index.IsValid()) {
+		key_index = columns.size();
+		columns.push_back(Field("key_metadata", KEY_METADATA, LogicalType::BLOB));
+	}
+	if (write_deletion_vectors) {
+		deletion_vector_index = columns.size();
+		columns.push_back(
+		    Struct("deletion_vector", DELETION_VECTOR,
+		           {Field("location", 155, LogicalType::VARCHAR), Field("offset", 144, LogicalType::BIGINT),
+		            Field("size_in_bytes", 145, LogicalType::BIGINT), Field("cardinality", 156, LogicalType::BIGINT),
+		            Field("key_metadata", 149, LogicalType::BLOB)}));
+	}
+	// Only the root writer includes this last column. Leaf entries are all DATA.
+	columns.push_back(Struct("manifest_info", MANIFEST_INFO, std::move(info_fields)));
+}
+
+array_ptr<const MultiFileColumnDefinition> ParquetManifestWriteSchema::Columns(ParquetManifestKind kind) const {
+	D_ASSERT(columns.back().GetIdentifierFieldId() == MANIFEST_INFO);
+	return {columns.data(), kind == ParquetManifestKind::ROOT ? columns.size() : columns.size() - 1};
+}
+
+vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
+                                                  const IcebergTrackedFileFields &file) const {
+	vector<Value> values {Value::INTEGER(content),
+	                      Value(),
+	                      Value(file.location),
+	                      Value(file.file_format),
+	                      Value::BIGINT(file.file_size_in_bytes),
+	                      Value::BIGINT(file.record_count),
+	                      file.spec_id ? Value::INTEGER(*file.spec_id) : Value(),
+	                      file.sort_order_id ? Value::INTEGER(*file.sort_order_id) : Value()};
+	values.resize(columns.size());
+	if (file.partition && partition_index.IsValid()) {
+		auto &column = columns[partition_index.GetIndex()];
+		vector<Value> tuple(column.children.size());
+		for (const auto &field : *file.partition) {
+			auto index = partition_fields.at(field.field_id);
+			auto &type = column.children[index].type;
+			// The Avro write path supplies a day transform as an epoch-day integer.
+			if (!field.value.IsNull() && type.id() == LogicalTypeId::DATE &&
+			    field.value.type().id() == LogicalTypeId::INTEGER) {
+				tuple[index] = Value::DATE(date_t(field.value.GetValue<int32_t>()));
+			} else {
+				tuple[index] = field.value;
+			}
+		}
+		values[partition_index.GetIndex()] = Value::STRUCT(column.type, std::move(tuple));
+	}
+	return values;
+}
+
+void ParquetManifestWriteSchema::SetDeletionVector(vector<Value> &row, const IcebergDeletionVectorRef &dv) const {
+	auto index = deletion_vector_index.GetIndex();
+	auto key =
+	    dv.key_metadata ? Value::BLOB(dv.key_metadata->data(), dv.key_metadata->size()) : Value(LogicalType::BLOB);
+	row[index] = Value::STRUCT(columns[index].type,
+	                           {Value(dv.location), Value::BIGINT(dv.offset), Value::BIGINT(dv.size_in_bytes),
+	                            Value::BIGINT(dv.cardinality), std::move(key)});
+}
+
+void ParquetManifestWriteSchema::ClearTightStats(vector<Value> &row) const {
+	if (tight_stats_index.IsValid()) {
+		row[tight_stats_index.GetIndex()] = Value::BOOLEAN(false);
+	}
+}
+
+vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
+                                                  const IcebergTrackedDataFile &file) const {
+	auto row = FileRow(content, static_cast<const IcebergTrackedFileFields &>(file));
+	if (file.deletion_vector) {
+		SetDeletionVector(row, *file.deletion_vector);
+	}
+	return row;
+}
+
+void ParquetManifestWriteSchema::CopyParentFields(vector<Value> &row, DataChunk &chunk, idx_t i) const {
+	for (auto &column : copied_columns) {
+		row[column.second] = chunk.GetValue(column.first, i);
+	}
+	if (parent_info.IsValid()) {
+		auto value = chunk.GetValue(parent_info.GetIndex(), i);
+		if (!value.IsNull()) {
+			vector<Value> fields(columns.back().children.size());
+			auto &source = StructValue::GetChildren(value);
+			for (idx_t j = 0; j < source.size(); j++) {
+				fields[parent_info_indexes[j]] = source[j];
+			}
+			row.back() = Value::STRUCT(columns.back().type, std::move(fields));
+		}
+	}
+}
+
+vector<Value> ParquetManifestWriteSchema::NewManifestRow(TrackedFileContent content, const IcebergManifestRef &ref,
+                                                         int32_t format_version, const Value &key_metadata) const {
+	auto row = FileRow(content, ref);
+	SetManifestInfo(row, ref.manifest_info, format_version);
+	if (!key_metadata.IsNull()) {
+		row[key_index.GetIndex()] = key_metadata;
+	}
+	return row;
+}
+
+void ParquetManifestWriteSchema::SetManifestInfo(vector<Value> &row, const IcebergManifestInfo &info,
+                                                 int32_t format_version) const {
+	vector<Value> fields {Value::INTEGER(format_version),
+	                      Value::INTEGER(info.added_files_count),
+	                      Value::INTEGER(info.existing_files_count),
+	                      Value::INTEGER(info.modified_files_count),
+	                      Value::INTEGER(info.deleted_files_count),
+	                      Value::INTEGER(info.replaced_files_count),
+	                      Value::BIGINT(info.added_rows_count),
+	                      Value::BIGINT(info.existing_rows_count),
+	                      Value::BIGINT(info.modified_rows_count),
+	                      Value::BIGINT(info.deleted_rows_count),
+	                      Value::BIGINT(info.replaced_rows_count),
+	                      Value::BIGINT(info.min_sequence_number)};
+	if (info.dv) {
+		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*info.dv)));
+	}
+	if (!row.back().IsNull()) {
+		const auto &previous = StructValue::GetChildren(row.back());
+		fields.insert(fields.end(), previous.begin() + fields.size(), previous.end());
+	} else {
+		fields.resize(columns.back().children.size());
+	}
+	row.back() = Value::STRUCT(columns.back().type, std::move(fields));
+}
+
+ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &write, const string &path,
+                                             ParquetManifestKind kind)
+    : write(write), thread(write.context), execution(write.context, thread, nullptr) {
+	CopyInfo info;
+	child_list_t<Value> ids;
+	vector<Identifier> names;
+	vector<LogicalType> types;
+	for (const auto &field : write.schema.Columns(kind)) {
+		ids.emplace_back(field.name, FieldIds(field));
+		names.push_back(field.name);
+		types.push_back(field.type);
+	}
+	info.options["field_ids"].push_back(Value::STRUCT(std::move(ids)));
+	info.options["kv_metadata"].push_back(
+	    Value::STRUCT({{"schema-id", Value(std::to_string(write.schema.schema_id))},
+	                   {"format-version", Value(std::to_string(IcebergTrackedManifestHeader::FORMAT_VERSION))},
+	                   {"snapshot-id", Value(std::to_string(write.snapshot.snapshot_id))}}));
+	CopyFunctionBindInput input(info, write.copy.function_info);
+	bind = write.copy.copy_to_bind(write.context, input, names, types);
+	write.created_files.push_back(path);
+	global = write.copy.copy_to_initialize_global(write.context, *bind, path);
+	local = write.copy.copy_to_initialize_local(execution, *bind);
+	write.copy.copy_to_get_written_statistics(write.context, *bind, *global, stats);
+	output.Initialize(write.context, types);
+}
+
+void ParquetManifestWriter::Append(vector<Value> row, const IcebergTracking &tracking,
+                                   const optional<roaring::Roaring> &replaced_positions) {
+	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, replaced_positions);
+	auto index = output.size();
+	for (idx_t i = 0; i < output.ColumnCount(); i++) {
+		output.data[i].Append(row[i].DefaultCastAs(output.data[i].GetType()));
+	}
+	output.SetChildCardinality(index + 1);
+	if (output.size() == STANDARD_VECTOR_SIZE) {
+		Flush();
+	}
+}
+
+int64_t ParquetManifestWriter::Finish() {
+	Flush();
+	write.copy.copy_to_combine(execution, *bind, *global, *local);
+	write.copy.copy_to_finalize(write.context, *bind, *global);
+	return NumericCast<int64_t>(stats.file_size_bytes);
+}
+
+void ParquetManifestWriter::Flush() {
+	if (output.size()) {
+		write.copy.copy_to_sink(execution, *bind, *global, *local, output);
+		output.Reset();
+	}
+}
+
+} // namespace duckdb

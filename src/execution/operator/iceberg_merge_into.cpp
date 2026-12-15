@@ -17,7 +17,7 @@ namespace duckdb {
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                 LogicalMergeInto &op, PhysicalOperator &plan) {
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteEncryptionSupported();
+	table_entry.table_info.VerifyWriteSupported();
 	idx_t update_delete_count = 0;
 	for (auto &entry : op.actions) {
 		for (auto &action : entry.second) {

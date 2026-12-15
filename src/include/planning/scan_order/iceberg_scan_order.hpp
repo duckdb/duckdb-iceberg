@@ -1,6 +1,6 @@
 #pragma once
 
-#include "planning/metadata_io/manifest/bound_iceberg_manifest_entry.hpp"
+#include "planning/scan_plan/iceberg_resolved_data_file.hpp"
 
 namespace duckdb {
 
@@ -18,7 +18,7 @@ public:
 	bool IsPending() const;
 
 	void Apply(ClientContext &context, const IcebergTableSchema &schema, bool has_matching_delete_manifests,
-	           vector<BoundIcebergManifestEntry> &manifest_entries);
+	           vector<IcebergResolvedDataFile> &files);
 
 private:
 	unique_ptr<RowGroupOrderOptions> options;

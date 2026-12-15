@@ -1,6 +1,8 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
+#include "core/deletes/iceberg_delete_file.hpp"
 
 #include "common/iceberg_utils.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -8,23 +10,19 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
-#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include <condition_variable>
 
 namespace duckdb {
 
 struct IcebergManifestScanningState {
-	IcebergManifestScanningState(ClientContext &context, unique_ptr<AvroScan> scan,
-	                             vector<IcebergManifestListEntry> &list_entries,
-	                             TaskSchedulerType type = TaskSchedulerType::REGULAR)
-	    : context(context), executor(context, type), scan(std::move(scan)), list_entries(list_entries) {
+	IcebergManifestScanningState(ClientContext &context, unique_ptr<AvroScan> scan)
+	    : scan(std::move(scan)), executor(context, TaskSchedulerType::ASYNC) {
 	}
 
-	ClientContext &context;
-	TaskExecutor executor;
 	unique_ptr<AvroScan> scan;
-	vector<IcebergManifestListEntry> &list_entries;
+	TaskExecutor executor;
 };
 
 struct IcebergDeleteManifestLoadState {
@@ -42,10 +40,10 @@ struct IcebergDeleteManifestLoadState {
 
 namespace {
 
-class ManifestReadTask : public BaseExecutorTask {
+class AvroManifestReadTask : public ManifestReadTask {
 public:
-	ManifestReadTask(IcebergManifestScanningState &state)
-	    : BaseExecutorTask(state.executor), context(state.context), reader(*state.scan) {
+	AvroManifestReadTask(TaskExecutor &executor, AvroScan &scan, optional_ptr<ManifestEntryReadState> batches = nullptr)
+	    : ManifestReadTask(executor, batches), context(scan.context), reader(scan) {
 	}
 
 	//! Read one manifest chunk per step. The wrapper loops this while draining and yields between steps.
@@ -79,7 +77,9 @@ void IcebergManifestStore::LoadManifestList() {
 	}
 
 	auto &snapshot_info = context.snapshot;
-	if (snapshot_info.snapshot) {
+	if (snapshot_info.HasRootManifest()) {
+		LoadRootManifest(*snapshot_info.snapshot->root_manifest);
+	} else if (snapshot_info.snapshot) {
 		auto &iceberg_path = context.path;
 		auto &snapshot = *snapshot_info.snapshot;
 		auto &metadata = context.metadata;
@@ -115,7 +115,9 @@ void IcebergManifestStore::LoadManifestList() {
 				committed_delete_manifests.push_back(std::move(manifest_list_entry));
 			}
 		}
+	}
 
+	if (!committed_data_manifests.empty()) {
 		auto &data_manifests = committed_data_manifests;
 		eagerly_loaded_data_manifests.resize(data_manifests.size(), false);
 		vector<idx_t> manifests_to_eagerly_load;
@@ -136,27 +138,28 @@ void IcebergManifestStore::LoadManifestList() {
 				continue;
 			}
 
-			auto &counts = manifest.counts;
-			if (!counts || !counts->FilesComplete()) {
+			auto &file = list_entry.GetFile();
+			auto count = file.DeclaredEntryCount();
+			if (!count) {
 				manifests_to_eagerly_load.push_back(manifest_idx);
 				continue;
 			}
 
-			idx_t reserve_size =
-			    *counts->existing_files_count + *counts->added_files_count + *counts->deleted_files_count;
-			//! Every entry takes at least one byte of the manifest: counts beyond its length cannot be reserved
-			//! exactly, so load the manifest eagerly like one without counts
-			auto manifest_length = list_entry.GetFile().manifest_length;
-			if (manifest_length > 0 && reserve_size > static_cast<idx_t>(manifest_length)) {
+			idx_t reserve_size = *count;
+			// Legacy manifest-list counts can be unreliable. A root declares the physical record count,
+			// which the Avro reader checks against the decoded entries.
+			auto manifest_length = file.manifest_length;
+			if (!file.root_reference && manifest_length > 0 && reserve_size > static_cast<idx_t>(manifest_length)) {
 				manifests_to_eagerly_load.push_back(manifest_idx);
 				continue;
 			}
 			if (reserve_size > max_reserved_entries) {
 				throw InvalidConfigurationException(
-				    "Manifest '%s' declares %llu entries in the manifest list, which exceeds the current limit of %llu "
+				    "Manifest '%s' declares %llu entries in the %s, which exceeds the current limit of %llu "
 				    "entries reserved per manifest. Raise the limit with SET %s (the maximum is %llu)",
-				    list_entry.GetFile().manifest_path, reserve_size, max_reserved_entries,
-				    MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE, MAX_MAX_RESERVED_MANIFEST_ENTRIES);
+				    file.manifest_path, reserve_size, file.root_reference ? "root manifest" : "manifest list",
+				    max_reserved_entries, MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE,
+				    MAX_MAX_RESERVED_MANIFEST_ENTRIES);
 			}
 			// Reserve only selected cache misses, immediately before their Avro scan.
 		}
@@ -182,6 +185,15 @@ void IcebergManifestStore::LoadManifestList() {
 		auto sequence_number = context.transaction_data->scan_sequence_number;
 		for (auto &alter_p : context.transaction_data->alters) {
 			for (const auto &pending_manifest : alter_p.get().GetPendingManifests()) {
+				const auto &metadata = pending_manifest.GetMetadata();
+				if (metadata.format_version >= 4 && metadata.content == IcebergManifestContentType::DELETE) {
+					for (const auto &entry : pending_manifest.GetEntries()) {
+						const auto &file = entry.data_file;
+						pending_deletion_vectors[IcebergUtils::DeletePathKey(*file.referenced_data_file)] =
+						    make_shared_ptr<IcebergDeleteFile>(file);
+					}
+					continue;
+				}
 				auto manifest_list_entry =
 				    pending_manifest.CreateScanEntry(context.context, context.metadata, sequence_number);
 				auto content = pending_manifest.GetMetadata().content;
@@ -210,20 +222,56 @@ void IcebergManifestStore::LoadManifestList() {
 	manifest_list_loaded = true;
 	DUCKDB_LOG(context.context, IcebergLogType,
 	           "Iceberg metadata phase=manifest_list_loaded data_manifests=%llu delete_manifests=%llu",
-	           committed_data_manifests.size() + transaction_data_manifests.size(),
+	           committed_data_manifests.size() + leaf_manifests.size() + transaction_data_manifests.size(),
 	           committed_delete_manifests.size() + transaction_delete_manifests.size());
 }
 
 void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_manifests, idx_t filter_count) {
-	if (data_manifest_scan_started) {
+	const bool first_scan = !data_executor;
+	if (first_scan) {
+		data_executor = make_uniq<TaskExecutor>(context.context);
+		scheduled_data_manifests.resize(matching_manifests.size(), false);
+		if (root_manifest) {
+			auto first_parquet_index = committed_data_manifests.size() + transaction_data_manifests.size();
+			read_state.InitializeParquetManifests(first_parquet_index, 1 + leaf_manifests.size());
+			read_state.PushParquetFiles(0, std::move(root_data_files));
+		}
+	}
+	if (data_executor->HasError()) {
+		data_executor->ThrowError();
+	}
+	// Batches remain available to all views. Schedule a source once, when the first view selects it.
+	vector<bool> to_read(matching_manifests.size(), false);
+	idx_t new_sources = 0;
+	for (idx_t i = 0; i < matching_manifests.size(); i++) {
+		if (matching_manifests[i] && !scheduled_data_manifests[i]) {
+			to_read[i] = true;
+			scheduled_data_manifests[i] = true;
+			new_sources++;
+		}
+	}
+	if (!first_scan && !new_sources) {
 		return;
 	}
-	data_manifest_scan_started = true;
+	try {
+		ScheduleDataManifests(to_read);
+	} catch (std::exception &ex) {
+		// A cache hit may already have published a batch before another manifest failed to bind or schedule.
+		data_executor->PushTaskError(ex);
+		throw;
+	}
+	const idx_t root_slot = root_manifest ? 1 : 0;
+	DUCKDB_LOG(context.context, IcebergLogType,
+	           "Iceberg metadata phase=data_manifest_scan_started selected_data_manifests=%llu "
+	           "total_data_manifests=%llu filters=%llu",
+	           new_sources - (first_scan ? root_slot : 0), matching_manifests.size() - root_slot, filter_count);
+}
 
+void IcebergManifestStore::ScheduleDataManifests(const vector<bool> &to_read) {
 	const auto committed_manifest_count = committed_data_manifests.size();
 	vector<idx_t> selected_committed_manifests;
 	for (idx_t manifest_idx = 0; manifest_idx < committed_manifest_count; manifest_idx++) {
-		if (!matching_manifests[manifest_idx]) {
+		if (!to_read[manifest_idx]) {
 			continue;
 		}
 		if (eagerly_loaded_data_manifests[manifest_idx]) {
@@ -236,7 +284,7 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 
 	for (idx_t transaction_idx = 0; transaction_idx < transaction_data_manifests.size(); transaction_idx++) {
 		auto manifest_idx = committed_manifest_count + transaction_idx;
-		if (!matching_manifests[manifest_idx]) {
+		if (!to_read[manifest_idx]) {
 			continue;
 		}
 		auto &manifest = transaction_data_manifests[transaction_idx];
@@ -247,25 +295,26 @@ void IcebergManifestStore::StartDataManifestScan(const vector<bool> &matching_ma
 		auto data_scan = AvroScan::ScanManifest(context.snapshot, committed_data_manifests, context.options, context.fs,
 		                                        context.path, context.metadata, context.context, &read_state,
 		                                        selected_committed_manifests, context.file_secret);
-		data_manifest_read_state =
-		    make_uniq<IcebergManifestScanningState>(context.context, std::move(data_scan), committed_data_manifests);
+		data_avro_scans.push_back(std::move(data_scan));
 
-		auto &executor = data_manifest_read_state->executor;
 		auto &scheduler = TaskScheduler::GetScheduler(context.context);
 		auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), selected_committed_manifests.size());
+		vector<unique_ptr<BaseExecutorTask>> tasks;
 		for (idx_t i = 0; i < num_threads; i++) {
-			executor.ScheduleTask(make_uniq<ManifestReadTask>(*data_manifest_read_state));
+			tasks.push_back(make_uniq<AvroManifestReadTask>(*data_executor, *data_avro_scans.back(), read_state));
+		}
+		data_executor->ScheduleTasks(std::move(tasks));
+	}
+	const auto first_leaf_index = committed_manifest_count + transaction_data_manifests.size() + 1;
+	vector<idx_t> selected_leaves;
+	for (idx_t i = 0; i < leaf_manifests.size(); i++) {
+		if (to_read[first_leaf_index + i]) {
+			selected_leaves.push_back(i);
 		}
 	}
-
-	idx_t selected_manifest_count = 0;
-	for (auto matches : matching_manifests) {
-		selected_manifest_count += matches;
+	if (!selected_leaves.empty()) {
+		ScheduleLeafManifests(*data_executor, std::move(selected_leaves));
 	}
-	DUCKDB_LOG(context.context, IcebergLogType,
-	           "Iceberg metadata phase=data_manifest_scan_started selected_data_manifests=%llu "
-	           "total_data_manifests=%llu filters=%llu",
-	           selected_manifest_count, matching_manifests.size(), filter_count);
 }
 
 void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_indexes, idx_t filter_count) {
@@ -348,13 +397,12 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 				                                   context.file_secret);
 				// The regular threads are inside the scan and cannot take these reads, so queue them where the
 				// async threads take them as well.
-				new_load->scan_state = make_shared_ptr<IcebergManifestScanningState>(
-				    context.context, std::move(scan), new_load->manifests, TaskSchedulerType::ASYNC);
+				new_load->scan_state = make_shared_ptr<IcebergManifestScanningState>(context.context, std::move(scan));
 				auto &executor = new_load->scan_state->executor;
 				auto &scheduler = TaskScheduler::GetScheduler(context.context);
 				auto num_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), to_read.size());
 				for (idx_t i = 0; i < num_threads; i++) {
-					executor.ScheduleTask(make_uniq<ManifestReadTask>(*new_load->scan_state));
+					executor.ScheduleTask(make_uniq<AvroManifestReadTask>(executor, *new_load->scan_state->scan));
 				}
 				{
 					lock_guard<mutex> guard(new_load->lock);
@@ -376,7 +424,9 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 				if (manifest.parsed_manifest && manifest.parsed_manifest->DeleteIndex()) {
 					indexes.push_back(manifest.parsed_manifest->DeleteIndex());
 				} else {
-					auto &spec = context.metadata.partition_specs.at(manifest.GetManifest().partition_spec_id);
+					auto spec_id = manifest.GetRootReference() ? manifest.manifest_metadata->partition_spec_id
+					                                           : manifest.GetManifest().partition_spec_id;
+					auto &spec = context.metadata.partition_specs.at(spec_id);
 					indexes.push_back(make_shared_ptr<IcebergDeleteCandidateIndex>(
 					    context.context, manifest.TakeManifestEntries(), spec));
 					index_builds++;
@@ -452,36 +502,23 @@ bool IcebergManifestStore::DeleteFileIsInvalidated(const IcebergFileIdentity &fi
 }
 
 bool IcebergManifestStore::TryGetNextBatch(IcebergDataViewCursor &cursor) {
-	if (cursor.has_current_batch || read_state.TryReadBatch(cursor)) {
-		return true;
-	}
-	if (!data_manifest_read_state) {
-		return false;
-	}
-	auto &scheduler = TaskScheduler::GetScheduler(context.context);
-	auto &executor = data_manifest_read_state->executor;
-	shared_ptr<Task> task_to_execute;
-	if (executor.GetTask(task_to_execute)) {
-		auto res = task_to_execute->Execute(TaskExecutionMode::PROCESS_PARTIAL);
-		if (res == TaskExecutionResult::TASK_NOT_FINISHED) {
-			auto &token = *task_to_execute->token;
-			scheduler.ScheduleTask(token, std::move(task_to_execute));
-		}
-		if (read_state.TryReadBatch(cursor)) {
-			return true;
-		}
-	}
-	//! The executor tracks completion and errors; a finished task can be destroyed after the scan state.
-	executor.WorkOnTasks();
-	data_manifest_read_state->scan->Complete();
 	return read_state.TryReadBatch(cursor);
 }
 
-void IcebergManifestStore::FinishScanTasks() {
-	if (data_manifest_read_state) {
-		data_manifest_read_state->executor.WorkOnTasks();
-		data_manifest_read_state->scan->Complete();
+bool IcebergManifestStore::WaitForDataFileBatch(idx_t batch_idx) {
+	return read_state.WaitForBatch(batch_idx, *data_executor, TaskScheduler::GetScheduler(context.context));
+}
+
+bool IcebergManifestStore::TryFinishScanTasks() {
+	// Another view may have scheduled new readers since WaitForDataFileBatch released the queue lock.
+	if (read_state.HasActiveReaders()) {
+		return false;
 	}
+	for (auto &scan : data_avro_scans) {
+		scan->Complete();
+	}
+	data_avro_scans.clear();
+	return true;
 }
 
 const vector<IcebergManifestListEntry> &IcebergManifestStore::DataManifests() {
@@ -493,20 +530,23 @@ const vector<IcebergManifestListEntry> &IcebergManifestStore::DeleteManifests() 
 }
 
 IcebergManifestStore::~IcebergManifestStore() {
-	if (data_manifest_read_state) {
+	if (!data_executor) {
+		return;
+	}
+	if (!data_avro_scans.empty() && leaf_manifests.empty()) {
 		try {
-			data_manifest_read_state->executor.WorkOnTasks();
-			// LIMIT may stop consuming batches early. The existing drain still finishes
-			// the selected manifests; publish only if all readers succeeded and the
-			// context was not interrupted.
-			data_manifest_read_state->scan->Complete();
+			// An early LIMIT still finishes selected Avro reads for the manifest cache.
+			data_executor->WorkOnTasks();
+			for (auto &scan : data_avro_scans) {
+				scan->Complete();
+			}
 		} catch (...) {
-			//! WorkOnTasks rethrows errors pushed by the manifest-read tasks. Destructors are implicitly
-			//! noexcept (and this one can run while another exception is already unwinding), so letting the
-			//! error escape calls std::terminate and aborts the whole process. Errors are still surfaced on
-			//! the regular scan path (TryGetNextBatch/FinishScanTasks); here they can only be swallowed.
+			// The scan path propagates worker errors. Destruction can run during unwinding.
 		}
 	}
+	data_executor->CancelAndDrain();
+	// A worker is counted as finished just before the scheduler releases its reader and scan handles.
+	read_state.WaitForReaders();
 }
 
 vector<reference<const IcebergManifestListEntry>> IcebergManifestStore::TransactionDataManifests() const {

@@ -79,9 +79,14 @@ IcebergScanPlanProvider &IcebergScanPlanState::GetScanPlanProvider(const Iceberg
 	if (!scan_plan_provider) {
 		FreezeConfiguration();
 		auto &scan_info = *configuration.scan_info;
+		// For path scans, relocation uses the table directory resolved from the caller's input.
+		auto &table_base = configuration.options.allow_moved_paths && !configuration.table
+		                       ? scan_info.metadata_path
+		                       : scan_info.metadata.GetLocation();
 		IcebergScanPlanContext plan_context {context,
 		                                     fs,
-		                                     configuration.path,
+		                                     scan_info.snapshot_info.HasRootManifest() ? table_base
+		                                                                               : configuration.path,
 		                                     configuration.options,
 		                                     scan_info.snapshot_info,
 		                                     scan_info.metadata,

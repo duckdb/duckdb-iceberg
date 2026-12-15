@@ -3,6 +3,7 @@ add_library(
   iceberg_client_scan_plan_provider.cpp
   iceberg_scan_plan_provider.cpp
   iceberg_manifest_store.cpp
+  iceberg_root_manifest_scan.cpp
   iceberg_scan_plan_state.cpp
   iceberg_scan_planner.cpp
   iceberg_scan_statistics.cpp

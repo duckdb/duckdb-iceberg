@@ -59,10 +59,7 @@ ServerSideScanPlanProvider::GetDeleteIndexes(const vector<idx_t> &manifest_index
 }
 
 bool ServerSideScanPlanProvider::TryGetNextBatch(IcebergDataViewCursor &cursor) {
-	return cursor.has_current_batch || read_state.TryReadBatch(cursor);
-}
-
-void ServerSideScanPlanProvider::FinishScanTasks() {
+	return read_state.TryReadBatch(cursor);
 }
 
 bool ServerSideScanPlanProvider::DeleteFileAppliesToDataFile(const string &data_file_path,

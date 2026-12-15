@@ -93,9 +93,10 @@ shared_ptr<IcebergDeleteData> IcebergMultiFileList::GetExistingPositionalDeleteD
 }
 
 IcebergDeletePlan IcebergMultiFileList::ProcessDeletes(const IcebergFileScanTask &task) const {
-	IcebergDeleteExecutionContext execution {planner->GetContext(),  FileSystem::GetFileSystem(planner->GetContext()),
-	                                         planner->GetPath(),     planner->GetOptions(),
-	                                         planner->GetMetadata(), planner->GetFileSecret()};
+	IcebergDeleteExecutionContext execution {planner->GetContext(),    FileSystem::GetFileSystem(planner->GetContext()),
+	                                         planner->GetPath(),       planner->ShouldRelocateFiles(),
+	                                         planner->GetMetadata(),   planner->GetFileSecret(),
+	                                         task.qualify_delete_paths};
 	return delete_execution->ProcessDeletes(execution, task.original_file_path, task.delete_files);
 }
 
@@ -157,9 +158,7 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
 	for (const auto &filter : filters) {
 		combiner.AddFilter(filter->Copy());
 	}
-	vector<FilterPushdownResult> unused;
-	TableFilterSet filter_set;
-	combiner.GenerateTableScanFilters(filter_set, info.column_indexes, unused);
+	auto filter_set = IcebergTableFilters::GenerateTableScanFilters(combiner, info.column_indexes);
 	filter_set.Finalize();
 	if (filter_set.ColumnFilterCount() == 0) {
 		return nullptr;
@@ -190,9 +189,8 @@ vector<OpenFileInfo> IcebergMultiFileList::GetAllFiles() const {
 }
 
 FileExpandResult IcebergMultiFileList::GetExpandResult() const {
-	if (have_bound) {
-		GetFileInternal(1);
-	}
+	// DuckDB also asks the original list after a filtered view has started. Enumerating here would open
+	// manifests outside that view just to return the same expansion hint.
 	return FileExpandResult::MULTIPLE_FILES;
 }
 

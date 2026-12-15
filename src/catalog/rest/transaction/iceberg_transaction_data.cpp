@@ -67,6 +67,9 @@ static optional<int64_t> LoadExistingManifestList(ClientContext &context, const 
 		return {};
 	}
 	optional<int64_t> base_snapshot_id = current_snapshot->snapshot_id;
+	if (current_snapshot->root_manifest) {
+		return base_snapshot_id;
+	}
 
 	IcebergSnapshotScanInfo snapshot_info;
 	snapshot_info.snapshot = current_snapshot;
@@ -353,7 +356,8 @@ void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_pt
 }
 
 void IcebergTransactionData::AddDeleteSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+                                               IcebergManifestDeletes &&altered_manifests, bool merge_action,
+                                               unordered_set<string> updated_leaves) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);
 	VerifyNoSnapshotExpiration(updates, "Data changes");
@@ -362,6 +366,7 @@ void IcebergTransactionData::AddDeleteSnapshot(ClientContext &context, partition
 	CacheExistingManifestList(context, guard, table_metadata);
 
 	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, IcebergSnapshotOperationType::DELETE);
+	add_snapshot->updated_leaves = std::move(updated_leaves);
 	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
 	// make sure we are still inserting into the current schema
 	if (table_metadata.current_snapshot_id) {
