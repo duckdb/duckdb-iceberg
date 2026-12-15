@@ -4,9 +4,6 @@ import pytest
 
 from duckdb_unittest import DuckDBUnittestRunner
 
-SPARK_CATALOG = "demo"
-
-
 def _rows(spark_con, query):
     return sorted(tuple(row) for row in spark_con.sql(query).collect())
 
@@ -52,7 +49,7 @@ def test_spark_reads_and_fast_forwards_duckdb_refs(
         assert _rows(spark_con, f"SELECT id FROM {table}.tag_v1") == [(1,)]
         assert _rows(spark_con, f"SELECT id FROM {table}.branch_audit") == [(2,)]
 
-        result = spark_con.sql(f"CALL {SPARK_CATALOG}.system.fast_forward('{table}', 'main', 'audit')").collect()
+        result = spark_con.sql(f"CALL {spark_con.catalog.currentCatalog()}.system.fast_forward('{table}', 'main', 'audit')").collect()
         assert [(row.branch_updated, row.previous_ref, row.updated_ref) for row in result] == [
             ("main", first, audit.snapshot_id)
         ]
