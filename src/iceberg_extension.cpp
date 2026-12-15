@@ -178,7 +178,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    ENABLE_MULTI_FILE_SCAN_TASKS_CONFIG_VARIABLE,
-	    "Execute eligible delete-free iceberg_scan_tasks descriptor lists through one Parquet multi-file scan.",
+	    "Execute eligible iceberg_scan_tasks descriptor lists through one Parquet multi-file scan.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    ENABLE_SCAN_SERIALIZATION_CONFIG_VARIABLE,
