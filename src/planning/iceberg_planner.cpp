@@ -66,18 +66,23 @@ void IcebergPlannerRoutine::VisitScan(LogicalOperator &op, TableIndex delete_tar
 		return;
 	}
 	auto &iceberg_list = mfbd.file_list->Cast<IcebergMultiFileList>();
-	if (get.table_index == delete_target && iceberg_list.GetScanPlanner().GetMetadata().iceberg_version >= 4) {
-		iceberg_list.GetScanPlanner().RequireCompleteDeleteFiles();
+	auto &planner = iceberg_list.GetScanPlanner();
+	const auto format_version = planner.GetMetadata().iceberg_version;
+	if (format_version >= 3) {
+		planner.GetSchema().VerifyRowLineageRead(get.GetColumnIds());
+	}
+	if (get.table_index == delete_target && format_version >= 4) {
+		planner.RequireCompleteDeleteFiles();
 	}
 	// Server scan tasks provide the partition and delete-file metadata needed by writes.
 	// Real inherited sequence numbers still require manifest-based planning.
 	for (auto &column_id : get.GetColumnIds()) {
 		if (column_id.IsVirtualColumn() && column_id.GetPrimaryIndex() == COLUMN_IDENTIFIER_ROW_ID) {
-			iceberg_list.GetScanPlanner().RequireRowIds();
+			planner.RequireRowIds();
 		}
 		if (column_id.IsVirtualColumn() &&
 		    column_id.GetPrimaryIndex() == IcebergMultiFileReader::COLUMN_IDENTIFIER_LAST_SEQUENCE_NUMBER) {
-			iceberg_list.GetScanPlanner().DisableServerSidePlanning();
+			planner.DisableServerSidePlanning();
 			break;
 		}
 	}

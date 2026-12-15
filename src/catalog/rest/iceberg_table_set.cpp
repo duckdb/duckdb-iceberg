@@ -457,7 +457,9 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 		iceberg_transaction.TableCreatedInCatalog(id, created.initial);
 	}
 	auto &table_info = alter_update.CreateTable(id, IcebergTable(catalog, schema, table_name, created.initial));
-	if (auto cache = backend.GetTableCache()) {
+	// Only tables already published in the catalog (eager creates) are visible to other transactions before commit.
+	auto cache = backend.GetTableCache();
+	if (cache && created.exists_in_catalog) {
 		cache->OnTableCreated(id, created.initial);
 	}
 
