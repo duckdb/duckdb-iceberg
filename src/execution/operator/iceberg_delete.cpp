@@ -306,18 +306,6 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	return delete_file;
 }
 
-static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergDeleteData &delete_data,
-                                     idx_t format_version) {
-	for (auto &file : delete_data.source_files) {
-		// The colocated V4 vector includes all matching positions. Legacy position-delete files can stay
-		// in their original manifests, including files that also apply to other data files.
-		if (format_version >= 4 && !file.content_offset) {
-			continue;
-		}
-		out.InvalidateFile(file);
-	}
-}
-
 namespace {
 
 string DeleteFilePath(FileSystem &fs, const string &filename, const string &format) {
@@ -369,8 +357,11 @@ void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergD
 				result.updated_leaves.insert(*write.leaf_location);
 			}
 			if (write.superseded_deletes) {
-				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes,
-				                         op.table.table_info.GetMetadata().iceberg_version);
+				const auto &manifests = write.superseded_deletes->source_manifests;
+				result.updated_leaves.insert(manifests.begin(), manifests.end());
+				for (const auto &file : write.superseded_deletes->source_files) {
+					result.altered_manifests.InvalidateFile(file);
+				}
 			}
 			auto data_file_path = write.delete_file.data_file_path;
 			result.written_files.emplace(std::move(data_file_path), std::move(write.delete_file));
@@ -588,11 +579,6 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 		// A new vector must retain all positions already deleted from this data file.
 		result.superseded_deletes = multi_file_list->GetExistingPositionalDeleteData(filename);
 		if (result.superseded_deletes) {
-			if (format_version >= 4 && !target.has_colocated_dv &&
-			    result.superseded_deletes->type == IcebergDeleteType::DELETION_VECTOR) {
-				throw NotImplementedException(
-				    "V4 DELETE cannot retire a deletion vector from a legacy delete manifest");
-			}
 			result.superseded_deletes->ToSet(sorted_deletes);
 		}
 	}

@@ -2,6 +2,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
@@ -57,6 +58,34 @@ IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContex
 
 namespace {
 
+void MarkManifestModified(IcebergManifestRef &ref, const IcebergSnapshot &snapshot, int64_t min_sequence,
+                          IcebergTrackingStatus status, roaring::Roaring positions) {
+	auto &info = ref.manifest_info;
+	if (!info.dv) {
+		info.dv.emplace();
+	}
+	*info.dv |= positions;
+	info.min_sequence_number = min_sequence;
+	ref.tracking.status = IcebergTrackingStatus::MODIFIED;
+	ref.tracking.modified_snapshot_id = snapshot.snapshot_id;
+	if (status == IcebergTrackingStatus::DELETED) {
+		ref.tracking.deleted_positions = std::move(positions);
+		ref.tracking.replaced_positions.reset();
+	} else {
+		D_ASSERT(status == IcebergTrackingStatus::REPLACED);
+		ref.tracking.deleted_positions.reset();
+		ref.tracking.replaced_positions = std::move(positions);
+	}
+}
+
+IcebergManifestListEntry ReadAvroManifest(const ParquetManifestWriteContext &write, const IcebergManifestRef &ref,
+                                          IcebergManifestContentType content) {
+	auto descriptor = IcebergManifestFile::FromRootReference(write.metadata.location, write.metadata,
+	                                                         make_shared_ptr<IcebergManifestRef>(ref), content);
+	return manifest_file::ManifestReader::ReadManifest(descriptor, write.metadata,
+	                                                   {&write.snapshot, write.schema.schema_id}, write.context);
+}
+
 // Both kinds of immutable manifest use the same physical positions, tracking counts and replacement leaf.
 class LeafReplacements {
 public:
@@ -96,16 +125,7 @@ public:
 		if (modified.empty()) {
 			return nullopt;
 		}
-		auto &info = ref.manifest_info;
-		if (!info.dv) {
-			info.dv.emplace();
-		}
-		*info.dv |= replaced;
-		info.min_sequence_number = min_sequence;
-		ref.tracking.status = IcebergTrackingStatus::MODIFIED;
-		ref.tracking.modified_snapshot_id = write.snapshot.snapshot_id;
-		ref.tracking.deleted_positions.reset();
-		ref.tracking.replaced_positions = std::move(replaced);
+		MarkManifestModified(ref, write.snapshot, min_sequence, IcebergTrackingStatus::REPLACED, std::move(replaced));
 		return WriteIcebergLeafManifest(write, {modified.data(), modified.size()}, *write.snapshot.first_row_id);
 	}
 
@@ -120,11 +140,7 @@ private:
 
 optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWriteContext &write,
                                                         IcebergDataManifestRef &ref) {
-	auto descriptor = IcebergManifestFile::FromRootReference(write.metadata.location, write.metadata,
-	                                                         make_shared_ptr<IcebergManifestRef>(ref),
-	                                                         IcebergManifestContentType::DATA);
-	auto manifest = manifest_file::ManifestReader::ReadManifest(
-	    descriptor, write.metadata, {&write.snapshot, write.schema.schema_id}, write.context);
+	auto manifest = ReadAvroManifest(write, ref, IcebergManifestContentType::DATA);
 	auto &spec = write.metadata.partition_specs.at(manifest.manifest_metadata->partition_spec_id);
 	// Avro bounds are binary and refer to the original file. The replacement omits optional content stats.
 	ParquetManifestWriteOptions options;
@@ -150,7 +166,7 @@ optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWri
 		}
 		// The three Avro status codes have the same meaning in V4. Preserve nulls for inheritance.
 		file.tracking.status = static_cast<IcebergTrackingStatus>(entry.status);
-		file.tracking.snapshot_id = entry.GetSnapshotId(descriptor);
+		file.tracking.snapshot_id = entry.GetSnapshotId(manifest.GetFile());
 		file.tracking.sequence_number = entry.ExplicitSequenceNumber();
 		file.tracking.file_sequence_number = entry.ExplicitFileSequenceNumber();
 		if (data.HasFirstRowId()) {
@@ -176,6 +192,43 @@ optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWri
 }
 
 } // namespace
+
+bool UpdateIcebergDeleteManifest(const ParquetManifestWriteContext &write, IcebergDeleteManifestRef &ref) {
+	auto &info = ref.manifest_info;
+	if (write.delta.superseded_files.empty() || (!info.added_files_count && !info.existing_files_count)) {
+		return false;
+	}
+	auto manifest = ReadAvroManifest(write, ref, IcebergManifestContentType::DELETE);
+	auto min_sequence = *write.snapshot.sequence_number;
+	roaring::Roaring deleted;
+	const auto &entries = manifest.GetManifestEntries();
+	for (idx_t position = 0; position < entries.size(); position++) {
+		write.context.InterruptCheck();
+		const auto &entry = entries[position];
+		if (entry.status == IcebergManifestEntryStatusType::DELETED || info.IsMasked(position)) {
+			continue;
+		}
+		const auto &file = entry.data_file;
+		if (file.content != IcebergManifestEntryContentType::POSITION_DELETES ||
+		    !write.delta.superseded_files.erase({IcebergUtils::DeletePathKey(file.file_path), file.content_offset})) {
+			min_sequence = MinValue(min_sequence, entry.GetSequenceNumber(manifest.GetManifest()));
+			continue;
+		}
+		if (position >= MUMBLING_MAX_POSITIONS) {
+			throw InvalidConfigurationException("Cannot mask entry %llu of delete manifest '%s'", position,
+			                                    ref.location);
+		}
+		deleted.add(NumericCast<uint32_t>(position));
+		info.CountEntry(static_cast<IcebergTrackingStatus>(entry.status), file.record_count, true);
+		info.CountEntry(IcebergTrackingStatus::DELETED, file.record_count);
+		write.snapshot.metrics.RemoveManifestEntry(entry);
+	}
+	if (deleted.isEmpty()) {
+		return false;
+	}
+	MarkManifestModified(ref, write.snapshot, min_sequence, IcebergTrackingStatus::DELETED, std::move(deleted));
+	return true;
+}
 
 optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
                                                            IcebergDataManifestRef &ref) {

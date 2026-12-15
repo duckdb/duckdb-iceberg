@@ -128,26 +128,39 @@ COMMIT;
 
 endloop
 
-# A legacy DV on one file does not block deleting rows from its sibling in the same Avro manifest.
+# Two legacy vectors share a Puffin file. The first V4 DELETE targets a third data file.
 statement ok
-CREATE TABLE my_datalake.default.legacy_dv (id INT, p INT) PARTITIONED BY (p) WITH ('format-version'=3);
+CREATE TABLE my_datalake.default.legacy_dv (id INT, p INT) PARTITIONED BY (p)
+WITH ('format-version'=2, 'write.delete.isolation-level'='snapshot');
 
 statement ok
-INSERT INTO my_datalake.default.legacy_dv VALUES (1, 1), (2, 1), (3, 2), (4, 2);
+INSERT INTO my_datalake.default.legacy_dv VALUES (-1, 1), (2, 1), (-3, 2), (3, 2), (4, 2), (-2, 3), (6, 3), (7, 3);
 
 statement ok
-DELETE FROM my_datalake.default.legacy_dv WHERE id=1;
+DELETE FROM my_datalake.default.legacy_dv WHERE id=-3;
+
+statement ok
+ALTER TABLE my_datalake.default.legacy_dv SET ('format-version'=3);
+
+statement ok
+DELETE FROM my_datalake.default.legacy_dv WHERE id IN (-1, -2);
+
+query II
+SELECT count(DISTINCT file_path), count(DISTINCT content_offset) FROM iceberg_files(my_datalake.default.legacy_dv)
+WHERE content=1 AND lower(file_format)='puffin';
+----
+1	2
 
 statement ok
 ALTER TABLE my_datalake.default.legacy_dv SET ('format-version'=4);
 
 query I
-DELETE FROM my_datalake.default.legacy_dv WHERE id IN (1, 3);
+DELETE FROM my_datalake.default.legacy_dv WHERE id IN (-1, 3);
 ----
 1
 
-# Another writer supplies accurate bounds for the deleted row (id=1). A read of id=2 can prune that
-# delete manifest, but a writer replacing the vector must still discover it.
+# Model a V4 writer that kept the V2 position-delete file live alongside the colocated vector.
+# The delete manifest bounds exclude the next DELETE predicate, but it must still discover both sources.
 statement ok
 BEGIN;
 
@@ -158,13 +171,16 @@ statement ok
 SET VARIABLE parent = (SELECT (metadata.snapshots::JSON[])[-1] FROM iceberg_load_table_response(my_datalake.default.legacy_dv));
 
 statement ok
-COPY (SELECT content_type, struct_update(tracking, status:=0, replaced_positions:=NULL::BLOB) AS tracking,
-	location, file_format, file_size_in_bytes, record_count, spec_id, manifest_info,
-	CASE WHEN content_type=4 THEN {'id': {'lo':1, 'hi':1}} END AS content_stats
+COPY (SELECT content_type, struct_update(tracking, status:=0, deleted_positions:=NULL::BLOB, replaced_positions:=NULL::BLOB) AS tracking,
+	location, file_format, file_size_in_bytes, record_count, spec_id,
+	CASE WHEN content_type=4 AND record_count=1 THEN struct_update(manifest_info, dv:=NULL::BLOB,
+		added_files_count:=1, added_rows_count:=1::BIGINT, deleted_files_count:=0, deleted_rows_count:=0::BIGINT,
+		min_sequence_number:=tracking.sequence_number) ELSE manifest_info END AS manifest_info,
+	CASE WHEN content_type=4 THEN {'id': {'lo':-3, 'hi':-1}} END AS content_stats
 	FROM read_parquet(getvariable('base') || '/' || (getvariable('parent')->>'root-manifest')))
 TO (getvariable('base') || '/metadata/with-delete-bounds.parquet') (KV_METADATA {'schema-id':'0','format-version':'4'},
 	FIELD_IDS {content_type:134, location:100, file_format:101, file_size_in_bytes:104, record_count:103, spec_id:141,
-	tracking:{__duckdb_field_id:147,status:0,snapshot_id:1,modified_snapshot_id:5,sequence_number:3,file_sequence_number:4,first_row_id:142,replaced_positions:7,snapshot_timestamp:8},
+	tracking:{__duckdb_field_id:147,status:0,snapshot_id:1,modified_snapshot_id:5,sequence_number:3,file_sequence_number:4,first_row_id:142,deleted_positions:6,replaced_positions:7,snapshot_timestamp:8},
 	manifest_info:{__duckdb_field_id:150,format_version:521,added_files_count:504,existing_files_count:505,modified_files_count:525,deleted_files_count:506,
 	replaced_files_count:523,added_rows_count:512,existing_rows_count:513,modified_rows_count:526,deleted_rows_count:514,replaced_rows_count:524,min_sequence_number:516,dv:522},
 	content_stats:{__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202}}});
@@ -179,9 +195,9 @@ query I
 SELECT status FROM iceberg_test_catalog_request('POST','/v1/namespaces/default/tables/legacy_dv',
 	json_object('requirements', [], 'updates', [
 		json_object('action','add-snapshot','snapshot', json_object(
-			'snapshot-id',444,'parent-snapshot-id',getvariable('parent')->'snapshot-id','sequence-number',4,
+			'snapshot-id',444,'parent-snapshot-id',getvariable('parent')->'snapshot-id','sequence-number',5,
 			'timestamp-ms',epoch_ms(current_timestamp),'root-manifest','metadata/with-delete-bounds.parquet',
-			'root-size-in-bytes',getvariable('root_size'),'schema-id',0,'first-row-id',4,'added-rows',0,
+			'root-size-in-bytes',getvariable('root_size'),'schema-id',0,'first-row-id',8,'added-rows',0,
 			'summary',json_object('operation','replace'))),
 		json_object('action','set-snapshot-ref','ref-name','main','type','branch','snapshot-id',444)]));
 ----
@@ -193,16 +209,85 @@ PREPARE mixed_delete AS DELETE FROM my_datalake.default.legacy_dv WHERE id IN (2
 statement ok
 BEGIN;
 
-statement error
+query I
 EXECUTE mixed_delete;
 ----
-Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
+2
 
 statement ok
-ROLLBACK;
+COMMIT;
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.legacy_dv;
+----
+[6, 7]
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.legacy_dv AT (VERSION => 444);
+----
+[2, 4, 6, 7]
+
+# Retry over an append while retiring the second blob. The appended match belongs to a different data file.
+statement ok writer
+BEGIN;
+
+query I writer
+DELETE FROM my_datalake.default.legacy_dv WHERE id=6;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.legacy_dv VALUES (6, 4);
+
+statement ok writer
+COMMIT;
 
 query II
-SELECT list(id ORDER BY id), (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.legacy_dv'))
-FROM my_datalake.default.legacy_dv;
+SELECT id, p FROM my_datalake.default.legacy_dv ORDER BY id;
 ----
-[2, 4]	4
+6	4
+7	3
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE commits = (SELECT list(s ORDER BY (s->>'sequence-number')::BIGINT)
+	FROM iceberg_load_table_response(my_datalake.default.legacy_dv), unnest(metadata.snapshots::JSON[]) t(s)
+	WHERE (s->>'sequence-number')::BIGINT>5 AND s->'summary'->>'operation'='delete');
+
+foreach n 1 2
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || (getvariable('commits')[{n}]->>'root-manifest')
+	FROM iceberg_load_table_response(my_datalake.default.legacy_dv));
+
+query IIIIII
+SELECT tracking.status, tracking.modified_snapshot_id=(getvariable('commits')[{n}]->>'snapshot-id')::BIGINT,
+	tracking.replaced_positions IS NULL, manifest_info.added_files_count=2-{n}, manifest_info.deleted_files_count={n},
+	manifest_info.deleted_rows_count={n} FROM read_parquet(getvariable('root')) WHERE content_type=4 AND record_count=2;
+----
+4	true	true	true	true	true
+
+statement ok
+SET VARIABLE masks_{n} = (SELECT [manifest_info.dv, tracking.deleted_positions] FROM read_parquet(getvariable('root')) WHERE content_type=4 AND record_count=2);
+
+endloop
+
+query IIII
+SELECT getvariable('masks_1')[1]=getvariable('masks_1')[2],
+	(SELECT list(position ORDER BY position) FROM read_mumbling(getvariable('masks_2')[1])),
+	(SELECT count(*) FROM read_mumbling(getvariable('masks_2')[2])),
+	(SELECT count(*) FROM read_mumbling(getvariable('masks_1')[2]) JOIN read_mumbling(getvariable('masks_2')[2]) USING (position));
+----
+true	[0, 1]	1	0
+
+query IIII rowsort
+SELECT s->'summary'->>'added-dvs', s->'summary'->>'removed-dvs', s->'summary'->>'removed-position-delete-files', s->'summary'->>'removed-position-deletes'
+FROM unnest(getvariable('commits')) t(s);
+----
+1	1	0	1
+2	2	1	4
+
+statement ok
+COMMIT;

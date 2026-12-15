@@ -12,8 +12,34 @@ using namespace tracked_file;
 
 namespace {
 
-void CarryManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root, IcebergDataManifestRef &entry,
-                   vector<Value> row);
+template <class REF>
+void CarryManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root, REF &entry,
+                   vector<Value> row) {
+	const auto &delta = write.delta;
+	if (delta.updated_leaves && !delta.updated_leaves->count(entry.location)) {
+		root.Append(std::move(row), entry.tracking);
+		return;
+	}
+	bool modified = false;
+	if constexpr (REF::CONTENT == DATA_MANIFEST) {
+		if (!delta.deletion_vectors.empty()) {
+			auto replacement = UpdateIcebergLeafManifest(write, entry);
+			if (replacement) {
+				root.Append(
+				    write.schema.NewManifestRow(DATA_MANIFEST, *replacement, replacement->GetManifestFormatVersion()),
+				    replacement->tracking);
+				modified = true;
+			}
+		}
+	} else {
+		modified = UpdateIcebergDeleteManifest(write, entry);
+	}
+	if (modified) {
+		write.schema.SetManifestInfo(row, entry.manifest_info, entry.GetManifestFormatVersion());
+		write.schema.ClearTightStats(row);
+	}
+	root.Append(std::move(row), entry.tracking, modified ? &entry.tracking : nullptr);
+}
 
 template <class REF>
 void WriteLegacyManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root,
@@ -52,15 +78,11 @@ void WriteLegacyManifest(const ParquetManifestWriteContext &write, ParquetManife
 	info.deleted_rows_count = NumericCast<int64_t>(*counts.deleted_rows_count);
 	info.min_sequence_number = file.min_sequence_number.value_or(0);
 	auto row = write.schema.NewManifestRow(REF::CONTENT, ref, ref.GetManifestFormatVersion(), file.key_metadata);
-	if constexpr (REF::CONTENT == DATA_MANIFEST) {
-		if (!file.key_metadata.IsNull()) {
-			auto &key = StringValue::Get(file.key_metadata);
-			ref.key_metadata.emplace(key.begin(), key.end());
-		}
-		CarryManifest(write, root, ref, std::move(row));
-	} else {
-		root.Append(std::move(row), ref.tracking);
+	if (!file.key_metadata.IsNull()) {
+		auto &key = StringValue::Get(file.key_metadata);
+		ref.key_metadata.emplace(key.begin(), key.end());
 	}
+	CarryManifest(write, root, ref, std::move(row));
 }
 
 void FlushLeaves(const ParquetManifestWriteContext &write, ParquetManifestWriter &root,
@@ -86,24 +108,6 @@ void WriteDeleteEntry(const ParquetManifestWriteContext &write, ParquetManifestW
 		write.ModifyDataFile(tracking, row, *dv);
 	}
 	root.Append(std::move(row), tracking);
-}
-
-void CarryManifest(const ParquetManifestWriteContext &write, ParquetManifestWriter &root, IcebergDataManifestRef &entry,
-                   vector<Value> row) {
-	auto &delta = write.delta;
-	if (!delta.deletion_vectors.empty() && (!delta.updated_leaves || delta.updated_leaves->count(entry.location))) {
-		auto replacement_leaf = UpdateIcebergLeafManifest(write, entry);
-		if (replacement_leaf) {
-			root.Append(write.schema.NewManifestRow(DATA_MANIFEST, *replacement_leaf,
-			                                        replacement_leaf->GetManifestFormatVersion()),
-			            replacement_leaf->tracking);
-			write.schema.SetManifestInfo(row, entry.manifest_info, entry.GetManifestFormatVersion());
-			write.schema.ClearTightStats(row);
-			root.Append(std::move(row), entry.tracking, entry.tracking.replaced_positions);
-			return;
-		}
-	}
-	root.Append(std::move(row), entry.tracking);
 }
 
 } // namespace
@@ -133,7 +137,7 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 	ParquetManifestWriteOptions options;
 	options.has_legacy_manifests = !manifests.empty();
 	options.write_deletion_vectors = !delta.deletion_vectors.empty();
-	options.replace_leaf_entries =
+	options.write_manifest_masks =
 	    options.write_deletion_vectors && (!delta.updated_leaves || !delta.updated_leaves->empty());
 	ParquetManifestWriteSchema schema(context, metadata, snapshot.GetSchemaId(), parent_columns, options);
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -179,10 +183,8 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 						    } else {
 							    append_data(entry, std::move(row));
 						    }
-					    } else if constexpr (std::decay_t<decltype(entry)>::CONTENT == DATA_MANIFEST) {
-						    CarryManifest(write, root, entry, std::move(row));
 					    } else {
-						    root.Append(std::move(row), tracking);
+						    CarryManifest(write, root, entry, std::move(row));
 					    }
 				    },
 				    entries[i]);
@@ -201,7 +203,8 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 		                                    delta.deletion_vectors.begin()->first);
 	}
 	if (!delta.superseded_files.empty()) {
-		throw NotImplementedException("V4 DELETE cannot retire a deletion vector from a legacy delete manifest");
+		throw InvalidConfigurationException("V4 DELETE could not find a live entry for superseded delete file '%s'",
+		                                    delta.superseded_files.begin()->file_path);
 	}
 	for (const auto &file : files) {
 		append_data(file, schema.FileRow(DATA, file));

@@ -57,7 +57,7 @@ vector<Column> ManifestInfoFields() {
 }
 
 Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
-                    const optional<roaring::Roaring> &replaced_positions) {
+                    optional_ptr<const IcebergManifestTracking> changes) {
 	auto optional_long = [](const optional<int64_t> &value) {
 		return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
 	};
@@ -69,8 +69,12 @@ Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
 	                      optional_long(tracking.first_row_id),
 	                      tracking.snapshot_timestamp ? Value::TIMESTAMPTZ(*tracking.snapshot_timestamp)
 	                                                  : Value(LogicalType::TIMESTAMP_TZ)};
-	if (replaced_positions) {
-		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*replaced_positions)));
+	if (changes) {
+		auto bitmap = [](const optional<roaring::Roaring> &positions) {
+			return positions ? Value::BLOB_RAW(EncodeMumblingBitmap(*positions)) : Value(LogicalType::BLOB);
+		};
+		fields.push_back(bitmap(changes->deleted_positions));
+		fields.push_back(bitmap(changes->replaced_positions));
 	}
 	fields.resize(StructType::GetChildCount(type));
 	return Value::STRUCT(type, std::move(fields));
@@ -126,7 +130,8 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT),
 	    Field("snapshot_timestamp", SNAPSHOT_TIMESTAMP, LogicalType::TIMESTAMP_TZ)};
 	auto info_fields = ManifestInfoFields();
-	if (options.replace_leaf_entries) {
+	if (options.write_manifest_masks) {
+		tracking_fields.push_back(Field("deleted_positions", 6, LogicalType::BLOB));
 		tracking_fields.push_back(Field("replaced_positions", 7, LogicalType::BLOB));
 		info_fields.push_back(Field("dv", 522, LogicalType::BLOB));
 	}
@@ -372,8 +377,8 @@ ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &
 }
 
 void ParquetManifestWriter::Append(vector<Value> row, const IcebergTracking &tracking,
-                                   const optional<roaring::Roaring> &replaced_positions) {
-	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, replaced_positions);
+                                   optional_ptr<const IcebergManifestTracking> changes) {
+	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, changes);
 	auto index = output.size();
 	for (idx_t i = 0; i < output.ColumnCount(); i++) {
 		output.data[i].Append(row[i].DefaultCastAs(output.data[i].GetType()));

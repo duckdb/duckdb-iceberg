@@ -17,8 +17,6 @@ struct IcebergScanPlanContext;
 struct IcebergDeleteTarget {
 	IcebergPartition partition;
 	optional_ptr<const string> leaf_location;
-	//! Includes a V4 vector staged by an earlier statement in this transaction.
-	bool has_colocated_dv;
 };
 
 //! Scan identity and options, configured during binding and frozen before planning or view creation.

@@ -116,12 +116,15 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.del_serial;
 ----
 [1, 1, 2]
 
-# A leaf target can be deleted while carrying forward old Avro data and delete manifests.
+# Replay a V3 vector and its V4 replacement in one commit.
 statement ok
 CREATE TABLE my_datalake.default.del_upgrade (id INT) WITH ('format-version'=3);
 
 statement ok
-INSERT INTO my_datalake.default.del_upgrade VALUES (1), (2);
+INSERT INTO my_datalake.default.del_upgrade VALUES (1), (2), (10);
+
+statement ok
+BEGIN;
 
 statement ok
 DELETE FROM my_datalake.default.del_upgrade WHERE id=1;
@@ -129,30 +132,37 @@ DELETE FROM my_datalake.default.del_upgrade WHERE id=1;
 statement ok
 ALTER TABLE my_datalake.default.del_upgrade SET ('format-version'=4);
 
-statement error
-DELETE FROM my_datalake.default.del_upgrade WHERE id=2;
+query I
+DELETE FROM my_datalake.default.del_upgrade WHERE id=10;
 ----
-Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
+1
+
+statement ok
+COMMIT;
+
+query I
+SELECT list(id) FROM my_datalake.default.del_upgrade;
+----
+[2]
 
 statement ok
 SET iceberg_root_manifest_max_inlined_data_files = 0;
 
 statement ok
-INSERT INTO my_datalake.default.del_upgrade VALUES (3), (4);
+INSERT INTO my_datalake.default.del_upgrade VALUES (3), (4), (5);
 
 statement ok
 DELETE FROM my_datalake.default.del_upgrade WHERE id=3;
 
-statement error
-DELETE FROM my_datalake.default.del_upgrade WHERE id IN (2, 4);
+query I
+DELETE FROM my_datalake.default.del_upgrade WHERE id IN (2, 5);
 ----
-Not implemented Error: V4 DELETE cannot retire a deletion vector from a legacy delete manifest
+2
 
 query III
 SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_upgrade ORDER BY id;
 ----
-2	1	1
-4	3	3
+4	4	4
 
 statement ok
 BEGIN;
@@ -160,13 +170,13 @@ BEGIN;
 statement ok
 SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.del_upgrade));
 
-# Refusing the legacy vector leaves only the files from successful writes.
+# The mixed DELETE writes one Puffin file and a replacement leaf for each affected data manifest.
 query III
 SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.parquet')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
 ----
-2	2	4
+2	4	9
 
 statement ok
 COMMIT;
@@ -199,7 +209,7 @@ query II
 SELECT (SELECT count(*) FROM glob(getvariable('base') || '/data/*.puffin')),
 	(SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'));
 ----
-3	6
+5	11
 
 statement ok
 COMMIT;
