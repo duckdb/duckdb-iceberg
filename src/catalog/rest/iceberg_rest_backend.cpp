@@ -235,13 +235,6 @@ void IcebergRestBackend::Configure(ClientContext &context, const rest_api_object
 	capabilities.drop_namespace = endpoint_type == IcebergEndpointType::AWS_GLUE
 	                                  ? IcebergDropNamespaceMode::CASCADE_ONLY
 	                                  : IcebergDropNamespaceMode::RESTRICT;
-	// some catalogs reject the multi-table transactions/commit endpoint; DISABLE_MULTI_TABLE_COMMIT opts out of it
-	capabilities.atomic_multi_table_commit =
-	    !options.disable_multi_table_commit && supported_urls.count("POST /v1/{prefix}/transactions/commit");
-	//! A stage-created table is created by its first commit, a single-table request
-	capabilities.atomic_commit_with_creates = false;
-	//! Every namespace, view, drop and rename is its own request
-	capabilities.atomic_catalog_commit = false;
 	//! certain catalogs (S3 Tables) don't allow deletes and garbage-collect the files themselves
 	capabilities.delete_written_files = options.remove_files_on_delete;
 }
@@ -520,6 +513,63 @@ IcebergCreatedTable IcebergRestBackend::CreateTable(ClientContext &context, cons
 	// some catalogs fully initialize metadata during non-staged CREATE TABLE and reject follow-up metadata updates
 	created.add_create_updates = stage_create || !options.skip_create_table_metadata_updates;
 	return created;
+}
+
+bool IcebergRestBackend::CanUseMultiTableCommit(const IcebergCommitChanges &changes) const {
+	// A staged create must publish its assert-create requirement through the single-table endpoint.
+	return !changes.has_assert_create && !options.disable_multi_table_commit &&
+	       supported_urls.count("POST /v1/{prefix}/transactions/commit");
+}
+
+void IcebergRestBackend::ValidateCommit(const IcebergCommitChanges &changes,
+                                        optional<IcebergCatalogChange> addition) const {
+	idx_t table_requests = changes.table_change != IcebergTableChangeKind::NONE;
+	auto namespace_requests = changes.namespace_changes;
+	auto view_requests = changes.view_changes;
+	auto updated_tables = changes.updated_tables;
+	if (addition) {
+		switch (*addition) {
+		case IcebergCatalogChange::UPDATE_TABLE:
+			updated_tables++;
+			table_requests += changes.table_change != IcebergTableChangeKind::UPDATE;
+			break;
+		case IcebergCatalogChange::DROP_TABLE:
+		case IcebergCatalogChange::RENAME_TABLE:
+			table_requests++;
+			break;
+		case IcebergCatalogChange::NAMESPACE:
+			namespace_requests++;
+			break;
+		case IcebergCatalogChange::VIEW:
+			view_requests++;
+			break;
+		}
+	}
+	if (table_requests + namespace_requests + view_requests > 1) {
+		if (!addition) {
+			throw TransactionException("Iceberg %s cannot commit this transaction atomically because it has "
+			                           "multiple pending catalog write requests",
+			                           Name());
+		}
+		if (table_requests > 1) {
+			throw TransactionException("Iceberg %s cannot commit this transaction atomically because it mixes "
+			                           "table updates with rename/drop requests",
+			                           Name());
+		}
+		if (view_requests) {
+			throw TransactionException("Iceberg %s cannot commit view changes atomically with other catalog "
+			                           "changes. Run each view create or drop in a separate transaction",
+			                           Name());
+		}
+		throw TransactionException("Iceberg %s cannot commit this transaction atomically because the namespace "
+		                           "operation requires a separate REST request",
+		                           Name());
+	}
+	if (updated_tables > 1 && !CanUseMultiTableCommit(changes)) {
+		throw TransactionException("Iceberg %s cannot commit this transaction atomically because it would "
+		                           "require multiple table commit requests without atomic multi-table commit support",
+		                           Name());
+	}
 }
 
 void IcebergRestBackend::Commit(ClientContext &context, IcebergCommitPlan &plan) {

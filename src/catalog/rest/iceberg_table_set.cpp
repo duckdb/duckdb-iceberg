@@ -375,7 +375,6 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
                                               IcebergSchemaEntry &schema, CreateTableInfo &info) {
 	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
 	auto &backend = catalog.GetBackend();
-	// An eager create publishes the table immediately. Validate the write set before issuing the request.
 	auto &alter_update = iceberg_transaction.GetOrCreateAlter();
 
 	auto binder = Binder::CreateBinder(context);
@@ -451,6 +450,8 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 	};
 
 	auto id = schema.GetEntryId(table_name);
+	// An eager create can publish immediately. Check the additional table before calling the backend.
+	iceberg_transaction.ValidateCommit(IcebergCatalogChange::UPDATE_TABLE);
 	auto created = backend.CreateTable(context, id, new_table);
 
 	if (created.exists_in_catalog) {
