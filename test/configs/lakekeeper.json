@@ -23,6 +23,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "GEOGRAPHY_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "UNKNOWN_SUPPORT",
 			"env_value": "true"
 		},

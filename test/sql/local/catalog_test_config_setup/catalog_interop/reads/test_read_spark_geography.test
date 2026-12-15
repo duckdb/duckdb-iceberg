@@ -8,6 +8,8 @@ require-env FORMAT_V3_SUPPORT
 
 require-env GEOGRAPHY_SUPPORT
 
+require-env SPARK_GEOGRAPHY_SUPPORT
+
 include test/sql/init_requires
 
 # source: scripts/data_generators/tests/default/spark_geography. Spark declares GEOGRAPHY(4326), which Iceberg Java
