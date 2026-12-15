@@ -55,9 +55,12 @@ For a leaf entry, the new root marks the old entry's position in the leaf's
 `manifest_info.dv` and `tracking.replaced_positions`. A new Parquet leaf holds
 the updated entries. On upgraded tables, the same mechanism applies to legacy
 Avro data manifests, including when `DELETE` creates the first V4 root. The
-new vector incorporates applicable legacy position deletes. If a matched data
-file already has a deletion vector in a legacy delete manifest, `DELETE`
-raises a not-implemented error and publishes no changes.
+new vector incorporates the file's existing deletion vector or applicable
+legacy position deletes. On the root entry for the Avro delete manifest,
+`tracking.deleted_positions` records the positions retired by this snapshot
+and `manifest_info.dv` retains the cumulative mask.
+Other vectors in the same Puffin file and position-delete files shared with
+other data files stay live.
 
 With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
 can retry over concurrent appends, including an append that moved a target

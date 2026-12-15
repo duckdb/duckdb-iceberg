@@ -17,7 +17,7 @@ enum class ParquetManifestKind : uint8_t { ROOT, LEAF };
 struct ParquetManifestWriteOptions {
 	bool has_legacy_manifests = false;
 	bool write_deletion_vectors = false;
-	bool replace_leaf_entries = false;
+	bool write_manifest_masks = false;
 	optional_ptr<const IcebergPartitionSpec> legacy_data_spec;
 };
 
@@ -68,7 +68,7 @@ class ParquetManifestWriter {
 public:
 	ParquetManifestWriter(const ParquetManifestWriteContext &write, const string &path, ParquetManifestKind kind);
 	void Append(vector<Value> row, const IcebergTracking &tracking,
-	            const optional<roaring::Roaring> &replaced_positions = nullopt);
+	            optional_ptr<const IcebergManifestTracking> changes = nullptr);
 	int64_t Finish();
 
 private:

@@ -145,10 +145,11 @@ FROM read_parquet(getvariable('leaf'));
 ----
 0	0	0	2
 
-query II
-SELECT manifest_info.format_version, manifest_info.dv IS NULL FROM read_parquet(getvariable('root')) WHERE content_type=4;
+query IIII
+SELECT manifest_info.format_version, manifest_info.dv = tracking.deleted_positions, manifest_info.deleted_files_count,
+	manifest_info.deleted_rows_count FROM read_parquet(getvariable('root')) WHERE content_type=4;
 ----
-0	true
+0	true	1	1
 
 statement ok
 COMMIT;

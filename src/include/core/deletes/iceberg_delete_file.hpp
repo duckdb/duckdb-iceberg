@@ -19,7 +19,8 @@ struct IcebergDeleteFile {
 		return file_path == other.file_path && file_format == other.file_format && content == other.content &&
 		       file_size_in_bytes == other.file_size_in_bytes && record_count == other.record_count &&
 		       equality_ids == other.equality_ids && referenced_data_file == other.referenced_data_file &&
-		       content_offset == other.content_offset && content_size_in_bytes == other.content_size_in_bytes;
+		       content_offset == other.content_offset && content_size_in_bytes == other.content_size_in_bytes &&
+		       manifest_location == other.manifest_location;
 	}
 
 	bool HasValidPuffinRange(int64_t file_size) const {
@@ -44,6 +45,8 @@ struct IcebergDeleteFile {
 	optional<string> referenced_data_file;
 	optional<int64_t> content_offset;
 	optional<int64_t> content_size_in_bytes;
+	//! The legacy delete manifest to revisit if a V4 DELETE supersedes this file.
+	optional<string> manifest_location;
 };
 
 } // namespace duckdb

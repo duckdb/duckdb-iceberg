@@ -150,7 +150,8 @@ IcebergDeletePlanningContext IcebergScanPlanner::GetDeletePlanningContext(Iceber
 	        table_filters,
 	        delete_manifests,
 	        delete_manifest_matches,
-	        provider};
+	        provider,
+	        shared_state->Configuration().complete_delete_files};
 }
 
 void IcebergScanPlanner::InitializeView() const {
@@ -218,8 +219,7 @@ bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanPr
 		            .FileMatchesFilter(data.partition_spec_id, file) == IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
 			continue;
 		}
-		IcebergDeleteTarget target {
-		    {data.partition_spec_id, file.partition_info}, data.leaf_location, data.deletion_vector != nullptr};
+		IcebergDeleteTarget target {{data.partition_spec_id, file.partition_info}, data.leaf_location};
 		if (ShouldRelocateFiles()) {
 			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {
@@ -487,6 +487,9 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 				if (IcebergDeletePlanner::DeleteEntryAppliesToDataFile(delete_context, handle, delete_entry, data,
 				                                                       partition_values, bounds)) {
 					result.emplace_back(delete_entry.data_file);
+					if (root_ref && delete_context.complete_delete_files) {
+						result.back().manifest_location = root_ref->location;
+					}
 				}
 			}
 		}

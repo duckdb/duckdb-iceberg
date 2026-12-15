@@ -23,4 +23,7 @@ IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContex
 optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
                                                            IcebergDataManifestRef &ref);
 
+//! Mask live Avro delete entries whose positions have been consolidated into a V4 data file's vector.
+bool UpdateIcebergDeleteManifest(const ParquetManifestWriteContext &write, IcebergDeleteManifestRef &ref);
+
 } // namespace duckdb
