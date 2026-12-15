@@ -21,10 +21,11 @@ CREATE TABLE my_datalake.dropped_under_create.t AS SELECT 1 AS i;
 statement ok dropper
 DROP SCHEMA my_datalake.dropped_under_create;
 
+# Catalogs word it differently, some naming the namespace ("Namespace <name> does not exist")
 statement error creator
 COMMIT;
 ----
-Namespace does not exist
+<REGEX>:.*Namespace (dropped_under_create )?does not exist.*
 
 # Neither the table nor the namespace was published
 statement error
