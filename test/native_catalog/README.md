@@ -107,8 +107,8 @@ and fail a read on a waiting thread, to check that the error reaches both caller
 Query interrupts stop queued manifest reads and leave no completed indexes or
 cached manifests. The delete file cases hold the claiming worker in the open of
 one delete file and check that a waiting worker or an async thread reads the
-others, and that a failed read reaches both. The equality-delete view cases require
-equality-delete writes:
+others, and that a failed read reaches both. The catalog CI workflow runs the
+planning tests in the assertion build.
 
 ```sh
 ./build/reldebug/test/unittest_iceberg_planning
@@ -127,9 +127,6 @@ counters, selective then broader scans, dynamic filters, new snapshots,
 rollback, ETag/304 and early LIMIT cleanup. The standalone
 `test/sql/local/iceberg_scans/parsed_manifest_cache.test` covers warm v1 header
 fallback and day partition values.
-
-CI runs these tests in both the assertion build and the release build. The release
-build enables equality-delete writes, so the shared-provider case executes there.
 
 Run the ETag SQL tests with the native mock config:
 
