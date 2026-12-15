@@ -935,6 +935,14 @@ string IcebergTableMetadata::ToJSON() const {
 	}
 	root_obj.Add("last-updated-ms", writer.CreateSignedInteger(last_updated_ms.value));
 	root_obj.Add("last-column-id", writer.CreateSignedInteger(last_column_id.GetIndex()));
+	if (iceberg_version == 1) {
+		// Required in v1, as the current schema and the fields of the default spec (like Java's TableMetadataParser)
+		auto schema_obj = writer.CreateObject();
+		IcebergCreateTableRequest::PopulateSchema(writer, schema_obj, GetSchemaFromId(current_schema_id));
+		root_obj.Add("schema", schema_obj);
+		auto default_spec = FindPartitionSpecById(default_spec_id);
+		root_obj.Add("partition-spec", default_spec ? default_spec->FieldsToJSON(writer) : writer.CreateArray());
+	}
 	root_obj.Add("schemas", SchemasToJSON(writer));
 	root_obj.Add("current-schema-id", writer.CreateSignedInteger(current_schema_id));
 	root_obj.Add("partition-specs", PartitionsToJSON(writer));
