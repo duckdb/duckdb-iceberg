@@ -89,6 +89,8 @@ public:
 	}
 
 private:
+	//! Creates the catalog tables if requested, and checks that they exist
+	void InitializeCatalogTables(Connection &connection);
 	//! Whether 'location' is inside the warehouse
 	bool InWarehouse(const string &location) const;
 

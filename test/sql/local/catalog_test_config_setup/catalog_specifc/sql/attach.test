@@ -53,6 +53,66 @@ ATTACH '{TEST_DIR}/attach_wh' AS no_init (TYPE ICEBERG, CATALOG_TYPE 'sql',
 ----
 has no catalog tables
 
+# The failed attach detached the catalog database it attached, so the database file is not locked and the alias can
+# be attached again
+query I
+SELECT count(*) FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS no_init (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb');
+
+query II
+SELECT database_name, path LIKE '%attach_retry.duckdb' FROM duckdb_databases()
+WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+__iceberg_sql_no_init	true
+
+statement ok
+DETACH no_init;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_empty.duckdb' AS empty_file;
+
+statement ok
+DETACH empty_file;
+
+# So does an attach that fails after the catalog database was attached
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS missing_default (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb', DEFAULT_SCHEMA 'does_not_exist');
+----
+default_schema 'does_not_exist' does not exist
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+0
+
+# A failed attach keeps a catalog database that another catalog attached
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS sharing (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb');
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS missing_default (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb', DEFAULT_SCHEMA 'does_not_exist');
+----
+default_schema 'does_not_exist' does not exist
+
+statement ok
+CREATE SCHEMA sharing.ns;
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+__iceberg_sql_sharing
+
+statement ok
+DETACH sharing;
+
 # The JDBC URI spelling is accepted too, and 'jdbc' is an alias of the 'sql' catalog type
 statement ok
 ATTACH '{TEST_DIR}/attach_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'jdbc',

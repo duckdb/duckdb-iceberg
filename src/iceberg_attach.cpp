@@ -125,6 +125,50 @@ IcebergBackendFactory TakeBackendFactory(unordered_map<string, Value> &client_op
 
 } // namespace
 
+//! Sets the catalog's default schema, and checks that it exists (or creates it) as DEFAULT_SCHEMA_POLICY says
+static void SetDefaultSchema(ClientContext &context, IcebergCatalog &catalog, IcebergAttachInput &input,
+                             AttachOptions &options) {
+	auto default_schema = input.default_schema;
+	if (default_schema) {
+		default_schema = Identifier(catalog.FoldIdentifier(default_schema->GetIdentifierName()));
+	}
+	catalog.default_schema = default_schema;
+	auto policy = input.attach_options.default_schema_policy;
+	if (!default_schema) {
+		return;
+	}
+	auto &schema_name = default_schema->GetIdentifierName();
+	auto &catalog_backend = catalog.GetBackend();
+	auto ns = catalog_backend.ParseNamespace(schema_name);
+	switch (policy) {
+	case IcebergDefaultSchemaPolicy::UNENFORCED:
+		// no round trip here: IcebergSchemaSet verifies the default schema on its first lookup
+		return;
+	case IcebergDefaultSchemaPolicy::THROW:
+		if (!catalog_backend.NamespaceExists(context, ns)) {
+			throw InvalidConfigurationException(
+			    "default_schema '%s' does not exist. ATTACH with no DEFAULT_SCHEMA to successfully attach, or with "
+			    "DEFAULT_SCHEMA_POLICY 'create' to create it",
+			    schema_name);
+		}
+		return;
+	case IcebergDefaultSchemaPolicy::CREATE: {
+		// check before creating: a create of an existing namespace costs a 409 plus a re-check
+		if (catalog_backend.NamespaceExists(context, ns)) {
+			return;
+		}
+		if (options.access_mode == AccessMode::READ_ONLY) {
+			throw InvalidConfigurationException("default_schema '%s' does not exist, and DEFAULT_SCHEMA_POLICY "
+			                                    "'create' cannot create it on a READ_ONLY attach",
+			                                    schema_name);
+		}
+		catalog_backend.CreateNamespace(context, ns);
+		return;
+	}
+	}
+	throw InternalException("Unknown IcebergDefaultSchemaPolicy");
+}
+
 unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
                                           AttachedDatabase &db, const string &name, AttachInfo &info,
                                           AttachOptions &options) {
@@ -135,46 +179,14 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 	auto catalog =
 	    make_uniq<IcebergCatalog>(db, options.access_mode, input.attach_options, info.path, std::move(backend));
 	catalog->SetAttachOptions(options.options);
-
-	auto default_schema = input.default_schema;
-	if (default_schema) {
-		default_schema = Identifier(catalog->FoldIdentifier(default_schema->GetIdentifierName()));
+	try {
+		SetDefaultSchema(context, *catalog, input, options);
+	} catch (...) {
+		// The attach fails: release what the backend acquired (e.g. the database a SQL catalog is stored in)
+		catalog->OnDetach(context);
+		throw;
 	}
-	catalog->default_schema = default_schema;
-	auto policy = input.attach_options.default_schema_policy;
-	if (!default_schema) {
-		return std::move(catalog);
-	}
-	auto &schema_name = default_schema->GetIdentifierName();
-	auto &catalog_backend = catalog->GetBackend();
-	auto ns = catalog_backend.ParseNamespace(schema_name);
-	switch (policy) {
-	case IcebergDefaultSchemaPolicy::UNENFORCED:
-		// no round trip here: IcebergSchemaSet verifies the default schema on its first lookup
-		return std::move(catalog);
-	case IcebergDefaultSchemaPolicy::THROW:
-		if (!catalog_backend.NamespaceExists(context, ns)) {
-			throw InvalidConfigurationException(
-			    "default_schema '%s' does not exist. ATTACH with no DEFAULT_SCHEMA to successfully attach, or with "
-			    "DEFAULT_SCHEMA_POLICY 'create' to create it",
-			    schema_name);
-		}
-		return std::move(catalog);
-	case IcebergDefaultSchemaPolicy::CREATE: {
-		// check before creating: a create of an existing namespace costs a 409 plus a re-check
-		if (catalog_backend.NamespaceExists(context, ns)) {
-			return std::move(catalog);
-		}
-		if (options.access_mode == AccessMode::READ_ONLY) {
-			throw InvalidConfigurationException("default_schema '%s' does not exist, and DEFAULT_SCHEMA_POLICY "
-			                                    "'create' cannot create it on a READ_ONLY attach",
-			                                    schema_name);
-		}
-		catalog_backend.CreateNamespace(context, ns);
-		return std::move(catalog);
-	}
-	}
-	throw InternalException("Unknown IcebergDefaultSchemaPolicy");
+	return std::move(catalog);
 }
 
 } // namespace duckdb

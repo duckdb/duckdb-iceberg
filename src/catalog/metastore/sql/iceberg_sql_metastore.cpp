@@ -197,6 +197,7 @@ void IcebergSqlMetastore::Initialize(ClientContext &context) {
 	                      "SELECT database_name FROM duckdb_databases() WHERE path = $1 AND type = $2 AND "
 	                      "starts_with(database_name, $3) ORDER BY database_name LIMIT 1",
 	                      {Value(uri.path), Value(uri.storage_type), Value(DATABASE_PREFIX)});
+	bool attached_here = false;
 	if (!attached.empty()) {
 		database_name = attached[0][0].ToString();
 	} else {
@@ -204,28 +205,43 @@ void IcebergSqlMetastore::Initialize(ClientContext &context) {
 		    StringUtil::Format("ATTACH %s AS %s (TYPE %s%s)", SQLString(uri.path), SQLIdentifier(database_name),
 		                       uri.storage_type, read_only ? ", READ_ONLY" : "");
 		Query(*connection, attach);
+		attached_here = true;
 	}
+	try {
+		InitializeCatalogTables(*connection);
+	} catch (...) {
+		// Don't leave the database attached (and its file locked) by a failed attach; one that another catalog
+		// attached stays
+		if (attached_here) {
+			connection->Query(StringUtil::Format("DETACH DATABASE IF EXISTS %s", SQLIdentifier(database_name)));
+		}
+		throw;
+	}
+	initialized = true;
+}
+
+void IcebergSqlMetastore::InitializeCatalogTables(Connection &connection) {
 	if (init_catalog_tables && !read_only) {
 		// The V1 schema of the JDBC catalog, which PyIceberg's SqlCatalog also uses
-		Query(*connection, StringUtil::Format("CREATE TABLE IF NOT EXISTS %s ("
-		                                      "catalog_name VARCHAR(255) NOT NULL, "
-		                                      "table_namespace VARCHAR(255) NOT NULL, "
-		                                      "table_name VARCHAR(255) NOT NULL, "
-		                                      "metadata_location VARCHAR(1000), "
-		                                      "previous_metadata_location VARCHAR(1000), "
-		                                      "iceberg_type VARCHAR(5), "
-		                                      "PRIMARY KEY (catalog_name, table_namespace, table_name))",
-		                                      CatalogTable(TABLES_TABLE)));
-		Query(*connection, StringUtil::Format("CREATE TABLE IF NOT EXISTS %s ("
-		                                      "catalog_name VARCHAR(255) NOT NULL, "
-		                                      "namespace VARCHAR(255) NOT NULL, "
-		                                      "property_key VARCHAR(255) NOT NULL, "
-		                                      "property_value VARCHAR(1000), "
-		                                      "PRIMARY KEY (catalog_name, namespace, property_key))",
-		                                      CatalogTable(NAMESPACE_PROPERTIES_TABLE)));
+		Query(connection, StringUtil::Format("CREATE TABLE IF NOT EXISTS %s ("
+		                                     "catalog_name VARCHAR(255) NOT NULL, "
+		                                     "table_namespace VARCHAR(255) NOT NULL, "
+		                                     "table_name VARCHAR(255) NOT NULL, "
+		                                     "metadata_location VARCHAR(1000), "
+		                                     "previous_metadata_location VARCHAR(1000), "
+		                                     "iceberg_type VARCHAR(5), "
+		                                     "PRIMARY KEY (catalog_name, table_namespace, table_name))",
+		                                     CatalogTable(TABLES_TABLE)));
+		Query(connection, StringUtil::Format("CREATE TABLE IF NOT EXISTS %s ("
+		                                     "catalog_name VARCHAR(255) NOT NULL, "
+		                                     "namespace VARCHAR(255) NOT NULL, "
+		                                     "property_key VARCHAR(255) NOT NULL, "
+		                                     "property_value VARCHAR(1000), "
+		                                     "PRIMARY KEY (catalog_name, namespace, property_key))",
+		                                     CatalogTable(NAMESPACE_PROPERTIES_TABLE)));
 	}
 	// Catalogs created by the V0 schema of the JDBC catalog only store tables, and have no 'iceberg_type' column
-	auto prepared = connection->Prepare(StringUtil::Format("SELECT * FROM %s LIMIT 0", CatalogTable(TABLES_TABLE)));
+	auto prepared = connection.Prepare(StringUtil::Format("SELECT * FROM %s LIMIT 0", CatalogTable(TABLES_TABLE)));
 	if (prepared->HasError()) {
 		prepared->GetErrorObject().Throw(
 		    StringUtil::Format("The Iceberg SQL catalog database '%s' has no catalog tables, ATTACH with "
@@ -238,7 +254,6 @@ void IcebergSqlMetastore::Initialize(ClientContext &context) {
 			has_iceberg_type_column = true;
 		}
 	}
-	initialized = true;
 }
 
 void IcebergSqlMetastore::OnDetach(ClientContext &context) {
