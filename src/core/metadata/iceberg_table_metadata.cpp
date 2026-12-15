@@ -1,4 +1,5 @@
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "common/iceberg_constants.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
@@ -179,6 +180,47 @@ optional_ptr<const IcebergSnapshot> IcebergTableMetadata::GetLatestSnapshot() co
 	return GetSnapshotById(*current_snapshot_id);
 }
 
+optional_ptr<const rest_api_objects::SnapshotReference> IcebergTableMetadata::FindRef(const string &ref_name) const {
+	if (!refs) {
+		return nullptr;
+	}
+	auto entry = refs->additional_properties.find(ref_name);
+	if (entry == refs->additional_properties.end()) {
+		return nullptr;
+	}
+	return &entry->second;
+}
+
+optional_ptr<const IcebergSnapshot> IcebergTableMetadata::GetRefSnapshot(const string &ref_name) const {
+	auto ref = FindRef(ref_name);
+	if (ref) {
+		return GetSnapshotById(ref->snapshot_id);
+	}
+	if (ref_name == IcebergConstants::MainBranch) {
+		//! Metadata from before refs, or a table without snapshots
+		return GetLatestSnapshot();
+	}
+	throw InvalidInputException("Cannot find matching snapshot ID or reference name for version %s", ref_name);
+}
+
+bool IcebergTableMetadata::IsAncestorOf(int64_t ancestor_id, int64_t snapshot_id) const {
+	if (ancestor_id == snapshot_id) {
+		return true;
+	}
+	optional_ptr<const IcebergSnapshot> cursor = FindSnapshotByIdInternal(snapshot_id);
+	while (cursor) {
+		if (!cursor->parent_snapshot_id) {
+			return false;
+		}
+		auto parent_id = *cursor->parent_snapshot_id;
+		if (parent_id == ancestor_id) {
+			return true;
+		}
+		cursor = FindSnapshotByIdInternal(parent_id);
+	}
+	return false;
+}
+
 const IcebergTableSchema &IcebergTableMetadata::GetLatestSchema() const {
 	return GetSchemaFromId(current_schema_id);
 }
@@ -231,6 +273,19 @@ IcebergSnapshotScanInfo IcebergTableMetadata::GetSnapshot(const IcebergSnapshotL
 		snapshot_info.snapshot = GetSnapshotById(lookup.GetSnapshotId());
 		snapshot_info.schema_id = snapshot_info.snapshot->GetSchemaId();
 		return snapshot_info;
+	case SnapshotSource::FROM_REF: {
+		auto &ref_name = lookup.GetRefName();
+		snapshot_info.snapshot = GetRefSnapshot(ref_name);
+		//! As in Iceberg's SnapshotUtil.schemaFor: a branch is read with the table schema, which its writes use, and a
+		//! tag with the schema of its snapshot
+		auto ref = FindRef(ref_name);
+		if (!ref || ref->type == IcebergConstants::RefTypeBranch) {
+			snapshot_info.schema_id = GetCurrentSchemaId();
+		} else {
+			snapshot_info.schema_id = snapshot_info.snapshot->GetSchemaId();
+		}
+		return snapshot_info;
+	}
 	case SnapshotSource::FROM_TIMESTAMP:
 		snapshot_info.snapshot = GetSnapshotByTimestampMS(lookup.GetSnapshotTimestamp());
 		if (!snapshot_info.snapshot) {

@@ -1,4 +1,5 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "common/iceberg_constants.hpp"
 
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
@@ -406,7 +407,7 @@ bool IcebergTable::IsRenamed() const {
 	return original_name != name;
 }
 
-optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableSchema &table_schema) {
+unique_ptr<IcebergTableSchemaVersion> IcebergTable::BuildSchemaVersion(const IcebergTableSchema &table_schema) {
 	CreateTableInfo info;
 	info.SetTableName(Identifier(name));
 	const auto &properties = GetMetadata().GetTableProperties();
@@ -428,12 +429,51 @@ optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableS
 	if (!table_entry->internal) {
 		table_entry->internal = schema.internal;
 	}
-	auto result = table_entry.get();
-	if (result->name.empty()) {
+	if (table_entry->name.empty()) {
 		throw InternalException("IcebergTableSet::CreateEntry called with empty name");
 	}
+	return table_entry;
+}
 
+optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableSchema &table_schema) {
+	auto table_entry = BuildSchemaVersion(table_schema);
+	auto result = table_entry.get();
 	schema_versions.emplace(table_schema.schema_id, std::move(table_entry));
+	return result;
+}
+
+IcebergTableSchemaVersion &IcebergTable::GetWriteEntry() {
+	if (transaction_data && transaction_data->write_branch != IcebergConstants::MainBranch) {
+		return GetSelectorEntry(IcebergTableSelector {IcebergTableSelectorType::BRANCH, transaction_data->write_branch})
+		    ->Cast<IcebergTableSchemaVersion>();
+	}
+	return *schema_versions[GetMetadata().GetLatestSchema().schema_id];
+}
+
+optional_ptr<CatalogEntry> IcebergTable::GetSelectorEntry(const IcebergTableSelector &selector) {
+	auto &metadata = GetMetadata();
+	auto &name = selector.value;
+	//! A branch this transaction creates exists once it commits
+	const bool pending_branch = selector.IsBranch() && transaction_data && transaction_data->new_write_branch_ref &&
+	                            transaction_data->write_branch == name;
+	if (selector.IsBranch() && name != IcebergConstants::MainBranch && !metadata.FindRef(name) && !pending_branch) {
+		throw InvalidInputException("Cannot use branch (does not exist): %s", name);
+	}
+	auto lookup = selector.ToLookup();
+	//! A branch is read with the table schema; the other selectors, also 't.branch_<tag>', with the schema of their
+	//! snapshot. The pending branch's empty snapshot uses the current schema.
+	auto schema_id = pending_branch ? metadata.GetCurrentSchemaId() : metadata.GetSnapshot(lookup).schema_id;
+	auto key = selector.ToString() + ":" + std::to_string(schema_id);
+	lock_guard<mutex> guard(ref_entries.lock);
+	auto entry = ref_entries.entries.find(key);
+	if (entry != ref_entries.entries.end()) {
+		return entry->second.get();
+	}
+	auto table_entry = BuildSchemaVersion(metadata.GetSchemaFromId(schema_id));
+	table_entry->selector = selector;
+	table_entry->ref_lookup.emplace(std::move(lookup));
+	auto result = table_entry.get();
+	ref_entries.entries.emplace(std::move(key), std::move(table_entry));
 	return result;
 }
 
@@ -732,7 +772,8 @@ optional_ptr<CatalogEntry> IcebergTable::GetSchemaVersion(optional_ptr<BoundAtCl
 
 	int32_t schema_id;
 	if (!snapshot_lookup.IsLatest() && snapshot_info.snapshot) {
-		schema_id = snapshot_info.snapshot->GetSchemaId();
+		//! The schema the lookup chose: a branch is read with the table schema
+		schema_id = snapshot_info.schema_id;
 	} else {
 		schema_id = GetMetadata().GetCurrentSchemaId();
 	}
@@ -896,6 +937,7 @@ void IcebergTable::RefreshFromCatalog(ClientContext &context) {
 		result.error->Throw();
 	}
 	schema_versions.clear();
+	ref_entries.Clear();
 	dummy_entry.reset();
 	InitializeFromCatalogResponse(context, std::move(result.value), load.get());
 }
@@ -984,6 +1026,7 @@ IcebergTable IcebergTable::Copy(ClientContext &context) const {
 
 void IcebergTable::InitSchemaVersions() {
 	schema_versions.clear();
+	ref_entries.Clear();
 	auto &schemas = GetMetadata().GetSchemas();
 	schemas.ForEachSchema([&](const IcebergTableSchema &schema) { CreateSchemaVersion(schema); });
 }

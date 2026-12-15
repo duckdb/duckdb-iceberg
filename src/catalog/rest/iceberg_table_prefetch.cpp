@@ -3,6 +3,7 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/catalog_entry/table/iceberg_table_selector.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -114,6 +115,11 @@ private:
 			return;
 		}
 		tables.push_back(name);
+		//! A Spark selector such as 'ns.t.branch_x' reads table 'ns.t' when 'ns.t.branch_x' isn't a table
+		auto &path = name.Path();
+		if (path.size() >= 2 && IcebergTableSelector::Parse(path.back().GetIdentifierName())) {
+			tables.push_back(QualifiedName::FromPath(vector<Identifier>(path.begin(), path.end() - 1)));
+		}
 	}
 };
 

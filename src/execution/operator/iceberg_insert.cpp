@@ -1360,13 +1360,13 @@ PhysicalOperator &IcebergCatalog::PlanInsert(ClientContext &context, PhysicalPla
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_APPEND_VERSION);
+	auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry, MAX_ICEBERG_APPEND_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	if (table_metadata.iceberg_version < 2) {
 		throw NotImplementedException("Insert into Iceberg V%d tables", table_metadata.iceberg_version);
 	}
 	auto &schema = table_metadata.GetLatestSchema();
-	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];
+	auto &updated_table_entry = updated_table.GetWriteEntry();
 
 	// Create Copy Info
 	IcebergCopyInput copy_input(context, table_metadata, schema);

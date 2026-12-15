@@ -1,0 +1,178 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/empty_table_branch.test
+# description: As Spark, a branch of a table without snapshots points at a new empty snapshot; main stays unset
+# group: [refs]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.empty_table_branch;
+
+statement ok
+CREATE TABLE my_datalake.default.empty_table_branch (i INTEGER);
+
+# The snapshot id is assigned when the empty snapshot commits
+query TTIIII
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'audit', retain := INTERVAL 7 DAYS, min_snapshots_to_keep := 2);
+----
+audit	BRANCH	NULL	604800000	2	NULL
+
+query TTI
+SELECT name, type, min_snapshots_to_keep FROM iceberg_refs('my_datalake.default.empty_table_branch');
+----
+audit	BRANCH	2
+
+query TI
+SELECT operation, parent_id FROM iceberg_snapshots('my_datalake.default.empty_table_branch');
+----
+append	NULL
+
+query I
+SELECT count(*) FROM my_datalake.default.empty_table_branch.branch_audit;
+----
+0
+
+# main has no snapshot: it reads empty and its first write does not build on the branch
+query I
+SELECT count(*) FROM my_datalake.default.empty_table_branch;
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch.branch_audit VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch VALUES (2);
+
+query I
+FROM my_datalake.default.empty_table_branch;
+----
+2
+
+query I
+FROM my_datalake.default.empty_table_branch.branch_audit;
+----
+1
+
+# A tag still needs a snapshot
+statement ok
+DROP TABLE my_datalake.default.empty_table_branch;
+
+statement ok
+CREATE TABLE my_datalake.default.empty_table_branch (i INTEGER);
+
+statement error
+FROM iceberg_create_tag('my_datalake.default.empty_table_branch', 'v1');
+----
+Cannot complete create or replace tag operation on empty_table_branch, main has no snapshot
+
+statement error
+FROM iceberg_replace_branch('my_datalake.default.empty_table_branch', 'audit');
+----
+Cannot complete replace branch operation on empty_table_branch, main has no snapshot
+
+# In one transaction, the new branch can be read and written before it commits
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'b');
+
+query I
+SELECT count(*) FROM my_datalake.default.empty_table_branch.branch_b;
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch.branch_b VALUES (5);
+
+query I
+FROM my_datalake.default.empty_table_branch.branch_b;
+----
+5
+
+# The transaction commits to b, so it can neither create a second branch nor write main
+statement error
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'c');
+----
+after writing to branch b in the same transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'b');
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch.branch_b VALUES (5);
+
+statement error
+INSERT INTO my_datalake.default.empty_table_branch VALUES (6);
+----
+branch b was already changed in this transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'b');
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch.branch_b VALUES (5);
+
+statement ok
+COMMIT;
+
+query TI
+SELECT name, (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.empty_table_branch')) FROM iceberg_refs('my_datalake.default.empty_table_branch');
+----
+b	2
+
+query I
+FROM my_datalake.default.empty_table_branch.branch_b;
+----
+5
+
+# Expiration follows the branch alone; its empty first snapshot is an old ancestor
+query II
+FROM iceberg_expire_snapshots('my_datalake.default.empty_table_branch', older_than => TIMESTAMP '2999-01-01', retain_last => 1);
+----
+1	1
+
+query I
+FROM my_datalake.default.empty_table_branch.branch_b;
+----
+5
+
+# Once main has a pending snapshot, the transaction cannot also create a branch without one
+statement ok
+DROP TABLE my_datalake.default.empty_table_branch;
+
+statement ok
+CREATE TABLE my_datalake.default.empty_table_branch (i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.empty_table_branch VALUES (1);
+
+statement error
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'b');
+----
+the table was already changed in this transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+DROP TABLE my_datalake.default.empty_table_branch;

@@ -31,12 +31,12 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	//! An insert-only MERGE is an append, whatever the write mode
 	optional_ptr<IcebergTableSchemaVersion> copy_on_write_table;
 	if (update_delete_count > 0) {
-		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info);
+		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeWriteTable(context, table_entry);
 		auto &table_metadata = updated_table.GetMetadata();
 		//! On V3 the update action writes each updated row's _row_id, as a merge-on-read MERGE does, and the
 		//! rewrite carries the lineage of the rows it keeps (see IcebergCopyOnWrite)
 		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_MERGE_MODE)) {
-			copy_on_write_table = updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id].get();
+			copy_on_write_table = updated_table.GetWriteEntry();
 		} else {
 			VerifyMergeOnRead(table_metadata, table_entry.name.GetIdentifierName(), WRITE_MERGE_MODE);
 		}

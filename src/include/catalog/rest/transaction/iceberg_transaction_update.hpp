@@ -6,6 +6,7 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 
 namespace duckdb {
 
@@ -21,6 +22,9 @@ public:
 	IcebergTable &CreateTable(const IcebergEntryId &table_id, IcebergTable &&table);
 	IcebergTable &GetOrInitializeTable(ClientContext &context, const IcebergTable &table,
 	                                   int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
+	//! GetOrInitializeTable for a data change of 'entry'. For Spark's 't.branch_x', the changes commit to branch 'x'.
+	IcebergTable &GetOrInitializeWriteTable(ClientContext &context, const IcebergTableSchemaVersion &entry,
+	                                        int32_t max_version = MAX_ICEBERG_WRITE_VERSION);
 	bool HasUpdates() const;
 
 public:

@@ -105,15 +105,20 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		auto uuid_requirement = AssertTableUUIDRequirement(transaction_data.initial_table_uuid);
 		uuid_requirement.CreateRequirement(db, context, commit_state);
 	}
+	//! The branch the new snapshots go to, unless a branch or tag change of this transaction already asserts it
+	auto &write_branch = transaction_data.write_branch;
+	const bool asserts_write_branch = transaction_data.asserted_refs.count(write_branch) > 0;
 	if (transaction_data.replaces_table) {
 		AssertRefSnapshotId requirement(transaction_data.initial_snapshot_id);
 		requirement.CreateRequirement(db, context, commit_state);
-	} else if (current_snapshot && !transaction_data.alters.empty()) {
-		AssertRefSnapshotId requirement(current_snapshot->snapshot_id);
-		requirement.CreateRequirement(db, context, commit_state);
-	} else if (!current_snapshot && !transaction_data.alters.empty() && !has_assert_create) {
-		AssertRefSnapshotId requirement(nullopt);
-		requirement.CreateRequirement(db, context, commit_state);
+	} else if (!transaction_data.alters.empty() && !asserts_write_branch) {
+		if (current_snapshot) {
+			AssertRefSnapshotId requirement(current_snapshot->snapshot_id, write_branch);
+			requirement.CreateRequirement(db, context, commit_state);
+		} else if (!has_assert_create) {
+			AssertRefSnapshotId requirement(nullopt, write_branch);
+			requirement.CreateRequirement(db, context, commit_state);
+		}
 	}
 }
 
@@ -249,8 +254,15 @@ static void StageSingleTableCommit(DatabaseInstance &db, IcebergTable &table_inf
 
 	if (!transaction_data.alters.empty()) {
 		auto &snapshot = *commit_state.GetLatestSnapshot();
-		SetSnapshotRef set_snapshot_ref(snapshot.snapshot_id);
-		set_snapshot_ref.CreateUpdate(db, context, commit_state);
+		if (transaction_data.new_write_branch_ref) {
+			auto ref = transaction_data.new_write_branch_ref->Copy();
+			ref.snapshot_id = snapshot.snapshot_id;
+			SetSnapshotRef set_snapshot_ref(transaction_data.write_branch, std::move(ref));
+			set_snapshot_ref.CreateUpdate(db, context, commit_state);
+		} else {
+			SetSnapshotRef set_snapshot_ref(snapshot.snapshot_id, transaction_data.write_branch);
+			set_snapshot_ref.CreateUpdate(db, context, commit_state);
+		}
 	}
 
 	info.changes.push_back(std::move(table_change));

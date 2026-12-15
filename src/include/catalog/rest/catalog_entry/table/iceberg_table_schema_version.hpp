@@ -1,9 +1,12 @@
 
 #pragma once
 
+#include "catalog/rest/catalog_entry/table/iceberg_table_selector.hpp"
+
 #include "catalog/rest/api/catalog_api.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 
 namespace duckdb {
 
@@ -43,6 +46,16 @@ public:
 	IcebergTable &table_info;
 	//! 'schema_id' used to create the entry, or invalid if this is a dummy
 	optional_idx schema_id;
+	//! For an entry of a Spark selector such as 't.branch_x': the selector and the snapshot it reads
+	optional<IcebergTableSelector> selector;
+	optional<IcebergSnapshotLookup> ref_lookup;
+
+	//! The snapshot a scan of this entry reads: the entry's ref, the AT clause or the current snapshot
+	IcebergSnapshotLookup GetSnapshotLookup(optional_ptr<BoundAtClause> at) const;
+	//! Throws if this entry can't be the target of a write, such as a tag
+	void VerifyWriteTarget() const;
+	//! The name that binds this entry, with its selector
+	QualifiedName GetLookupName() const;
 };
 
 } // namespace duckdb

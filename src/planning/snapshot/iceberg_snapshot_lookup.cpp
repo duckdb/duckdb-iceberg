@@ -1,5 +1,7 @@
 #include "iceberg_options.hpp"
 
+#include "duckdb/common/operator/cast_operators.hpp"
+
 namespace duckdb {
 
 IcebergSnapshotLookup IcebergSnapshotLookup::FromTimestamp(timestamp_ms_t snapshot_timestamp) {
@@ -27,6 +29,16 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromAtClause(optional_ptr<BoundAtCl
 		throw InvalidInputException("NULL values can not be used as the 'unit' of a time travel clause");
 	}
 	if (unit == "version") {
+		//! Like Spark's VERSION AS OF: a string that parses as a number is a snapshot id, any other string names a
+		//! branch or tag
+		if (value.type().id() == LogicalTypeId::VARCHAR) {
+			auto version = StringValue::Get(value);
+			int64_t snapshot_id;
+			if (!TryCast::Operation<string_t, int64_t>(string_t(version), snapshot_id, true)) {
+				return FromRef(version);
+			}
+			return FromSnapshotId(snapshot_id);
+		}
 		return FromSnapshotId(value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
 	} else if (unit == "timestamp") {
 		return FromTimestamp(value.DefaultCastAs(LogicalType::TIMESTAMP_MS).GetValue<timestamp_ms_t>());

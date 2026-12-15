@@ -1,0 +1,164 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/refs_in_transactions.test
+# description: Branch and tag changes in explicit transactions
+# group: [refs]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.refs_in_transactions;
+
+statement ok
+CREATE TABLE my_datalake.default.refs_in_transactions (i INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.refs_in_transactions VALUES (1);
+
+statement ok
+SET VARIABLE first = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.refs_in_transactions'));
+
+# A ref created in a transaction can be used by the transaction, and is gone after a rollback
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.refs_in_transactions', 'v1');
+
+query I
+FROM my_datalake.default.refs_in_transactions.tag_v1;
+----
+1
+
+statement error
+FROM iceberg_create_branch('my_datalake.default.refs_in_transactions', 'v1');
+----
+Ref v1 already exists
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM iceberg_refs('my_datalake.default.refs_in_transactions') WHERE name = 'v1';
+----
+0
+
+# Several changes of one ref commit together
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.refs_in_transactions', 'audit');
+
+statement ok
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', retain := INTERVAL 1 DAYS);
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.refs_in_transactions', 'v1');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.refs_in_transactions', 'v1');
+
+statement ok
+COMMIT;
+
+query III
+SELECT name, snapshot_id = getvariable('first'), max_reference_age_in_ms
+FROM iceberg_refs('my_datalake.default.refs_in_transactions') ORDER BY name;
+----
+audit	true	86400000
+main	true	NULL
+
+# Writes to main can follow changes of other refs
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.refs_in_transactions', 'before_insert');
+
+statement ok
+INSERT INTO my_datalake.default.refs_in_transactions VALUES (2);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.refs_in_transactions;
+----
+2
+
+query I
+SELECT count(*) FROM my_datalake.default.refs_in_transactions.tag_before_insert;
+----
+1
+
+# Moving main can't be combined with data changes: the commit would point main at the new snapshot
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.refs_in_transactions VALUES (3);
+
+statement error
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'main', snapshot_id := getvariable('first'));
+----
+Cannot change the main branch of table "refs_in_transactions": it was already changed in this transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'main', snapshot_id := getvariable('first'));
+
+statement error
+INSERT INTO my_datalake.default.refs_in_transactions VALUES (3);
+----
+Cannot change table "refs_in_transactions"
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.refs_in_transactions', 'v2');
+
+statement error
+FROM iceberg_expire_snapshots('my_datalake.default.refs_in_transactions');
+----
+cannot be combined with snapshot rollback or branch and tag changes in the same transaction
+
+statement ok
+ROLLBACK;
+
+# A concurrent change of the same ref makes the commit fail
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', retain := INTERVAL 2 DAYS);
+
+statement ok con2
+SET VARIABLE main = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.refs_in_transactions') WHERE name = 'main');
+
+statement ok con2
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', snapshot_id := getvariable('main'));
+
+statement error
+COMMIT;
+----
+<REGEX>:.*(Requirement failed|CommitFailed|assert-ref-snapshot-id|409).*
+
+query I
+SELECT max_reference_age_in_ms FROM iceberg_refs('my_datalake.default.refs_in_transactions') WHERE name = 'audit';
+----
+86400000
+
+statement ok
+DROP TABLE my_datalake.default.refs_in_transactions;

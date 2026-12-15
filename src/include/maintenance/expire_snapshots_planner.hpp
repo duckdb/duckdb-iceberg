@@ -2,6 +2,7 @@
 
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
@@ -20,6 +21,8 @@ struct ExpireSnapshotsPlanInput {
 
 struct ExpireSnapshotsPlan {
 	vector<int64_t> to_expire;
+	//! Branches and tags past their max-ref-age-ms, which the expiration removes
+	vector<string> expired_refs;
 	int64_t retained_snapshots = 0;
 };
 

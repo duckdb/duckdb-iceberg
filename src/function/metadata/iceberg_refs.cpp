@@ -5,6 +5,7 @@
 #include "iceberg_options.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 
@@ -23,9 +24,9 @@ static vector<IcebergRefEntry> GetRefs(const IcebergTableMetadata &metadata) {
 	} else if (metadata.current_snapshot_id) {
 		//! Older metadata has no refs, so 'main' points at the current snapshot
 		rest_api_objects::SnapshotReference main_ref;
-		main_ref.type = "branch";
+		main_ref.type = IcebergConstants::RefTypeBranch;
 		main_ref.snapshot_id = *metadata.current_snapshot_id;
-		result.push_back(IcebergRefEntry {"main", std::move(main_ref)});
+		result.push_back(IcebergRefEntry {IcebergConstants::MainBranch, std::move(main_ref)});
 	}
 	return result;
 }

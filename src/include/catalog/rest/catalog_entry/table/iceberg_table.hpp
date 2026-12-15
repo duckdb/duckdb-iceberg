@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/common/mutex.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
@@ -44,6 +45,10 @@ public:
 	idx_t GetIcebergVersion() const;
 	optional_ptr<CatalogEntry> GetSchemaVersion(optional_ptr<BoundAtClause> at);
 	optional_ptr<CatalogEntry> CreateSchemaVersion(const IcebergTableSchema &table_schema);
+	//! The entry for Spark's 't.branch_<name>' ('is_branch') or 't.tag_<name>' selector. Throws if there's no such ref.
+	optional_ptr<CatalogEntry> GetSelectorEntry(const IcebergTableSelector &selector);
+	//! The entry the data changes of this transaction read and write: their branch, at the current schema
+	IcebergTableSchemaVersion &GetWriteEntry();
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
 	idx_t GetNextPartitionFieldId() const;
@@ -109,6 +114,27 @@ public:
 	case_insensitive_map_t<string> config;
 	vector<IcebergStorageCredential> storage_credentials;
 	unordered_map<int32_t, unique_ptr<IcebergTableSchemaVersion>> schema_versions;
+	//! Entries for branch and tag selectors, by selector and schema id. Cleared with schema_versions.
+	//! Unlike schema_versions they are created while binding, on a table that other connections may share.
+	struct RefEntryCache {
+		RefEntryCache() = default;
+		//! The entries point back at their table, so a moved table starts with an empty cache
+		RefEntryCache(RefEntryCache &&) noexcept {
+		}
+		RefEntryCache &operator=(RefEntryCache &&) noexcept {
+			lock_guard<mutex> guard(lock);
+			entries.clear();
+			return *this;
+		}
+		void Clear() {
+			lock_guard<mutex> guard(lock);
+			entries.clear();
+		}
+
+		mutex lock;
+		unordered_map<string, unique_ptr<IcebergTableSchemaVersion>> entries;
+	};
+	RefEntryCache ref_entries;
 	// dummy entry to hold existence of a table, but no schema versions
 	unique_ptr<IcebergTableSchemaVersion> dummy_entry;
 	unique_ptr<IcebergTransactionData> transaction_data;
@@ -117,6 +143,7 @@ public:
 
 private:
 	void SetLoadTableResult(shared_ptr<const IcebergLoadedTable> load_table_result);
+	unique_ptr<IcebergTableSchemaVersion> BuildSchemaVersion(const IcebergTableSchema &table_schema);
 	vector<string> GetS3EncryptionTypes() const;
 	shared_ptr<const IcebergTableMetadata> table_metadata;
 	shared_ptr<IcebergTableMetadata> mutable_metadata;

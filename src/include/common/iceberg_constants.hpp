@@ -21,6 +21,14 @@ public:
 	static constexpr const char *ViewDuckDBDialect = "duckdb";
 	//! Representation `type` value for SQL views per the Iceberg View Spec.
 	static constexpr const char *ViewSQLRepresentationType = "sql";
+	//! The branch that holds the table's current snapshot
+	static constexpr const char *MainBranch = "main";
+	//! Snapshot reference types, as the table metadata spells them
+	static constexpr const char *RefTypeBranch = "branch";
+	static constexpr const char *RefTypeTag = "tag";
+	//! Spark's table name suffixes that select a snapshot, such as 'ns.t.branch_x' (see IcebergTableSelector)
+	static constexpr const char *BranchSelectorPrefix = "branch_";
+	static constexpr const char *TagSelectorPrefix = "tag_";
 };
 
 } // namespace duckdb

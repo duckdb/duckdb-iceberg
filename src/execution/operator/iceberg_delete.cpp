@@ -765,7 +765,7 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
+		auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry, MAX_ICEBERG_DELETE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
 		//! V1 tables continue below, where a DELETE is refused. For v2/v3, merge-on-read can drop whole files.
 		if (table_metadata.iceberg_version >= 2 &&
@@ -777,7 +777,7 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 			}
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
-			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
+			auto &updated_table_entry = updated_table.GetWriteEntry();
 			return IcebergCopyOnWrite::PlanDelete(context, planner, op, updated_table_entry);
 		}
 	}
@@ -800,10 +800,8 @@ PhysicalOperator &IcebergCatalog::PlanDeleteOperation(ClientContext &context, Ph
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
-	auto &table_metadata = updated_table.GetMetadata();
-	auto &schema = table_metadata.GetLatestSchema();
-	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];
+	auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry, MAX_ICEBERG_DELETE_VERSION);
+	auto &updated_table_entry = updated_table.GetWriteEntry();
 
 	auto &metadata = updated_table_entry.table_info.GetMetadata();
 	auto iceberg_version = metadata.iceberg_version;
