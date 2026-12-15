@@ -85,6 +85,10 @@ IcebergMetastoreBackend::LoadNamespaceProperties(ClientContext &context, const I
 	return metastore->LoadNamespaceProperties(context, ns);
 }
 
+case_insensitive_map_t<string> IcebergMetastoreBackend::NewNamespaceProperties(const IcebergNamespace &ns) const {
+	return metastore->NewNamespaceProperties(ns);
+}
+
 //===--------------------------------------------------------------------===//
 // Tables
 //===--------------------------------------------------------------------===//

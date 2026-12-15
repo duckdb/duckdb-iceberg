@@ -144,7 +144,11 @@ optional<IcebergCatalogError> IcebergMetastoreCommitRun::Attempt(optional_ptr<Ic
 	auto commit = metastore.BeginCommit(context);
 	try {
 		CreateNamespaces(*commit);
-		UpdateNamespaceProperties(*commit);
+		// A namespace is recreated before tables are created in it, but after a table in it is dropped
+		const bool drops_table = plan.changes.table_change == IcebergTableChangeKind::DROP;
+		if (!drops_table) {
+			RecreateNamespaces(*commit);
+		}
 		switch (plan.changes.table_change) {
 		case IcebergTableChangeKind::NONE:
 			break;
@@ -160,6 +164,11 @@ optional<IcebergCatalogError> IcebergMetastoreCommitRun::Attempt(optional_ptr<Ic
 			RenameTable(*commit);
 			break;
 		}
+		if (drops_table) {
+			RecreateNamespaces(*commit);
+		}
+		// After the recreates, which start without properties
+		UpdateNamespaceProperties(*commit);
 		DropNamespaces(*commit);
 		FinishAttempt(*commit);
 	} catch (std::exception &ex) {
@@ -294,16 +303,39 @@ void IcebergMetastoreCommitRun::FinishAttempt(IcebergMetastoreCommit &commit) {
 // Namespaces
 //===--------------------------------------------------------------------===//
 
+namespace {
+
+//! The index in 'dropped' of the namespace 'ns', if the transaction drops it
+optional_idx FindNamespace(const vector<IcebergNamespace> &dropped, const IcebergNamespace &ns) {
+	for (idx_t i = 0; i < dropped.size(); i++) {
+		if (dropped[i].levels == ns.levels) {
+			return i;
+		}
+	}
+	return optional_idx();
+}
+
+} // namespace
+
 void IcebergMetastoreCommitRun::CreateNamespaces(IcebergMetastoreCommit &commit) {
 	auto namespaces = plan.CreatedNamespaces();
+	auto dropped = plan.DroppedNamespaces();
 	// A namespace that exists already and conflicts with its CREATE SCHEMA fails the attempt before anything is
-	// published; the schema entries are only published after the commit succeeded
+	// published; the schema entries are only published after the commit succeeded. A namespace the transaction
+	// dropped before creating it again is recreated by RecreateNamespaces.
 	vector<bool> exists;
 	for (idx_t i = 0; i < namespaces.size(); i++) {
+		if (FindNamespace(dropped, namespaces[i]).IsValid()) {
+			exists.push_back(false);
+			continue;
+		}
 		exists.push_back(commit.NamespaceExists(namespaces[i]));
 		plan.CheckNamespaceCreate(i, exists[i]);
 	}
 	for (idx_t i = 0; i < namespaces.size(); i++) {
+		if (FindNamespace(dropped, namespaces[i]).IsValid()) {
+			continue;
+		}
 		const bool already_existed = exists[i];
 		if (!already_existed) {
 			commit.CreateNamespace(namespaces[i]);
@@ -318,9 +350,34 @@ void IcebergMetastoreCommitRun::UpdateNamespaceProperties(IcebergMetastoreCommit
 	}
 }
 
+void IcebergMetastoreCommitRun::RecreateNamespaces(IcebergMetastoreCommit &commit) {
+	auto namespaces = plan.CreatedNamespaces();
+	auto dropped = plan.DroppedNamespaces();
+	for (idx_t i = 0; i < namespaces.size(); i++) {
+		auto dropped_index = FindNamespace(dropped, namespaces[i]);
+		if (!dropped_index.IsValid()) {
+			continue;
+		}
+		// The transaction dropped the namespace, then created it: it ends up existing, empty and without the
+		// properties of the dropped one. Dropping it fails if it still holds tables.
+		commit.DropNamespace(namespaces[i]);
+		commit.CreateNamespace(namespaces[i]);
+		auto drop_index = dropped_index.GetIndex();
+		on_commit.push_back([this, i, drop_index]() {
+			plan.OnNamespaceDropped(drop_index);
+			plan.OnNamespaceCreated(i, false);
+		});
+	}
+}
+
 void IcebergMetastoreCommitRun::DropNamespaces(IcebergMetastoreCommit &commit) {
 	auto namespaces = plan.DroppedNamespaces();
+	auto created = plan.CreatedNamespaces();
 	for (idx_t i = 0; i < namespaces.size(); i++) {
+		if (FindNamespace(created, namespaces[i]).IsValid()) {
+			// Recreated by RecreateNamespaces
+			continue;
+		}
 		commit.DropNamespace(namespaces[i]);
 		on_commit.push_back([this, i]() { plan.OnNamespaceDropped(i); });
 	}

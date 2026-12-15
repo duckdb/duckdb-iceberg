@@ -68,6 +68,7 @@ public:
 	vector<IcebergNamespace> ListNamespaces(ClientContext &context, const IcebergNamespace &parent) override;
 	IcebergCatalogResult<case_insensitive_map_t<string>> LoadNamespaceProperties(ClientContext &context,
 	                                                                             const IcebergNamespace &ns) override;
+	case_insensitive_map_t<string> NewNamespaceProperties(const IcebergNamespace &ns) const override;
 
 	IcebergCatalogResult<vector<IcebergListedEntry>> ListEntries(ClientContext &context, const IcebergNamespace &ns,
 	                                                             IcebergEntryKind kind) override;

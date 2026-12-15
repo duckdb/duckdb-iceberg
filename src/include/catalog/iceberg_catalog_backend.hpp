@@ -144,6 +144,10 @@ public:
 	virtual vector<IcebergNamespace> ListNamespaces(ClientContext &context, const IcebergNamespace &parent) = 0;
 	virtual IcebergCatalogResult<case_insensitive_map_t<string>>
 	LoadNamespaceProperties(ClientContext &context, const IcebergNamespace &ns) = 0;
+	//! The properties a namespace created without properties reports, e.g. its default location
+	virtual case_insensitive_map_t<string> NewNamespaceProperties(const IcebergNamespace &ns) const {
+		return case_insensitive_map_t<string>();
+	}
 
 	//===--------------------------------------------------------------------===//
 	// Tables and views

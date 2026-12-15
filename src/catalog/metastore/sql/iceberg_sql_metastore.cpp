@@ -340,6 +340,14 @@ IcebergSqlMetastore::LoadNamespaceProperties(ClientContext &context, const Icebe
 	return properties;
 }
 
+case_insensitive_map_t<string> IcebergSqlMetastore::NewNamespaceProperties(const IcebergNamespace &ns) const {
+	case_insensitive_map_t<string> properties;
+	if (!warehouse.empty()) {
+		properties.emplace("location", DefaultNamespaceLocation(ns));
+	}
+	return properties;
+}
+
 vector<IcebergListedEntry> IcebergSqlMetastore::ListEntries(ClientContext &context, const IcebergNamespace &ns,
                                                             IcebergEntryKind kind) {
 	vector<IcebergListedEntry> result;

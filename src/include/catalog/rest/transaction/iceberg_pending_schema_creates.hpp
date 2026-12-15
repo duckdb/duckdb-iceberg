@@ -59,6 +59,17 @@ public:
 		schemas.emplace(name, IcebergPendingSchemaCreate {std::move(entry), on_conflict});
 	}
 
+	//! Removes the pending create of 'name', when the transaction drops the schema again. Its entry stays alive
+	//! until the transaction ends, since the statement that dropped it may still reference it.
+	void Remove(const string &name) {
+		auto entry = schemas.find(name);
+		if (entry == schemas.end()) {
+			return;
+		}
+		removed_entries.push_back(std::move(entry->second.entry));
+		schemas.erase(entry);
+	}
+
 	void OnNamespaceExists(const string &name) const {
 		auto entry = schemas.find(name);
 		D_ASSERT(entry != schemas.end());
@@ -81,6 +92,8 @@ private:
 
 private:
 	unordered_map<string, IcebergPendingSchemaCreate> schemas;
+	//! The entries of the creates the transaction undid
+	vector<shared_ptr<IcebergSchemaEntry>> removed_entries;
 };
 
 } // namespace duckdb

@@ -52,6 +52,8 @@ private:
 	void CommitTables(IcebergMetastoreCommit &commit, IcebergStagedCommit &staged);
 	void DropTable(IcebergMetastoreCommit &commit);
 	void RenameTable(IcebergMetastoreCommit &commit);
+	//! Drops, then creates, the namespaces the transaction dropped and created again
+	void RecreateNamespaces(IcebergMetastoreCommit &commit);
 	void DropNamespaces(IcebergMetastoreCommit &commit);
 	//! Runs 'change' of an entry. If it fails without a definite outcome, a metastore without transactions is asked
 	//! whether the change was applied: if so the change succeeded, if that can't be determined the outcome is unknown

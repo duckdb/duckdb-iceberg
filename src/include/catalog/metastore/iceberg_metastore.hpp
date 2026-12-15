@@ -104,6 +104,10 @@ public:
 	//! The properties of a namespace. NOT_FOUND if it doesn't exist
 	virtual IcebergCatalogResult<case_insensitive_map_t<string>> LoadNamespaceProperties(ClientContext &context,
 	                                                                                     const IcebergNamespace &ns);
+	//! The properties a namespace created without properties reports
+	virtual case_insensitive_map_t<string> NewNamespaceProperties(const IcebergNamespace &ns) const {
+		return case_insensitive_map_t<string>();
+	}
 	virtual vector<IcebergListedEntry> ListEntries(ClientContext &context, const IcebergNamespace &ns,
 	                                               IcebergEntryKind kind) = 0;
 	//! The location of the entry's current metadata file, empty if there is no such entry
