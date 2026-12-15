@@ -93,12 +93,6 @@ struct IcebergBackendCapabilities {
 	bool load_views = false;
 	bool create_views = false;
 	IcebergDropNamespaceMode drop_namespace = IcebergDropNamespaceMode::RESTRICT;
-	//! The changes of several tables are published atomically
-	bool atomic_multi_table_commit = false;
-	//! A table created in the transaction can be part of that atomic multi-table commit
-	bool atomic_commit_with_creates = false;
-	//! Table changes, drops and renames, namespaces and views are published together
-	bool atomic_catalog_commit = false;
 	//! DuckDB may delete the files it wrote when a commit definitely failed
 	bool delete_written_files = true;
 };
@@ -182,6 +176,9 @@ public:
 	//===--------------------------------------------------------------------===//
 	// Commit
 	//===--------------------------------------------------------------------===//
+	//! Throws if the pending changes together with the proposed addition cannot be published atomically.
+	//! UPDATE_TABLE proposes adding a distinct table. Without an addition, validate the pending changes themselves.
+	virtual void ValidateCommit(const IcebergCommitChanges &changes, optional<IcebergCatalogChange> addition) const = 0;
 	//! Publishes the changes of a transaction. On failure, calls MarkOutcomeUnknown on the plan if the changes may
 	//! have been published, and throws
 	virtual void Commit(ClientContext &context, IcebergCommitPlan &plan) = 0;

@@ -76,6 +76,7 @@ public:
 	}
 
 	IcebergCreatedTable CreateTable(ClientContext &context, const IcebergEntryId &id, IcebergNewTable &table) override;
+	void ValidateCommit(const IcebergCommitChanges &changes, optional<IcebergCatalogChange> addition) const override;
 	void Commit(ClientContext &context, IcebergCommitPlan &plan) override;
 	void Abort(ClientContext &context, IcebergCommitPlan &plan) override;
 
@@ -137,6 +138,7 @@ public:
 	void ParsePrefix();
 	void Configure(ClientContext &context, const rest_api_objects::CatalogConfig &config);
 	IRCEndpointBuilder GetBaseUrl() const;
+	bool CanUseMultiTableCommit(const IcebergCommitChanges &changes) const;
 	const Identifier &GetName() const {
 		return catalog_name;
 	}

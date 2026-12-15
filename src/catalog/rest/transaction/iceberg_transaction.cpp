@@ -1,48 +1,20 @@
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
+
+#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/main/client_config.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb/main/context.hpp"
 
-#include "duckdb/common/assert.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/logging/logger.hpp"
-#include "duckdb/common/types/timestamp.hpp"
-#include "duckdb/common/types/uuid.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
-#include "duckdb/storage/table/update_state.hpp"
-#include "duckdb/parser/parsed_data/drop_info.hpp"
-#include "duckdb/main/client_data.hpp"
-#include "duckdb/main/query_result.hpp"
-#include "duckdb/common/json_document.hpp"
-
-#include <chrono>
-#include <optional>
-#include <random>
-#include <thread>
-
-#include "common/iceberg_constants.hpp"
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/api/iceberg_retry.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/transaction/iceberg_commit_plan.hpp"
-#include "catalog/rest/iceberg_table_prefetch.hpp"
-#include "catalog/rest/storage/iceberg_authorization.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/iceberg_add_snapshot.hpp"
-#include "catalog/rest/api/iceberg_create_table_request.hpp"
-#include "catalog/rest/api/catalog_api.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
-#include "maintenance/expire_snapshots_cleanup.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot.hpp"
+#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
-#include "planning/metadata_io/avro/avro_scan.hpp"
+#include "catalog/rest/iceberg_table_prefetch.hpp"
+#include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
-#include "catalog/rest/api/table_update.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_update.hpp"
-#include "rest_catalog/objects/list.hpp"
+#include "maintenance/expire_snapshots_cleanup.hpp"
 
 namespace duckdb {
 
@@ -105,75 +77,38 @@ optional_ptr<IcebergTablePrefetch> IcebergTransaction::TryGetTablePrefetch() {
 	return table_prefetch.get();
 }
 
-bool IcebergTransaction::CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const {
-	auto &capabilities = catalog.GetBackend().Capabilities();
-	if (!capabilities.atomic_multi_table_commit) {
-		return false;
-	}
-	if (capabilities.atomic_commit_with_creates) {
-		return true;
-	}
-	for (const auto &entry : alter_update.updated_tables) {
-		const auto &table_info = entry.second.get();
-		if (!table_info.transaction_data) {
-			continue;
+IcebergCommitChanges IcebergTransaction::GetCommitChanges() const {
+	IcebergCommitChanges changes;
+	changes.namespace_changes = created_schemas.Size() + deleted_schemas.size() + schema_property_updates.size();
+	changes.view_changes = created_views.size() + deleted_views.size();
+	if (auto updates = GetAlterUpdate()) {
+		changes.table_change = IcebergTableChangeKind::UPDATE;
+		changes.updated_tables = updates->updated_tables.size();
+		for (const auto &entry : updates->updated_tables) {
+			const auto &data = entry.second.get().transaction_data;
+			if (data && data->has_assert_create) {
+				changes.has_assert_create = true;
+				break;
+			}
 		}
-		if (table_info.transaction_data->has_assert_create) {
-			return false;
-		}
+	} else if (std::holds_alternative<IcebergTransactionDeleteUpdate>(transaction_update)) {
+		changes.table_change = IcebergTableChangeKind::DROP;
+	} else if (std::holds_alternative<IcebergTransactionRenameUpdate>(transaction_update)) {
+		changes.table_change = IcebergTableChangeKind::RENAME;
 	}
-	return true;
+	return changes;
 }
 
-void IcebergTransaction::VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const {
-	if (alter_update.updated_tables.size() <= 1) {
-		return;
-	}
-	if (CanUseMultiTableCommit(alter_update)) {
-		return;
-	}
-	throw TransactionException("Iceberg %s cannot commit this transaction atomically because it would "
-	                           "require multiple table commit requests without atomic multi-table commit support",
-	                           catalog.GetBackend().Name());
+void IcebergTransaction::ValidateCommit(optional<IcebergCatalogChange> addition) const {
+	catalog.GetBackend().ValidateCommit(GetCommitChanges(), addition);
 }
 
-bool IcebergTransaction::MultiTableCommitAvailable() const {
-	return catalog.GetBackend().Capabilities().atomic_multi_table_commit;
-}
-
-bool IcebergTransaction::HasTableUpdate() const {
-	return !std::holds_alternative<std::monostate>(transaction_update);
-}
-
-idx_t IcebergTransaction::CatalogRequestCount() const {
-	// Compatible table changes share a request, as do property edits to the same namespace.
-	return HasTableUpdate() + created_schemas.Size() + deleted_schemas.size() + schema_property_updates.size() +
-	       created_views.size() + deleted_views.size();
-}
-
-void IcebergTransaction::VerifyCanAddRequest(RequestType request) const {
-	if (CatalogRequestCount() == 0) {
-		return;
+void IcebergTransaction::ValidateNewTableChange(IcebergCatalogChange addition) const {
+	ValidateCommit(addition);
+	// A backend accepting another table operation would need a transaction representation that can retain both.
+	if (!std::holds_alternative<std::monostate>(transaction_update)) {
+		throw InternalException("Iceberg transaction cannot replace a pending table operation");
 	}
-	auto &backend = catalog.GetBackend();
-	//! A transaction makes one kind of table change (the IcebergTransactionUpdate variant), whatever the backend
-	if (request == RequestType::TABLE && HasTableUpdate()) {
-		throw TransactionException("Iceberg %s cannot commit this transaction atomically because it mixes "
-		                           "table updates with rename/drop requests",
-		                           backend.Name());
-	}
-	if (backend.Capabilities().atomic_catalog_commit) {
-		return;
-	}
-	//! The backend publishes each catalog request on its own: a transaction may contain only one
-	if (request == RequestType::VIEW || !created_views.empty() || !deleted_views.empty()) {
-		throw TransactionException("Iceberg %s cannot commit view changes atomically with other catalog "
-		                           "changes. Run each view create or drop in a separate transaction",
-		                           backend.Name());
-	}
-	throw TransactionException("Iceberg %s cannot commit this transaction atomically because the namespace "
-	                           "operation requires a separate REST request",
-	                           backend.Name());
 }
 
 case_insensitive_map_t<string> &IcebergTransaction::GetSchemaProperties(ClientContext &context,
@@ -196,7 +131,7 @@ SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(cons
 	if (it != schema_property_updates.end()) {
 		return it->second;
 	}
-	VerifyCanAddRequest(RequestType::NAMESPACE);
+	ValidateCommit(IcebergCatalogChange::NAMESPACE);
 	return schema_property_updates[namespace_items];
 }
 
@@ -314,17 +249,16 @@ void IcebergTransaction::RefreshRetryTables(IcebergTransactionAlterUpdate &alter
 }
 
 void IcebergTransaction::Commit(ClientContext &context) {
-	auto requests = CatalogRequestCount();
-	if (requests == 0) {
+	auto changes = GetCommitChanges();
+	if (changes.Empty()) {
 		return;
 	}
 	auto &backend = catalog.GetBackend();
-	if (!backend.Capabilities().atomic_catalog_commit && requests > 1) {
-		// Staging checks enforce this invariant. Fail closed before publishing if a write path missed a check.
+	try {
+		backend.ValidateCommit(changes, nullopt);
+	} catch (...) {
 		Rollback();
-		throw TransactionException("Iceberg %s cannot commit this transaction atomically because it has "
-		                           "multiple pending catalog write requests",
-		                           backend.Name());
+		throw;
 	}
 
 	Connection temp_con(db);
@@ -335,7 +269,7 @@ void IcebergTransaction::Commit(ClientContext &context) {
 	ClientConfig::GetConfig(*temp_con_context) = ClientConfig::GetConfig(context);
 
 	try {
-		IcebergCommitPlan plan(*this);
+		IcebergCommitPlan plan(*this, changes);
 		backend.Commit(*temp_con_context, plan);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
@@ -391,13 +325,11 @@ void IcebergTransaction::InvalidateViewEntry(const IcebergEntryId &view_id) {
 void IcebergTransaction::CleanupFiles() {
 	// remove any files that were written
 	if (!catalog.GetBackend().Capabilities().delete_written_files) {
-		// certain catalogs don't allow deletes and will have a s3.deletes attribute in the config describing this
-		// aws s3 tables rejects deletes and will handle garbage collection on its own, any attempt to delete the files
-		// on the aws side will result in an error.
+		// The backend manages garbage collection for these files.
 		return;
 	}
 	if (commit_state_unknown) {
-		// Commit may have landed (CommitStateUnknownException); keep the files.
+		// Publication is uncertain. The catalog may still reference these files.
 		return;
 	}
 	ScopedTransaction temp_con(db);
@@ -466,7 +398,7 @@ void IcebergTransaction::DropCreatedTables() {
 		return;
 	}
 	if (commit_state_unknown) {
-		// Commit may have landed (CommitStateUnknownException); keep the tables.
+		// Publication is uncertain. The catalog may still reference these tables.
 		return;
 	}
 	ScopedTransaction temp_con(db);
@@ -478,7 +410,7 @@ void IcebergTransaction::DropCreatedTables() {
 			state->GetInfo().InvalidateCachedTable(true);
 		}
 	}
-	IcebergCommitPlan plan(*this);
+	IcebergCommitPlan plan(*this, GetCommitChanges());
 	backend.Abort(temp_context, plan);
 	created_tables.clear();
 }
@@ -553,12 +485,12 @@ IcebergTransactionAlterUpdate &IcebergTransaction::GetOrCreateAlter() {
 	if (auto alter_update = GetAlterUpdate()) {
 		return *alter_update;
 	}
-	VerifyCanAddRequest(RequestType::TABLE);
+	ValidateNewTableChange(IcebergCatalogChange::UPDATE_TABLE);
 	return transaction_update.emplace<IcebergTransactionAlterUpdate>(*this);
 }
 
 IcebergTable &IcebergTransaction::DeleteTable(ClientContext &context, IcebergTable &table) {
-	VerifyCanAddRequest(RequestType::TABLE);
+	ValidateNewTableChange(IcebergCatalogChange::DROP_TABLE);
 	auto table_id = table.GetEntryId();
 	auto state = GetLatestTableState(table_id);
 
@@ -573,7 +505,7 @@ IcebergTable &IcebergTransaction::DeleteTable(ClientContext &context, IcebergTab
 }
 
 IcebergTable &IcebergTransaction::RenameTable(ClientContext &context, IcebergTable &table, const string &new_name) {
-	VerifyCanAddRequest(RequestType::TABLE);
+	ValidateNewTableChange(IcebergCatalogChange::RENAME_TABLE);
 	auto table_id = table.GetEntryId();
 	auto state = GetLatestTableState(table_id);
 

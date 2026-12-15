@@ -8,7 +8,6 @@
 #include "catalog/rest/iceberg_schema_set.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_information.hpp"
 #include "catalog/rest/transaction/iceberg_pending_schema_creates.hpp"
-#include "catalog/rest/api/iceberg_retry.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
 #include "catalog/transaction/iceberg_commit_plan.hpp"
 
@@ -79,8 +78,6 @@ struct SchemaPropertyUpdates {
 
 class IcebergTransaction : public Transaction {
 public:
-	friend struct IcebergTransactionData;
-	friend struct IcebergTransactionAlterUpdate;
 	friend class IcebergCommitPlan;
 
 	IcebergTransaction(IcebergCatalog &ic_catalog, TransactionManager &manager, Context &context);
@@ -109,11 +106,7 @@ public:
 	IcebergTransactionAlterUpdate &GetOrCreateAlter();
 	IcebergTable &DeleteTable(ClientContext &context, IcebergTable &table);
 	IcebergTable &RenameTable(ClientContext &context, IcebergTable &table, const string &new_name);
-	bool MultiTableCommitAvailable() const;
-	enum class RequestType : uint8_t { TABLE, NAMESPACE, VIEW };
-	//! Check before staging a write that needs a new catalog request. Unless the backend publishes all catalog
-	//! changes together, a transaction may contain only one
-	void VerifyCanAddRequest(RequestType request) const;
+	void ValidateCommit(optional<IcebergCatalogChange> addition = nullopt) const;
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
 	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
 	//! Register a table the backend published at statement time, which exists ahead of the commit.
@@ -125,12 +118,10 @@ public:
 	bool planning_merge_into = false;
 
 private:
-	bool HasTableUpdate() const;
-	idx_t CatalogRequestCount() const;
+	IcebergCommitChanges GetCommitChanges() const;
+	void ValidateNewTableChange(IcebergCatalogChange addition) const;
 	IcebergTransactionAlterUpdate *GetAlterUpdate();
 	const IcebergTransactionAlterUpdate *GetAlterUpdate() const;
-	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
-	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
 	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
 	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
 	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
@@ -139,8 +130,7 @@ private:
 	void CleanupFiles();
 	//! Drop the tables registered through TableCreatedInCatalog, when the transaction does not commit.
 	void DropCreatedTables();
-	//! Evict the touched tables' cached LoadTableResult so a retry after a failed commit (e.g. a 409
-	//! conflict) doesn't keep reusing the same stale metadata.
+	//! Evict affected table generations so a retry after a failed commit can load fresh metadata.
 	void EvictCachedTables();
 	//! The backend reported that the commit may have been published; CleanupFiles() then keeps the written files.
 	bool commit_state_unknown = false;
