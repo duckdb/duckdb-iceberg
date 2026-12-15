@@ -42,3 +42,14 @@ query I
 SELECT COUNT(*) FROM my_datalake.default.test
 ----
 500
+
+# An unfiltered USING join matches each remaining target twice.
+query I
+DELETE FROM my_datalake.default.test USING (VALUES (1), (2)) AS source(i);
+----
+500
+
+query I
+SELECT count(*) FROM my_datalake.default.test;
+----
+0

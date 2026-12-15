@@ -1628,6 +1628,7 @@
         "test/sql/copy_database/copy_database_tpch.test_slow",
         "test/sql/cte/materialized/automatic_cte_materialization.test_slow",
         "test/sql/cte/recursive_cte_correlated_complex.test",
+        "test/sql/delete/test_using_delete_duplicates.test",
         "test/sql/detailed_profiler/detailed_tpch_parallel_sf01.test_slow",
         "test/sql/detailed_profiler/detailed_tpch_sf001.test_slow",
         "test/sql/explain/test_explain_analyze_tpch.test_slow",
