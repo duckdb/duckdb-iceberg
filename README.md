@@ -30,7 +30,7 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
-## V4 appends and deletes
+## V4 appends, deletes, and updates
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
@@ -68,6 +68,13 @@ from the root into a leaf. The delete applies to the rows it originally scanned.
 At the default serializable isolation level, rerun the transaction if another
 writer advances the snapshot. V4 copy-on-write deletes are currently unsupported.
 
+Merge-on-read `UPDATE` writes the replacement rows and the deletion vectors for
+their old positions in one `overwrite` snapshot. It uses the same manifest
+handling as `DELETE`, including on tables upgraded from V2 or V3. Updated rows
+keep their assigned `_row_id` and inherit the new snapshot's sequence number.
+A conflicting commit aborts the update. V4 copy-on-write updates, targets with
+column files, and `UPDATE ... RETURNING` are follow-up work.
+
 ## Tracking written data files
 
 Set `iceberg_store_written_files = true` before a write to collect the data files it
@@ -102,7 +109,7 @@ the write committed successfully.
 
 ## Row lineage inside transactions
 
-For format version 3 tables, rows inserted within a transaction have NULL `_row_id`
+For format version 3 and 4 tables, rows inserted within a transaction have NULL `_row_id`
 and `_last_updated_sequence_number` until commit. An UPDATE preserves an already
 assigned `_row_id`, including through repeated updates in the same transaction,
 but its new `_last_updated_sequence_number` remains NULL until commit. Rows from

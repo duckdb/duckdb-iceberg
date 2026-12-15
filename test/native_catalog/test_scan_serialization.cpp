@@ -8,6 +8,8 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "duckdb/common/multi_file/multi_file_states.hpp"
+#include "planning/iceberg_multi_file_list.hpp"
 #include "planning/snapshot/iceberg_scan_info.hpp"
 
 using namespace duckdb;
@@ -24,6 +26,10 @@ void Query(Connection &connection, const string &sql) {
 struct BoundScan {
 	BoundTableFunction function;
 	unique_ptr<FunctionData> data;
+
+	IcebergScanPlanner &Planner() {
+		return data->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	}
 };
 
 struct ScanSerializationTest {
@@ -97,6 +103,14 @@ struct ScanSerializationTest {
 TEST_CASE("Iceberg scan callbacks preserve repeated copies without optimizer fallback", "[iceberg_serialization]") {
 	ScanSerializationTest test;
 	auto original = test.Bind();
+	SECTION("Ordinary read") {
+		REQUIRE_FALSE(original.Planner().Configuration().complete_delete_files);
+	}
+	SECTION("Row-delta target") {
+		original.Planner().RequireCompleteDeleteFiles();
+		original.Planner().RequireRowIds();
+		original.Planner().DisableServerSidePlanning();
+	}
 	auto &info = original.function.function_info->Cast<IcebergScanInfo>();
 	auto snapshot_id = info.snapshot_info.snapshot->snapshot_id;
 	MemoryStream stream;
@@ -108,6 +122,11 @@ TEST_CASE("Iceberg scan callbacks preserve repeated copies without optimizer fal
 		REQUIRE(copy_info.snapshot_info.snapshot->snapshot_id == snapshot_id);
 		REQUIRE(copy_info.snapshot_info.schema_id == info.snapshot_info.schema_id);
 		REQUIRE(copy_info.metadata.table_uuid == info.metadata.table_uuid);
+		const auto &config = scan->Planner().Configuration();
+		const auto &original_config = original.Planner().Configuration();
+		REQUIRE(config.complete_delete_files == original_config.complete_delete_files);
+		REQUIRE(config.row_ids_required == original_config.row_ids_required);
+		REQUIRE(config.server_side_planning_enabled == original_config.server_side_planning_enabled);
 		REQUIRE(scan->function.get_table_entry(scan->data.get()) ==
 		        original.function.get_table_entry(original.data.get()));
 	}

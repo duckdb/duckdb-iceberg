@@ -237,7 +237,7 @@ public:
 	IcebergDeleteFileWrite MaterializeDeletes(ClientContext &context, const string &filename,
 	                                          const vector<idx_t> &deleted_rows) const;
 	//! Walk `plan` for the PhysicalTableScan that emits the row-id virtual columns the delete needs.
-	static optional_ptr<PhysicalTableScan> FindIcebergScan(PhysicalOperator &plan);
+	static optional_ptr<PhysicalTableScan> FindIcebergScan(PhysicalOperator &plan, bool require_marked_target = false);
 
 private:
 	IcebergDeleteFileInfo WritePositionalDeleteFile(ClientContext &context, const string &filename,

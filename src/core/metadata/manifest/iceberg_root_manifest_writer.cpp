@@ -97,8 +97,8 @@ void FlushLeaves(const ParquetManifestWriteContext &write, ParquetManifestWriter
 	pending.clear();
 }
 
-void WriteDeleteEntry(const ParquetManifestWriteContext &write, ParquetManifestWriter &root,
-                      IcebergTrackedDataFile &file, vector<Value> row) {
+void UpdateInlineDeletionVector(const ParquetManifestWriteContext &write, ParquetManifestWriter &root,
+                                IcebergTrackedDataFile &file, vector<Value> &row) {
 	auto &tracking = file.tracking;
 	if (auto dv = write.TakeDeletionVector(file)) {
 		auto replaced = tracking;
@@ -107,7 +107,6 @@ void WriteDeleteEntry(const ParquetManifestWriteContext &write, ParquetManifestW
 		root.Append(row, replaced);
 		write.ModifyDataFile(tracking, row, *dv);
 	}
-	root.Append(std::move(row), tracking);
 }
 
 } // namespace
@@ -178,8 +177,9 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 					    auto row = schema.FileRow(entry.CONTENT, entry);
 					    schema.CopyParentFields(row, *chunk, i);
 					    if constexpr (std::decay_t<decltype(entry)>::CONTENT == DATA) {
+						    UpdateInlineDeletionVector(write, root, entry, row);
 						    if (snapshot.operation == IcebergSnapshotOperationType::DELETE) {
-							    WriteDeleteEntry(write, root, entry, std::move(row));
+							    root.Append(std::move(row), tracking);
 						    } else {
 							    append_data(entry, std::move(row));
 						    }
@@ -199,11 +199,12 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 		}
 	}
 	if (!delta.deletion_vectors.empty()) {
-		throw InvalidConfigurationException("V4 DELETE could not find a live manifest entry for '%s'",
-		                                    delta.deletion_vectors.begin()->first);
+		throw InvalidConfigurationException(
+		    "Could not find a live V4 manifest entry for the new deletion vector on '%s'",
+		    delta.deletion_vectors.begin()->first);
 	}
 	if (!delta.superseded_files.empty()) {
-		throw InvalidConfigurationException("V4 DELETE could not find a live entry for superseded delete file '%s'",
+		throw InvalidConfigurationException("Could not find a live V4 manifest entry for superseded delete file '%s'",
 		                                    delta.superseded_files.begin()->file_path);
 	}
 	for (const auto &file : files) {

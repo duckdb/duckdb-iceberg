@@ -136,6 +136,11 @@ static void IcebergScanSerialize(Serializer &serializer, const optional_ptr<cons
 	serializer.WriteProperty(108, "transaction_id", scan_info.serialization_transaction_id);
 	serializer.WriteProperty(109, "query_id", scan_info.serialization_query_id);
 	serializer.WriteProperty(110, "late_materialization", function.late_materialization);
+	const auto &config = file_list.GetScanPlanner().Configuration();
+	serializer.WritePropertyWithDefault<bool>(111, "complete_delete_files", config.complete_delete_files);
+	serializer.WritePropertyWithDefault<bool>(112, "row_ids_required", config.row_ids_required);
+	serializer.WritePropertyWithDefault<bool>(113, "disable_server_side_planning",
+	                                          !config.server_side_planning_enabled);
 }
 
 //! Plan-copying optimizers such as CTE inlining and partitioned execution only fall back to the original, uncopied
@@ -175,6 +180,9 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	auto transaction_id = deserializer.ReadPropertyWithExplicitDefault<hugeint_t>(108, "transaction_id", hugeint_t(0));
 	auto query_id = deserializer.ReadPropertyWithDefault<optional_idx>(109, "query_id");
 	auto late_materialization = deserializer.ReadPropertyWithDefault<bool>(110, "late_materialization");
+	auto complete_delete_files = deserializer.ReadPropertyWithDefault<bool>(111, "complete_delete_files");
+	auto row_ids_required = deserializer.ReadPropertyWithDefault<bool>(112, "row_ids_required");
+	auto disable_server_side_planning = deserializer.ReadPropertyWithDefault<bool>(113, "disable_server_side_planning");
 
 	// Snapshot/schema IDs do not identify transaction-local writes, credentials, or attachment options.
 	// Reject delayed and cross-connection replay before resolving any table state.
@@ -230,10 +238,20 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	    (snapshot_id && scan_info.snapshot_info.snapshot->snapshot_id != *snapshot_id)) {
 		ThrowCannotCopyScan(qualified_name, "the rebound scan does not match the bound snapshot and schema");
 	}
+	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
+	auto &file_list = multi_file_data.file_list->Cast<IcebergMultiFileList>();
+	auto &planner = file_list.GetScanPlanner();
+	if (complete_delete_files) {
+		planner.RequireCompleteDeleteFiles();
+	}
+	if (row_ids_required) {
+		planner.RequireRowIds();
+	}
+	if (disable_server_side_planning) {
+		planner.DisableServerSidePlanning();
+	}
 	if (planner_filters.HasFilters()) {
 		// Same replacement MultiFileComplexFilterPushdown performs when pushdown prunes the file list
-		auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
-		auto &file_list = multi_file_data.file_list->Cast<IcebergMultiFileList>();
 		multi_file_data.file_list = file_list.WithPlannerFilters(std::move(planner_filters));
 		MultiFileReader::PruneReaders(multi_file_data, *multi_file_data.file_list);
 	}

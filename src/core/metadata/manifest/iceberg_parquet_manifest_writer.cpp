@@ -100,7 +100,7 @@ ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &fi
 	if (file.deletion_vector) {
 		auto old_path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
 		if (!delta.superseded_files.erase({IcebergUtils::DeletePathKey(old_path), file.deletion_vector->offset})) {
-			throw InvalidConfigurationException("DELETE did not read the previous deletion vector for '%s'", path);
+			throw InvalidConfigurationException("The previous deletion vector for '%s' was not read", path);
 		}
 		snapshot.metrics.RemoveDeletionVector(file.deletion_vector->size_in_bytes, file.deletion_vector->cardinality);
 	}
