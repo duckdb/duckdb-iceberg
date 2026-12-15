@@ -160,10 +160,13 @@ vector<string> PlanTableFiles(ClientContext &context, const IcebergTableMetadata
 	unordered_set<string> manifest_paths;
 	for (auto &entry : metadata.snapshots) {
 		auto &snapshot = entry.second;
-		if (snapshot.manifest_list.empty()) {
+		if (!snapshot.manifest_list.empty()) {
+			paths.insert(snapshot.manifest_list);
+		} else if (snapshot.manifests.empty()) {
+			// A v1 snapshot without manifests has no files
 			continue;
 		}
-		paths.insert(snapshot.manifest_list);
+		// A v1 snapshot can list its manifests inline rather than in a manifest list
 		vector<IcebergManifestListEntry> manifests;
 		ReadManifestList(context, metadata, snapshot, manifests);
 		for (auto &manifest : manifests) {
