@@ -8,6 +8,7 @@
 #include "catalog/transaction/iceberg_client_commit.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_logging.hpp"
+#include "maintenance/expire_snapshots_cleanup.hpp"
 
 namespace duckdb {
 
@@ -39,6 +40,57 @@ string InjectedFault(ClientContext &context) {
 		return setting.ToString();
 	}
 	return string();
+}
+
+//! Removes the directories under 'directory' that are empty, and 'directory' if it is then empty. Returns whether
+//! it was removed.
+bool RemoveEmptyDirectories(FileSystem &fs, const string &directory) {
+	bool empty = true;
+	vector<string> subdirectories;
+	fs.ListFiles(directory, [&](const string &name, bool is_directory) {
+		if (is_directory) {
+			subdirectories.push_back(name);
+		} else {
+			empty = false;
+		}
+	});
+	for (auto &subdirectory : subdirectories) {
+		if (!RemoveEmptyDirectories(fs, fs.JoinPath(directory, subdirectory))) {
+			empty = false;
+		}
+	}
+	if (empty) {
+		fs.RemoveDirectory(directory);
+	}
+	return empty;
+}
+
+//! Purges a dropped table: like Iceberg's CatalogUtil.dropTableData, removes the files its metadata references
+//! rather than its directory, which another table may share (a renamed table keeps its location, and a location can
+//! be given explicitly). Only files under 'purge_location' are removed, and then the directories under it that are
+//! left empty.
+void PurgeTableFiles(ClientContext &context, const IcebergTableMetadata &metadata, const string &metadata_location,
+                     const string &purge_location) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto root = purge_location;
+	StringUtil::RTrim(root, "/");
+	const auto prefix = root + "/";
+	idx_t removed = 0;
+	for (auto &path : PlanTableFiles(context, metadata, metadata_location)) {
+		if (!StringUtil::StartsWith(path, prefix)) {
+			continue;
+		}
+		try {
+			removed += fs.TryRemoveFile(path);
+		} catch (std::exception &ex) {
+			DUCKDB_LOG(context, IcebergLogType, "Could not purge file '%s' of dropped table: %s", path, ex.what());
+		}
+	}
+	DUCKDB_LOG(context, IcebergLogType, "Purged %llu file(s) of dropped table at '%s'", static_cast<uint64_t>(removed),
+	           root);
+	if (!FileSystem::IsRemoteFile(root) && fs.DirectoryExists(root)) {
+		RemoveEmptyDirectories(fs, root);
+	}
 }
 
 } // namespace
@@ -311,21 +363,22 @@ void IcebergMetastoreCommitRun::CommitTables(IcebergMetastoreCommit &commit, Ice
 void IcebergMetastoreCommitRun::DropTable(IcebergMetastoreCommit &commit) {
 	auto id = plan.DroppedTable();
 	auto base_location = commit.LoadMetadataLocation(id, IcebergEntryKind::TABLE);
+	shared_ptr<IcebergTableMetadata> purged_metadata;
 	string purge_location;
 	if (backend.PurgeRequested() && !base_location.empty()) {
-		auto metadata =
-		    IcebergTableMetadata::FromTableMetadata(IcebergMetastoreBackend::ReadMetadataFile(context, base_location));
-		purge_location = metastore.PurgeLocation(metadata);
+		purged_metadata = make_shared_ptr<IcebergTableMetadata>(
+		    IcebergTableMetadata::FromTableMetadata(IcebergMetastoreBackend::ReadMetadataFile(context, base_location)));
+		purge_location = metastore.PurgeLocation(*purged_metadata);
 	}
 	PublishEntry(commit, {id, IcebergEntryKind::TABLE, base_location, string()},
 	             [&]() { commit.DropEntry(id, IcebergEntryKind::TABLE); });
-	on_commit.push_back([this, purge_location]() {
+	on_commit.push_back([this, purged_metadata, base_location, purge_location]() {
 		plan.OnTableDropped(context);
 		if (purge_location.empty()) {
 			return;
 		}
 		try {
-			FileSystem::GetFileSystem(context).RemoveDirectory(purge_location);
+			PurgeTableFiles(context, *purged_metadata, base_location, purge_location);
 		} catch (std::exception &ex) {
 			DUCKDB_LOG(context, IcebergLogType, "Could not purge the files of dropped table at '%s': %s",
 			           purge_location, ex.what());

@@ -123,7 +123,8 @@ public:
 	virtual string WriteMetadata(ClientContext &context, IcebergMetastoreCommit &commit, const IcebergEntryId &id,
 	                             IcebergTableMetadata &metadata, optional_ptr<const IcebergTableMetadata> base,
 	                             const string &base_location);
-	//! The directory to remove after dropping a table whose metadata is 'metadata', empty to keep its files
+	//! The directory under which the files a dropped table's metadata references are removed (and the directories
+	//! left empty), empty to keep its files
 	virtual string PurgeLocation(const IcebergTableMetadata &metadata) const;
 	//! The catalog is detached
 	virtual void OnDetach(ClientContext &context);
