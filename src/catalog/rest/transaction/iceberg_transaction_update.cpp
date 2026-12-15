@@ -9,7 +9,8 @@ IcebergTransactionAlterUpdate::IcebergTransactionAlterUpdate(IcebergTransaction 
 IcebergTransactionAlterUpdate::~IcebergTransactionAlterUpdate() {
 }
 
-IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(ClientContext &context, const IcebergTable &table) {
+IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(ClientContext &context, const IcebergTable &table,
+                                                                  int32_t max_version) {
 	auto table_id = table.GetEntryId();
 	auto it = updated_tables.find(table_id);
 	if (it == updated_tables.end()) {
@@ -20,6 +21,7 @@ IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(ClientContext 
 		it = updated_tables.emplace(table_id, updated_table).first;
 	}
 	auto &result = it->second.get();
+	result.GetMetadata().RequireWritableVersion(max_version);
 	transaction.SetLatestTableState(table_id, IcebergTableStatus::ALIVE);
 	return result;
 }

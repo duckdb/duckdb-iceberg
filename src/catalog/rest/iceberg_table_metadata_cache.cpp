@@ -66,8 +66,8 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 			handle_file_error(ex);
 		}
 	}
-	auto parsed = make_shared_ptr<const IcebergTableMetadata>(
-	    IcebergTableMetadata::FromTableMetadata(file_metadata ? *file_metadata : result.metadata));
+	auto parsed = make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(
+	    file_metadata ? *file_metadata : result.metadata, result.metadata.location.value_or("")));
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg metadata phase=table_metadata_conversion scope=catalog_initialization "
 	           "table_metadata_conversions=1 snapshots_converted=%llu",

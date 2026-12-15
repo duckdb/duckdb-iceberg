@@ -328,6 +328,10 @@ void IcebergSnapshotMetrics::AddManifestEntries(IcebergManifestContentType conte
 void IcebergSnapshotMetrics::RemoveManifestEntry(const IcebergManifestEntry &manifest_entry) {
 	auto &data_file = manifest_entry.data_file;
 	auto content_size = data_file.GetContentSizeInBytes();
+	if (data_file.content == IcebergManifestEntryContentType::POSITION_DELETES && data_file.IsDeletionVector()) {
+		RemoveDeletionVector(content_size, data_file.record_count);
+		return;
+	}
 	AddSizeMetric(IcebergSnapshotMetricType::REMOVED_FILES_SIZE, content_size);
 	UpdateTotalFilesSize(0, content_size);
 
@@ -341,11 +345,7 @@ void IcebergSnapshotMetrics::RemoveManifestEntry(const IcebergManifestEntry &man
 	case IcebergManifestEntryContentType::POSITION_DELETES:
 		AddMetric(IcebergSnapshotMetricType::REMOVED_DELETE_FILES, 1);
 		UpdateTotalMetric(IcebergSnapshotMetricType::TOTAL_DELETE_FILES, 0, 1);
-		if (data_file.IsDeletionVector()) {
-			AddMetric(IcebergSnapshotMetricType::REMOVED_DVS, 1);
-		} else {
-			AddMetric(IcebergSnapshotMetricType::REMOVED_POSITION_DELETE_FILES, 1);
-		}
+		AddMetric(IcebergSnapshotMetricType::REMOVED_POSITION_DELETE_FILES, 1);
 		AddMetric(IcebergSnapshotMetricType::REMOVED_POSITION_DELETES, data_file.record_count);
 		UpdateTotalMetric(IcebergSnapshotMetricType::TOTAL_POSITION_DELETES, 0, data_file.record_count);
 		break;
@@ -363,6 +363,16 @@ void IcebergSnapshotMetrics::RemoveManifestEntry(const IcebergManifestEntry &man
 
 bool IcebergSnapshotMetrics::HasTotalFilesSize() const {
 	return metrics.count(IcebergSnapshotMetricType::TOTAL_FILES_SIZE) != 0;
+}
+
+void IcebergSnapshotMetrics::RemoveDeletionVector(int64_t size, int64_t cardinality) {
+	AddSizeMetric(IcebergSnapshotMetricType::REMOVED_FILES_SIZE, size);
+	UpdateTotalFilesSize(0, size);
+	AddMetric(IcebergSnapshotMetricType::REMOVED_DELETE_FILES, 1);
+	UpdateTotalMetric(IcebergSnapshotMetricType::TOTAL_DELETE_FILES, 0, 1);
+	AddMetric(IcebergSnapshotMetricType::REMOVED_DVS, 1);
+	AddMetric(IcebergSnapshotMetricType::REMOVED_POSITION_DELETES, cardinality);
+	UpdateTotalMetric(IcebergSnapshotMetricType::TOTAL_POSITION_DELETES, 0, cardinality);
 }
 
 void IcebergSnapshotMetrics::SetTotalFilesSize(int64_t total_files_size) {

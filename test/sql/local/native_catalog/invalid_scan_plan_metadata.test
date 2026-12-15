@@ -237,6 +237,45 @@ WHERE request.type = 'POST' AND request.url LIKE '%/tables/invalid_scan_plan_met
 ----
 0
 
+# A V4 root is planned locally even when the catalog advertises the plan endpoint.
+statement ok
+CREATE TABLE my_datalake.default.v4_plan (id INTEGER) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.v4_plan VALUES (1);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT id FROM planned_catalog.default.v4_plan;
+----
+1
+
+statement ok
+SET VARIABLE server_only_root = (
+	SELECT json_merge_patch(body::JSON, '{"config":{"scan-planning-mode":"server"}}')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/v4_plan', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'GET', 'path', '/v1/namespaces/default/tables/v4_plan',
+		'status', 200, 'body', getvariable('server_only_root')));
+----
+204
+
+statement error
+SELECT id FROM planned_catalog.default.v4_plan;
+----
+requires server-side scan planning, but the snapshot uses a root manifest
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'POST' AND request.url LIKE '%/tables/v4_plan/plan';
+----
+0
+
 statement ok
 CALL disable_logging();
 

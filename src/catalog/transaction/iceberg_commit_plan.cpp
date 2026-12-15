@@ -209,9 +209,10 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 //! Stages one table: writes its manifests and manifest list and builds its requirements and updates
 static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, ClientContext &context,
                              IcebergStagedCommit &info) {
-	IcebergCommitState commit_state(table_info, context);
+	IcebergCommitState commit_state(table_info, context, info.written_files);
 	auto &table_change = commit_state.table_change;
 	auto &metadata = commit_state.table_info.GetMetadata();
+	metadata.RequireWritableVersion(MAX_ICEBERG_APPEND_VERSION);
 	auto current_snapshot = metadata.GetLatestSnapshot();
 	auto &transaction_data = *commit_state.table_info.transaction_data;
 	transaction_data.VerifyMergeDeletesComplete();
@@ -238,9 +239,6 @@ static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, Cli
 		set_snapshot_ref.CreateUpdate(db, context, commit_state);
 	}
 
-	for (auto &path : commit_state.created_metadata_files) {
-		info.written_files.push_back(std::move(path));
-	}
 	info.table_ids.insert(table_change.id);
 	info.changes.push_back(std::move(table_change));
 }
@@ -447,6 +445,10 @@ void IcebergCommitPlan::RemoveWrittenFiles(ClientContext &context, const vector<
 	transaction.CleanupMetadataFiles(context, paths);
 }
 
+optional<bool> &IcebergCommitPlan::TableUpdatePublished() {
+	return transaction.GetAlterUpdate()->published;
+}
+
 void IcebergCommitPlan::RefreshForRetry(ClientContext &context,
                                         const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids) {
 	transaction.RefreshRetryTables(*transaction.GetAlterUpdate(), table_ids, context);
@@ -480,22 +482,36 @@ void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan
 	//! The retry policy is stable across attempts (same tables), so the backoff state is created once, lazily, from
 	//! the first staged attempt and reused for every retry.
 	std::optional<IcebergRetryBackoff> backoff;
+	auto &published = plan.TableUpdatePublished();
 	for (idx_t attempt = 0;; attempt++) {
 		IcebergStagedCommit staged;
-		if (!plan.StageTables(context, staged)) {
-			return;
+		published = false;
+		optional<IcebergCatalogError> error;
+		try {
+			if (!plan.StageTables(context, staged)) {
+				return;
+			}
+			if (!backoff) {
+				backoff.emplace(staged.retry_config);
+			}
+			error = publish(staged);
+		} catch (...) {
+			if (published == false) {
+				plan.RemoveWrittenFiles(context, staged.written_files);
+			}
+			throw;
 		}
-		if (!backoff) {
-			backoff.emplace(staged.retry_config);
-		}
-		auto error = publish(staged);
 		if (!error) {
+			published = true;
 			return;
+		}
+		if (error->status != IcebergCatalogStatus::UNKNOWN_OUTCOME) {
+			published = false;
+			plan.RemoveWrittenFiles(context, staged.written_files);
 		}
 		if (!CommitIsRetryable(staged, *error, attempt)) {
 			error->Throw();
 		}
-		plan.RemoveWrittenFiles(context, staged.written_files);
 		plan.RefreshForRetry(context, staged.table_ids);
 		//! Back off before the next attempt to de-synchronize concurrent writers; stop if the
 		//! cumulative retry budget (commit.retry.total-timeout-ms) would be exceeded.

@@ -359,17 +359,17 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
 	auto table_metadata =
 	    IcebergTableMetadata::Parse(metadata_path, fs, options.metadata_compression_codec, context.GetContext());
-	auto metadata =
-	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
 	if (table_location == metadata_path) {
-		table_location = metadata->GetLocation();
-		if (options.allow_moved_paths) {
+		table_location = table_metadata.location.value_or("");
+		if (options.allow_moved_paths || (table_metadata.format_version >= 4 && !table_metadata.location)) {
 			auto parent = Path::FromString(metadata_path).Parent();
 			if (fs.ExtractName(parent.ToString()) == "metadata") {
 				table_location = parent.Parent().ToString();
 			}
 		}
 	}
+	auto metadata = make_shared_ptr<const IcebergTableMetadata>(
+	    IcebergTableMetadata::FromTableMetadata(table_metadata, table_location));
 	return IcebergResolvedMetadata(std::move(table_location), std::move(metadata));
 }
 
@@ -408,6 +408,49 @@ string IcebergUtils::GetFullPath(const string &iceberg_path, const string &relat
 
 	throw InvalidConfigurationException("Could not create full path from Iceberg Path (%s) and the relative path (%s)",
 	                                    iceberg_path, relative_file_path);
+}
+
+string IcebergUtils::ResolveTableRelativeLocation(const string &table_location, const string &location) {
+	if (location.empty()) {
+		throw InvalidConfigurationException("Empty file location in Iceberg V4 metadata");
+	}
+	if (StringUtil::CharacterIsAlpha(location.front())) {
+		auto end = location.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-.");
+		if (end != string::npos && location[end] == ':') {
+			return location;
+		}
+	}
+	// Iceberg specifies a literal URI separator, including when either side already contains one.
+	return table_location + "/" + location;
+}
+
+string IcebergUtils::RelativizeLocation(const string &table_location, const string &path) {
+	auto prefix = DeletePathKey(table_location) + "/";
+	auto qualified = DeletePathKey(path);
+	return StringUtil::StartsWith(qualified, prefix) ? qualified.substr(prefix.size()) : qualified;
+}
+
+string IcebergUtils::DeletePathKey(string path, bool qualify) {
+	if (!qualify || path.empty()) {
+		return path;
+	}
+#ifdef _WIN32
+	if (path.size() >= 3 && StringUtil::CharacterIsAlpha(path[0]) && path[1] == ':' &&
+	    (path[2] == '\\' || (path[2] == '/' && path.compare(1, 3, "://") != 0))) {
+		std::replace(path.begin(), path.end(), '\\', '/');
+		return "file:///" + path;
+	}
+	if (StringUtil::StartsWith(path, "\\\\")) {
+		std::replace(path.begin(), path.end(), '\\', '/');
+		return "file:" + path;
+	}
+#endif
+	// DuckDB opens a bare absolute path on its local filesystem. Keep every byte of the path, including
+	// repeated separators in a V4 object key. Explicit URIs already identify their scheme and authority.
+	if (path.front() == '/') {
+		return "file://" + path;
+	}
+	return path;
 }
 
 } // namespace duckdb

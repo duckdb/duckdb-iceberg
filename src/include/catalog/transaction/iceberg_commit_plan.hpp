@@ -88,6 +88,8 @@ public:
 	//===--------------------------------------------------------------------===//
 	//! Removes the files of a definitely failed attempt, if the backend allows deleting written files
 	void RemoveWrittenFiles(ClientContext &context, const vector<string> &paths);
+	//! False during staging or after rejection, unknown during submission, true after acceptance.
+	optional<bool> &TableUpdatePublished();
 	//! Reloads the tables of a conflicting attempt, before they are staged again
 	void RefreshForRetry(ClientContext &context, const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids);
 	//! The changes may have been published: keep the written files and the created tables
@@ -112,7 +114,7 @@ private:
 //! rebased. Each attempt is staged again, against the reloaded tables. Shared by every backend.
 class IcebergCommitRetryLoop {
 public:
-	//! Publishes an attempt; returns the error if it failed
+	//! Prepare the request, reset plan.TableUpdatePublished() immediately before sending, and return any error.
 	using PublishFunction = std::function<optional<IcebergCatalogError>(IcebergStagedCommit &staged)>;
 
 	static void Run(ClientContext &context, IcebergCommitPlan &plan, const PublishFunction &publish);

@@ -85,6 +85,10 @@ optional<IcebergCatalogError> IcebergMetastoreCommitRun::Attempt(optional_ptr<Ic
 	failed_attempt_files.clear();
 	on_commit.clear();
 	attempted_entries.clear();
+	if (staged) {
+		// From here the table changes may be published: the retry loop must keep the staged files on an exception
+		plan.TableUpdatePublished().reset();
+	}
 	auto commit = metastore.BeginCommit(context);
 	try {
 		CreateNamespaces(*commit);
