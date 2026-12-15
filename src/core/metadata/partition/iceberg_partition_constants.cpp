@@ -36,13 +36,13 @@ unordered_map<int32_t, Value> IcebergPartitionConstants::Resolve(ClientContext &
                                                                  const vector<IcebergPartitionInfo> &partition_values,
                                                                  const IcebergTableMetadata &metadata,
                                                                  const IcebergTableSchema &schema) {
-	auto spec = metadata.partition_specs.find(spec_id);
-	if (spec == metadata.partition_specs.end()) {
+	auto spec = metadata.FindDataFilePartitionSpec(spec_id);
+	if (!spec) {
 		throw InvalidConfigurationException("'partition_spec_id' %d doesn't exist in the metadata", spec_id);
 	}
 	unordered_map<int32_t, Value> constants;
 	//! A source column can have several partition fields (e.g. identity and bucket); only identity ones carry its value
-	for (auto &field : spec->second.fields) {
+	for (auto &field : spec->fields) {
 		if (field.transform != IcebergTransformType::IDENTITY || constants.count(field.source_id)) {
 			continue;
 		}

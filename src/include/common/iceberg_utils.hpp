@@ -46,6 +46,12 @@ public:
 	//! used for the allow_moved_paths debug option which allows us to test with iceberg tables that
 	//! were moved without their paths updated
 	static string GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs);
+	//! V4 locations with a URI scheme are absolute. Other locations are joined to the table base with '/'.
+	static string ResolveTableRelativeLocation(const string &table_location, const string &location);
+	//! Persist paths under the table base as relative references in V4 snapshots.
+	static string RelativizeLocation(const string &table_location, const string &path);
+	//! Identity of an already resolved data path. In a V4 tree a legacy absolute local path acquires its file scheme.
+	static string DeletePathKey(string path, bool qualify = true);
 	static string GetStorageLocation(ClientContext &context, const string &input);
 	static IcebergResolvedMetadata ResolveTableMetadata(ClientContext &context, const string &input,
 	                                                    const IcebergOptions &options);

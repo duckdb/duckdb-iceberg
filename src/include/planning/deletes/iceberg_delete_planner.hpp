@@ -11,6 +11,7 @@ struct IcebergTableMetadata;
 class IcebergTableSchema;
 struct IcebergFilePruner;
 struct IcebergEqualityDeleteBounds;
+struct IcebergDeleteManifestHandle;
 struct IcebergOptions;
 
 struct IcebergDeletePlanningContext {
@@ -21,7 +22,6 @@ struct IcebergDeletePlanningContext {
 	const IcebergTableMetadata &metadata;
 	const IcebergTableSchema &schema;
 	const IcebergTableFilters &table_filters;
-	const vector<BoundIcebergManifestListEntry> &data_manifests;
 	const vector<BoundIcebergManifestListEntry> &delete_manifests;
 	const vector<bool> &delete_manifest_matches;
 	IcebergScanPlanProvider &provider;
@@ -29,17 +29,19 @@ struct IcebergDeletePlanningContext {
 
 struct IcebergDeletePlanner {
 	static vector<idx_t> GetDeleteManifestsForDataFile(const IcebergDeletePlanningContext &context,
-	                                                   const BoundIcebergManifestEntry &data_manifest_entry);
-	static bool DeleteEntryMatchesFilters(const IcebergDeletePlanningContext &context, idx_t delete_manifest_idx,
+	                                                   const IcebergResolvedDataFile &data);
+	static bool DeleteEntryMatchesFilters(const IcebergDeletePlanningContext &context,
+	                                      const IcebergDeleteManifestHandle &handle,
 	                                      const IcebergManifestEntry &delete_manifest_entry);
 	//! Cheap reference/provider guard, before query predicates or equality-bound decoding.
 	static bool DeleteEntryMatchesDataFileReference(const IcebergDeletePlanningContext &context,
 	                                                const IcebergManifestEntry &delete_manifest_entry,
-	                                                const BoundIcebergManifestEntry &data_manifest_entry);
+	                                                const IcebergResolvedDataFile &data, bool qualify_delete_paths);
 	//! Apply partition, sequence, and bounds rules after the reference/provider guard.
-	static bool DeleteEntryAppliesToDataFile(const IcebergDeletePlanningContext &context, idx_t delete_manifest_idx,
+	static bool DeleteEntryAppliesToDataFile(const IcebergDeletePlanningContext &context,
+	                                         const IcebergDeleteManifestHandle &handle,
 	                                         const IcebergManifestEntry &delete_manifest_entry,
-	                                         const BoundIcebergManifestEntry &data_manifest_entry,
+	                                         const IcebergResolvedDataFile &data,
 	                                         const partition_value_map_t &data_partition_values,
 	                                         optional_ptr<IcebergEqualityDeleteBounds> delete_bounds);
 };

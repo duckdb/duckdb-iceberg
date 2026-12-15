@@ -129,8 +129,9 @@ static IcebergCatalogError CommitError(IcebergRestBackend &backend, const Commit
 	} catch (std::exception &ex) {
 		error = ErrorData(ex);
 	}
-	return IcebergCatalogError(IcebergRestBackend::MapHTTPStatus(result.status), std::move(error),
-	                           result.error_ ? result.error_->_error.type : string());
+	auto status = result.IsDefiniteRejection() ? IcebergRestBackend::MapHTTPStatus(result.status)
+	                                           : IcebergCatalogStatus::UNKNOWN_OUTCOME;
+	return IcebergCatalogError(status, std::move(error), result.error_ ? result.error_->_error.type : string());
 }
 
 optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStagedCommit &staged) {
@@ -138,7 +139,9 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStage
 	for (auto &change : staged.changes) {
 		request.table_changes.push_back(std::move(change));
 	}
-	auto result = IRCAPI::CommitMultiTableUpdate(context, backend, RESTObjectToJSONString(request));
+	auto body = RESTObjectToJSONString(request);
+	plan.TableUpdatePublished().reset();
+	auto result = IRCAPI::CommitMultiTableUpdate(context, backend, body);
 	if (result.Success()) {
 		return nullopt;
 	}
@@ -150,8 +153,9 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommi
 	auto &table_change = staged.changes[0];
 	D_ASSERT(table_change.identifier);
 	auto &identifier = *table_change.identifier;
-	auto result = IRCAPI::CommitTableUpdate(context, backend, identifier._namespace.value, identifier.name,
-	                                        RESTObjectToJSONString(table_change));
+	auto body = RESTObjectToJSONString(table_change);
+	plan.TableUpdatePublished().reset();
+	auto result = IRCAPI::CommitTableUpdate(context, backend, identifier._namespace.value, identifier.name, body);
 	if (result.Success()) {
 		return nullopt;
 	}

@@ -12,7 +12,7 @@
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "iceberg_logging.hpp"
-#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
+#include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 namespace duckdb {
 
@@ -98,9 +98,7 @@ AvroScan::~AvroScan() {
 
 void AvroScan::FindCachedManifests() {
 	auto &info = scan_info->Cast<IcebergManifestFileScanInfo>();
-	Value setting;
-	const bool enabled =
-	    context.TryGetCurrentSetting(ENABLE_MANIFEST_CACHE_CONFIG_VARIABLE, setting) && setting.GetValue<bool>();
+	const bool enabled = ManifestCacheEnabled(context);
 	vector<idx_t> to_read;
 	for (auto index : info.manifest_indexes) {
 		auto &manifest = info.manifest_files[index];
@@ -121,9 +119,7 @@ void AvroScan::FindCachedManifests() {
 			cache_misses.emplace_back(index, std::move(key));
 		}
 		if (info.read_state) {
-			auto &counts = *manifest.GetFile().counts;
-			manifest.GetOrCreateManifestEntries().reserve(*counts.added_files_count + *counts.existing_files_count +
-			                                              *counts.deleted_files_count);
+			manifest.GetOrCreateManifestEntries().reserve(*manifest.GetFile().DeclaredEntryCount());
 		}
 		to_read.push_back(index);
 	}
@@ -140,6 +136,14 @@ void AvroScan::Complete() {
 		throw InternalException("Cannot cache an incomplete manifest scan");
 	}
 	auto &info = scan_info->Cast<IcebergManifestFileScanInfo>();
+	// Cached payloads validate their count below. An uncached root scan must check it as well.
+	if (cache_misses.empty() && info.snapshot_info.HasRootManifest()) {
+		for (auto index : info.manifest_indexes) {
+			auto &manifest = info.manifest_files[index];
+			manifest.GetFile().ValidateRootEntryCount(
+			    manifest.HasManifestEntries() ? manifest.GetManifestEntries().size() : 0);
+		}
+	}
 	// Build and validate the entire load before touching the shared cache.
 	vector<shared_ptr<IcebergParsedManifest>> payloads;
 	for (auto &miss : cache_misses) {

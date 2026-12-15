@@ -81,6 +81,7 @@ public:
 	virtual ~IcebergManifestFileScanInfo();
 
 	idx_t GetManifestIndex(idx_t scan_index) const;
+	string GetManifestPath(idx_t manifest_index) const;
 	mutex &GetManifestLock(idx_t manifest_index);
 	void SetManifestMetadata(idx_t manifest_index, IcebergManifestMetadata header);
 

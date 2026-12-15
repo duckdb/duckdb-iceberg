@@ -1,0 +1,35 @@
+# Two three-row data files. The first loses position 1, the second position 0.
+loop i 0 2
+
+statement ok
+COPY (SELECT (10 * {i} + r)::INT AS id FROM range(3) t(r) ORDER BY id)
+	TO '{TEMP_DIR}/data-{i}.parquet' (FIELD_IDS {id:1});
+
+endloop
+
+# Pack the two single-position blobs from existing fixtures into one Puffin file.
+statement ok
+CREATE MACRO footer_entry(i) AS {'type':'deletion-vector-v1','fields':[2147483645],'snapshot-id':-1,
+	'sequence-number':-1,'offset':4 + 42*i,'length':42,'properties':{
+	'referenced-data-file':'{TEMP_DIR_ABSOLUTE}/data-' || i || '.parquet','cardinality':'1'}};
+
+statement ok
+COPY (WITH footer AS (SELECT encode(to_json({'blobs':[footer_entry(0), footer_entry(1)]})::VARCHAR) AS payload),
+	trailer AS (SELECT *, lpad(hex(octet_length(payload)::UINTEGER), 8, '0') AS n FROM footer)
+	SELECT 'PFA1'::BLOB || a.content[5:46] || b.content[5:46] || 'PFA1'::BLOB || payload ||
+		unhex(n[7:8] || n[5:6] || n[3:4] || n[1:2]) || '\x00\x00\x00\x00PFA1'::BLOB
+	FROM read_blob('data/persistent/deletion_vector_bitmap_count/data/valid.puffin') a,
+		read_blob('data/persistent/moved_deletion_vector_path/data/*.puffin') b, trailer)
+	TO '{TEMP_DIR}/vectors.puffin' (FORMAT BLOB);
+
+statement ok
+CREATE VIEW dv_files AS SELECT i, parse_filename(filename) AS path, size::BIGINT AS bytes, 3::BIGINT AS rows,
+	{'loc':'vectors.puffin','off':(4 + 42*i)::BIGINT,'len':42::BIGINT,'card':1::BIGINT} AS dv
+	FROM (VALUES (0), (1)) t(i) JOIN read_blob('{TEMP_DIR}/data-?.parquet')
+	ON parse_filename(filename) = 'data-' || i || '.parquet';
+
+statement ok
+SET VARIABLE dv_ids = {__duckdb_field_id:148,loc:155,off:144,len:145,card:156};
+
+statement ok
+SET iceberg_unsafe_skip_puffin_verification = false;

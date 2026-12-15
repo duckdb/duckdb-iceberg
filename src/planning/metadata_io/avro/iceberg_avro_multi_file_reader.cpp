@@ -17,7 +17,6 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
-#include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "rest_catalog/objects/schema.hpp"
@@ -156,6 +155,10 @@ static vector<MultiFileColumnDefinition> BuildManifestListSchema(const IcebergTa
 		first_row_id.default_expression = ConstantExpression::FromValue(Value(first_row_id.type));
 		schema.push_back(first_row_id);
 	}
+	MultiFileColumnDefinition key_metadata("key_metadata", LogicalType::BLOB);
+	key_metadata.identifier = Value::INTEGER(KEY_METADATA);
+	key_metadata.default_expression = ConstantExpression::FromValue(Value(key_metadata.type));
+	schema.push_back(std::move(key_metadata));
 	return schema;
 }
 
@@ -525,14 +528,16 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 				                                                     avro_scan_info.metadata, descriptor));
 			}
 			auto &header = *manifest_list_entry.manifest_metadata;
-			if (header.content != descriptor.content ||
-			    (header.format_version >= 2 && header.partition_spec_id != descriptor.partition_spec_id)) {
-				throw InvalidConfigurationException(
-				    "Manifest file '%s' header does not match its manifest-list descriptor", descriptor.manifest_path);
-			}
+			descriptor.ValidateHeader(header);
 			manifest_scan_info.manifest_parses++;
 			if (manifest_scan_info.project_file_paths) {
 				return result;
+			}
+			if (!manifest_scan_info.partition_types_by_spec.count(header.partition_spec_id)) {
+				throw InvalidConfigurationException(
+				    "Manifest file '%s' key-value metadata references partition-spec-id: "
+				    "%d, which is absent from the manifest scan",
+				    descriptor.manifest_path, header.partition_spec_id);
 			}
 			manifest_list_entry.manifest_header = reader_data.reader->GetMetadata();
 		}
@@ -642,15 +647,10 @@ shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientConte
 	} else {
 		auto &manifest_files_scan = scan_info->Cast<IcebergManifestFileScanInfo>();
 		auto &manifest_files = manifest_files_scan.manifest_files;
-		auto &options = manifest_files_scan.options;
-		auto &fs = manifest_files_scan.fs;
-		auto &iceberg_path = manifest_files_scan.iceberg_path;
 		for (auto manifest_idx : manifest_files_scan.manifest_indexes) {
 			auto &manifest = manifest_files[manifest_idx];
 			const auto &file = manifest.GetFile();
-			auto full_path = options.allow_moved_paths ? IcebergUtils::GetFullPath(iceberg_path, file.manifest_path, fs)
-			                                           : file.manifest_path;
-			open_files.emplace_back(full_path);
+			open_files.emplace_back(manifest_files_scan.GetManifestPath(manifest_idx));
 			auto &file_info = open_files.back();
 			file_info.extended_info = make_uniq<ExtendedOpenFileInfo>();
 			scan_info->file_secret.Apply(file_info);

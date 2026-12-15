@@ -359,6 +359,9 @@ void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergD
 		lock_guard<mutex> guard(global_state.lock);
 		auto &result = global_state.write_result;
 		for (auto &write : writes) {
+			if (write.leaf_location) {
+				result.updated_leaves.insert(*write.leaf_location);
+			}
 			if (write.superseded_deletes) {
 				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes);
 			}
@@ -582,7 +585,9 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 
 	IcebergDeleteFileInfo delete_file;
 	delete_file.data_file_path = filename;
-	delete_file.partition_info = multi_file_list->GetScanPlanner().GetPartitionForDataFile(filename);
+	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
+	delete_file.partition_info = std::move(target.partition);
+	result.leaf_location = target.leaf_location;
 
 	if (!write_deletion_vector) {
 		delete_file.file_name = DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
@@ -688,11 +693,16 @@ void IcebergDelete::AddDeleteSnapshot(ClientContext &context, IcebergDeleteGloba
 	auto &iceberg_transaction = IcebergTransaction::Get(context, table.catalog);
 	auto iceberg_delete_files = GenerateDeleteManifestEntries(global_state);
 	if (!global_state.write_result.written_files.empty()) {
-		ApplyTableUpdate(context, table.table_info, iceberg_transaction, [&](IcebergTable &tbl) {
-			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-			transaction_data.AddDeleteSnapshot(context, std::move(iceberg_delete_files),
-			                                   std::move(global_state.write_result.altered_manifests), merge_action);
-		});
+		auto &result = global_state.write_result;
+		ApplyTableUpdate(
+		    context, table.table_info, iceberg_transaction,
+		    [&](IcebergTable &tbl) {
+			    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+			    transaction_data.AddDeleteSnapshot(context, std::move(iceberg_delete_files),
+			                                       std::move(result.altered_manifests), merge_action,
+			                                       std::move(result.updated_leaves));
+		    },
+		    MAX_ICEBERG_DELETE_VERSION);
 	}
 }
 
@@ -755,13 +765,17 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info);
+		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where a DELETE is refused. Without a predicate, merge-on-read drops the files too.
-		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
-		                                            (table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
-		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
-			table_entry.table_info.VerifyWriteEncryptionSupported();
+		//! V1 tables continue below, where a DELETE is refused. For v2/v3, merge-on-read can drop whole files.
+		if (table_metadata.iceberg_version >= 2 &&
+		    (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
+		     (table_metadata.iceberg_version < 4 && table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
+		      IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
+			if (table_metadata.iceberg_version == 4) {
+				throw NotImplementedException("Copy-on-write DELETE is not supported for Iceberg format-version 4");
+			}
+			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
 			return IcebergCopyOnWrite::PlanDelete(context, planner, op, updated_table_entry);
@@ -781,12 +795,12 @@ PhysicalOperator &IcebergCatalog::PlanDeleteOperation(ClientContext &context, Ph
 		throw BinderException("RETURNING clause not yet supported for deletion from Iceberg table");
 	}
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteEncryptionSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_DELETE_VERSION);
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info);
+	auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];

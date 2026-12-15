@@ -339,6 +339,10 @@ void IcebergTransaction::Commit(ClientContext &context) {
 		backend.Commit(*temp_con_context, plan);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
+		auto alter = GetAlterUpdate();
+		if (alter && alter->published.has_value()) {
+			commit_state_unknown = *alter->published;
+		}
 		CleanupFiles();
 		DropCreatedTables();
 		temp_con.Rollback();
@@ -562,6 +566,7 @@ IcebergTable &IcebergTransaction::DeleteTable(ClientContext &context, IcebergTab
 		state = GetOrCreateTransactionTableState(context, table);
 	}
 	auto &deleted_table = state->GetOrCreateTransactionInfo(context);
+	deleted_table.GetMetadata().RequireWritableVersion();
 	state->SetStatus(IcebergTableStatus::DROPPED);
 	transaction_update.emplace<IcebergTransactionDeleteUpdate>(*this, deleted_table);
 	return state->GetInfo();
@@ -575,8 +580,9 @@ IcebergTable &IcebergTransaction::RenameTable(ClientContext &context, IcebergTab
 	if (!state) {
 		state = GetOrCreateTransactionTableState(context, table);
 	}
-	state->SetStatus(IcebergTableStatus::RENAMED);
 	auto &source_table = state->GetInfo();
+	source_table.GetMetadata().RequireWritableVersion();
+	state->SetStatus(IcebergTableStatus::RENAMED);
 	auto new_table = source_table.Copy();
 	new_table.name = new_name;
 	auto new_table_id = new_table.GetEntryId();
@@ -588,18 +594,19 @@ IcebergTable &IcebergTransaction::RenameTable(ClientContext &context, IcebergTab
 }
 
 void ApplyTableUpdate(ClientContext &context, unique_lock<mutex> &table_update_guard, IcebergTable &table_info,
-                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback) {
+                      IcebergTransaction &iceberg_transaction, const std::function<void(IcebergTable &)> &callback,
+                      int32_t max_version) {
 	D_ASSERT(table_update_guard.owns_lock() && table_update_guard.mutex() == &iceberg_transaction.table_update_lock);
 	auto &alter = iceberg_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeTable(context, table_info);
+	auto &updated_table = alter.GetOrInitializeTable(context, table_info, max_version);
 	callback(updated_table);
 }
 
 void ApplyTableUpdate(ClientContext &context, IcebergTable &table_info, IcebergTransaction &iceberg_transaction,
-                      const std::function<void(IcebergTable &)> &callback) {
+                      const std::function<void(IcebergTable &)> &callback, int32_t max_version) {
 	//! Several operators or table functions of one statement can change tables of this transaction concurrently
 	unique_lock<mutex> guard(iceberg_transaction.table_update_lock);
-	ApplyTableUpdate(context, guard, table_info, iceberg_transaction, callback);
+	ApplyTableUpdate(context, guard, table_info, iceberg_transaction, callback, max_version);
 }
 
 } // namespace duckdb
