@@ -623,10 +623,13 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_
 		throw InvalidInputException("Delete manifest references partition_spec_id %d which doesn't exist",
 		                            delete_spec_id);
 	}
+	const bool unpartitioned_delete = partition_spec_it->second.IsUnpartitioned();
 	//! Equality deletes of an unpartitioned spec apply to every partition
-	const bool global_delete = partition_spec_it->second.IsUnpartitioned() &&
-	                           delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
-	if (!global_delete) {
+	const bool global_delete =
+	    unpartitioned_delete && delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
+	//! A V4 entry has no spec ID when its file is unpartitioned, so it has the partition of an unpartitioned delete
+	const bool both_unpartitioned = unpartitioned_delete && data_spec_id == IcebergPartitionSpec::NO_SPEC_ID;
+	if (!global_delete && !both_unpartitioned) {
 		if (delete_spec_id != data_spec_id) {
 			return false;
 		}
