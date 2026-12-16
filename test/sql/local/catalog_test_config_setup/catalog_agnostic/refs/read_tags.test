@@ -79,5 +79,59 @@ FROM my_datalake.default.read_tags AT (VERSION => 'v1') ORDER BY i;
 1	NULL
 2	20
 
+# A tag whose name is a number can be created, as in Spark, but AT reads the number as a snapshot id, as Spark's
+# VERSION AS OF does
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '2024', snapshot_id := getvariable('first'));
+
+statement error
+FROM my_datalake.default.read_tags AT (VERSION => '2024');
+----
+Could not find snapshot with id 2024
+
+# A tag named after another snapshot's id reads that snapshot, not the tag's
+statement ok
+SET VARIABLE second = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = 'main');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', getvariable('first')::VARCHAR,
+	snapshot_id := getvariable('second'));
+
+query I
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('first')::VARCHAR);
+----
+1
+
+# Such tags are listed, replaced and dropped by name, and read through their snapshot id
+query II
+SELECT name, snapshot_id = getvariable('first')
+FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = '2024';
+----
+2024	true
+
+statement ok
+FROM iceberg_replace_tag('my_datalake.default.read_tags', '2024', snapshot_id := getvariable('second'));
+
+statement ok
+SET VARIABLE numeric_tag = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = '2024');
+
+query II
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('numeric_tag')) ORDER BY i;
+----
+1	NULL
+2	20
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '2024');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', getvariable('first')::VARCHAR);
+
+query I
+SELECT name FROM iceberg_refs('my_datalake.default.read_tags') ORDER BY name;
+----
+main
+v1
+
 statement ok
 DROP TABLE my_datalake.default.read_tags;
