@@ -184,9 +184,9 @@ rest_api_objects::SnapshotReference CreateOrReplaceTag(const IcebergRefBindData 
 	auto &ref_name = bind_data.ref_name;
 	optional<int64_t> snapshot_id = bind_data.snapshot_id;
 	if (!snapshot_id) {
-		//! The snapshot of this transaction's changes only exists at commit, so main's snapshot would be the one from
-		//! before them
-		if (!transaction_data.alters.empty()) {
+		//! The snapshot of this transaction's writes only exists at commit, and a rollback only moves main at commit,
+		//! so main's snapshot would be the one from before them
+		if (!transaction_data.alters.empty() || transaction_data.rolls_back) {
 			throw InvalidInputException("Cannot tag main of table \"%s\" after changing it in the same transaction: "
 			                            "commit first, or give a snapshot_id",
 			                            table.name);

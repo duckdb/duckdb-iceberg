@@ -16,9 +16,7 @@ public:
 	using SnapshotFromId = int64_t;
 	using SnapshotFromTimestamp = timestamp_ms_t;
 	//! A branch or tag, by name
-	struct SnapshotFromRef {
-		string ref_name;
-	};
+	using SnapshotFromRef = string;
 
 	// std::monostate represents "latest" (no extra data needed)
 	using variant_t = std::variant<std::monostate, SnapshotFromId, SnapshotFromTimestamp, SnapshotFromRef>;
@@ -31,7 +29,7 @@ public:
 		return IcebergSnapshotLookup(SnapshotFromId(snapshot_id));
 	}
 	static IcebergSnapshotLookup FromRef(string ref_name) {
-		return IcebergSnapshotLookup(SnapshotFromRef {std::move(ref_name)});
+		return IcebergSnapshotLookup(SnapshotFromRef(std::move(ref_name)));
 	}
 	//! Throws if 'snapshot_timestamp' lies beyond the current time
 	static IcebergSnapshotLookup FromTimestamp(timestamp_ms_t snapshot_timestamp);
@@ -67,7 +65,7 @@ public:
 		return std::get<SnapshotFromTimestamp>(snapshot_source);
 	}
 	const string &GetRefName() const {
-		return std::get<SnapshotFromRef>(snapshot_source).ref_name;
+		return std::get<SnapshotFromRef>(snapshot_source);
 	}
 
 private:

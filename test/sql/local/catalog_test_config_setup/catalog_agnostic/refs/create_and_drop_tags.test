@@ -73,12 +73,20 @@ FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'main');
 ----
 Ref main already exists
 
-# IF NOT EXISTS leaves the tag as it is
-query III
-SELECT name, type, snapshot_id = getvariable('first')
-FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', if_not_exists := true);
+# IF NOT EXISTS leaves the tag as it is, retention included
+query IIII
+SELECT name, type, snapshot_id = getvariable('first'), max_reference_age_in_ms
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', if_not_exists := true,
+	retain := INTERVAL 1 DAY);
 ----
-v1	TAG	true
+v1	TAG	true	1800000
+
+# As in Spark, IF NOT EXISTS skips any ref of that name, also a branch, and returns it
+query II
+SELECT name, type
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'main', if_not_exists := true);
+----
+main	BRANCH
 
 statement error
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', or_replace := true, if_not_exists := true);
@@ -105,6 +113,15 @@ SELECT name, snapshot_id = getvariable('second'), max_reference_age_in_ms
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', or_replace := true);
 ----
 v1	true	3600000
+
+# Several refs can point at one snapshot
+query II
+SELECT name, type FROM iceberg_refs('my_datalake.default.create_and_drop_tags')
+WHERE snapshot_id = getvariable('second') ORDER BY name;
+----
+latest	TAG
+main	BRANCH
+v1	TAG
 
 query III
 SELECT name, type, snapshot_id = getvariable('first')
@@ -138,6 +155,36 @@ statement error
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'unknown', snapshot_id := 42);
 ----
 Cannot set unknown to unknown snapshot: 42
+
+statement error
+FROM iceberg_replace_tag('my_datalake.default.create_and_drop_tags', 'v1', snapshot_id := 42);
+----
+Cannot set v1 to unknown snapshot: 42
+
+# A NULL snapshot id is no snapshot id: the tag points where main does
+query II
+SELECT name, snapshot_id = getvariable('second')
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'null_id', snapshot_id := NULL);
+----
+null_id	true
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'null_id');
+
+# A snapshot id from iceberg_snapshots, which is a UBIGINT
+statement ok
+SET VARIABLE first_unsigned = (SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.create_and_drop_tags')
+	WHERE snapshot_id = getvariable('first'));
+
+query III
+SELECT name, typeof(getvariable('first_unsigned')), snapshot_id = getvariable('first')
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'unsigned',
+	snapshot_id := getvariable('first_unsigned'));
+----
+unsigned	UBIGINT	true
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'unsigned');
 
 statement error
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', retain := INTERVAL 0 DAYS);
@@ -185,6 +232,11 @@ FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', '');
 ----
 tag cannot be empty
 
+statement error
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', NULL);
+----
+tag cannot be NULL
+
 # IF EXISTS only skips a missing tag
 statement error
 FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'main', if_exists := true);
@@ -216,9 +268,9 @@ SELECT name, type FROM iceberg_refs('my_datalake.default.create_and_drop_tags') 
 latest	TAG
 main	BRANCH
 
-# The dropped tags' snapshots stay
+# Dropping a tag doesn't remove snapshots
 query I
-SELECT count(*) FROM iceberg_snapshots(my_datalake.default.create_and_drop_tags);
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.create_and_drop_tags');
 ----
 2
 
