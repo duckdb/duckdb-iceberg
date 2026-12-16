@@ -15,6 +15,7 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 
@@ -167,9 +168,9 @@ void IcebergTransactionData::VerifySnapshotExpirationAllowed() const {
 	if (HasTableUpdate(updates, IcebergTableUpdateType::ADD_SNAPSHOT)) {
 		throw TransactionException("Snapshot expiration cannot follow data changes in the same transaction");
 	}
-	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_SNAPSHOT_REF)) {
+	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_SNAPSHOT_REF) || changes_refs) {
 		throw TransactionException(
-		    "Snapshot expiration cannot be combined with snapshot rollback in the same transaction");
+		    "Snapshot expiration cannot be combined with snapshot rollback or tag changes in the same transaction");
 	}
 	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_PROPERTIES) ||
 	    HasTableUpdate(updates, IcebergTableUpdateType::REMOVE_PROPERTIES)) {
@@ -589,6 +590,37 @@ void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 
 	// Iceberg intentionally does not roll current-schema-id back with the snapshot;
 	// schema evolution stays forward-only. See https://github.com/apache/iceberg/issues/5591
+}
+
+void IcebergTransactionData::PrepareRefChange(const IcebergTableMetadata &metadata, const string &ref_name) {
+	D_ASSERT(ref_name != IcebergConstants::MainBranch);
+	VerifyNoSnapshotExpiration(updates, "Tag changes");
+	changes_refs = true;
+	if (!asserted_refs.insert(ref_name).second) {
+		return;
+	}
+	optional<int64_t> snapshot_id;
+	auto ref = metadata.FindRef(ref_name);
+	if (ref) {
+		snapshot_id = ref->snapshot_id;
+	}
+	requirements.push_back(make_uniq<AssertRefSnapshotId>(snapshot_id, ref_name));
+}
+
+void IcebergTransactionData::TableSetRef(IcebergTableMetadata &metadata, const string &ref_name,
+                                         rest_api_objects::SnapshotReference ref) {
+	PrepareRefChange(metadata, ref_name);
+	if (!metadata.refs) {
+		metadata.refs.emplace();
+	}
+	updates.push_back(make_uniq<SetSnapshotRef>(ref_name, ref.Copy()));
+	metadata.refs->additional_properties[ref_name] = std::move(ref);
+}
+
+void IcebergTransactionData::TableRemoveRef(IcebergTableMetadata &metadata, const string &ref_name) {
+	PrepareRefChange(metadata, ref_name);
+	updates.push_back(make_uniq<RemoveSnapshotRef>(ref_name));
+	metadata.refs->additional_properties.erase(ref_name);
 }
 
 } // namespace duckdb

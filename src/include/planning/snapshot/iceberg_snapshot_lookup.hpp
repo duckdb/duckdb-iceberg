@@ -3,19 +3,25 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
+#include "duckdb/common/string.hpp"
+
 #include <variant>
 
 namespace duckdb {
 
-enum class SnapshotSource : uint8_t { LATEST, FROM_TIMESTAMP, FROM_ID };
+enum class SnapshotSource : uint8_t { LATEST, FROM_TIMESTAMP, FROM_ID, FROM_REF };
 
 struct IcebergSnapshotLookup {
 public:
 	using SnapshotFromId = int64_t;
 	using SnapshotFromTimestamp = timestamp_ms_t;
+	//! A branch or tag, by name
+	struct SnapshotFromRef {
+		string ref_name;
+	};
 
 	// std::monostate represents "latest" (no extra data needed)
-	using variant_t = std::variant<std::monostate, SnapshotFromId, SnapshotFromTimestamp>;
+	using variant_t = std::variant<std::monostate, SnapshotFromId, SnapshotFromTimestamp, SnapshotFromRef>;
 
 public:
 	static IcebergSnapshotLookup FromLatest() {
@@ -23,6 +29,9 @@ public:
 	}
 	static IcebergSnapshotLookup FromSnapshotId(int64_t snapshot_id) {
 		return IcebergSnapshotLookup(SnapshotFromId(snapshot_id));
+	}
+	static IcebergSnapshotLookup FromRef(string ref_name) {
+		return IcebergSnapshotLookup(SnapshotFromRef {std::move(ref_name)});
 	}
 	//! Throws if 'snapshot_timestamp' lies beyond the current time
 	static IcebergSnapshotLookup FromTimestamp(timestamp_ms_t snapshot_timestamp);
@@ -35,6 +44,9 @@ public:
 		}
 		if (std::holds_alternative<SnapshotFromId>(snapshot_source)) {
 			return SnapshotSource::FROM_ID;
+		}
+		if (std::holds_alternative<SnapshotFromRef>(snapshot_source)) {
+			return SnapshotSource::FROM_REF;
 		}
 		return SnapshotSource::FROM_TIMESTAMP;
 	}
@@ -53,6 +65,9 @@ public:
 	}
 	timestamp_ms_t GetSnapshotTimestamp() const {
 		return std::get<SnapshotFromTimestamp>(snapshot_source);
+	}
+	const string &GetRefName() const {
+		return std::get<SnapshotFromRef>(snapshot_source).ref_name;
 	}
 
 private:

@@ -6,6 +6,8 @@
 #include "duckdb/common/types/value.hpp"
 
 #include "catalog/rest/api/iceberg_table_update.hpp"
+#include "common/iceberg_constants.hpp"
+#include "rest_catalog/objects/snapshot_reference.hpp"
 #include "catalog/rest/api/iceberg_table_requirement.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
@@ -60,10 +62,12 @@ struct AssertCurrentSchemaIdRequirement : public IcebergTableRequirement {
 struct AssertRefSnapshotId : public IcebergTableRequirement {
 	static constexpr const IcebergTableRequirementType TYPE = IcebergTableRequirementType::ASSERT_REF_SNAPSHOT_ID;
 
-	explicit AssertRefSnapshotId(optional<int64_t> snapshot_id);
+	//! 'snapshot_id' is empty when the ref must not exist
+	explicit AssertRefSnapshotId(optional<int64_t> snapshot_id, string ref_name = IcebergConstants::MainBranch);
 	void CreateRequirement(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state);
 
 	optional<int64_t> snapshot_id;
+	string ref_name;
 };
 
 //! The table's last assigned column id (a.k.a last_column_id) must match the requirement's `last-assigned-field-id`
@@ -210,11 +214,16 @@ struct SetLocation : public IcebergTableUpdate {
 struct SetSnapshotRef : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::SET_SNAPSHOT_REF;
 
-	explicit SetSnapshotRef(int64_t snapshot_id, string ref_name = "main");
+	//! Points the branch 'ref_name' at 'snapshot_id', keeping its retention settings
+	explicit SetSnapshotRef(int64_t snapshot_id, string ref_name = IcebergConstants::MainBranch);
+	//! Sets the ref 'ref_name' to 'ref', which includes its type and retention settings
+	SetSnapshotRef(string ref_name, rest_api_objects::SnapshotReference ref);
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 
 	int64_t snapshot_id;
 	string ref_name;
+	//! The complete ref, when the update replaces the ref rather than moving a branch
+	optional<rest_api_objects::SnapshotReference> ref;
 };
 
 struct RemoveSnapshotRef : public IcebergTableUpdate {
