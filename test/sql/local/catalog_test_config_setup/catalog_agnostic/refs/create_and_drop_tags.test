@@ -48,7 +48,7 @@ latest	TAG	true	NULL	NULL	NULL
 query IIII
 SELECT name, type, snapshot_id = getvariable('first'), max_reference_age_in_ms
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', snapshot_id := getvariable('first'),
-	max_reference_age_in_ms := 1800000);
+	retain := INTERVAL 30 MINUTES);
 ----
 v1	TAG	true	1800000
 
@@ -95,7 +95,7 @@ v1	true	1800000
 query III
 SELECT name, snapshot_id = getvariable('first'), max_reference_age_in_ms
 FROM iceberg_replace_tag('my_datalake.default.create_and_drop_tags', 'v1', snapshot_id := getvariable('first'),
-	max_reference_age_in_ms := 3600000);
+	retain := INTERVAL 1 HOUR);
 ----
 v1	true	3600000
 
@@ -140,14 +140,29 @@ FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'unknown', s
 Cannot set unknown to unknown snapshot: 42
 
 statement error
-FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', max_reference_age_in_ms := 0);
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', retain := INTERVAL 0 DAYS);
 ----
 Max reference age must be greater than 0
 
 statement error
-FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', max_reference_age_in_ms := -1);
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', retain := -INTERVAL 1 MILLISECOND);
 ----
 Max reference age must be greater than 0
+
+# The metadata keeps milliseconds: shorter intervals are 0 ms
+statement error
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 't', retain := INTERVAL 999 MICROSECONDS);
+----
+Max reference age must be greater than 0
+
+query I
+SELECT max_reference_age_in_ms
+FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'mixed', retain := INTERVAL '1 day 6 hours');
+----
+108000000
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'mixed');
 
 # Tags have no snapshot retention
 statement error

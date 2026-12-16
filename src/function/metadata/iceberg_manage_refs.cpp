@@ -2,6 +2,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -39,8 +40,7 @@ constexpr const char *SNAPSHOT_ID = "snapshot_id";     // AS OF VERSION
 constexpr const char *OR_REPLACE = "or_replace";       // CREATE OR REPLACE
 constexpr const char *IF_NOT_EXISTS = "if_not_exists"; // CREATE ... IF NOT EXISTS
 constexpr const char *IF_EXISTS = "if_exists";         // DROP ... IF EXISTS
-//! Named as the iceberg_refs column, and takes the table metadata's value, in ms. Spark: RETAIN n DAYS
-constexpr const char *MAX_REFERENCE_AGE = IcebergConstants::RefMaxReferenceAge;
+constexpr const char *RETAIN = "retain";               // RETAIN n DAYS
 
 struct IcebergRefBindData : public TableFunctionData {
 	explicit IcebergRefBindData(const RefFunctionInfo &info) : info(info) {
@@ -127,11 +127,12 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 			result->if_not_exists = value.GetValue<bool>();
 		} else if (option == IF_EXISTS) {
 			result->if_exists = value.GetValue<bool>();
-		} else if (option == MAX_REFERENCE_AGE) {
-			auto max_ref_age_ms = value.GetValue<int64_t>();
+		} else if (option == RETAIN) {
+			//! The table metadata keeps max-ref-age-ms
+			auto max_ref_age_ms = Interval::GetMicro(value.GetValue<interval_t>()) / Interval::MICROS_PER_MSEC;
 			if (max_ref_age_ms <= 0) {
-				throw InvalidInputException("%s: Max reference age must be greater than 0 ('%s' is %lld)", info.name,
-				                            MAX_REFERENCE_AGE, max_ref_age_ms);
+				throw InvalidInputException("%s: Max reference age must be greater than 0 ('%s' is %s)", info.name,
+				                            RETAIN, value.ToString());
 			}
 			result->max_ref_age_ms = max_ref_age_ms;
 		}
@@ -155,7 +156,7 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 		names = {"name",
 		         "type",
 		         "snapshot_id",
-		         MAX_REFERENCE_AGE,
+		         IcebergConstants::RefMaxReferenceAge,
 		         IcebergConstants::RefMinSnapshotsToKeep,
 		         IcebergConstants::RefMaxSnapshotAge};
 		return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT,
@@ -297,7 +298,7 @@ TableFunctionSet GetRefFunction() {
 			options.Add(IF_EXISTS, LogicalType::BOOLEAN);
 			return;
 		}
-		options.Add(SNAPSHOT_ID, LogicalType::BIGINT).Add(MAX_REFERENCE_AGE, LogicalType::BIGINT);
+		options.Add(SNAPSHOT_ID, LogicalType::BIGINT).Add(RETAIN, LogicalType::INTERVAL);
 		if (INFO.action == RefAction::CREATE) {
 			options.Add(OR_REPLACE, LogicalType::BOOLEAN).Add(IF_NOT_EXISTS, LogicalType::BOOLEAN);
 		}

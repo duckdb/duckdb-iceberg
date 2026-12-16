@@ -53,7 +53,7 @@ statement ok
 FROM iceberg_create_tag('my_datalake.default.tags_in_transactions', 'audit');
 
 statement ok
-FROM iceberg_replace_tag('my_datalake.default.tags_in_transactions', 'audit', max_reference_age_in_ms := 86400000);
+FROM iceberg_replace_tag('my_datalake.default.tags_in_transactions', 'audit', retain := INTERVAL 1 DAY);
 
 statement ok
 FROM iceberg_create_tag('my_datalake.default.tags_in_transactions', 'v1');
@@ -160,7 +160,7 @@ statement ok
 BEGIN;
 
 statement ok
-FROM iceberg_replace_tag('my_datalake.default.tags_in_transactions', 'audit', max_reference_age_in_ms := 172800000);
+FROM iceberg_replace_tag('my_datalake.default.tags_in_transactions', 'audit', retain := INTERVAL 2 DAYS);
 
 statement ok con2
 FROM iceberg_replace_tag('my_datalake.default.tags_in_transactions', 'audit');

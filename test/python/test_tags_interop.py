@@ -22,7 +22,7 @@ def test_spark_reads_duckdb_tags(spark_con, rest_catalog, unittest_binary, unitt
         with DuckDBUnittestRunner(
             unittest_binary, test_config=unittest_test_config, print_stdin=print_unittest_stdin
         ) as test:
-            test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v1', max_reference_age_in_ms := 1800000)")
+            test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v1', retain := INTERVAL 30 MINUTES)")
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (2)")
             test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v2')")
 
