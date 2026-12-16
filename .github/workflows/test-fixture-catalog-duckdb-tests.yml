@@ -56,8 +56,7 @@ jobs:
 
       - name: Install fixture catalog dependencies
         run: |
-          sudo apt update -y -qq
-          sudo apt install -y -qq python3-venv tar pkg-config llvm
+          python3 duckdb/scripts/ci/retry.py -- sh -c 'sudo apt update -y -qq && sudo apt install -y -qq python3-venv tar pkg-config llvm'
 
       - uses: actions/setup-python@v6
         with:
