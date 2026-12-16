@@ -2,7 +2,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/interval.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -42,13 +41,15 @@ constexpr RefFunctionInfo DROP_TAG {"iceberg_drop_tag", RefAction::DROP, false};
 constexpr RefFunctionInfo FAST_FORWARD {"iceberg_fast_forward", RefAction::FAST_FORWARD, true};
 
 //! Named parameters, after Spark's DDL clauses
-constexpr const char *SNAPSHOT_ID = "snapshot_id";                     // AS OF VERSION
-constexpr const char *OR_REPLACE = "or_replace";                       // CREATE OR REPLACE
-constexpr const char *IF_NOT_EXISTS = "if_not_exists";                 // CREATE ... IF NOT EXISTS
-constexpr const char *IF_EXISTS = "if_exists";                         // DROP ... IF EXISTS
-constexpr const char *RETAIN = "retain";                               // RETAIN n DAYS
-constexpr const char *MIN_SNAPSHOTS_TO_KEEP = "min_snapshots_to_keep"; // WITH SNAPSHOT RETENTION n SNAPSHOTS
-constexpr const char *MAX_SNAPSHOT_AGE = "max_snapshot_age";           // WITH SNAPSHOT RETENTION n DAYS
+constexpr const char *SNAPSHOT_ID = "snapshot_id";     // AS OF VERSION
+constexpr const char *OR_REPLACE = "or_replace";       // CREATE OR REPLACE
+constexpr const char *IF_NOT_EXISTS = "if_not_exists"; // CREATE ... IF NOT EXISTS
+constexpr const char *IF_EXISTS = "if_exists";         // DROP ... IF EXISTS
+//! The retention parameters are named as the iceberg_refs columns and take the table metadata's values, in ms.
+//! Spark: RETAIN n DAYS, WITH SNAPSHOT RETENTION n SNAPSHOTS, WITH SNAPSHOT RETENTION n DAYS
+constexpr const char *MAX_REFERENCE_AGE = IcebergConstants::RefMaxReferenceAge;
+constexpr const char *MIN_SNAPSHOTS_TO_KEEP = IcebergConstants::RefMinSnapshotsToKeep;
+constexpr const char *MAX_SNAPSHOT_AGE = IcebergConstants::RefMaxSnapshotAge;
 
 struct IcebergRefBindData : public TableFunctionData {
 	explicit IcebergRefBindData(const RefFunctionInfo &info) : info(info) {
@@ -105,10 +106,9 @@ optional<rest_api_objects::SnapshotReference> GetRef(const IcebergTableMetadata 
 }
 
 int64_t PositiveMilliseconds(const Value &value, const char *function_name, const char *option, const char *message) {
-	auto interval = value.GetValue<interval_t>();
-	auto milliseconds = Interval::GetMicro(interval) / Interval::MICROS_PER_MSEC;
+	auto milliseconds = value.GetValue<int64_t>();
 	if (milliseconds <= 0) {
-		throw InvalidInputException("%s: %s ('%s' is %s)", function_name, message, option, value.ToString());
+		throw InvalidInputException("%s: %s ('%s' is %lld)", function_name, message, option, milliseconds);
 	}
 	return milliseconds;
 }
@@ -165,9 +165,9 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 			result->if_not_exists = value.GetValue<bool>();
 		} else if (option == IF_EXISTS) {
 			result->if_exists = value.GetValue<bool>();
-		} else if (option == RETAIN) {
+		} else if (option == MAX_REFERENCE_AGE) {
 			result->max_ref_age_ms =
-			    PositiveMilliseconds(value, info.name, RETAIN, "Max reference age must be greater than 0");
+			    PositiveMilliseconds(value, info.name, MAX_REFERENCE_AGE, "Max reference age must be greater than 0");
 		} else if (option == MIN_SNAPSHOTS_TO_KEEP) {
 			auto min_snapshots = value.GetValue<int64_t>();
 			if (min_snapshots <= 0 || min_snapshots > NumericLimits<int32_t>::Maximum()) {
@@ -195,12 +195,7 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 	case RefAction::CREATE:
 	case RefAction::REPLACE:
 		//! The columns of iceberg_refs, for the ref after the change
-		names = {"name",
-		         "type",
-		         "snapshot_id",
-		         "max_reference_age_in_ms",
-		         "min_snapshots_to_keep",
-		         "max_snapshot_age_in_ms"};
+		names = {"name", "type", "snapshot_id", MAX_REFERENCE_AGE, MIN_SNAPSHOTS_TO_KEEP, MAX_SNAPSHOT_AGE};
 		return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT,
 		                LogicalType::BIGINT,  LogicalType::INTEGER, LogicalType::BIGINT};
 		break;
@@ -443,13 +438,13 @@ TableFunctionSet GetRefFunction() {
 				options.Add(IF_EXISTS, LogicalType::BOOLEAN);
 				return;
 			}
-			options.Add(SNAPSHOT_ID, LogicalType::BIGINT).Add(RETAIN, LogicalType::INTERVAL);
+			options.Add(SNAPSHOT_ID, LogicalType::BIGINT).Add(MAX_REFERENCE_AGE, LogicalType::BIGINT);
 			if (INFO.action == RefAction::CREATE) {
 				options.Add(OR_REPLACE, LogicalType::BOOLEAN).Add(IF_NOT_EXISTS, LogicalType::BOOLEAN);
 			}
 			//! Tags keep one snapshot: Spark has no snapshot retention for them
 			if (INFO.is_branch) {
-				options.Add(MIN_SNAPSHOTS_TO_KEEP, LogicalType::BIGINT).Add(MAX_SNAPSHOT_AGE, LogicalType::INTERVAL);
+				options.Add(MIN_SNAPSHOTS_TO_KEEP, LogicalType::BIGINT).Add(MAX_SNAPSHOT_AGE, LogicalType::BIGINT);
 			}
 		});
 	}

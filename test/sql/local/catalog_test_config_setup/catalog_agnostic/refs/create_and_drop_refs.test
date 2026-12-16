@@ -41,15 +41,15 @@ SET VARIABLE second = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default
 query IIIIII
 SELECT name, type, snapshot_id = getvariable('second'), max_reference_age_in_ms, min_snapshots_to_keep,
 	max_snapshot_age_in_ms
-FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'audit', retain := INTERVAL 7 DAYS,
-	min_snapshots_to_keep := 2, max_snapshot_age := INTERVAL 2 HOURS);
+FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'audit', max_reference_age_in_ms := 604800000,
+	min_snapshots_to_keep := 2, max_snapshot_age_in_ms := 7200000);
 ----
 audit	BRANCH	true	604800000	2	7200000
 
 query IIII
 SELECT name, type, snapshot_id = getvariable('first'), max_reference_age_in_ms
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_refs', 'v1', snapshot_id := getvariable('first'),
-	retain := INTERVAL 30 MINUTES);
+	max_reference_age_in_ms := 1800000);
 ----
 v1	TAG	true	1800000
 
@@ -136,7 +136,7 @@ FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'unknown'
 Cannot set unknown to unknown snapshot: 42
 
 statement error
-FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'b', retain := INTERVAL 0 DAYS);
+FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'b', max_reference_age_in_ms := 0);
 ----
 Max reference age must be greater than 0
 
@@ -146,7 +146,7 @@ FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'b', min_
 Min snapshots to keep must be greater than 0
 
 statement error
-FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'b', max_snapshot_age := -INTERVAL 1 HOURS);
+FROM iceberg_create_branch('my_datalake.default.create_and_drop_refs', 'b', max_snapshot_age_in_ms := -3600000);
 ----
 Max snapshot age must be greater than 0 ms
 

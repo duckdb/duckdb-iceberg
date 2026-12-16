@@ -16,7 +16,7 @@ CREATE TABLE my_datalake.default.empty_table_branch (i INTEGER);
 
 # The snapshot id is assigned when the empty snapshot commits
 query TTIIII
-FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'audit', retain := INTERVAL 7 DAYS, min_snapshots_to_keep := 2);
+FROM iceberg_create_branch('my_datalake.default.empty_table_branch', 'audit', max_reference_age_in_ms := 604800000, min_snapshots_to_keep := 2);
 ----
 audit	BRANCH	NULL	604800000	2	NULL
 

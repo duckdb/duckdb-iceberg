@@ -21,7 +21,7 @@ statement ok
 SET VARIABLE base = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.write_branches'));
 
 statement ok
-FROM iceberg_create_branch('my_datalake.default.write_branches', 'audit', retain := INTERVAL 1 DAYS);
+FROM iceberg_create_branch('my_datalake.default.write_branches', 'audit', max_reference_age_in_ms := 86400000);
 
 # Merge-on-read writes
 statement ok

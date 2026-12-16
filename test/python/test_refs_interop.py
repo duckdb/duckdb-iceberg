@@ -24,10 +24,10 @@ def test_spark_reads_and_fast_forwards_duckdb_refs(
         with DuckDBUnittestRunner(
             unittest_binary, test_config=unittest_test_config, print_stdin=print_unittest_stdin
         ) as test:
-            test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v1', retain := INTERVAL 30 MINUTES)")
+            test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v1', max_reference_age_in_ms := 1800000)")
             test.statement_ok(
-                f"FROM iceberg_create_branch('{duck_table}', 'audit', retain := INTERVAL 7 DAYS, "
-                "min_snapshots_to_keep := 2, max_snapshot_age := INTERVAL 2 HOURS)"
+                f"FROM iceberg_create_branch('{duck_table}', 'audit', max_reference_age_in_ms := 604800000, "
+                "min_snapshots_to_keep := 2, max_snapshot_age_in_ms := 7200000)"
             )
             test.statement_ok(f"INSERT INTO {duck_table}.branch_audit VALUES (2)")
             test.statement_ok(f"DELETE FROM {duck_table}.branch_audit WHERE id = 1")

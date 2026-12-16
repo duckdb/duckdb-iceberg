@@ -26,7 +26,7 @@ FROM iceberg_create_tag('my_datalake.default.expire_refs', 'v1');
 
 # A ref whose snapshot is older than its max-ref-age-ms expires with its snapshots
 statement ok
-FROM iceberg_create_branch('my_datalake.default.expire_refs', 'gone', snapshot_id := getvariable('s1'), retain := INTERVAL 1 MILLISECOND);
+FROM iceberg_create_branch('my_datalake.default.expire_refs', 'gone', snapshot_id := getvariable('s1'), max_reference_age_in_ms := 1);
 
 # s2
 statement ok
@@ -55,7 +55,7 @@ statement ok
 INSERT INTO my_datalake.default.expire_refs VALUES (4);
 
 statement ok
-FROM iceberg_create_tag('my_datalake.default.expire_refs', 'short', retain := INTERVAL 1 MILLISECOND);
+FROM iceberg_create_tag('my_datalake.default.expire_refs', 'short', max_reference_age_in_ms := 1);
 
 query I
 SELECT count(*) FROM iceberg_snapshots('my_datalake.default.expire_refs');

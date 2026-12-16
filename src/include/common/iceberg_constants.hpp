@@ -26,6 +26,11 @@ public:
 	//! Snapshot reference types, as the table metadata spells them
 	static constexpr const char *RefTypeBranch = "branch";
 	static constexpr const char *RefTypeTag = "tag";
+	//! A ref's retention, as the columns of Iceberg's refs metadata table name it. They are the columns of
+	//! iceberg_refs and the named parameters of iceberg_create_branch and friends.
+	static constexpr const char *RefMaxReferenceAge = "max_reference_age_in_ms";
+	static constexpr const char *RefMinSnapshotsToKeep = "min_snapshots_to_keep";
+	static constexpr const char *RefMaxSnapshotAge = "max_snapshot_age_in_ms";
 	//! Spark's table name suffixes that select a snapshot, such as 'ns.t.branch_x' (see IcebergTableSelector)
 	static constexpr const char *BranchSelectorPrefix = "branch_";
 	static constexpr const char *TagSelectorPrefix = "tag_";

@@ -86,7 +86,7 @@ Ref does not exist: missing
 # Fast-forwarding keeps the branch's retention settings
 statement ok
 FROM iceberg_replace_branch('my_datalake.default.fast_forward', 'old', snapshot_id := getvariable('first'),
-	retain := INTERVAL 1 DAYS);
+	max_reference_age_in_ms := 86400000);
 
 statement ok
 FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'old', 'main');

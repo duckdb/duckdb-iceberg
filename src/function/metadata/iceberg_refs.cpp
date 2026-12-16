@@ -65,13 +65,13 @@ static unique_ptr<FunctionData> IcebergRefsBind(ClientContext &context, TableFun
 	names.emplace_back("snapshot_id");
 	return_types.emplace_back(LogicalType::BIGINT);
 
-	names.emplace_back("max_reference_age_in_ms");
+	names.emplace_back(IcebergConstants::RefMaxReferenceAge);
 	return_types.emplace_back(LogicalType::BIGINT);
 
-	names.emplace_back("min_snapshots_to_keep");
+	names.emplace_back(IcebergConstants::RefMinSnapshotsToKeep);
 	return_types.emplace_back(LogicalType::INTEGER);
 
-	names.emplace_back("max_snapshot_age_in_ms");
+	names.emplace_back(IcebergConstants::RefMaxSnapshotAge);
 	return_types.emplace_back(LogicalType::BIGINT);
 
 	return std::move(bind_data);

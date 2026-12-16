@@ -53,7 +53,7 @@ statement ok
 FROM iceberg_create_branch('my_datalake.default.refs_in_transactions', 'audit');
 
 statement ok
-FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', retain := INTERVAL 1 DAYS);
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', max_reference_age_in_ms := 86400000);
 
 statement ok
 FROM iceberg_create_tag('my_datalake.default.refs_in_transactions', 'v1');
@@ -142,7 +142,7 @@ statement ok
 BEGIN;
 
 statement ok
-FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', retain := INTERVAL 2 DAYS);
+FROM iceberg_replace_branch('my_datalake.default.refs_in_transactions', 'audit', max_reference_age_in_ms := 172800000);
 
 statement ok con2
 SET VARIABLE main = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.refs_in_transactions') WHERE name = 'main');
