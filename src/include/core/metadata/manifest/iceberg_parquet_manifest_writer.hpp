@@ -47,6 +47,9 @@ private:
 	unordered_map<idx_t, idx_t> partition_fields;
 	vector<pair<idx_t, idx_t>> copied_columns;
 	vector<idx_t> parent_info_indexes;
+	//! The parent's content_stats column, the column it is written to, and the parent's index of each written child.
+	optional_idx parent_stats, stats_index;
+	vector<idx_t> stats_children;
 };
 
 struct ParquetManifestWriteContext {
