@@ -2,7 +2,7 @@
 
 #include "core/expression/iceberg_value.hpp"
 #include "duckdb/common/types/geometry.hpp"
-#include "common/iceberg_geography_type.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -127,7 +127,7 @@ IcebergPredicateStats IcebergPredicateStats::DeserializeBounds(ClientContext &co
                                                                const Value &upper_bound, const string &name,
                                                                const LogicalType &type) {
 	IcebergPredicateStats result;
-	if (IcebergGeographyType::IsSpatial(type)) {
+	if (IcebergTypeHelper::IsSpatial(type)) {
 		result.geometry_stats = BuildGeometryStats(lower_bound, upper_bound, type);
 		if (!result.geometry_stats) {
 			result.lower_bound.reset();

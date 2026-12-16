@@ -41,11 +41,15 @@ def quote(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+class Unsupported(Exception):
+    """A valid Iceberg type that DuckDB doesn't support."""
+
+
 def geography_type(crs, algorithm):
-    """A spherical geography is a DuckDB GEOGRAPHY; the other algorithms keep their Iceberg type."""
+    """A spherical geography is a DuckDB GEOGRAPHY; DuckDB doesn't support the other algorithms."""
     if algorithm.lower() == 'spherical':
         return f'GEOGRAPHY({quote(crs)})'
-    return f'geography({crs}, {algorithm})'
+    raise Unsupported(f'geography({crs}, {algorithm})')
 
 
 def sql_type(t):
@@ -113,6 +117,13 @@ def schema_case(case, surface):
     if not case['valid']:
         # Accept either metadata error category, but never an internal, binder, or I/O error.
         return f'statement error\nSELECT * FROM {source};\n----\n<REGEX>:.*Invalid (Input|Configuration) Error:.*'
+    try:
+        return decoded_schema_case(case, surface, source, serialize)
+    except Unsupported as e:
+        return f'statement error\nSELECT * FROM {source};\n----\nNot implemented Error: Geography type {e} is not supported'
+
+
+def decoded_schema_case(case, surface, source, serialize):
     decoded = case['decoded']
     if surface == 'schema':
         ids = sorted(decoded['identifier-field-ids'])

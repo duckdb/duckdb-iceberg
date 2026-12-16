@@ -11,7 +11,7 @@
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "common/iceberg_default.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "common/iceberg_geography_type.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 
 namespace duckdb {
 
@@ -118,22 +118,9 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveType(const rest_api_objects::
 	return ParsePrimitiveTypeString(type_str);
 }
 
-//! DuckDB compares CRS names exactly, but a catalog may spell one in any letter case, e.g. geometry(ogc:crs84). Use
-//! DuckDB's spelling for the CRSs it ships; identifying any other CRS would need a ClientContext, so those are kept as
-//! the catalog spells them.
-static string DuckDBCRS(const string &crs) {
-	for (auto duckdb_crs : IcebergConstants::DuckDBCoordinateSystems) {
-		if (StringUtil::CIEquals(crs, duckdb_crs)) {
-			return duckdb_crs;
-		}
-	}
-	return crs;
-}
-
 //! `geography`, `geography(<crs>)` or `geography(<crs>, <algorithm>)`. An omitted CRS means OGC:CRS84 and an omitted
-//! algorithm means spherical. DuckDB's GEOGRAPHY has spherical edges, so a geography with any other edge algorithm
-//! keeps the placeholder type, which can't be read or written.
-static LogicalType ParseGeographyType(const string &type_str) {
+//! algorithm means spherical. DuckDB's GEOGRAPHY has spherical edges, so the other edge algorithms are not supported.
+LogicalType IcebergColumnDefinition::ParseGeographyType(const string &type_str) {
 	string crs = IcebergConstants::DefaultGeometryCRS;
 	string algorithm = IcebergConstants::DefaultGeographyAlgorithm;
 	if (type_str != "geography") {
@@ -156,9 +143,16 @@ static LogicalType ParseGeographyType(const string &type_str) {
 		}
 	}
 	if (!StringUtil::CIEquals(algorithm, IcebergConstants::DefaultGeographyAlgorithm)) {
-		return IcebergGeographyType::Get(type_str, algorithm);
+		const auto name = StringUtil::Lower(algorithm);
+		if (name != "vincenty" && name != "thomas" && name != "andoyer" && name != "karney") {
+			throw InvalidConfigurationException("Unknown Iceberg geography edge-interpolation algorithm: %s",
+			                                    algorithm);
+		}
+		throw NotImplementedException("Geography type %s is not supported: DuckDB only supports geography with "
+		                              "spherical edges",
+		                              type_str);
 	}
-	return LogicalType::GEOGRAPHY(DuckDBCRS(crs));
+	return LogicalType::GEOGRAPHY(IcebergTypeHelper::DuckDBCRS(crs));
 }
 
 LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type_str) {
@@ -246,7 +240,7 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type
 			return LogicalType::GEOMETRY(IcebergConstants::DefaultGeometryCRS);
 		}
 		if (type_str.size() > 9 && type_str[8] == '(' && type_str.back() == ')') {
-			return LogicalType::GEOMETRY(DuckDBCRS(type_str.substr(9, type_str.size() - 10)));
+			return LogicalType::GEOMETRY(IcebergTypeHelper::DuckDBCRS(type_str.substr(9, type_str.size() - 10)));
 		}
 		throw InvalidConfigurationException("Invalid geometry type format: %s", type_str);
 	}
@@ -453,10 +447,7 @@ ColumnDefinition IcebergColumnDefinition::GetColumnDefinition() const {
 	auto res = ColumnDefinition(Identifier(name), type);
 
 	auto write_default = GetWriteDefault();
-	if (IcebergGeographyType::ContainsGeography(type)) {
-		// Geography fields can't be written, and a default expression would name the geography type, which isn't a
-		// registered DuckDB type, so binding any INSERT or UPDATE would fail before the write is refused
-	} else if (type.id() == LogicalTypeId::STRUCT) {
+	if (type.id() == LogicalTypeId::STRUCT) {
 		// struct_extract(<descriptor>, 'struct_default') evaluates to the STRUCT's own default, and also carries
 		// its fields' defaults for the projection resolver
 		vector<unique_ptr<ParsedExpression>> arguments;

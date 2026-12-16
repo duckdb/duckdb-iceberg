@@ -65,32 +65,28 @@ FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"na
 100	v	NULL	false	GEOGRAPHY('OGC:CRS84')	geography(OGC:CRS84, spherical)
 
 # geography-vincenty
-query IIIIII
-SELECT field_id, name, parent, required, type, canonical
-FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, vincenty)"}]}', true);
+statement error
+SELECT * FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, vincenty)"}]}', true);
 ----
-100	v	NULL	false	geography(OGC:CRS84, vincenty)	geography(OGC:CRS84, vincenty)
+Not implemented Error: Geography type geography(OGC:CRS84, vincenty) is not supported
 
 # geography-thomas
-query IIIIII
-SELECT field_id, name, parent, required, type, canonical
-FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, thomas)"}]}', true);
+statement error
+SELECT * FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, thomas)"}]}', true);
 ----
-100	v	NULL	false	geography(OGC:CRS84, thomas)	geography(OGC:CRS84, thomas)
+Not implemented Error: Geography type geography(OGC:CRS84, thomas) is not supported
 
 # geography-andoyer
-query IIIIII
-SELECT field_id, name, parent, required, type, canonical
-FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, andoyer)"}]}', true);
+statement error
+SELECT * FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, andoyer)"}]}', true);
 ----
-100	v	NULL	false	geography(OGC:CRS84, andoyer)	geography(OGC:CRS84, andoyer)
+Not implemented Error: Geography type geography(OGC:CRS84, andoyer) is not supported
 
 # geography-karney
-query IIIIII
-SELECT field_id, name, parent, required, type, canonical
-FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, karney)"}]}', true);
+statement error
+SELECT * FROM iceberg_test_schema('{"schema-id":0,"type":"struct","fields":[{"id":100,"name":"v","required":false,"type":"geography(OGC:CRS84, karney)"}]}', true);
 ----
-100	v	NULL	false	geography(OGC:CRS84, karney)	geography(OGC:CRS84, karney)
+Not implemented Error: Geography type geography(OGC:CRS84, karney) is not supported
 
 # geography-unknown-algorithm
 statement error

@@ -1,5 +1,5 @@
 # name: test/sql/local/iceberg_scans/geography_algorithms.test
-# description: Iceberg geography types retain supported edge-interpolation algorithms and reject unknown ones
+# description: Iceberg geography types read as GEOGRAPHY with spherical edges, are unsupported with other edge algorithms, and rejected with unknown ones
 # group: [iceberg_scans]
 
 include test/sql/init_requires
@@ -29,18 +29,17 @@ GEOGRAPHY('EPSG:4326')
 
 endloop
 
-# The other algorithms keep their Iceberg type, which DuckDB can't read or write
+# The other algorithms are valid Iceberg types that DuckDB doesn't support
 foreach algorithm vincenty thomas andoyer karney KaRnEy
 
 statement ok
 COPY (SELECT geography_metadata('{algorithm}'))
 TO '{TEST_DIR}/geography_algorithm.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
-query I
-SELECT type = 'geography(EPSG:4326, {algorithm})'
-FROM iceberg_schemas('{TEST_DIR}/geography_algorithm.metadata.json') WHERE name = 'v';
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/geography_algorithm.metadata.json');
 ----
-true
+Not implemented Error: Geography type geography(EPSG:4326,
 
 endloop
 

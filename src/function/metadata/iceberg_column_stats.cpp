@@ -3,7 +3,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
-#include "common/iceberg_geography_type.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
@@ -230,7 +230,7 @@ static void IcebergColumnStatsFunction(ClientContext &context, TableFunctionInpu
 					                                                      column.name, column.type);
 					//! GEOMETRY and GEOGRAPHY bounds are a bounding box (no scalar min/max), so lower_bound /
 					//! upper_bound carry the box serialized as a JSON object instead of a scalar.
-					bool is_geometry = IcebergGeographyType::IsSpatial(column.type) && stats.geometry_stats;
+					bool is_geometry = IcebergTypeHelper::IsSpatial(column.type) && stats.geometry_stats;
 					if (is_geometry) {
 						auto &extent = GeometryStats::GetExtent(*stats.geometry_stats);
 						lower_bound_str = GeometryBoundJson(extent, true);

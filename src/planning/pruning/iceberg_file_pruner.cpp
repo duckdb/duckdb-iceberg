@@ -6,7 +6,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
-#include "common/iceberg_geography_type.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 #include "iceberg_logging.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "storage/statistics/iceberg_variant_statistics.hpp"
@@ -314,7 +314,7 @@ IcebergMetricsMatch IcebergFilePruner::MatchColumnMetrics(const IcebergFileMetri
 			                                                           column.type);
 		}
 
-		if (IcebergGeographyType::IsSpatial(column.type) && !stats.geometry_stats) {
+		if (IcebergTypeHelper::IsSpatial(column.type) && !stats.geometry_stats) {
 			// A missing bbox is unknown, but the null counts can still prove that no geometry matches.
 			stats.geometry_stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(column.type));
 		}
