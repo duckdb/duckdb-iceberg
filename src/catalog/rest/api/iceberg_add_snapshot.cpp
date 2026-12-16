@@ -25,7 +25,8 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
 	    commit_state.CreateSnapshotWriter(schema_id, operation, manifest_deletes ? &*manifest_deletes : nullptr);
 	// A staged snapshot or a concurrent append may have moved the target files since the scan.
 	auto parent = commit_state.GetLatestSnapshot();
-	if (operation == IcebergSnapshotOperationType::DELETE && parent && parent->root_manifest &&
+	if ((operation == IcebergSnapshotOperationType::DELETE || operation == IcebergSnapshotOperationType::OVERWRITE) &&
+	    parent && parent->root_manifest &&
 	    parent->snapshot_id == commit_state.table_info.transaction_data->base_snapshot_id) {
 		writer.row_delta.updated_leaves = &updated_leaves;
 	}

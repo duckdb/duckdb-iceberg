@@ -1,0 +1,29 @@
+# name: ${FILE_PATH}
+# description: Merge-on-read MERGE of ${LOCALITY} rows of a v${FORMAT_VERSION} table, also inserting 1,600,000 new rows
+# group: [performance]
+
+name Merge-on-read MERGE with INSERT - ${LOCALITY} - v${FORMAT_VERSION}
+group performance
+subgroup merge_on_read_merge_insert
+
+include benchmark/performance/merge_on_read_load.benchmark.in
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+MERGE INTO my_datalake.default.${TABLE} AS target
+USING (
+    SELECT id FROM my_datalake.default.${TABLE} WHERE ${PREDICATE}
+    UNION ALL
+    SELECT i FROM range(16000000, 17600000) t(i)
+) AS source
+ON target.id = source.id
+WHEN MATCHED THEN UPDATE SET v = 'merged'
+WHEN NOT MATCHED THEN INSERT VALUES (source.id, source.id % 1000, 'inserted');
+
+result_query IIIII
+SELECT (SELECT * FROM __answer), count(*), count(*) FILTER (WHERE v = 'merged'), count(*) FILTER (WHERE v = 'inserted'),
+    (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
+FROM my_datalake.default.${TABLE};
+----
+${TOTAL}	17600000	${EXPECTED}	1600000	${DELETE_FILES}

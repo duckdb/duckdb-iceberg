@@ -11,7 +11,6 @@
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
@@ -41,20 +40,8 @@ static void LoadMissingManifestCounts(ClientContext &context, const IcebergTable
 	if (counts && counts->Complete()) {
 		return;
 	}
-	vector<IcebergManifestListEntry> manifest_files;
-	manifest_files.push_back(manifest_list_entry);
-	manifest_files[0].ResetManifestEntries();
-
-	IcebergOptions options;
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto scan = AvroScan::ScanManifest(snapshot_info, manifest_files, options, fs, "", metadata, context);
-	auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
-	while (!reader->Finished()) {
-		reader->Read();
-	}
-	scan->Complete();
-
-	manifest_list_entry = std::move(manifest_files[0]);
+	manifest_list_entry =
+	    manifest_file::ManifestReader::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
 	manifest_list_entry.GetManifest().SetCountsFromEntries(manifest_list_entry.GetManifestEntries());
 }
 
@@ -413,7 +400,8 @@ void IcebergTransactionData::AddOverwriteSnapshot(ClientContext &context, vector
 
 void IcebergTransactionData::AddUpdateSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
                                                vector<IcebergManifestEntry> &&data_files,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+                                               IcebergManifestDeletes &&altered_manifests, bool merge_action,
+                                               unordered_set<string> updated_leaves) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);
 	VerifyNoSnapshotExpiration(updates, "Data changes");
@@ -426,6 +414,11 @@ void IcebergTransactionData::AddUpdateSnapshot(ClientContext &context, partition
 	    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
 
 	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info);
+	if (table_metadata.iceberg_version >= 4) {
+		// A metadata-only schema change can leave the scanned snapshot current but invalidate the replacement rows.
+		TableAddAssertCurrentSchemaId();
+		add_snapshot->updated_leaves = std::move(updated_leaves);
+	}
 	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
 	add_snapshot->AddPendingManifest(IcebergPendingManifest(data_manifest_metadata, std::move(data_files)));
 	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(altered_manifests), merge_action);
@@ -454,9 +447,7 @@ void IcebergTransactionData::TableAssignUUID() {
 void IcebergTransactionData::TableAddAssertCreate() {
 	has_assert_create = true;
 	requirements.push_back(make_uniq<AssertCreateRequirement>());
-	auto alter_update = transaction.GetAlterUpdate();
-	D_ASSERT(alter_update);
-	transaction.VerifyAlterUpdateAtomicity(*alter_update);
+	transaction.ValidateCommit();
 }
 
 void IcebergTransactionData::TableAddAssertUUID() {

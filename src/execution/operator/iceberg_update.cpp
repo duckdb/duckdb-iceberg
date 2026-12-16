@@ -228,13 +228,16 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry);
+		auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry, MAX_ICEBERG_UPDATE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where an UPDATE is refused. Without a predicate, merge-on-read rewrites the files
-		//! too, instead of a delete file covering every row.
-		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE) ||
-		                                            (table_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE) &&
-		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
+		//! V2/V3 can rewrite whole files for a merge-on-read UPDATE without a predicate.
+		if (table_metadata.iceberg_version >= 2 &&
+		    (table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE) ||
+		     (table_metadata.iceberg_version < 4 && table_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE) &&
+		      IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
+			if (table_metadata.iceberg_version == 4) {
+				throw NotImplementedException("Copy-on-write UPDATE is not supported for Iceberg format-version 4");
+			}
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = updated_table.GetWriteEntry();
@@ -246,17 +249,20 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 
 PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
                                              PhysicalOperator &child_plan) {
+	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 	if (op.return_chunk) {
+		if (table_entry.table_info.GetMetadata().iceberg_version == 4) {
+			throw NotImplementedException("UPDATE RETURNING is not supported for Iceberg format-version 4");
+		}
 		throw BinderException("RETURNING clause not yet supported for updates of a Iceberg table");
 	}
 
-	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_UPDATE_VERSION);
 	table_entry.PrepareIcebergScanFromEntry(context);
 
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	auto &alter = irc_transaction.GetOrCreateAlter();
-	auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry);
+	auto &updated_table = alter.GetOrInitializeWriteTable(context, table_entry, MAX_ICEBERG_UPDATE_VERSION);
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = updated_table.GetWriteEntry();
@@ -287,6 +293,12 @@ void IcebergTableSchemaVersion::BindUpdateConstraints(Binder &binder, LogicalGet
                                                       LogicalUpdate &update, ClientContext &context) {
 	// all updates in DuckDB-Iceberg are deletes + inserts
 	update.update_is_del_and_insert = true;
+
+	if (table_info.GetMetadata().iceberg_version >= 4) {
+		// The replacement vector must include prior deletes outside the UPDATE predicate. Only mark the target GET.
+		auto &bind_data = get.bind_data->Cast<MultiFileBindData>();
+		bind_data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().RequireCompleteDeleteFiles();
+	}
 
 	// FIXME: this is almost a copy of LogicalUpdate::BindExtraColumns aside from the duplicate elimination
 	// add that to main DuckDB

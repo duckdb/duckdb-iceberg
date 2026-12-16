@@ -184,27 +184,6 @@ private:
 	int64_t next_row_id = 0;
 };
 
-IcebergManifestFile BindAvroManifest(const IcebergScanPlanContext &context, shared_ptr<const IcebergManifestRef> owner,
-                                     IcebergManifestContentType content) {
-	auto &ref = *owner;
-	if (ref.key_metadata) {
-		throw NotImplementedException("Scanning encrypted Avro %s manifest '%s' is not supported",
-		                              content == IcebergManifestContentType::DATA ? "data" : "delete", ref.location);
-	}
-	if (ref.spec_id && !context.metadata.FindPartitionSpecById(*ref.spec_id)) {
-		throw InvalidConfigurationException("Avro manifest '%s' references unknown spec_id %d", ref.location,
-		                                    *ref.spec_id);
-	}
-	IcebergManifest descriptor(ref.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID), content,
-	                           *ref.tracking.sequence_number);
-	descriptor.first_row_id = ref.tracking.first_row_id;
-	descriptor.min_sequence_number = ref.manifest_info.min_sequence_number;
-	IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(context.path, ref.location),
-	                          ref.file_size_in_bytes, *ref.tracking.snapshot_id, std::move(descriptor));
-	child.root_reference = std::move(owner);
-	return child;
-}
-
 } // namespace
 
 void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
@@ -242,15 +221,17 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 			continue;
 		}
 		if (auto manifest = std::get_if<IcebergDeleteManifestRef>(&tracked)) {
-			delete_manifests.emplace_back(BindAvroManifest(
-			    context, shared_ptr<const IcebergManifestRef>(parsed, manifest), IcebergManifestContentType::DELETE));
+			delete_manifests.emplace_back(IcebergManifestFile::FromRootReference(
+			    context.path, context.metadata, shared_ptr<const IcebergManifestRef>(parsed, manifest),
+			    IcebergManifestContentType::DELETE));
 			continue;
 		}
 		auto &manifest = std::get<IcebergDataManifestRef>(tracked);
 		auto leaf = std::get_if<IcebergLeafManifestRef>(&manifest.target);
 		if (!leaf) {
-			data_manifests.emplace_back(BindAvroManifest(
-			    context, shared_ptr<const IcebergManifestRef>(parsed, &manifest), IcebergManifestContentType::DATA));
+			data_manifests.emplace_back(IcebergManifestFile::FromRootReference(
+			    context.path, context.metadata, shared_ptr<const IcebergManifestRef>(parsed, &manifest),
+			    IcebergManifestContentType::DATA));
 			continue;
 		}
 		if (manifest.key_metadata) {

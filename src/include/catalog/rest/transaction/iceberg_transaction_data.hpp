@@ -50,7 +50,7 @@ public:
 	                       unordered_set<string> updated_leaves = {});
 	void AddUpdateSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
 	                       vector<IcebergManifestEntry> &&data_files, IcebergManifestDeletes &&altered_manifests,
-	                       bool merge_action = false);
+	                       bool merge_action, unordered_set<string> updated_leaves);
 	//! INSERT OVERWRITE: one snapshot that removes 'replaced_files' and adds 'data_files', a DELETE without data
 	//! files. 'replace_partitions' marks the snapshot of a dynamic overwrite. 'manifest_list' is the manifest list of
 	//! the table's snapshot, which the caller read to find the replaced files: it is not read again.

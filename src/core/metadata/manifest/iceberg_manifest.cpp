@@ -408,6 +408,9 @@ LogicalType IcebergDataFile::GetType(const IcebergTableMetadata &metadata, const
 		// content_size_in_bytes: long
 		children.emplace_back("content_size_in_bytes", LogicalType::BIGINT);
 	}
+	if (iceberg_version >= 4) {
+		children.emplace_back("key_metadata", LogicalType::BLOB);
+	}
 
 	return LogicalType::STRUCT(std::move(children));
 }

@@ -33,7 +33,7 @@ public:
 	//! Moves another MERGE action's manifests here; the caller merges its file invalidations separately.
 	void Merge(IcebergAddSnapshot &other);
 	void SetManifestDeletes(VersionedIcebergManifestDeletes manifest_deletes);
-	//! Leaf locations from the snapshot scanned by DELETE.
+	//! Data and delete manifests touched by the row delta in the scanned snapshot.
 	unordered_set<string> updated_leaves;
 	//! A property of the snapshot's summary besides the operation and the metrics
 	void SetSummaryProperty(const string &key, const string &value);

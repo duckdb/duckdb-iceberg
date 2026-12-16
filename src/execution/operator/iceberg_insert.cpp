@@ -429,12 +429,16 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		auto &delete_global_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
 		auto delete_manifest_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_global_state);
 		if (!written_files.empty()) {
-			ApplyTableUpdate(context, table_info, iceberg_transaction, [&](IcebergTable &tbl) {
-				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-				transaction_data.AddUpdateSnapshot(
-				    context, std::move(delete_manifest_entries), std::move(written_files),
-				    std::move(delete_global_state.write_result.altered_manifests), merge_action);
-			});
+			ApplyTableUpdate(
+			    context, table_info, iceberg_transaction,
+			    [&](IcebergTable &tbl) {
+				    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
+				    auto &deletes = delete_global_state.write_result;
+				    transaction_data.AddUpdateSnapshot(context, std::move(delete_manifest_entries),
+				                                       std::move(written_files), std::move(deletes.altered_manifests),
+				                                       merge_action, std::move(deletes.updated_leaves));
+			    },
+			    MAX_ICEBERG_UPDATE_VERSION);
 		}
 		if (delete_global_state.merge_deletes) {
 			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.
@@ -888,6 +892,9 @@ static bool NeedsProjection(const IcebergWriteLayout &layout, const IcebergCopyI
 static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const IcebergCopyInput &copy_input) {
 	IcebergWriteLayout layout;
 	auto &schema = copy_input.schema;
+	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
+	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
+	                             WriteSequenceNumber(copy_input.virtual_columns));
 	for (auto &column : schema.columns) {
 		if (IcebergGeographyType::ContainsGeography(column->type)) {
 			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");

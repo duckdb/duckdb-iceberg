@@ -38,9 +38,15 @@ class IcebergDeleteLocalState;
 class IcebergDeleteGlobalState;
 class IcebergTableSchemaVersion;
 
-static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
-	if (scan.function.GetName() != "iceberg_scan") {
+static bool IsScanCreatedByDelete(const PhysicalTableScan &scan, bool require_marked_target) {
+	if (scan.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !scan.bind_data) {
 		return false;
+	}
+	if (require_marked_target) {
+		// An UPDATE FROM source can project the same physical row identifiers as the target.
+		const auto &data = scan.bind_data->Cast<MultiFileBindData>();
+		return data.file_list &&
+		       data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().Configuration().complete_delete_files;
 	}
 	if (scan.column_ids.size() < 2) {
 		return false;
@@ -65,25 +71,25 @@ static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
 	return false;
 }
 
-optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan) {
+optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan, bool require_marked_target) {
 	if (plan.type == PhysicalOperatorType::MERGE_ACTION_SOURCE) {
 		// the rows of a merge action are pushed into the source by the merge into - look for the scan in the plan
 		// that the merge into reads from
 		auto &merge_input = plan.Cast<PhysicalMergeActionSource>().merge_input;
-		return merge_input ? FindIcebergScan(*merge_input) : nullptr;
+		return merge_input ? FindIcebergScan(*merge_input, require_marked_target) : nullptr;
 	}
 	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
 		// does this emit the virtual columns?
 		auto &scan = plan.Cast<PhysicalTableScan>();
 
-		if (IsScanCreatedByDelete(scan)) {
+		if (IsScanCreatedByDelete(scan, require_marked_target)) {
 			return scan;
 		}
 		return nullptr;
 	}
 
 	for (auto &children : plan.children) {
-		auto result = FindIcebergScan(children.get());
+		auto result = FindIcebergScan(children.get(), require_marked_target);
 		if (result) {
 			return result;
 		}
@@ -306,12 +312,6 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	return delete_file;
 }
 
-static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergDeleteData &delete_data) {
-	for (auto &file : delete_data.source_files) {
-		out.InvalidateFile(file);
-	}
-}
-
 namespace {
 
 string DeleteFilePath(FileSystem &fs, const string &filename, const string &format) {
@@ -363,7 +363,11 @@ void FinishDeleteFiles(const IcebergDelete &op, ClientContext &context, IcebergD
 				result.updated_leaves.insert(*write.leaf_location);
 			}
 			if (write.superseded_deletes) {
-				PopulateAlteredManifests(result.altered_manifests, *write.superseded_deletes);
+				const auto &manifests = write.superseded_deletes->source_manifests;
+				result.updated_leaves.insert(manifests.begin(), manifests.end());
+				for (const auto &file : write.superseded_deletes->source_files) {
+					result.altered_manifests.InvalidateFile(file);
+				}
 			}
 			auto data_file_path = write.delete_file.data_file_path;
 			result.written_files.emplace(std::move(data_file_path), std::move(write.delete_file));
@@ -563,8 +567,10 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 
 IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context, const string &filename,
                                                          const vector<idx_t> &deleted_rows) const {
-	bool write_deletion_vector = table.table_info.GetMetadata().iceberg_version >= 3;
+	auto format_version = table.table_info.GetMetadata().iceberg_version;
+	bool write_deletion_vector = format_version >= 3;
 	IcebergDeleteFileWrite result;
+	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
 
 	// Check newly selected positions before adding existing deletes: only new duplicate matches are errors.
 	set<idx_t> sorted_deletes;
@@ -576,7 +582,7 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 		                              "Iceberg. Eliminate duplicate matches prior to running the UPDATE");
 	}
 	if (write_deletion_vector) {
-		// A v3 vector must also retain all positions already deleted from this data file.
+		// A new vector must retain all positions already deleted from this data file.
 		result.superseded_deletes = multi_file_list->GetExistingPositionalDeleteData(filename);
 		if (result.superseded_deletes) {
 			result.superseded_deletes->ToSet(sorted_deletes);
@@ -585,7 +591,6 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 
 	IcebergDeleteFileInfo delete_file;
 	delete_file.data_file_path = filename;
-	auto target = multi_file_list->GetScanPlanner().GetDeleteTarget(filename);
 	delete_file.partition_info = std::move(target.partition);
 	result.leaf_location = target.leaf_location;
 
@@ -736,7 +741,7 @@ PhysicalOperator &IcebergDelete::PlanDelete(ClientContext &context, PhysicalPlan
                                             vector<idx_t> &&row_id_indexes) {
 	// DELETE, UPDATE and MERGE all plan their delete files here.
 	table.table_info.GetMetadata().VerifyDeleteFileFormat();
-	auto scan = FindIcebergScan(child_plan);
+	auto scan = FindIcebergScan(child_plan, table.table_info.GetMetadata().iceberg_version >= 4);
 
 	optional_ptr<IcebergMultiFileList> multi_file_list;
 	if (scan) {

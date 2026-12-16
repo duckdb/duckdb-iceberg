@@ -15,6 +15,8 @@ public:
 
 public:
 	void Read();
+	static IcebergManifestListEntry ReadManifest(const IcebergManifestFile &file, const IcebergTableMetadata &metadata,
+	                                             const IcebergSnapshotScanInfo &snapshot_info, ClientContext &context);
 	static void ReadPaths(vector<IcebergManifestListEntry> &manifest_files, const IcebergTableMetadata &metadata,
 	                      ClientContext &context, const IcebergFileSecret &file_secret,
 	                      const std::function<void(const string &)> &visit_path);

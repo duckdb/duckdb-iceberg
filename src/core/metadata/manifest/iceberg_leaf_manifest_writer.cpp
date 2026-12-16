@@ -2,7 +2,10 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
+#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
 
 namespace duckdb {
@@ -53,62 +56,206 @@ IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContex
 	return ref;
 }
 
-optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
-                                                           IcebergDataManifestRef &ref) {
-	auto path = IcebergUtils::ResolveTableRelativeLocation(write.metadata.location, ref.location);
-	vector<MultiFileColumnDefinition> columns;
-	ParquetManifestReader reader(write.context, OpenFileInfo(path), &columns);
-	// The modified entries retain the source leaf's typed statistics and partition fields.
-	ParquetManifestWriteSchema schema(write.context, write.metadata, reader.header.schema_id, columns, false, true);
-	ParquetManifestWriteContext leaf_write {write.context, write.copy,          write.metadata, write.snapshot,
-	                                        schema,        write.created_files, write.delta};
-	auto next_row_id = *ref.tracking.first_row_id;
-	auto min_sequence = *write.snapshot.sequence_number;
+namespace {
+
+void MarkManifestModified(IcebergManifestRef &ref, const IcebergSnapshot &snapshot, int64_t min_sequence,
+                          IcebergTrackingStatus status, roaring::Roaring positions) {
 	auto &info = ref.manifest_info;
-	roaring::Roaring replaced;
-	vector<BufferedManifestDataFile> modified;
-	vector<IcebergTrackedDataFile> entries;
-	idx_t position = 0;
-	while (auto chunk = reader.ReadLeafChunk(entries)) {
-		for (idx_t i = 0; i < entries.size(); i++, position++) {
-			auto &file = entries[i];
-			auto tracking = ref.ResolveLiveTracking(file, position, next_row_id);
-			if (!tracking) {
-				continue;
-			}
-			auto dv = leaf_write.TakeDeletionVector(file);
-			if (!dv) {
-				min_sequence = MinValue(min_sequence, *tracking->sequence_number);
-				continue;
-			}
-			if (position >= MUMBLING_MAX_POSITIONS) {
-				throw InvalidConfigurationException("Cannot mask entry %llu of leaf manifest '%s'", position, path);
-			}
-			replaced.add(NumericCast<uint32_t>(position));
-			info.CountEntry(tracking->status, file.record_count, true);
-			info.CountEntry(IcebergTrackingStatus::REPLACED, file.record_count);
-			auto row = schema.FileRow(file.CONTENT, file);
-			schema.CopyParentFields(row, *chunk, i);
-			leaf_write.ModifyDataFile(*tracking, row, *dv);
-			modified.push_back({std::move(row), *tracking, file.record_count, file.spec_id});
-		}
-	}
-	if (reader.RowsRead() != NumericCast<idx_t>(ref.record_count)) {
-		throw InvalidConfigurationException("Leaf manifest '%s' entry count does not match its reference", path);
-	}
-	if (modified.empty()) {
-		return nullopt;
-	}
 	if (!info.dv) {
 		info.dv.emplace();
 	}
-	*info.dv |= replaced;
+	*info.dv |= positions;
 	info.min_sequence_number = min_sequence;
 	ref.tracking.status = IcebergTrackingStatus::MODIFIED;
-	ref.tracking.modified_snapshot_id = write.snapshot.snapshot_id;
-	ref.tracking.deleted_positions.reset();
-	ref.tracking.replaced_positions = std::move(replaced);
-	return WriteIcebergLeafManifest(leaf_write, {modified.data(), modified.size()}, *write.snapshot.first_row_id);
+	ref.tracking.modified_snapshot_id = snapshot.snapshot_id;
+	if (status == IcebergTrackingStatus::DELETED) {
+		ref.tracking.deleted_positions = std::move(positions);
+		ref.tracking.replaced_positions.reset();
+	} else {
+		D_ASSERT(status == IcebergTrackingStatus::REPLACED);
+		ref.tracking.deleted_positions.reset();
+		ref.tracking.replaced_positions = std::move(positions);
+	}
+}
+
+IcebergManifestListEntry ReadAvroManifest(const ParquetManifestWriteContext &write, const IcebergManifestRef &ref,
+                                          IcebergManifestContentType content) {
+	auto descriptor = IcebergManifestFile::FromRootReference(write.metadata.location, write.metadata,
+	                                                         make_shared_ptr<IcebergManifestRef>(ref), content);
+	return manifest_file::ManifestReader::ReadManifest(descriptor, write.metadata,
+	                                                   {&write.snapshot, write.schema.schema_id}, write.context);
+}
+
+// Both kinds of immutable manifest use the same physical positions, tracking counts and replacement leaf.
+class LeafReplacements {
+public:
+	LeafReplacements(const ParquetManifestWriteContext &root, const ParquetManifestWriteSchema &schema,
+	                 IcebergDataManifestRef &ref_p)
+	    : write {root.context, root.copy, root.metadata, root.snapshot, schema, root.created_files, root.delta},
+	      ref(ref_p), next_row_id(*ref.tracking.first_row_id), min_sequence(*root.snapshot.sequence_number) {
+	}
+
+	template <class MAKE_ROW>
+	void Add(const IcebergTrackedDataFile &file, idx_t position, MAKE_ROW make_row) {
+		auto tracking = ref.ResolveLiveTracking(file, position, next_row_id);
+		if (!tracking) {
+			return;
+		}
+		auto dv = write.TakeDeletionVector(file);
+		if (!dv) {
+			min_sequence = MinValue(min_sequence, *tracking->sequence_number);
+			return;
+		}
+		if (position >= MUMBLING_MAX_POSITIONS) {
+			throw InvalidConfigurationException("Cannot mask entry %llu of data manifest '%s'", position, ref.location);
+		}
+		replaced.add(NumericCast<uint32_t>(position));
+		ref.manifest_info.CountEntry(tracking->status, file.record_count, true);
+		ref.manifest_info.CountEntry(IcebergTrackingStatus::REPLACED, file.record_count);
+		auto row = make_row();
+		write.ModifyDataFile(*tracking, row, *dv);
+		modified.push_back({std::move(row), *tracking, file.record_count, file.spec_id});
+	}
+
+	optional<IcebergDataManifestRef> Finish(idx_t entry_count) {
+		if (entry_count != NumericCast<idx_t>(ref.record_count)) {
+			throw InvalidConfigurationException("Data manifest '%s' entry count does not match its reference",
+			                                    ref.location);
+		}
+		if (modified.empty()) {
+			return nullopt;
+		}
+		MarkManifestModified(ref, write.snapshot, min_sequence, IcebergTrackingStatus::REPLACED, std::move(replaced));
+		return WriteIcebergLeafManifest(write, {modified.data(), modified.size()}, *write.snapshot.first_row_id);
+	}
+
+private:
+	ParquetManifestWriteContext write;
+	IcebergDataManifestRef &ref;
+	int64_t next_row_id;
+	int64_t min_sequence;
+	roaring::Roaring replaced;
+	vector<BufferedManifestDataFile> modified;
+};
+
+optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWriteContext &write,
+                                                        IcebergDataManifestRef &ref) {
+	auto manifest = ReadAvroManifest(write, ref, IcebergManifestContentType::DATA);
+	auto &spec = write.metadata.partition_specs.at(manifest.manifest_metadata->partition_spec_id);
+	// Avro bounds are binary and refer to the original file. The replacement omits optional content stats.
+	ParquetManifestWriteOptions options;
+	options.write_deletion_vectors = true;
+	options.legacy_data_spec = &spec;
+	ParquetManifestWriteSchema schema(write.context, write.metadata, write.schema.schema_id, {}, options);
+	LeafReplacements replacements(write, schema, ref);
+	idx_t position = 0;
+	if (!manifest.HasManifestEntries()) {
+		return replacements.Finish(0);
+	}
+	for (const auto &entry : manifest.GetManifestEntries()) {
+		write.context.InterruptCheck();
+		const auto &data = entry.data_file;
+		if (data.content != IcebergManifestEntryContentType::DATA) {
+			throw InvalidConfigurationException("Avro data manifest '%s' contains a delete file", ref.location);
+		}
+		IcebergTrackedDataFile file;
+		file.location = IcebergUtils::RelativizeLocation(write.metadata.location, data.file_path);
+		file.record_count = data.record_count;
+		if (spec.IsPartitioned()) {
+			file.spec_id = spec.spec_id;
+		}
+		// The three Avro status codes have the same meaning in V4. Preserve nulls for inheritance.
+		file.tracking.status = static_cast<IcebergTrackingStatus>(entry.status);
+		file.tracking.snapshot_id = entry.GetSnapshotId(manifest.GetFile());
+		file.tracking.sequence_number = entry.ExplicitSequenceNumber();
+		file.tracking.file_sequence_number = entry.ExplicitFileSequenceNumber();
+		if (data.HasFirstRowId()) {
+			file.tracking.first_row_id = data.GetFirstRowId();
+		}
+		replacements.Add(file, position++, [&] {
+			if (data.has_key_metadata) {
+				throw NotImplementedException("Changing rows in encrypted data file '%s' is not supported",
+				                              data.file_path);
+			}
+			file.file_format = StringUtil::Lower(data.file_format);
+			file.file_size_in_bytes = data.file_size_in_bytes;
+			file.sort_order_id = data.sort_order_id;
+			if (!data.split_offsets.empty()) {
+				file.split_offsets = data.split_offsets;
+			}
+			if (file.spec_id) {
+				file.partition = data.partition_info;
+			}
+			return schema.FileRow(file.CONTENT, file);
+		});
+	}
+	return replacements.Finish(position);
+}
+
+} // namespace
+
+bool UpdateIcebergDeleteManifest(const ParquetManifestWriteContext &write, IcebergDeleteManifestRef &ref) {
+	auto &info = ref.manifest_info;
+	if (write.delta.superseded_files.empty() || (!info.added_files_count && !info.existing_files_count)) {
+		return false;
+	}
+	auto manifest = ReadAvroManifest(write, ref, IcebergManifestContentType::DELETE);
+	auto min_sequence = *write.snapshot.sequence_number;
+	roaring::Roaring deleted;
+	const auto &entries = manifest.GetManifestEntries();
+	for (idx_t position = 0; position < entries.size(); position++) {
+		write.context.InterruptCheck();
+		const auto &entry = entries[position];
+		if (entry.status == IcebergManifestEntryStatusType::DELETED || info.IsMasked(position)) {
+			continue;
+		}
+		const auto &file = entry.data_file;
+		if (file.content != IcebergManifestEntryContentType::POSITION_DELETES ||
+		    !write.delta.superseded_files.erase({IcebergUtils::DeletePathKey(file.file_path), file.content_offset})) {
+			min_sequence = MinValue(min_sequence, entry.GetSequenceNumber(manifest.GetManifest()));
+			continue;
+		}
+		if (position >= MUMBLING_MAX_POSITIONS) {
+			throw InvalidConfigurationException("Cannot mask entry %llu of delete manifest '%s'", position,
+			                                    ref.location);
+		}
+		deleted.add(NumericCast<uint32_t>(position));
+		info.CountEntry(static_cast<IcebergTrackingStatus>(entry.status), file.record_count, true);
+		info.CountEntry(IcebergTrackingStatus::DELETED, file.record_count);
+		write.snapshot.metrics.RemoveManifestEntry(entry);
+	}
+	if (deleted.isEmpty()) {
+		return false;
+	}
+	MarkManifestModified(ref, write.snapshot, min_sequence, IcebergTrackingStatus::DELETED, std::move(deleted));
+	return true;
+}
+
+optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
+                                                           IcebergDataManifestRef &ref) {
+	if (!std::holds_alternative<IcebergLeafManifestRef>(ref.target)) {
+		return UpdateAvroDataManifest(write, ref);
+	}
+	auto path = IcebergUtils::ResolveTableRelativeLocation(write.metadata.location, ref.location);
+	vector<MultiFileColumnDefinition> columns;
+	ParquetManifestReader reader(write.context, OpenFileInfo(path), &columns);
+	ParquetManifestWriteOptions options;
+	options.write_deletion_vectors = true;
+	ParquetManifestWriteSchema schema(write.context, write.metadata, reader.header.schema_id, columns, options);
+	LeafReplacements replacements(write, schema, ref);
+	vector<IcebergTrackedDataFile> entries;
+	idx_t position = 0;
+	while (auto chunk = reader.ReadLeafChunk(entries)) {
+		for (idx_t i = 0; i < entries.size(); i++) {
+			auto &file = entries[i];
+			replacements.Add(file, position++, [&] {
+				auto row = schema.FileRow(file.CONTENT, file);
+				schema.CopyParentFields(row, *chunk, i);
+				return row;
+			});
+		}
+	}
+	return replacements.Finish(position);
 }
 
 } // namespace duckdb

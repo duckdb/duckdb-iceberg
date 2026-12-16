@@ -19,8 +19,11 @@ struct BufferedManifestDataFile {
 IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContext &write,
                                                 array_ptr<BufferedManifestDataFile> files, int64_t first_new_row_id);
 
-//! Mask the old entries in place and put their modified versions in a new leaf with the source's physical schema.
+//! Mask superseded entries of a Parquet or legacy Avro data manifest and write their live versions to a V4 leaf.
 optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifestWriteContext &write,
                                                            IcebergDataManifestRef &ref);
+
+//! Mask live Avro delete entries whose positions have been consolidated into a V4 data file's vector.
+bool UpdateIcebergDeleteManifest(const ParquetManifestWriteContext &write, IcebergDeleteManifestRef &ref);
 
 } // namespace duckdb

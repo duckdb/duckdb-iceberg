@@ -107,8 +107,12 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 		throw InvalidConfigurationException(
 		    "Table is corrupt, two or more deletion vectors exist for the same referenced_data_file");
 	}
-	positional_delete_data[key] = IcebergDeletionVectorData::FromBlob({data_file.file_path, data_file.content_offset},
-	                                                                  local_buffer.get(), length);
+	auto dv = IcebergDeletionVectorData::FromBlob({data_file.file_path, data_file.content_offset}, local_buffer.get(),
+	                                              length);
+	if (data_file.manifest_location) {
+		dv->source_manifests.push_back(*data_file.manifest_location);
+	}
+	positional_delete_data[key] = std::move(dv);
 }
 
 static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &context,
@@ -480,7 +484,11 @@ IcebergDeleteScanResult IcebergDeleteFileScanner::ScanFiles(const IcebergDeleteE
 		auto &entry = entry_ref.get();
 		auto &targets = entry.load->positional_deletes;
 		if (targets.size() == 1) {
-			targets.begin()->second->source_files.emplace_back(entry.file.file_path);
+			auto &positions = *targets.begin()->second;
+			positions.source_files.emplace_back(entry.file.file_path);
+			if (entry.file.manifest_location) {
+				positions.source_manifests.push_back(*entry.file.manifest_location);
+			}
 		}
 	}
 	ScanParquetDeleteFiles(context, equality_delete_entries, IcebergManifestEntryContentType::EQUALITY_DELETES, result);
@@ -701,8 +709,7 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 				combined = make_shared_ptr<IcebergDeletionVectorData>(
 				    static_cast<const IcebergDeletionVectorData &>(*assembled));
 			}
-			combined->source_files.insert(combined->source_files.end(), position->source_files.begin(),
-			                              position->source_files.end());
+			combined->MergeSources(*position);
 		}
 		if (combined) {
 			assembled = std::move(combined);
@@ -714,8 +721,7 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 		for (auto &position : positions) {
 			auto &source = static_cast<const IcebergPositionalDeleteData &>(*position);
 			combined->MergeRows(source);
-			combined->source_files.insert(combined->source_files.end(), source.source_files.begin(),
-			                              source.source_files.end());
+			combined->MergeSources(source);
 		}
 		assembled = std::move(combined);
 	}
