@@ -935,8 +935,12 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto metadata_file =
-	    IcebergFileCredentialsCallback::GetFileInfo(context, *this, log[log_item_index.GetIndex()].metadata_file);
+	auto metadata_path = log[log_item_index.GetIndex()].metadata_file;
+	if (GetMetadata().iceberg_version >= 4) {
+		// V4 metadata can track a location relative to the table.
+		metadata_path = IcebergUtils::ResolveTableRelativeLocation(GetMetadata().GetLocation(), metadata_path);
+	}
+	auto metadata_file = IcebergFileCredentialsCallback::GetFileInfo(context, *this, metadata_path);
 	auto parsed_metadata = IcebergTableMetadata::Parse(metadata_file, fs, "", context.GetContext());
 
 	return IcebergTableMetadata::FromTableMetadata(parsed_metadata, GetMetadata().GetLocation());
