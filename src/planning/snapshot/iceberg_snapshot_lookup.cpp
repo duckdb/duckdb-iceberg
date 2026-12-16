@@ -17,6 +17,21 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromTimestamp(timestamp_ms_t snapsh
 	return IcebergSnapshotLookup(SnapshotFromTimestamp(snapshot_timestamp));
 }
 
+//! Parses 'version' as Java's Long.parseLong does: an optional sign and decimal digits, nothing else. DuckDB's cast
+//! also accepts e.g. '0x10', '1e3', '1_000' and surrounding spaces, which are valid ref names in Spark.
+static bool TryParseSnapshotId(const string &version, int64_t &snapshot_id) {
+	idx_t start = !version.empty() && (version[0] == '+' || version[0] == '-') ? 1 : 0;
+	if (start == version.size()) {
+		return false;
+	}
+	for (idx_t i = start; i < version.size(); i++) {
+		if (!StringUtil::CharacterIsDigit(version[i])) {
+			return false;
+		}
+	}
+	return TryCast::Operation<string_t, int64_t>(string_t(version), snapshot_id, true);
+}
+
 IcebergSnapshotLookup IcebergSnapshotLookup::FromAtClause(optional_ptr<BoundAtClause> at) {
 	if (!at) {
 		return FromLatest();
@@ -34,7 +49,7 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromAtClause(optional_ptr<BoundAtCl
 		if (value.type().id() == LogicalTypeId::VARCHAR) {
 			auto version = StringValue::Get(value);
 			int64_t snapshot_id;
-			if (!TryCast::Operation<string_t, int64_t>(string_t(version), snapshot_id, true)) {
+			if (!TryParseSnapshotId(version, snapshot_id)) {
 				return FromRef(version);
 			}
 			return FromSnapshotId(snapshot_id);

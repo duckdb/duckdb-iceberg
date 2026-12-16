@@ -138,6 +138,30 @@ FROM my_datalake.default.read_tags AT (VERSION => getvariable('numeric_tag_snaps
 statement ok
 FROM iceberg_drop_tag('my_datalake.default.read_tags', '2024');
 
+# Only a sign and digits make a snapshot id, as Java's Long.parseLong in Spark: other names DuckDB casts to a number
+# are tags
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '1e3');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '0x10');
+
+query I
+SELECT count(*) FROM my_datalake.default.read_tags AT (VERSION => '1e3');
+----
+2
+
+query I
+SELECT count(*) FROM my_datalake.default.read_tags AT (VERSION => '0x10');
+----
+2
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '1e3');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '0x10');
+
 statement ok
 FROM iceberg_drop_tag('my_datalake.default.read_tags', getvariable('first')::VARCHAR);
 
