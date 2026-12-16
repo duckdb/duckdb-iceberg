@@ -210,6 +210,7 @@ statement ok
 COMMIT;
 
 # An external writer promotes the partition source before the old leaf is modified.
+# The replacement leaf is written with the new schema.
 query I
 SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/mixed_layout', json_object(
 	'requirements', [], 'updates', [
@@ -267,13 +268,13 @@ SELECT tracking.status, tracking.first_row_id, tracking.sequence_number, partiti
 		(SELECT epoch_us(timestamp_ms) FROM iceberg_snapshots(my_datalake.default.mixed_layout) WHERE sequence_number=2)
 FROM read_parquet(getvariable('new_leaf'));
 ----
-4	2	2	2	INTEGER	1	true
+4	2	2	2	BIGINT	1	true
 
 query II
 SELECT (SELECT decode(value) FROM parquet_kv_metadata(getvariable('roots')[8]) WHERE decode(key)='schema-id'),
 	(SELECT decode(value) FROM parquet_kv_metadata(getvariable('new_leaf')) WHERE decode(key)='schema-id');
 ----
-1	0
+1	1
 
 query III
 SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.mixed_layout ORDER BY id;
