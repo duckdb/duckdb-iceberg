@@ -38,6 +38,14 @@ enum TrackedFileField : int32_t {
 
 enum TrackedFileContent : int32_t { DATA = 0, DATA_MANIFEST = 3, DELETE_MANIFEST = 4 };
 
+//! Decode the base ID of a stats struct for a table column or a stats-only field.
+inline optional<int32_t> ColumnIdFromStatsId(int32_t base) {
+	if (base >= 10000 && base < 200000000 && (base - 10000) % 200 == 0) {
+		return (base - 10000) / 200;
+	}
+	return nullopt;
+}
+
 } // namespace tracked_file
 
 enum class IcebergTrackingStatus : uint8_t { EXISTING = 0, ADDED = 1, DELETED = 2, REPLACED = 3, MODIFIED = 4 };

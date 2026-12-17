@@ -47,6 +47,9 @@ private:
 	unordered_map<idx_t, idx_t> partition_fields;
 	vector<pair<idx_t, idx_t>> copied_columns;
 	vector<idx_t> parent_info_indexes;
+	//! Only set when copied content_stats must be reshaped. Unchanged stats use the ordinary column copy.
+	optional_idx stats_index;
+	vector<idx_t> stats_children;
 };
 
 struct ParquetManifestWriteContext {

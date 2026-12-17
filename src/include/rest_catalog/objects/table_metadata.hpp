@@ -52,6 +52,7 @@ public:
 	optional<Schema> schema;
 	optional<int32_t> current_schema_id;
 	optional<int32_t> last_column_id;
+	optional<vector<string>> stats_fields;
 	optional<vector<PartitionSpec>> partition_specs;
 	optional<vector<PartitionField>> partition_spec;
 	optional<int32_t> default_spec_id;
