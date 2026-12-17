@@ -30,7 +30,7 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
-## V4 appends, deletes, and updates
+## V4 appends, deletes, updates, and merges
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
@@ -74,6 +74,15 @@ handling as `DELETE`, including on tables upgraded from V2 or V3. Updated rows
 keep their assigned `_row_id` and inherit the new snapshot's sequence number.
 A conflicting commit aborts the update. V4 copy-on-write updates, targets with
 column files, and `UPDATE ... RETURNING` are follow-up work.
+
+With `write.merge.mode` unset or set to `merge-on-read`, `MERGE INTO` publishes
+its inserts, updates, and deletes in one snapshot. Actions that update or
+delete rows in the same data file share one deletion vector that also
+preserves earlier position deletes.
+Updated rows keep their assigned `_row_id`. Inserted rows receive new IDs at
+commit. A merge that only inserts publishes an append, and a merge that
+changes no rows leaves the current snapshot in place. A conflicting commit
+requires rerunning the merge against the new table state.
 
 ## Tracking written data files
 

@@ -19,6 +19,7 @@ static constexpr int32_t MAX_ICEBERG_WRITE_VERSION = 3;
 static constexpr int32_t MAX_ICEBERG_APPEND_VERSION = 4;
 static constexpr int32_t MAX_ICEBERG_DELETE_VERSION = 4;
 static constexpr int32_t MAX_ICEBERG_UPDATE_VERSION = 4;
+static constexpr int32_t MAX_ICEBERG_MERGE_VERSION = 4;
 
 static constexpr const char *ROOT_MANIFEST_MAX_INLINED_DATA_FILES = "iceberg_root_manifest_max_inlined_data_files";
 static constexpr uint64_t DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES = 1000;

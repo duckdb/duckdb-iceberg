@@ -1,7 +1,9 @@
 #include "planning/iceberg_planner.hpp"
 
 #include "planning/iceberg_optimizer.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_table_prefetch.hpp"
+#include "common/iceberg_utils.hpp"
 
 #include "iceberg_logging.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -17,6 +19,7 @@
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -25,12 +28,31 @@
 
 namespace duckdb {
 
+static optional_ptr<const Expression> GetDeleteRowId(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_DELETE && !op.expressions.empty()) {
+		return op.expressions.front().get();
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+		auto &merge = op.Cast<LogicalMergeInto>();
+		auto &input = *merge.children[0];
+		// The binder projects the target's physical row identity starting at row_id_start.
+		// Only this binding identifies the target in a self-merge. A previously optimized plan
+		// may have removed the projection and already carries the marker on its scan.
+		if (input.type == LogicalOperatorType::LOGICAL_PROJECTION && merge.row_id_start < input.expressions.size() &&
+		    IcebergUtils::IsIcebergCatalog(merge.table.catalog) && IcebergCatalog::MergeWritesDeletes(merge)) {
+			return input.expressions[merge.row_id_start].get();
+		}
+	}
+	return nullptr;
+}
+
 void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op, TableIndex delete_target) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		VisitScan(op, delete_target);
-	} else if (op.type == LogicalOperatorType::LOGICAL_DELETE && !op.expressions.empty() &&
-	           op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		delete_target = op.expressions.front()->Cast<BoundColumnRefExpression>().Binding().table_index;
+	} else if (auto row_id = GetDeleteRowId(op)) {
+		if (row_id->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			delete_target = row_id->Cast<BoundColumnRefExpression>().Binding().table_index;
+		}
 	}
 	// Post-bind runs before subqueries are lowered into operator children.
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {

@@ -1,0 +1,202 @@
+# name: test/sql/local/native_catalog/v4_merge.test
+# description: V4 MERGE commits data files and a consolidated vector per target file in a single snapshot
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+foreach layout,limit direct,1000 leaf,0
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files={limit};
+
+statement ok
+CREATE TABLE my_datalake.default.merge_{layout} (id INT, v INT NOT NULL)
+WITH ('format-version'=4, 'write.merge.mode'='merge-on-read',
+      'write.update.mode'='copy-on-write', 'write.delete.mode'='copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.merge_{layout} VALUES (0, 0), (1, 10), (2, 20), (3, 30), (4, 40);
+
+query I
+MERGE INTO my_datalake.default.merge_{layout} t USING (VALUES (0)) s(id) ON t.id=s.id WHEN MATCHED THEN DELETE;
+----
+1
+
+statement ok
+SET VARIABLE before_merge = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.merge_{layout}) WHERE sequence_number=2);
+
+# Two updates and a delete hit the same data file. The empty delete action also finishes.
+query I
+MERGE INTO my_datalake.default.merge_{layout} t USING (VALUES (1), (2), (3), (5)) s(id) ON t.id=s.id
+WHEN MATCHED AND s.id=1 THEN UPDATE SET v=11
+WHEN MATCHED AND s.id=3 THEN UPDATE SET v=33
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 50)
+WHEN NOT MATCHED BY SOURCE AND t.id=99 THEN DELETE;
+----
+4
+
+query IIII
+SELECT id, v, CASE WHEN id=5 THEN _row_id>=5 ELSE _row_id=id END, _last_updated_sequence_number
+FROM my_datalake.default.merge_{layout} ORDER BY id;
+----
+1	11	true	3
+3	33	true	3
+4	40	true	1
+5	50	true	3
+
+query II
+SELECT id, v FROM my_datalake.default.merge_{layout} AT (VERSION => getvariable('before_merge')) ORDER BY id;
+----
+1	10
+2	20
+3	30
+4	40
+
+query ITIIII
+SELECT len(history), s->>'operation', s->>'added-records', s->>'added-dvs', s->>'removed-dvs', s->>'total-position-deletes'
+FROM (SELECT metadata.snapshots::JSON[] AS history, history[-1]->'summary' AS s
+      FROM iceberg_load_table_response(my_datalake.default.merge_{layout}));
+----
+3	overwrite	3	1	1	4
+
+query I
+MERGE INTO my_datalake.default.merge_{layout} t USING (VALUES (99)) s(id) ON t.id=s.id WHEN MATCHED THEN DELETE;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.merge_{layout});
+----
+3
+
+endloop
+
+# The first V4 snapshot of an upgraded table retires the old position delete when it installs the vector.
+statement ok
+CREATE TABLE my_datalake.default.merge_upgrade (id INT, v INT) WITH ('format-version'=2);
+
+statement ok
+INSERT INTO my_datalake.default.merge_upgrade VALUES (0, 0), (1, 10), (2, 20), (3, 30);
+
+statement ok
+DELETE FROM my_datalake.default.merge_upgrade WHERE id=0;
+
+statement ok
+ALTER TABLE my_datalake.default.merge_upgrade SET ('format-version'=4);
+
+query I
+MERGE INTO my_datalake.default.merge_upgrade t USING (VALUES (1), (2), (4)) s(id) ON t.id=s.id
+WHEN MATCHED AND t.id=1 THEN UPDATE SET v=11
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 40);
+----
+3
+
+query III
+SELECT id, v, _last_updated_sequence_number FROM my_datalake.default.merge_upgrade ORDER BY id;
+----
+1	11	3
+3	30	1
+4	40	3
+
+query TIII
+SELECT s->>'operation', s->>'removed-position-delete-files', s->>'added-dvs', s->>'total-position-deletes'
+FROM (SELECT (metadata.snapshots::JSON[])[-1]->'summary' AS s FROM iceberg_load_table_response(my_datalake.default.merge_upgrade));
+----
+overwrite	1	1	3
+
+# A failed insert action returns its uncommitted Parquet files to the cleanup path.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.merge_direct));
+
+statement ok
+SET VARIABLE files_before = (SELECT list(file ORDER BY file) FROM glob(getvariable('base') || '/data/*'));
+
+statement ok
+COMMIT;
+
+statement error
+MERGE INTO my_datalake.default.merge_direct t USING (VALUES (1), (9)) s(id) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=12 WHEN NOT MATCHED THEN INSERT VALUES (s.id, NULL);
+----
+NOT NULL constraint failed
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.merge_direct));
+
+query II
+SELECT (SELECT list(file ORDER BY file) FROM glob(getvariable('base') || '/data/*')) = getvariable('files_before'),
+       (SELECT count(*) FROM iceberg_snapshots(my_datalake.default.merge_direct));
+----
+true	3
+
+statement ok
+COMMIT;
+
+# A concurrent append changes the set of unmatched rows. Discard both the update and the insert.
+statement ok writer
+BEGIN;
+
+statement ok writer
+MERGE INTO my_datalake.default.merge_direct t USING (VALUES (1), (6)) s(id) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=12 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 60);
+
+statement ok
+INSERT INTO my_datalake.default.merge_direct VALUES (6, 66);
+
+statement error writer
+COMMIT;
+----
+assert-ref-snapshot-id
+
+query II
+SELECT id, v FROM my_datalake.default.merge_direct WHERE id IN (1,6) ORDER BY id;
+----
+1	11
+6	66
+
+statement ok
+CREATE TABLE my_datalake.default.merge_empty (id INT, v INT)
+WITH ('format-version'=4, 'write.merge.mode'='copy-on-write');
+
+statement error
+MERGE INTO my_datalake.default.merge_empty t USING (VALUES (1)) s(id) ON t.id=s.id WHEN MATCHED THEN DELETE;
+----
+Copy-on-write MERGE INTO is not supported for Iceberg format-version 4
+
+# There is no snapshot to advance when another writer changes the schema of an empty target.
+statement ok writer
+BEGIN;
+
+query I writer
+MERGE INTO my_datalake.default.merge_empty t USING (VALUES (1)) s(id) ON t.id=s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 10);
+----
+1
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/merge_empty',
+    '{"requirements":[],"updates":[{"action":"add-schema","schema":{"schema-id":1,"type":"struct","fields":[{"id":1,"name":"id","type":"int","required":false}]}},{"action":"set-current-schema","schema-id":1}]}');
+----
+200
+
+statement error writer
+COMMIT;
+----
+assert-current-schema-id
+
+query I
+SELECT count(*) FROM my_datalake.default.merge_empty;
+----
+0
