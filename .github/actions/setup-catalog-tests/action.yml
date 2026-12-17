@@ -1,0 +1,70 @@
+name: Set up catalog tests
+description: Restore the build, set UNITTEST_BINARY, and configure the sanitizer runtime
+inputs:
+  artifact-name:
+    description: Name of the uploaded build artifact
+    required: true
+  build-path:
+    description: Path to the extracted build
+    default: build/relassert
+  extra-packages:
+    description: Additional apt packages to install alongside llvm
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Download build artifact
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: build
+
+    # download-artifact can report success after a partial download.
+    - name: Check archive
+      id: check-archive
+      continue-on-error: true
+      shell: bash
+      env:
+        BUILD_PATH: ${{ inputs.build-path }}
+      run: gzip -t "${BUILD_PATH}-artifact.tar.gz"
+
+    - name: Retry incomplete download
+      if: steps.check-archive.outcome == 'failure'
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: build
+
+    - name: Extract build
+      shell: bash
+      env:
+        BUILD_PATH: ${{ inputs.build-path }}
+      run: |
+        rm -rf -- "${BUILD_PATH:?}"
+        tar -xzf "${BUILD_PATH}-artifact.tar.gz" -C build
+        test -x "$BUILD_PATH/test/unittest"
+        echo "UNITTEST_BINARY=$BUILD_PATH/test/unittest" >> "$GITHUB_ENV"
+
+    - name: Install test dependencies
+      shell: bash
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: |
+        read -ra packages <<< "$EXTRA_PACKAGES"
+        python3 duckdb/scripts/ci/retry.py -- sh -c \
+          'sudo apt-get update -qq && sudo apt-get install -y -qq llvm "$@"' sh "${packages[@]}"
+
+    - name: Configure sanitizers
+      shell: bash
+      run: |
+        {
+          cat duckdb/.sanitizer-leak-suppressions.txt
+          echo
+          cat .sanitizer-leak-suppressions.txt
+        } > .combined-sanitizer-leak-suppressions.txt
+        {
+          echo "ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer"
+          echo "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=0:external_symbolizer_path=/usr/bin/llvm-symbolizer"
+          echo "LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.combined-sanitizer-leak-suppressions.txt"
+          echo "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+        } >> "$GITHUB_ENV"
