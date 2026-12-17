@@ -56,6 +56,7 @@ certification was performed.
 | `UNKNOWN_SUPPORT` | Store Iceberg `unknown` columns and evolve them to concrete types. Does not specify whether a catalog rejects UNKNOWN in V2. |
 | `VARIANT_SUPPORT` | Store VARIANT columns. Does not promise support for every nested writer representation. |
 | `GEOMETRY_SUPPORT` | Store geometry columns and preserve their Iceberg type metadata. |
+| `GEOGRAPHY_SUPPORT` | Store geography columns and preserve their Iceberg type metadata. |
 | `TIMESTAMP_NS_SUPPORT` | Store nanosecond timestamp and timestamptz columns, including schema evolution and partition transforms exercised by the tests. |
 | `COLUMN_DEFAULT_SUPPORT` | Preserve and apply column defaults on creation and schema evolution. Specific default types may have additional requirements. |
 | `TIMESTAMP_NS_DEFAULT_SUPPORT` | Preserve defaults on nanosecond timestamps without a time zone. |
@@ -201,8 +202,10 @@ Capability gates apply to whole files. Split tests when unrelated assertions
 would otherwise lose useful coverage; in particular, client-planning assertions
 can eventually be separated from result checks to run the latter in both modes.
 
-Python capability declarations are independent and unchanged by this migration.
-This document and the JSON flags govern sqllogictests only.
+Python interoperability tests use `requires_spark` and `requires_capabilities`.
+The geography round trip requires a catalog with `GEOGRAPHY_SUPPORT`, Spark 4.1
+or later, and an Iceberg writer that supports geography. Of the two configured
+Spark 4.1 runtimes, only `4.1-nightly` supplies that writer.
 
 Validate JSON with `jq empty test/configs/*.json`, and run affected tests serially
 with the active catalog config. Do not start or switch catalogs just to validate

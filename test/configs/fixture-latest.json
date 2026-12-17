@@ -40,6 +40,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "GEOGRAPHY_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "TIMESTAMP_NS_SUPPORT",
 			"env_value": "true"
 		},
@@ -108,6 +112,12 @@
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/test_row_lineage_read_from_upgraded.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_unknown_type_omitted_from_data_files.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/drop_column/alter_drop_column_partition.test"
+			]
+		},
+		{
+			"reason": "The fixture REST scan plan omits the equality-delete reference for the file containing NaN when its finite bounds are disjoint from the delete file's bounds.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_equality_mixed_keys.test"
 			]
 		},
 		{

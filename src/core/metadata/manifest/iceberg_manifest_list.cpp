@@ -963,7 +963,8 @@ Value IcebergManifestList::FieldSummaryFieldIds() {
 
 void IcebergManifestList::LoadManifestFiles(const IcebergSnapshotScanInfo &snapshot_info,
                                             const IcebergTableMetadata &metadata, ClientContext &context,
-                                            vector<IcebergManifestListEntry> &result, IcebergFileSecret file_secret) {
+                                            vector<IcebergManifestListEntry> &result, IcebergFileSecret file_secret,
+                                            optional_ptr<const string> moved_table_location) {
 	auto &snapshot = *snapshot_info.snapshot;
 	if (snapshot.root_manifest) {
 		throw NotImplementedException("Avro manifest-list inspection is not supported for a Parquet root manifest");
@@ -981,8 +982,10 @@ void IcebergManifestList::LoadManifestFiles(const IcebergSnapshotScanInfo &snaps
 		throw InvalidConfigurationException("Snapshot must contain either 'manifest-list' or 'manifests'");
 	}
 
-	auto scan =
-	    AvroScan::ScanManifestList(snapshot_info, metadata, context, snapshot.manifest_list, result, file_secret);
+	auto path = moved_table_location ? IcebergUtils::GetFullPath(*moved_table_location, snapshot.manifest_list,
+	                                                             FileSystem::GetFileSystem(context))
+	                                 : snapshot.manifest_list;
+	auto scan = AvroScan::ScanManifestList(snapshot_info, metadata, context, path, result, file_secret);
 	auto manifest_list_reader = make_uniq<manifest_list::ManifestListReader>(*scan);
 	while (!manifest_list_reader->Finished()) {
 		manifest_list_reader->Read();
@@ -1004,19 +1007,8 @@ unique_ptr<IcebergManifestList> IcebergManifestList::Load(const string &iceberg_
 	auto ret = make_uniq<IcebergManifestList>(snapshot.manifest_list);
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!snapshot.manifests.empty()) {
-		LoadManifestFiles(snapshot_info, metadata, context, ret->manifest_entries, file_secret);
-	} else {
-		auto manifest_list_full_path = options.allow_moved_paths
-		                                   ? IcebergUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
-		                                   : snapshot.manifest_list;
-		auto scan = AvroScan::ScanManifestList(snapshot_info, metadata, context, manifest_list_full_path,
-		                                       ret->manifest_entries, file_secret);
-		auto manifest_list_reader = make_uniq<manifest_list::ManifestListReader>(*scan);
-		while (!manifest_list_reader->Finished()) {
-			manifest_list_reader->Read();
-		}
-	}
+	LoadManifestFiles(snapshot_info, metadata, context, ret->manifest_entries, file_secret,
+	                  options.allow_moved_paths ? &iceberg_path : nullptr);
 
 	//! Read all manifest files, producing 'manifest_entry' items
 	auto manifest_scan = AvroScan::ScanManifest(snapshot_info, ret->manifest_entries, options, fs, iceberg_path,

@@ -18,7 +18,7 @@ set logging_level='debug'
 
 # Verifies that DuckDB writes Iceberg v3 geometry lower_bounds / upper_bounds
 # as a packed little-endian sequence of f64 doubles (16/24/32 bytes for
-# XY/XYZ-or-XYM/XYZM), per Iceberg spec Appendix D.
+# XY/XYZ/XYZM, with XYM using the four-coordinate encoding), per Iceberg spec Appendix D.
 
 # --- XY ------------------------------------------------------------------
 
@@ -96,9 +96,6 @@ commit
 
 # --- XYM -----------------------------------------------------------------
 #
-# Spark interprets a 3-double bound as XYZ, so we pad the Z slot with
-# DBL_MAX in both lower and upper bounds. Result is unambiguously 32 bytes.
-
 statement ok
 drop table if exists my_datalake.default.geom_bounds_xym;
 
@@ -117,21 +114,14 @@ begin
 statement ok
 set variable manifest_path_xym = (select manifest_path from iceberg_metadata(my_datalake.default.geom_bounds_xym) order by manifest_sequence_number desc limit 1);
 
-# 32-byte bounds: [xmin, ymin, DBL_MIN, mmin] / [xmax, ymax, DBL_MAX, mmax]
+# Appendix D encodes XYM corners as X:Y:NaN:M. Prepend a little-endian POINT ZM
+# WKB header to decode all four coordinates, including the absent Z.
 query II
-select octet_length(map_extract(lower_bounds, 1)[1]), octet_length(map_extract(upper_bounds, 1)[1])
+select ST_AsText((unhex('01B90B0000') || map_extract(lower_bounds, 1)[1])::GEOMETRY),
+       ST_AsText((unhex('01B90B0000') || map_extract(upper_bounds, 1)[1])::GEOMETRY)
 from (select unnest(data_file) from read_avro(getvariable('manifest_path_xym')));
 ----
-32	32
-
-# Verify the Z slot holds UNKNOWN_MAX (+infinity) in the z slot and UNKNOWN_MIN (-infinity)
-# The Z slot occupies bytes 17..24 (1-indexed) after [xmin, ymin].
-query II
-select map_extract(lower_bounds, 1)[1][17:24] = '\x00\x00\x00\x00\x00\x00\xF0\xFF'::BLOB,
-       map_extract(upper_bounds, 1)[1][17:24] = '\x00\x00\x00\x00\x00\x00\xF0\x7F'::BLOB
-from (select unnest(data_file) from read_avro(getvariable('manifest_path_xym')));
-----
-true	true
+POINT ZM (1 2 nan 3)	POINT ZM (5 7 nan 9)
 
 statement ok
 commit

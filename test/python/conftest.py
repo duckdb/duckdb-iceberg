@@ -78,15 +78,13 @@ def _is_verbose_test_python_run(config: pytest.Config) -> bool:
 
 
 def _requirement_failure_message(requirement: str, catalog_profile, spark_runtime) -> list[str]:
-    if requirement in ("format_v3", "format_v4"):
-        version = requirement.removeprefix("format_v")
+    if requirement in ("format_v3", "format_v4", "geography"):
+        feature = requirement.replace("format_v", "Iceberg format version ")
         failures = []
         if requirement not in spark_runtime.capabilities:
-            failures.append(f"Spark runtime {spark_runtime.name} does not support Iceberg format version {version}")
+            failures.append(f"Spark runtime {spark_runtime.name} does not support {feature}")
         if requirement not in catalog_profile.capabilities:
-            failures.append(
-                f"Catalog '{catalog_profile.name}' does not support Iceberg format version {version} in this suite"
-            )
+            failures.append(f"Catalog '{catalog_profile.name}' does not support {feature} in this suite")
         return failures
     if requirement == "row_lineage":
         if "row_lineage" not in catalog_profile.capabilities:
@@ -102,7 +100,7 @@ def _requirement_failure_message(requirement: str, catalog_profile, spark_runtim
         return []
     raise pytest.UsageError(
         f"Unknown test/python capability requirement '{requirement}'. "
-        "Supported requirements: format_v3, format_v4, row_lineage, allows_cleanup, snapshot_refs."
+        "Supported requirements: format_v3, format_v4, geography, row_lineage, allows_cleanup, snapshot_refs."
     )
 
 
@@ -143,7 +141,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "requires_capabilities(*requirements): require named catalog/runtime capabilities before test setup "
-        "(currently: 'format_v3', 'format_v4', 'row_lineage', 'allows_cleanup', 'snapshot_refs')",
+        "(currently: 'format_v3', 'format_v4', 'geography', 'row_lineage', 'allows_cleanup', 'snapshot_refs')",
     )
 
 

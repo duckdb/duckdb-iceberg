@@ -1,0 +1,365 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/iceberg_types/test_geography_type.test
+# description: Create, write, read, update and delete geography columns
+# group: [iceberg_types]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env GEOGRAPHY_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+drop table if exists my_datalake.default.geography_type;
+
+statement ok
+create table my_datalake.default.geography_type (
+	id INTEGER,
+	g GEOGRAPHY,
+	g_crs84 GEOGRAPHY('OGC:CRS84'),
+	g_83 GEOGRAPHY('OGC:CRS83'),
+	l GEOGRAPHY[],
+	s STRUCT(label VARCHAR, g GEOGRAPHY),
+	m MAP(VARCHAR, GEOGRAPHY)
+) with ('format-version'='3');
+
+# An Iceberg geography without a CRS is OGC:CRS84
+query II
+select column_name, column_type from (describe my_datalake.default.geography_type);
+----
+id	INTEGER
+g	GEOGRAPHY('OGC:CRS84')
+g_crs84	GEOGRAPHY('OGC:CRS84')
+g_83	GEOGRAPHY('OGC:CRS83')
+l	GEOGRAPHY('OGC:CRS84')[]
+s	STRUCT("label" VARCHAR, g GEOGRAPHY('OGC:CRS84'))
+m	MAP(VARCHAR, GEOGRAPHY('OGC:CRS84'))
+
+statement ok
+insert into my_datalake.default.geography_type values
+	(1, 'POINT (1 2)', 'POINT (3 4)', 'POINT (5 6)', ['POINT (1 2)', 'LINESTRING (0 0, 1 1)'],
+		{'label': 'point', 'g': 'POINT (1 2)'}, MAP {'k': 'POINT (1 2)'}),
+	(2, 'LINESTRING Z (5 5 5, 10 10 10)', NULL, NULL, [], {'label': 'line', 'g': 'LINESTRING (0 0, 1 1)'}, MAP {}),
+	(3, NULL, NULL, NULL, NULL, NULL, NULL);
+
+query IIIIIII
+select * from my_datalake.default.geography_type order by id;
+----
+1	POINT (1 2)	POINT (3 4)	POINT (5 6)	['POINT (1 2)', 'LINESTRING (0 0, 1 1)']	{'label': point, 'g': 'POINT (1 2)'}	{k='POINT (1 2)'}
+2	LINESTRING Z (5 5 5, 10 10 10)	NULL	NULL	[]	{'label': line, 'g': 'LINESTRING (0 0, 1 1)'}	{}
+3	NULL	NULL	NULL	NULL	NULL	NULL
+
+query I
+select id from my_datalake.default.geography_type where g is null;
+----
+3
+
+statement ok
+update my_datalake.default.geography_type set g = 'POINT (7 8)' where id = 1;
+
+statement ok
+delete from my_datalake.default.geography_type where id = 3;
+
+query II
+select id, g from my_datalake.default.geography_type order by id;
+----
+1	POINT (7 8)
+2	LINESTRING Z (5 5 5, 10 10 10)
+
+statement ok
+alter table my_datalake.default.geography_type rename column g_83 to g2;
+
+statement ok
+alter table my_datalake.default.geography_type add column g3 GEOGRAPHY;
+
+query II
+select id, g3 from my_datalake.default.geography_type order by id;
+----
+1	NULL
+2	NULL
+
+statement ok
+alter table my_datalake.default.geography_type drop column g2;
+
+statement ok
+create table my_datalake.default.geography_ctas with ('format-version'='3') as
+select id, g from my_datalake.default.geography_type;
+
+query II
+select id, g from my_datalake.default.geography_ctas order by id;
+----
+1	POINT (7 8)
+2	LINESTRING Z (5 5 5, 10 10 10)
+
+statement ok
+drop table my_datalake.default.geography_ctas;
+
+# Iceberg geography defaults must be null
+statement error
+create table my_datalake.default.geography_default (g GEOGRAPHY DEFAULT 'POINT (1 2)') with ('format-version'='3');
+----
+Non-null DEFAULT values are not accepted for columns of type geography(OGC:CRS84, spherical)
+
+statement error
+alter table my_datalake.default.geography_type alter column g set default 'POINT (1 2)';
+----
+Non-null DEFAULT values are not accepted for columns of type geography
+
+statement error
+alter table my_datalake.default.geography_type add column g4 GEOGRAPHY default 'POINT (1 2)';
+----
+Non-null DEFAULT values are not accepted for columns of type geography
+
+# IF NOT EXISTS keeps the statement an ADD COLUMN; without it DuckDB rewrites an ADD COLUMN with a DEFAULT into
+# ADD COLUMN, UPDATE and SET DEFAULT
+statement error
+alter table my_datalake.default.geography_type add column if not exists g4 GEOGRAPHY default 'POINT (1 2)';
+----
+Non-null DEFAULT values are not accepted for columns of type geography
+
+# At any depth
+statement error
+alter table my_datalake.default.geography_type add column s.g4 GEOGRAPHY default 'POINT (1 2)';
+----
+Non-null DEFAULT values are not accepted for columns of type geography
+
+# The default of a STRUCT holds the default of its geography field: refused when the transaction commits
+statement error
+alter table my_datalake.default.geography_type add column s2 STRUCT(g GEOGRAPHY) default {'g': 'POINT (1 2)'};
+----
+DEFAULT values for nested types
+
+# None of the refused statements added a column
+query I
+select count(*) from (describe my_datalake.default.geography_type) where column_name in ('g4', 's2');
+----
+0
+
+# Geography can't be a partition source
+statement error
+alter table my_datalake.default.geography_type set partitioned by (g);
+----
+the identity transform doesn't accept GEOGRAPHY
+
+statement error
+alter table my_datalake.default.geography_type set partitioned by (bucket(4, g));
+----
+the bucket[4] transform doesn't accept GEOGRAPHY
+
+statement error
+alter table my_datalake.default.geography_type set partitioned by (truncate(4, g));
+----
+the truncate[4] transform doesn't accept GEOGRAPHY
+
+# A sort field needs a transform that accepts its source
+statement error
+alter table my_datalake.default.geography_type set sorted by (id, g);
+----
+Cannot sort by 'g': the identity transform doesn't accept GEOGRAPHY
+
+# No type promotion leads to or from geography
+statement error
+alter table my_datalake.default.geography_type alter column g type BLOB;
+----
+can't be altered to type 'BLOB'
+
+statement error
+alter table my_datalake.default.geography_type alter column g type GEOMETRY;
+----
+can't be altered to type 'GEOMETRY'
+
+statement error
+alter table my_datalake.default.geography_type alter column g3 type GEOGRAPHY('OGC:CRS83');
+----
+can't be altered to type
+
+statement error
+alter table my_datalake.default.geography_type alter column id type GEOGRAPHY;
+----
+can't be altered to type 'GEOGRAPHY'
+
+statement error
+create table my_datalake.default.geography_v2 (g GEOGRAPHY) with ('format-version'='2');
+----
+format-version 3
+
+# Also inside nested types, and on v1
+statement error
+create table my_datalake.default.geography_v2 (s STRUCT(g GEOGRAPHY)) with ('format-version'='2');
+----
+Column 's' of type STRUCT(g GEOGRAPHY) requires Iceberg format-version 3, the table uses 2
+
+statement error
+create table my_datalake.default.geography_v2 (l GEOGRAPHY[]) with ('format-version'='2');
+----
+Column 'l' of type GEOGRAPHY[] requires Iceberg format-version 3, the table uses 2
+
+statement error
+create table my_datalake.default.geography_v2 (m MAP(VARCHAR, GEOGRAPHY)) with ('format-version'='1');
+----
+Column 'm' of type MAP(VARCHAR, GEOGRAPHY) requires Iceberg format-version 3, the table uses 1
+
+# A geography has longitudes in [-180, 180] and latitudes in [-90, 90]
+statement error
+insert into my_datalake.default.geography_type (id, g) values (4, 'POINT (200 0)');
+----
+outside the canonical GEOGRAPHY ranges
+
+# UPDATE, DELETE and MERGE, writing delete files in the first round and rewriting the data files in the second
+foreach mode merge-on-read copy-on-write
+
+statement ok
+drop table if exists my_datalake.default.geography_dml;
+
+statement ok
+create table my_datalake.default.geography_dml (id INTEGER, g GEOGRAPHY, s STRUCT(a INTEGER, g GEOGRAPHY))
+with ('format-version'='3', 'write.update.mode'='{mode}', 'write.delete.mode'='{mode}', 'write.merge.mode'='{mode}');
+
+statement ok
+insert into my_datalake.default.geography_dml values
+	(1, 'POINT (1 1)', {'a': 1, 'g': 'POINT (1 1)'}),
+	(2, 'POINT (2 2)', {'a': 2, 'g': 'POINT (2 2)'}),
+	(3, 'LINESTRING (170 0, -170 0)', {'a': 3, 'g': NULL}),
+	(4, NULL, NULL);
+
+statement ok
+update my_datalake.default.geography_dml set g = 'POINT (10 10)', s = {'a': 10, 'g': 'POINT (10 10)'} where id = 1;
+
+statement ok
+delete from my_datalake.default.geography_dml where id = 2;
+
+statement ok
+merge into my_datalake.default.geography_dml t
+using (select * from (values (3, 'POINT (3 3)'::GEOGRAPHY), (4, NULL), (5, 'POINT (5 5)'::GEOGRAPHY)) v(id, g)) src
+on t.id = src.id
+when matched and src.g is null then delete
+when matched then update set g = src.g
+when not matched then insert (id, g, s) values (src.id, src.g, {'a': src.id, 'g': src.g});
+
+query III
+select id, g, s from my_datalake.default.geography_dml order by id;
+----
+1	POINT (10 10)	{'a': 10, 'g': 'POINT (10 10)'}
+3	POINT (3 3)	{'a': 3, 'g': NULL}
+5	POINT (5 5)	{'a': 5, 'g': 'POINT (5 5)'}
+
+# Merge-on-read wrote delete files, copy-on-write rewrote the data files instead
+query I
+select (count(*) > 0) = ('{mode}' = 'merge-on-read')
+from iceberg_metadata(my_datalake.default.geography_dml) where content <> 'DATA';
+----
+true
+
+statement ok
+drop table my_datalake.default.geography_dml;
+
+endloop
+
+# Parquet GEOGRAPHY defaults to OGC:CRS84. Non-default CRS definitions are explicit.
+statement ok
+create table my_datalake.default.geography_parquet (g GEOGRAPHY, g83 GEOGRAPHY('OGC:CRS83')) with ('format-version'='3');
+
+statement ok
+insert into my_datalake.default.geography_parquet values ('POINT (1 2)', 'POINT (3 4)');
+
+# Start transaction to keep necessary credentials in scope
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE geography_files = (
+	SELECT list(file_path) FROM iceberg_metadata(my_datalake.default.geography_parquet) WHERE manifest_content = 'DATA'
+);
+
+query IIII
+SELECT name, type, duckdb_type,
+	CASE WHEN name = 'g' THEN logical_type = 'GeographyType(crs=<null>, algorithm=SPHERICAL)'
+	     ELSE regexp_matches(logical_type, '^GeographyType\(crs=\{.*"id":\{"authority":"OGC","code":"CRS83"\}\}, algorithm=SPHERICAL\)$') END
+FROM parquet_schema(getvariable('geography_files'))
+WHERE name IN ('g', 'g83')
+ORDER BY name;
+----
+g	BYTE_ARRAY	GEOGRAPHY	true
+g83	BYTE_ARRAY	GEOGRAPHY('OGC:CRS83')	true
+
+query I
+SELECT count(*) FROM parquet_kv_metadata(getvariable('geography_files')) WHERE decode(key) = 'geo';
+----
+0
+
+statement ok
+COMMIT;
+
+statement ok
+drop table my_datalake.default.geography_parquet;
+
+# A v2 table can't get a geography column until it is upgraded to v3, and it can't be downgraded afterwards
+statement ok
+drop table if exists my_datalake.default.geography_upgrade;
+
+statement ok
+create table my_datalake.default.geography_upgrade (id INTEGER) with ('format-version'='2');
+
+statement ok
+insert into my_datalake.default.geography_upgrade values (1);
+
+statement error
+alter table my_datalake.default.geography_upgrade add column g GEOGRAPHY;
+----
+Column 'g' of type GEOGRAPHY requires Iceberg format-version 3, the table uses 2
+
+statement ok
+alter table my_datalake.default.geography_upgrade set ('format-version' = 3);
+
+statement ok
+alter table my_datalake.default.geography_upgrade add column g GEOGRAPHY;
+
+statement ok
+insert into my_datalake.default.geography_upgrade values (2, 'POINT (1 2)');
+
+query II
+select id, g from my_datalake.default.geography_upgrade order by id;
+----
+1	NULL
+2	POINT (1 2)
+
+statement error
+alter table my_datalake.default.geography_upgrade set ('format-version' = 2);
+----
+Cannot downgrade format-version from 3 to 2
+
+statement ok
+drop table my_datalake.default.geography_upgrade;
+
+# Bounds are the geography's bounding box, in Iceberg's geography encoding: a box that crosses the antimeridian has
+# a lower x greater than its upper x
+statement ok
+drop table if exists my_datalake.default.geography_bounds;
+
+statement ok
+create table my_datalake.default.geography_bounds (id INTEGER, g GEOGRAPHY) with ('format-version'='3');
+
+statement ok
+insert into my_datalake.default.geography_bounds values (1, 'POINT M (1 2 3)'), (2, 'POINT M (5 -7 9)');
+
+statement ok
+insert into my_datalake.default.geography_bounds values (3, 'LINESTRING (170 0, -170 0)');
+
+query IIIIII
+select lower_bound::JSON->>'$.bbox_x', upper_bound::JSON->>'$.bbox_x', lower_bound::JSON->>'$.bbox_y',
+       lower_bound::JSON->>'$.bbox_z', lower_bound::JSON->>'$.bbox_m', upper_bound::JSON->>'$.bbox_m'
+from iceberg_column_stats(my_datalake.default.geography_bounds)
+where column_name = 'g'
+order by 1;
+----
+1.0	5.0	-7.0	NULL	3.0	9.0
+170.0	-170.0	0.0	NULL	NULL	NULL
+
+statement ok
+drop table my_datalake.default.geography_bounds;
+
+statement ok
+drop table my_datalake.default.geography_type;

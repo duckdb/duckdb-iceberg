@@ -25,10 +25,6 @@ unexport DUCKDB_VERSION
 endif
 endif
 
-ifeq (${EQUALITY_DELETE_WRITES_ENABLED}, 1)
-	EXT_FLAGS:=${EXT_FLAGS} -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
-endif
-
 # CI runs slow tests in the dedicated catalog workflows.
 ifeq ($(GITHUB_ACTIONS),true)
 T ?= '"test/*"~"*.test_slow"'

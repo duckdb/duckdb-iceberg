@@ -151,16 +151,16 @@ ORDER BY sequence_number;
 60175
 51793
 
-query IIIIIIIIIIII
+query IIIIIIIIIIIIIIIIIIIII
 SELECT * FROM ICEBERG_MANIFESTS('{WORKING_DIRECTORY}/data/persistent/iceberg/lineitem_iceberg', ALLOW_MOVED_PATHS=TRUE) ORDER BY path;
 ----
-0	lineitem_iceberg/metadata/179b4fb1-0366-4f7d-ad35-99ee8da0abf5-m0.avro	7862	0	2354745328521181395	0	0	1	0	0	0	[]
-0	lineitem_iceberg/metadata/179b4fb1-0366-4f7d-ad35-99ee8da0abf5-m1.avro	7863	0	2354745328521181395	1	0	0	0	0	0	[]
+0	lineitem_iceberg/metadata/179b4fb1-0366-4f7d-ad35-99ee8da0abf5-m0.avro	7862	0	2354745328521181395	0	0	1	0	0	0	[]	DATA	AVRO	NULL	NULL	0	0	60175	NULL	NULL
+0	lineitem_iceberg/metadata/179b4fb1-0366-4f7d-ad35-99ee8da0abf5-m1.avro	7863	0	2354745328521181395	1	0	0	0	0	0	[]	DATA	AVRO	NULL	NULL	51793	0	0	NULL	NULL
 
-query IIIIIIIIIIII
+query IIIIIIIIIIIIIIIIIIIII
 SELECT * FROM ICEBERG_MANIFESTS('{WORKING_DIRECTORY}/data/persistent/iceberg/lineitem_iceberg', ALLOW_MOVED_PATHS=TRUE, version='1');
 ----
-0	lineitem_iceberg/metadata/787a5996-87e9-4d93-b258-066d524e82cc-m0.avro	7867	0	7817332053627255703	1	0	0	0	0	0	[]
+0	lineitem_iceberg/metadata/787a5996-87e9-4d93-b258-066d524e82cc-m0.avro	7867	0	7817332053627255703	1	0	0	0	0	0	[]	DATA	AVRO	NULL	NULL	60175	0	0	NULL	NULL
 
 query I
 SELECT count(*) FROM ICEBERG_MANIFESTS('{WORKING_DIRECTORY}/data/persistent/iceberg/lineitem_iceberg_gz', ALLOW_MOVED_PATHS=TRUE, METADATA_COMPRESSION_CODEC='gzip');

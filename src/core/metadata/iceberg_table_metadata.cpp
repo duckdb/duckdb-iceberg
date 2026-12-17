@@ -611,6 +611,21 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	} else {
 		res.current_schema_id = *table_metadata.current_schema_id;
 	}
+	if (table_metadata.stats_fields) {
+		for (auto &definition : *table_metadata.stats_fields) {
+			auto doc = JSONDocument::Parse(definition.c_str(), definition.size());
+			auto id = doc->GetRoot().GetMember("field-id");
+			int32_t field_id;
+			if (id.GetType() != JSONValueType::UNSIGNED_INTEGER ||
+			    !TryCast::Operation(id.GetUnsignedInteger(), field_id) || field_id == 0) {
+				throw InvalidConfigurationException(
+				    "Iceberg stats-fields requires a positive field-id in the INT32 range");
+			}
+			if (!res.stats_fields.emplace(field_id, std::move(doc)).second) {
+				throw InvalidConfigurationException("Duplicate stats-only field ID %d", field_id);
+			}
+		}
+	}
 	if (table_metadata.next_row_id) {
 		res.next_row_id = *table_metadata.next_row_id;
 	}
@@ -738,6 +753,7 @@ IcebergTableMetadata IcebergTableMetadata::Copy() const {
 	}
 	res.snapshot_log = snapshot_log;
 	res.statistics = statistics;
+	res.stats_fields = stats_fields;
 	res.partition_statistics = partition_statistics;
 	res.mappings = mappings;
 	res.write_data_path = write_data_path;
@@ -953,6 +969,13 @@ string IcebergTableMetadata::ToJSON() const {
 	root_obj.Add("properties", TablePropertiesToJSON(writer));
 	if (current_snapshot_id) {
 		root_obj.Add("current-snapshot-id", writer.CreateSignedInteger(*current_snapshot_id));
+	}
+	if (!stats_fields.empty()) {
+		auto definitions = writer.CreateArray();
+		for (auto &field : stats_fields) {
+			definitions.Append(writer.CreateCopy(field.second->GetRoot()));
+		}
+		root_obj.Add("stats-fields", definitions);
 	}
 	root_obj.Add("snapshots", SnapshotsToJSON(writer));
 	if (refs) {

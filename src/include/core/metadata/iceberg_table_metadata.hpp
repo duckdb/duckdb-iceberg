@@ -223,6 +223,8 @@ public:
 	vector<pair<int64_t /*snapshot_id*/, timestamp_ms_t>> snapshot_log;
 	//! Table statistics files, at most one per snapshot
 	vector<IcebergStatisticsFile> statistics;
+	//! V4 stats-only definitions keyed by field ID, including fields specific to other writers.
+	map<int32_t, shared_ptr<const JSONDocument>> stats_fields;
 	//! Partition statistics files, at most one per snapshot
 	vector<IcebergStatisticsFile> partition_statistics;
 	vector<IcebergFieldMapping> mappings;

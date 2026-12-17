@@ -32,6 +32,10 @@
       "env_value": "true"
     },
     {
+      "env_name": "GEOGRAPHY_SUPPORT",
+      "env_value": "true"
+    },
+    {
       "env_name": "TIMESTAMP_NS_SUPPORT",
       "env_value": "true"
     },
@@ -1138,6 +1142,26 @@
       "paths": [
         "test/sql/types/geo/geometry_stats_prune.test",
         "test/sql/types/geo/geometry_stats_prune_shredded.test"
+      ]
+    },
+    {
+      "reason": "Uses a native database ATTACH/USE; with fixture on_new_connection selecting its test namespace, CREATE TABLE fails resolving schema geodb. Iceberg geography pruning across the antimeridian is in catalog_agnostic/insert/iceberg_types/test_geography_file_pruning.test.",
+      "paths": [
+        "test/sql/types/geo/geography_stats_prune.test"
+      ]
+    },
+    {
+      "reason": "Native geography storage expectations: stats() extents and pragma_storage_info segments come from DuckDB's own column storage, which an Iceberg table doesn't have. Iceberg geography bounds are in catalog_agnostic/insert/iceberg_types/test_geography_type.test.",
+      "paths": [
+        "test/sql/types/geo/geography_coverage.test",
+        "test/sql/types/geo/geography_shred.test",
+        "test/sql/types/geo/geography_stats.test"
+      ]
+    },
+    {
+      "reason": "An Iceberg geography always has a CRS, so a GEOGRAPHY column created without one reads back as GEOGRAPHY('OGC:CRS84'), and so does the Parquet file copied from it, as for geometry.",
+      "paths": [
+        "test/sql/types/geo/geography_parquet.test"
       ]
     },
     {
