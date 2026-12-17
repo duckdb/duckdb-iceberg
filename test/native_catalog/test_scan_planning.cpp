@@ -2858,6 +2858,8 @@ TEST_CASE("Iceberg strict partition projections respect discrete boundaries", "[
 			CheckComparison(context, ExpressionType::COMPARE_LESSTHANOREQUALTO, last, stats, Match::ROWS_MUST_MATCH,
 			                transform);
 			bool exact_single_value = type.id() == LogicalTypeId::DATE && string(transform_name) == "day";
+			CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, first, stats,
+			                exact_single_value ? Match::ROWS_CANNOT_MATCH : Match::ROWS_MIGHT_MATCH, transform);
 			CheckComparison(context, ExpressionType::COMPARE_GREATERTHAN, last, stats, Match::ROWS_CANNOT_MATCH,
 			                transform);
 			auto next_partition = transform.ApplyTransform(next);
