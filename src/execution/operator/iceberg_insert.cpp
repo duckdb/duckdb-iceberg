@@ -139,7 +139,7 @@ void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
 
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
 	bool cleanup_enabled = false;
-	if (overwrite || update_delete_op || merge_action) {
+	if (overwrite || update_delete_op) {
 		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
 		cleanup_enabled = table_info.catalog.GetBackend().Capabilities().delete_written_files;
 	}
@@ -368,7 +368,7 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
-	if (overwrite || update_delete_op || merge_action) {
+	if (overwrite || update_delete_op) {
 		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
 		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
 		global_state.RecordProducedPaths(chunk);
@@ -461,6 +461,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 			IcebergInsertOverwrite::Stage(context, tbl, transaction_data, *overwrite, std::move(written_files));
 		});
+		global_state.staged = true;
 	} else {
 		// Stage an INSERT statement or a MERGE insert action; the latter may join an overwrite snapshot.
 		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
@@ -477,7 +478,6 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 			    MAX_ICEBERG_APPEND_VERSION);
 		}
 	}
-	global_state.staged = true;
 	auto operation = IcebergWriteOperation::INSERT;
 	if (merge_action) {
 		operation = IcebergWriteOperation::MERGE_INSERT;
