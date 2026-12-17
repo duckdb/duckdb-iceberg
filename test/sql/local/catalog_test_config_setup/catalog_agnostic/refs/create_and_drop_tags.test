@@ -274,6 +274,33 @@ SELECT count(*) FROM iceberg_snapshots('my_datalake.default.create_and_drop_tags
 ----
 2
 
+# A prepared statement binds the table again each time it runs, so it tags main as committed by then, also by
+# another connection
+statement ok con1
+PREPARE create_tag AS FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', $1);
+
+statement ok con1
+EXECUTE create_tag('prepared_first');
+
+statement ok con2
+INSERT INTO my_datalake.default.create_and_drop_tags VALUES (3);
+
+statement ok con1
+EXECUTE create_tag('prepared_second');
+
+query II
+SELECT name, snapshot_id = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.create_and_drop_tags') WHERE name = 'main')
+FROM iceberg_refs('my_datalake.default.create_and_drop_tags') WHERE name LIKE 'prepared%' ORDER BY name;
+----
+prepared_first	false
+prepared_second	true
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'prepared_first');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'prepared_second');
+
 # Snapshot expiration doesn't support tables with tags yet
 statement error
 FROM iceberg_expire_snapshots('my_datalake.default.create_and_drop_tags');

@@ -1,12 +1,9 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/parser/qualified_name.hpp"
-#include "duckdb/planner/binder.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
@@ -16,6 +13,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "function/iceberg_functions.hpp"
+#include "function/iceberg_ref_columns.hpp"
 
 //! Tag management, following Spark's ALTER TABLE ... CREATE / REPLACE / DROP TAG (Iceberg's
 //! UpdateSnapshotReferencesOperation), including their error messages.
@@ -64,46 +62,12 @@ struct IcebergRefGlobalState : public GlobalTableFunctionState {
 	bool finished = false;
 };
 
-bool IsIcebergTable(optional_ptr<CatalogEntry> entry) {
-	auto &catalog = entry->Cast<InCatalogEntry>().catalog;
-	return catalog.GetCatalogType() == "iceberg" && entry->type == CatalogType::TABLE_ENTRY;
-}
-
-//! The ref 'ref_name' of 'metadata'. Metadata written before refs existed has main as its current snapshot.
-optional<rest_api_objects::SnapshotReference> GetRef(const IcebergTableMetadata &metadata, const string &ref_name) {
-	auto ref = metadata.FindRef(ref_name);
-	if (ref) {
-		return ref->Copy();
-	}
-	if (ref_name == IcebergConstants::MainBranch && !metadata.refs && metadata.current_snapshot_id) {
-		rest_api_objects::SnapshotReference main;
-		main.type = IcebergConstants::RefTypeBranch;
-		main.snapshot_id = *metadata.current_snapshot_id;
-		return main;
-	}
-	return nullopt;
-}
-
 unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBindInput &input,
                                         vector<LogicalType> &return_types, vector<Identifier> &names,
                                         const RefFunctionInfo &info) {
 	auto result = make_uniq<IcebergRefBindData>(info);
-	if (input.inputs[0].IsNull()) {
-		throw InvalidInputException("%s: table_name cannot be NULL", info.name);
-	}
-	auto input_string = input.inputs[0].ToString();
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-	if (qualified_name.size() == 1) {
-		auto &fs = FileSystem::GetFileSystem(context);
-		if (fs.DirectoryExists(input_string) || fs.FileExists(input_string)) {
-			throw InvalidInputException("Cannot call %s() on a file/directory", info.name);
-		}
-	}
-	auto table_entry = IcebergUtils::GetTableEntry(context, input_string);
-	if (!IsIcebergTable(table_entry)) {
-		throw InvalidInputException("Cannot call %s on non-iceberg table", info.name);
-	}
-	result->iceberg_table = table_entry->Cast<IcebergTableSchemaVersion>();
+	auto &table = IcebergUtils::GetIcebergTable(context, input.inputs[0], info.name);
+	result->iceberg_table = table;
 	auto &tag = input.inputs[1];
 	if (tag.IsNull()) {
 		throw InvalidInputException("%s: tag cannot be NULL", info.name);
@@ -142,26 +106,10 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 		throw InvalidInputException("%s: '%s' and '%s' cannot be combined", info.name, OR_REPLACE, IF_NOT_EXISTS);
 	}
 
-	if (input.binder) {
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(table_entry->ParentCatalog(), context, modification);
-	}
+	IcebergUtils::RegisterTableChange(context, input.binder, table);
 
-	if (info.action == RefAction::DROP) {
-		names = {"name", "type", "snapshot_id"};
-		return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT};
-	} else {
-		//! The columns of iceberg_refs, for the tag after the change
-		names = {"name",
-		         "type",
-		         "snapshot_id",
-		         IcebergConstants::RefMaxReferenceAge,
-		         IcebergConstants::RefMinSnapshotsToKeep,
-		         IcebergConstants::RefMaxSnapshotAge};
-		return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT,
-		                LogicalType::BIGINT,  LogicalType::INTEGER, LogicalType::BIGINT};
-	}
+	//! The columns of iceberg_refs, for the tag after the change. Drop returns the tag without its retention settings.
+	IcebergRefColumns::Add(names, return_types, info.action != RefAction::DROP);
 	return std::move(result);
 }
 
@@ -172,7 +120,7 @@ unique_ptr<FunctionData> IcebergRefBindFor(ClientContext &context, TableFunction
 }
 
 void VerifyIsTag(const rest_api_objects::SnapshotReference &ref, const string &ref_name) {
-	if (ref.type != IcebergConstants::RefTypeTag) {
+	if (!IcebergTableMetadata::IsTag(ref)) {
 		throw InvalidInputException("Ref %s is a branch not a tag", ref_name);
 	}
 }
@@ -197,7 +145,7 @@ rest_api_objects::SnapshotReference CreateOrReplaceTag(const IcebergRefBindData 
 		throw InvalidInputException("Cannot complete create or replace tag operation on %s, main has no snapshot",
 		                            table.name);
 	}
-	auto existing = GetRef(metadata, ref_name);
+	auto existing = metadata.GetRef(ref_name);
 	const bool replace = bind_data.info.action == RefAction::REPLACE || (bind_data.or_replace && existing);
 
 	rest_api_objects::SnapshotReference ref;
@@ -233,7 +181,7 @@ optional<rest_api_objects::SnapshotReference> DropTag(const IcebergRefBindData &
                                                       IcebergTransactionData &transaction_data) {
 	auto &metadata = table.GetMetadataMutable();
 	auto &ref_name = bind_data.ref_name;
-	auto existing = GetRef(metadata, ref_name);
+	auto existing = metadata.GetRef(ref_name);
 	if (!existing) {
 		if (bind_data.if_exists) {
 			return nullopt;
@@ -243,10 +191,6 @@ optional<rest_api_objects::SnapshotReference> DropTag(const IcebergRefBindData &
 	VerifyIsTag(*existing, ref_name);
 	transaction_data.TableRemoveRef(metadata, ref_name);
 	return existing;
-}
-
-Value OptionalBigint(const optional<int64_t> &value) {
-	return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
 }
 
 void IcebergRefFunction(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
@@ -266,21 +210,13 @@ void IcebergRefFunction(ClientContext &context, TableFunctionInput &data, DataCh
 		if (bind_data.info.action == RefAction::DROP) {
 			auto ref = DropTag(bind_data, table, transaction_data);
 			if (ref) {
-				output.SetValue(0, 0, Value(bind_data.ref_name));
-				output.SetValue(1, 0, Value(StringUtil::Upper(ref->type)));
-				output.SetValue(2, 0, Value::BIGINT(ref->snapshot_id));
+				IcebergRefColumns::Write(output, 0, bind_data.ref_name, *ref, false);
 				count = 1;
 			}
 			return;
 		}
 		auto ref = CreateOrReplaceTag(bind_data, table, transaction_data);
-		output.SetValue(0, 0, Value(bind_data.ref_name));
-		output.SetValue(1, 0, Value(StringUtil::Upper(ref.type)));
-		output.SetValue(2, 0, Value::BIGINT(ref.snapshot_id));
-		output.SetValue(3, 0, OptionalBigint(ref.max_ref_age_ms));
-		output.SetValue(
-		    4, 0, ref.min_snapshots_to_keep ? Value::INTEGER(*ref.min_snapshots_to_keep) : Value(LogicalType::INTEGER));
-		output.SetValue(5, 0, OptionalBigint(ref.max_snapshot_age_ms));
+		IcebergRefColumns::Write(output, 0, bind_data.ref_name, ref);
 		count = 1;
 	});
 	output.SetChildCardinality(count);

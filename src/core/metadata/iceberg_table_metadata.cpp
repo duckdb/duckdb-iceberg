@@ -3,6 +3,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -183,6 +184,56 @@ optional_ptr<const rest_api_objects::SnapshotReference> IcebergTableMetadata::Fi
 	return &entry->second;
 }
 
+//! As Iceberg's TableMetadataParser: metadata without refs has 'main' at the current snapshot, if there is one
+static optional<rest_api_objects::SnapshotReference> MainWithoutRefs(const IcebergTableMetadata &metadata) {
+	if (metadata.refs || !metadata.current_snapshot_id) {
+		return nullopt;
+	}
+	rest_api_objects::SnapshotReference main;
+	main.type = IcebergConstants::RefTypeBranch;
+	main.snapshot_id = *metadata.current_snapshot_id;
+	return main;
+}
+
+optional<rest_api_objects::SnapshotReference> IcebergTableMetadata::GetRef(const string &ref_name) const {
+	auto ref = FindRef(ref_name);
+	if (ref) {
+		return ref->Copy();
+	}
+	if (ref_name == IcebergConstants::MainBranch) {
+		return MainWithoutRefs(*this);
+	}
+	return nullopt;
+}
+
+vector<pair<string, rest_api_objects::SnapshotReference>> IcebergTableMetadata::GetRefs() const {
+	vector<pair<string, rest_api_objects::SnapshotReference>> result;
+	if (refs) {
+		for (auto &entry : refs->additional_properties) {
+			result.emplace_back(entry.first, entry.second.Copy());
+		}
+	} else if (auto main = MainWithoutRefs(*this)) {
+		result.emplace_back(IcebergConstants::MainBranch, std::move(*main));
+	}
+	return result;
+}
+
+static bool HasRefType(const rest_api_objects::SnapshotReference &ref, const char *type) {
+	if (!StringUtil::CIEquals(ref.type, IcebergConstants::RefTypeBranch) &&
+	    !StringUtil::CIEquals(ref.type, IcebergConstants::RefTypeTag)) {
+		throw InvalidInputException("Invalid snapshot ref type: %s", ref.type);
+	}
+	return StringUtil::CIEquals(ref.type, type);
+}
+
+bool IcebergTableMetadata::IsTag(const rest_api_objects::SnapshotReference &ref) {
+	return HasRefType(ref, IcebergConstants::RefTypeTag);
+}
+
+bool IcebergTableMetadata::IsBranch(const rest_api_objects::SnapshotReference &ref) {
+	return HasRefType(ref, IcebergConstants::RefTypeBranch);
+}
+
 optional_ptr<const IcebergSnapshot> IcebergTableMetadata::GetRefSnapshot(const string &ref_name) const {
 	auto ref = FindRef(ref_name);
 	if (ref) {
@@ -253,7 +304,7 @@ IcebergSnapshotScanInfo IcebergTableMetadata::GetSnapshot(const IcebergSnapshotL
 		//! As in Iceberg's SnapshotUtil.schemaFor: a branch is read with the table schema, which its writes use, and a
 		//! tag with the schema of its snapshot
 		auto ref = FindRef(ref_name);
-		if (!ref || ref->type == IcebergConstants::RefTypeBranch) {
+		if (!ref || IsBranch(*ref)) {
 			snapshot_info.schema_id = GetCurrentSchemaId();
 		} else {
 			snapshot_info.schema_id = snapshot_info.snapshot->GetSchemaId();
