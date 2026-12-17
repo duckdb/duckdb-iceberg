@@ -44,6 +44,16 @@ for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
 
+`iceberg_snapshots` reports each snapshot's `schema_id`, `first_row_id`, and
+`added_rows`. For a V4 root it also reports the table-resolved `root_manifest`
+path and the recorded `root_size_in_bytes`. An omitted size is `NULL`.
+`iceberg_manifests` lists that path as a `ROOT` row and lists each live child
+reference as `DATA` or `DELETE`, including references to pre-upgrade Avro
+manifests. It reads the child counts from the root, so inspection works even
+when a leaf is unavailable. The root has `NULL` content and counts. On a child
+row, `modified_files_count` and `replaced_files_count` apply to its manifest
+kind, as do the per-status row counts.
+
 Merge-on-read `DELETE` supports data files tracked in the Parquet root, Parquet
 leaves, and legacy Avro data manifests.
 It writes the deleted row positions to a Puffin deletion vector referenced by
