@@ -199,6 +199,6 @@ SELECT coalesce(a.pos, e.pos), a.result_type, a.val, e.val
 FROM iceberg_test_transform('void', 'geography(OGC:CRS84, spherical)',
     [NULL]::VARCHAR[]) a
 FULL JOIN unnest([NULL]::VARCHAR[]) WITH ORDINALITY e(val, pos) USING (pos)
-WHERE a.pos IS NULL OR e.pos IS NULL OR a.result_type NOT IN ('geography(OGC:CRS84, spherical)', 'INTEGER') OR a.val IS NOT NULL
+WHERE a.pos IS NULL OR e.pos IS NULL OR a.result_type NOT IN ('GEOGRAPHY(''OGC:CRS84'')', 'INTEGER') OR a.val IS NOT NULL
 ORDER BY 1;
 ----

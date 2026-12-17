@@ -1,12 +1,12 @@
 # Apache Iceberg verification coverage
 
-DuckDB passes all **165** checks in the default suite, including 155 specification cases and 10 snapshot scans from six Java-written tables. The prior-coverage audit below is pinned to duckdb-iceberg `6fed7e91c8`. At that revision the suite covered **55** behaviors, partially covered **65**, and had **45** for which no equivalent assertion was found. [Pinned upstream corpus](https://github.com/apache/iceberg-verification/tree/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38)
+The default suite has **165** checks, including 155 specification cases and 10 snapshot scans from six Java-written tables. DuckDB passes 161 of them; the other four are geography types with non-spherical edge algorithms, which DuckDB doesn't support, and their checks assert the Not implemented error. [Geography cases](#typesgeospatial) The prior-coverage audit below is pinned to duckdb-iceberg `6fed7e91c8`. At that revision the suite covered **55** behaviors, partially covered **65**, and had **45** for which no equivalent assertion was found. [Pinned upstream corpus](https://github.com/apache/iceberg-verification/tree/ee87d1e8b9a24d192f7dc9e9c276622925bb7e38)
 
 | Surface | Covered before | Partial before | Missing before | Passed | Differed |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | partition-transforms | 23 | 35 | 17 | 75 | 0 |
 | schema | 10 | 3 | 10 | 23 | 0 |
-| types | 20 | 19 | 18 | 57 | 0 |
+| types | 20 | 19 | 18 | 53 | 4 |
 | reference-tables | 2 | 8 | 0 | 10 | 0 |
 
 ## Schema validation and geography defaults
@@ -205,10 +205,10 @@ python3 test/verification/seed.py /tmp/apache-iceberg-verification
 | [`geography-default`](../sql/local/iceberg_verification/types_geospatial.test#L46) | Missing | Pass | Bare `geography` reads back with the default CRS and spherical algorithm. [geography alias] |
 | [`geography-default-write`](../sql/local/iceberg_verification/types_geospatial.test#L53) | Missing | Pass (advisory) | The writer emits both defaults for a bare geography field. [geography alias] |
 | [`geography-crs-only`](../sql/local/iceberg_verification/types_geospatial.test#L60) | Missing | Pass (advisory) | Both the reader and writer supply `spherical` when the CRS is the only argument. [geography alias] |
-| [`geography-vincenty`](../sql/local/iceberg_verification/types_geospatial.test#L67) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-thomas`](../sql/local/iceberg_verification/types_geospatial.test#L74) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-andoyer`](../sql/local/iceberg_verification/types_geospatial.test#L81) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
-| [`geography-karney`](../sql/local/iceberg_verification/types_geospatial.test#L88) | Missing | Pass | Earlier read-back checks use spherical. The new check verifies preservation of this explicit algorithm in the type alias and its serialized spelling. [geography alias] |
+| [`geography-vincenty`](../sql/local/iceberg_verification/types_geospatial.test#L67) | Missing | Not supported | DuckDB's GEOGRAPHY has spherical edges only, so the check asserts that reading this valid type fails with a Not implemented error, as Spark does. [geography alias] |
+| [`geography-thomas`](../sql/local/iceberg_verification/types_geospatial.test#L74) | Missing | Not supported | DuckDB's GEOGRAPHY has spherical edges only, so the check asserts that reading this valid type fails with a Not implemented error, as Spark does. [geography alias] |
+| [`geography-andoyer`](../sql/local/iceberg_verification/types_geospatial.test#L81) | Missing | Not supported | DuckDB's GEOGRAPHY has spherical edges only, so the check asserts that reading this valid type fails with a Not implemented error, as Spark does. [geography alias] |
+| [`geography-karney`](../sql/local/iceberg_verification/types_geospatial.test#L88) | Missing | Not supported | DuckDB's GEOGRAPHY has spherical edges only, so the check asserts that reading this valid type fails with a Not implemented error, as Spark does. [geography alias] |
 | [`geography-unknown-algorithm`](../sql/local/iceberg_verification/types_geospatial.test#L95) | Missing | Pass | The reader rejects `bogus` as an algorithm. The earlier test uses a valid explicit algorithm. [geography alias] |
 
 ### types/nested

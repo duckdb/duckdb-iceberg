@@ -1,0 +1,161 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/iceberg_types/test_geography_file_pruning.test
+# description: File pruning on geography bounding boxes, including boxes that cross the antimeridian
+# group: [iceberg_types]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env GEOGRAPHY_SUPPORT
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+set logging_level='debug';
+
+statement ok
+drop table if exists my_datalake.default.geography_pruning;
+
+statement ok
+create table my_datalake.default.geography_pruning (id INTEGER, g GEOGRAPHY) with ('format-version'='3');
+
+# File 1: x in [1, 5], y in [-7, 2]
+statement ok
+insert into my_datalake.default.geography_pruning values (1, 'POINT (1 2)'), (2, 'POINT (5 -7)');
+
+# File 2: x wraps from 170 to -170 across the antimeridian, y = 0
+statement ok
+insert into my_datalake.default.geography_pruning values (3, 'LINESTRING (170 0, -170 0)');
+
+# Inside the wrapped box on either side of the antimeridian: file 1 is skipped, file 2 is read
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (179 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (-175 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# Inside file 1's box, outside the wrapped box: file 2 is skipped
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (1 2)'::GEOGRAPHY;
+----
+1
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# Outside both boxes (x = 0 is not in the wrapped range): both files are skipped
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select count(*) from my_datalake.default.geography_pruning where g && 'POINT (0 0)'::GEOGRAPHY;
+----
+0
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+2
+
+# A query box that crosses the antimeridian itself: as a box from -175 to 175 it would hold file 1's x, but wrapped it
+# only holds file 2's
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'LINESTRING (175 0, -175 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# On the antimeridian itself
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (180 0)'::GEOGRAPHY;
+----
+3
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+1
+
+# The great-circle edge reaches about 54.74 N between its two vertices at 45 N.
+statement ok
+insert into my_datalake.default.geography_pruning values (4, 'LINESTRING (0 45, 90 45)');
+
+# Two more files have counts only. Keep the point file and prune the all-NULL file.
+statement ok
+alter table my_datalake.default.geography_pruning set ('write.metadata.metrics.column.g'='counts');
+
+statement ok
+insert into my_datalake.default.geography_pruning values (5, 'POINT (45 54)');
+
+statement ok
+insert into my_datalake.default.geography_pruning values (6, NULL);
+
+query I
+select count(*) from iceberg_column_stats(my_datalake.default.geography_pruning)
+where column_name = 'g' and lower_bound is null and upper_bound is null;
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (45 54)'::GEOGRAPHY order by id;
+----
+4
+5
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+3
+
+statement ok
+drop table my_datalake.default.geography_pruning;

@@ -2,7 +2,6 @@
 #include "common/iceberg_constants.hpp"
 #include "common/iceberg_decimal.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "common/iceberg_geography_type.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types.hpp"
@@ -79,9 +78,6 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 		if (IcebergFixedType::IsFixed(type)) {
 			return StringUtil::Format("fixed[%d]", IcebergFixedType::GetLength(type));
 		}
-		if (IcebergGeographyType::IsGeography(type)) {
-			return IcebergGeographyType::GetIcebergType(type);
-		}
 		return "binary";
 	case LogicalTypeId::STRUCT:
 		return "struct";
@@ -109,6 +105,12 @@ string IcebergTypeHelper::LogicalTypeToIcebergType(const LogicalType &type) {
 		}
 		// use default coordinate system
 		return "geometry(" + StringUtil::Lower(IcebergConstants::DefaultGeometryCRS) + ")";
+	}
+	case LogicalTypeId::GEOGRAPHY: {
+		// DuckDB's GEOGRAPHY has spherical edges. Spherical is Iceberg's default, but both the CRS and the algorithm
+		// are written out, as Spark writes them
+		auto crs = GeoType::HasCRS(type) ? GeoType::GetCRS(type).GetIdentifier() : IcebergConstants::DefaultGeometryCRS;
+		return StringUtil::Format("geography(%s, %s)", crs, IcebergConstants::DefaultGeographyAlgorithm);
 	}
 	case LogicalTypeId::SQLNULL: {
 		return "unknown";
@@ -273,16 +275,28 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	}
 }
 
+string IcebergTypeHelper::DuckDBCRS(const string &crs) {
+	for (auto duckdb_crs : IcebergConstants::DuckDBCoordinateSystems) {
+		if (StringUtil::CIEquals(crs, duckdb_crs)) {
+			return duckdb_crs;
+		}
+	}
+	return crs;
+}
+
+bool IcebergTypeHelper::IsSpatial(const LogicalType &type) {
+	return type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY;
+}
+
 int32_t IcebergTypeHelper::MinimumFormatVersion(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::VARIANT:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 	case LogicalTypeId::SQLNULL:
 		return 3;
-	case LogicalTypeId::BLOB:
-		return IcebergGeographyType::IsGeography(type) ? 3 : 1;
 	case LogicalTypeId::STRUCT: {
 		int32_t result = 1;
 		for (auto &child : StructType::GetChildTypes(type)) {

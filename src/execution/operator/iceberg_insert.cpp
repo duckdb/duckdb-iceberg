@@ -24,9 +24,11 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "common/iceberg_constants.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
@@ -47,7 +49,6 @@
 #include "common/iceberg_utils.hpp"
 #include "common/iceberg_math.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "common/iceberg_geography_type.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
@@ -194,6 +195,14 @@ static bool IsWrittenToDataFile(const LogicalType &type) {
 static LogicalType GetWrittenType(const LogicalType &type, const string &path) {
 	D_ASSERT(IsWrittenToDataFile(type));
 	switch (type.id()) {
+	case LogicalTypeId::GEOGRAPHY:
+		// Parquet defines an omitted CRS as OGC:CRS84. Iceberg Java compares explicit CRS strings, so an
+		// expanded PROJJSON definition of CRS84 would fail to match the identifier in the Iceberg schema.
+		if (GeoType::HasCRS(type) &&
+		    StringUtil::CIEquals(GeoType::GetCRS(type).GetIdentifier(), IcebergConstants::DefaultGeometryCRS)) {
+			return LogicalType::GEOGRAPHY();
+		}
+		return type;
 	case LogicalTypeId::STRUCT: {
 		child_list_t<LogicalType> children;
 		for (auto &child : StructType::GetChildTypes(type)) {
@@ -904,11 +913,6 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
 	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
 	                             WriteSequenceNumber(copy_input.virtual_columns));
-	for (auto &column : schema.columns) {
-		if (IcebergGeographyType::ContainsGeography(column->type)) {
-			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");
-		}
-	}
 
 	// Physical columns, in schema order. The child plan produces every schema column, so the source
 	// index is the schema index even when earlier columns are omitted.
