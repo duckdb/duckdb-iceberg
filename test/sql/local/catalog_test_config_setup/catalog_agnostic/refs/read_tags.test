@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/read_tags.test
-# description: Reading tags and main by name with AT (VERSION => 'name'), as Spark's VERSION AS OF 'name'
+# description: Reading tags and main by name with AT (VERSION => 'name')
 # group: [refs]
 
 # Reading branches of other engines by name is in test/python/test_tags_interop.py
@@ -35,7 +35,7 @@ statement ok
 ALTER TABLE my_datalake.default.read_tags ADD COLUMN j INTEGER;
 
 # Before main has a snapshot with the new schema: a branch is read with the table schema, a snapshot id with the
-# schema of its snapshot (Iceberg's SnapshotUtil.schemaFor)
+# schema of its snapshot
 query II
 FROM my_datalake.default.read_tags AT (VERSION => 'main');
 ----
@@ -55,7 +55,7 @@ FROM my_datalake.default.read_tags ORDER BY i;
 1	NULL
 2	20
 
-# A tag is read with the schema of its snapshot, a branch with the table schema (Iceberg's SnapshotUtil.schemaFor)
+# A tag is read with the schema of its snapshot, a branch with the table schema
 query I
 FROM my_datalake.default.read_tags AT (VERSION => 'v1');
 ----
@@ -93,8 +93,7 @@ FROM my_datalake.default.read_tags AT (VERSION => 'v1') ORDER BY i;
 1	NULL
 2	20
 
-# A tag whose name is a number can be created, as in Spark, but AT reads the number as a snapshot id, as Spark's
-# VERSION AS OF does
+# A tag whose name is a number can be created, but AT reads the number as a snapshot id
 statement ok
 FROM iceberg_create_tag('my_datalake.default.read_tags', '2024', snapshot_id := getvariable('first'));
 
@@ -138,8 +137,7 @@ FROM my_datalake.default.read_tags AT (VERSION => getvariable('numeric_tag_snaps
 statement ok
 FROM iceberg_drop_tag('my_datalake.default.read_tags', '2024');
 
-# Only a sign and digits make a snapshot id, as Java's Long.parseLong in Spark: other names DuckDB casts to a number
-# are tags
+# Only a sign and digits make a snapshot id: other names DuckDB would cast to a number are tags
 statement ok
 FROM iceberg_create_tag('my_datalake.default.read_tags', '1e3');
 

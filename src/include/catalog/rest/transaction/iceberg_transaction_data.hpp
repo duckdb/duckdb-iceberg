@@ -73,8 +73,8 @@ public:
 	void TableRollbackToSnapshot(int64_t snapshot_id);
 	//! Detach main without removing historical snapshots or enumerating their files.
 	void TableReplaceContents(IcebergTableMetadata &metadata);
-	//! Create or replace the tag 'ref_name' in 'metadata' and at commit. As in Iceberg's UpdateRequirements, the commit
-	//! asserts that the ref still points where this transaction first saw it.
+	//! Create or replace the tag 'ref_name' in 'metadata' and at commit. The commit asserts that the ref still points
+	//! where this transaction first saw it, so a concurrent change of the ref fails the commit.
 	void TableSetRef(IcebergTableMetadata &metadata, const string &ref_name, rest_api_objects::SnapshotReference ref);
 	void TableRemoveRef(IcebergTableMetadata &metadata, const string &ref_name);
 

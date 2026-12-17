@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/create_and_drop_tags.test
-# description: Creating, replacing and dropping tags, as Spark's ALTER TABLE ... CREATE / REPLACE / DROP TAG
+# description: Creating, replacing and dropping tags with iceberg_create_tag, iceberg_replace_tag and iceberg_drop_tag
 # group: [refs]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -18,12 +18,12 @@ CREATE TABLE my_datalake.default.create_and_drop_tags (i INTEGER);
 statement error
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'empty');
 ----
-Cannot complete create or replace tag operation on create_and_drop_tags, main has no snapshot
+Cannot complete create or replace tag operation on create_and_drop_tags, ref main has no snapshot
 
 statement error
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'empty', if_not_exists := true);
 ----
-main has no snapshot
+ref main has no snapshot
 
 statement ok
 INSERT INTO my_datalake.default.create_and_drop_tags VALUES (1);
@@ -81,7 +81,7 @@ FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'v1', if_not
 ----
 v1	TAG	true	1800000
 
-# As in Spark, IF NOT EXISTS skips any ref of that name, also a branch, and returns it
+# if_not_exists skips any ref of that name, also a branch, and returns it
 query II
 SELECT name, type
 FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'main', if_not_exists := true);
@@ -300,6 +300,40 @@ FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'prepared_firs
 
 statement ok
 FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'prepared_second');
+
+# EXPLAIN plans the functions without running them: no tag is created, replaced or dropped
+statement ok
+SET VARIABLE latest = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.create_and_drop_tags') WHERE name = 'latest');
+
+# Replacing 'latest' without a snapshot id would move it to main, which is elsewhere
+query I
+SELECT snapshot_id != getvariable('latest') FROM iceberg_refs('my_datalake.default.create_and_drop_tags') WHERE name = 'main';
+----
+true
+
+statement ok
+EXPLAIN FROM iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'explained');
+
+statement ok
+EXPLAIN CALL iceberg_create_tag('my_datalake.default.create_and_drop_tags', 'explained');
+
+statement ok
+EXPLAIN FROM iceberg_replace_tag('my_datalake.default.create_and_drop_tags', 'latest');
+
+statement ok
+EXPLAIN CALL iceberg_replace_tag('my_datalake.default.create_and_drop_tags', 'latest');
+
+statement ok
+EXPLAIN FROM iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'latest');
+
+statement ok
+EXPLAIN CALL iceberg_drop_tag('my_datalake.default.create_and_drop_tags', 'latest');
+
+query III
+SELECT name, type, snapshot_id = getvariable('latest') FROM iceberg_refs('my_datalake.default.create_and_drop_tags')
+WHERE name != 'main' ORDER BY name;
+----
+latest	TAG	true
 
 # Snapshot expiration doesn't support tables with tags yet
 statement error

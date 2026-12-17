@@ -32,7 +32,7 @@ void IcebergRefColumns::Write(DataChunk &output, idx_t row, const string &name,
                               const rest_api_objects::SnapshotReference &ref, bool with_retention) {
 	idx_t col = 0;
 	output.data[col++].SetValue(row, Value(name));
-	//! Upper case, matching Iceberg's BRANCH and TAG
+	//! Upper case: BRANCH and TAG
 	output.data[col++].SetValue(row, Value(StringUtil::Upper(ref.type)));
 	output.data[col++].SetValue(row, Value::BIGINT(ref.snapshot_id));
 	if (!with_retention) {

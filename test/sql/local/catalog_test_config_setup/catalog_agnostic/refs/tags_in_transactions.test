@@ -258,8 +258,7 @@ ORDER BY name;
 busy	true
 main	false
 
-# The commit asserts a tag's snapshot, not its retention: as in Iceberg's UpdateRequirements, a concurrent change of
-# only the retention is overwritten
+# The commit asserts a tag's snapshot, not its retention: a concurrent change of only the retention is overwritten
 statement ok
 FROM iceberg_create_tag('my_datalake.default.tags_in_transactions', 'retention', snapshot_id := getvariable('first'));
 

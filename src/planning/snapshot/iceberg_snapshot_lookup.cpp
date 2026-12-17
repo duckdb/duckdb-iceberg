@@ -17,8 +17,8 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromTimestamp(timestamp_ms_t snapsh
 	return IcebergSnapshotLookup(SnapshotFromTimestamp(snapshot_timestamp));
 }
 
-//! Parses 'version' as Java's Long.parseLong does: an optional sign and decimal digits, nothing else. DuckDB's cast
-//! also accepts e.g. '0x10', '1e3', '1_000' and surrounding spaces, which are valid ref names in Spark.
+//! A snapshot id is an optional sign and decimal digits, nothing else. DuckDB's cast to BIGINT would also accept e.g.
+//! '0x10', '1e3', '1_000' and surrounding spaces, which are ref names here.
 static bool TryParseSnapshotId(const string &version, int64_t &snapshot_id) {
 	idx_t start = !version.empty() && (version[0] == '+' || version[0] == '-') ? 1 : 0;
 	if (start == version.size()) {
@@ -44,8 +44,7 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromAtClause(optional_ptr<BoundAtCl
 		throw InvalidInputException("NULL values can not be used as the 'unit' of a time travel clause");
 	}
 	if (unit == "version") {
-		//! Like Spark's VERSION AS OF: a string that parses as a number is a snapshot id, any other string names a
-		//! branch or tag
+		//! A string that is a number is a snapshot id, any other string names a branch or tag
 		if (value.type().id() == LogicalTypeId::VARCHAR) {
 			auto version = StringValue::Get(value);
 			int64_t snapshot_id;

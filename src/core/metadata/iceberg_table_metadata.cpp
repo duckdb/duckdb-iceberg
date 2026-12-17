@@ -184,7 +184,7 @@ optional_ptr<const rest_api_objects::SnapshotReference> IcebergTableMetadata::Fi
 	return &entry->second;
 }
 
-//! As Iceberg's TableMetadataParser: metadata without refs has 'main' at the current snapshot, if there is one
+//! Metadata without refs, written before refs existed, has 'main' at the current snapshot, if there is one
 static optional<rest_api_objects::SnapshotReference> MainWithoutRefs(const IcebergTableMetadata &metadata) {
 	if (metadata.refs || !metadata.current_snapshot_id) {
 		return nullopt;
@@ -301,8 +301,8 @@ IcebergSnapshotScanInfo IcebergTableMetadata::GetSnapshot(const IcebergSnapshotL
 	case SnapshotSource::FROM_REF: {
 		auto &ref_name = lookup.GetRefName();
 		snapshot_info.snapshot = GetRefSnapshot(ref_name);
-		//! As in Iceberg's SnapshotUtil.schemaFor: a branch is read with the table schema, which its writes use, and a
-		//! tag with the schema of its snapshot
+		//! A branch is read with the table schema, which its writes use, and a tag with the schema of its snapshot,
+		//! which is fixed
 		auto ref = FindRef(ref_name);
 		if (!ref || IsBranch(*ref)) {
 			snapshot_info.schema_id = GetCurrentSchemaId();

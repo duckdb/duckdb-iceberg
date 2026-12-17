@@ -24,7 +24,7 @@ public:
 	//! Snapshot reference types, as the table metadata spells them
 	static constexpr const char *RefTypeBranch = "branch";
 	static constexpr const char *RefTypeTag = "tag";
-	//! A ref's retention, as the columns of Iceberg's refs metadata table name it: the columns of iceberg_refs
+	//! A ref's retention settings, as the columns of iceberg_refs name them
 	static constexpr const char *RefMaxReferenceAge = "max_reference_age_in_ms";
 	static constexpr const char *RefMinSnapshotsToKeep = "min_snapshots_to_keep";
 	static constexpr const char *RefMaxSnapshotAge = "max_snapshot_age_in_ms";

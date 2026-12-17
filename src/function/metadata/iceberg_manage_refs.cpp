@@ -15,8 +15,8 @@
 #include "function/iceberg_functions.hpp"
 #include "function/iceberg_ref_columns.hpp"
 
-//! Tag management, following Spark's ALTER TABLE ... CREATE / REPLACE / DROP TAG (Iceberg's
-//! UpdateSnapshotReferencesOperation), including their error messages.
+//! Tag management: iceberg_create_tag, iceberg_replace_tag and iceberg_drop_tag create, move and remove a tag in the
+//! table's refs.
 
 namespace duckdb {
 
@@ -33,12 +33,12 @@ constexpr RefFunctionInfo CREATE_TAG {"iceberg_create_tag", RefAction::CREATE};
 constexpr RefFunctionInfo REPLACE_TAG {"iceberg_replace_tag", RefAction::REPLACE};
 constexpr RefFunctionInfo DROP_TAG {"iceberg_drop_tag", RefAction::DROP};
 
-//! Named parameters, after Spark's DDL clauses
-constexpr const char *SNAPSHOT_ID = "snapshot_id";     // AS OF VERSION
-constexpr const char *OR_REPLACE = "or_replace";       // CREATE OR REPLACE
-constexpr const char *IF_NOT_EXISTS = "if_not_exists"; // CREATE ... IF NOT EXISTS
-constexpr const char *IF_EXISTS = "if_exists";         // DROP ... IF EXISTS
-constexpr const char *RETAIN = "retain";               // RETAIN n DAYS
+//! Named parameters
+constexpr const char *SNAPSHOT_ID = "snapshot_id";     // the snapshot to tag, main's current one if not given
+constexpr const char *OR_REPLACE = "or_replace";       // create: move the tag if it exists already
+constexpr const char *IF_NOT_EXISTS = "if_not_exists"; // create: keep an existing ref of that name
+constexpr const char *IF_EXISTS = "if_exists";         // drop: a missing tag is not an error
+constexpr const char *RETAIN = "retain";               // how long the tag is kept, its max-ref-age-ms
 
 struct IcebergRefBindData : public TableFunctionData {
 	explicit IcebergRefBindData(const RefFunctionInfo &info) : info(info) {
@@ -102,7 +102,7 @@ unique_ptr<FunctionData> IcebergRefBind(ClientContext &context, TableFunctionBin
 		}
 	}
 	if (result->or_replace && result->if_not_exists) {
-		//! Spark's grammar has no CREATE OR REPLACE ... IF NOT EXISTS
+		//! One replaces an existing tag, the other keeps it
 		throw InvalidInputException("%s: '%s' and '%s' cannot be combined", info.name, OR_REPLACE, IF_NOT_EXISTS);
 	}
 
@@ -142,7 +142,7 @@ rest_api_objects::SnapshotReference CreateOrReplaceTag(const IcebergRefBindData 
 		snapshot_id = metadata.current_snapshot_id;
 	}
 	if (!snapshot_id) {
-		throw InvalidInputException("Cannot complete create or replace tag operation on %s, main has no snapshot",
+		throw InvalidInputException("Cannot complete create or replace tag operation on %s, ref main has no snapshot",
 		                            table.name);
 	}
 	auto existing = metadata.GetRef(ref_name);
@@ -154,7 +154,7 @@ rest_api_objects::SnapshotReference CreateOrReplaceTag(const IcebergRefBindData 
 			throw InvalidInputException("Tag does not exist: %s", ref_name);
 		}
 		VerifyIsTag(*existing, ref_name);
-		//! As SnapshotRef.builderFrom: replacing keeps the retention settings
+		//! Replacing moves the tag and keeps its retention settings, unless 'retain' is given
 		ref = existing->Copy();
 	} else {
 		if (existing) {

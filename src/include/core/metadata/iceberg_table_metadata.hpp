@@ -118,8 +118,8 @@ public:
 	optional<rest_api_objects::SnapshotReference> GetRef(const string &ref_name) const;
 	//! Every ref by name, including that 'main' of metadata without refs
 	vector<pair<string, rest_api_objects::SnapshotReference>> GetRefs() const;
-	//! Whether 'ref' is a tag or a branch. As Iceberg's SnapshotRefType.fromString, the type is case-insensitive and
-	//! any other type throws.
+	//! Whether 'ref' is a tag or a branch. The type is compared case-insensitively; a type other than branch or tag
+	//! throws.
 	static bool IsTag(const rest_api_objects::SnapshotReference &ref);
 	static bool IsBranch(const rest_api_objects::SnapshotReference &ref);
 	//! The snapshot a branch or tag points at. Throws if there is no such ref. 'main' without a ref is the current
