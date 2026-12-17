@@ -57,7 +57,7 @@ vector<Column> ManifestInfoFields() {
 }
 
 Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
-                    const optional<roaring::Roaring> &replaced_positions) {
+                    optional_ptr<const IcebergManifestTracking> changes) {
 	auto optional_long = [](const optional<int64_t> &value) {
 		return value ? Value::BIGINT(*value) : Value(LogicalType::BIGINT);
 	};
@@ -69,8 +69,12 @@ Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
 	                      optional_long(tracking.first_row_id),
 	                      tracking.snapshot_timestamp ? Value::TIMESTAMPTZ(*tracking.snapshot_timestamp)
 	                                                  : Value(LogicalType::TIMESTAMP_TZ)};
-	if (replaced_positions) {
-		fields.push_back(Value::BLOB_RAW(EncodeMumblingBitmap(*replaced_positions)));
+	if (changes) {
+		auto bitmap = [](const optional<roaring::Roaring> &positions) {
+			return positions ? Value::BLOB_RAW(EncodeMumblingBitmap(*positions)) : Value(LogicalType::BLOB);
+		};
+		fields.push_back(bitmap(changes->deleted_positions));
+		fields.push_back(bitmap(changes->replaced_positions));
 	}
 	fields.resize(StructType::GetChildCount(type));
 	return Value::STRUCT(type, std::move(fields));
@@ -96,7 +100,7 @@ ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &fi
 	if (file.deletion_vector) {
 		auto old_path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
 		if (!delta.superseded_files.erase({IcebergUtils::DeletePathKey(old_path), file.deletion_vector->offset})) {
-			throw InvalidConfigurationException("DELETE did not read the previous deletion vector for '%s'", path);
+			throw InvalidConfigurationException("The previous deletion vector for '%s' was not read", path);
 		}
 		snapshot.metrics.RemoveDeletionVector(file.deletion_vector->size_in_bytes, file.deletion_vector->cardinality);
 	}
@@ -115,8 +119,7 @@ void ParquetManifestWriteContext::ModifyDataFile(IcebergTracking &tracking, vect
 
 ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, const IcebergTableMetadata &metadata,
                                                        int32_t schema_id_p, const vector<Column> &parent,
-                                                       bool has_legacy_manifests, bool write_deletion_vectors,
-                                                       bool replace_leaf_entries)
+                                                       ParquetManifestWriteOptions options)
     : schema_id(schema_id_p) {
 	vector<Column> tracking_fields {
 	    Field("status", manifest_file::STATUS, LogicalType::INTEGER),
@@ -127,7 +130,8 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	    Field("first_row_id", manifest_file::FIRST_ROW_ID, LogicalType::BIGINT),
 	    Field("snapshot_timestamp", SNAPSHOT_TIMESTAMP, LogicalType::TIMESTAMP_TZ)};
 	auto info_fields = ManifestInfoFields();
-	if (replace_leaf_entries) {
+	if (options.write_manifest_masks) {
+		tracking_fields.push_back(Field("deleted_positions", 6, LogicalType::BLOB));
 		tracking_fields.push_back(Field("replaced_positions", 7, LogicalType::BLOB));
 		info_fields.push_back(Field("dv", 522, LogicalType::BLOB));
 	}
@@ -140,7 +144,7 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	           Field("spec_id", SPEC_ID, LogicalType::INTEGER),
 	           Field("sort_order_id", SORT_ORDER_ID, LogicalType::INTEGER)};
 
-	const auto &spec = metadata.GetLatestPartitionSpec();
+	const auto &spec = options.legacy_data_spec ? *options.legacy_data_spec : metadata.GetLatestPartitionSpec();
 	auto fields = IcebergDataFile::GetFieldIdToTypeMapping(context, {nullptr, schema_id}, metadata, spec);
 	for (const auto &field : spec.fields) {
 		if (field.transform.Type() == IcebergTransformType::DAY) {
@@ -173,7 +177,7 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 	                                                          {COLUMN_FILES, "column_files"}};
 	for (idx_t i = 0; i < parent.size(); i++) {
 		if (parent[i].GetIdentifierFieldId() == DELETION_VECTOR) {
-			write_deletion_vectors = true;
+			options.write_deletion_vectors = true;
 		}
 		if (parent[i].GetIdentifierFieldId() == MANIFEST_INFO) {
 			parent_info = i;
@@ -205,11 +209,17 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 			}
 		}
 	}
-	if (has_legacy_manifests && !key_index.IsValid()) {
+	if (options.has_legacy_manifests && !key_index.IsValid()) {
 		key_index = columns.size();
 		columns.push_back(Field("key_metadata", KEY_METADATA, LogicalType::BLOB));
 	}
-	if (write_deletion_vectors) {
+	if (options.legacy_data_spec) {
+		auto offsets = Field("split_offsets", SPLIT_OFFSETS, LogicalType::LIST(LogicalType::BIGINT));
+		offsets.children.push_back(Field("element", manifest_file::SPLIT_OFFSETS_ELEMENT, LogicalType::BIGINT));
+		legacy_split_offsets_index = columns.size();
+		columns.push_back(std::move(offsets));
+	}
+	if (options.write_deletion_vectors) {
 		deletion_vector_index = columns.size();
 		columns.push_back(
 		    Struct("deletion_vector", DELETION_VECTOR,
@@ -237,6 +247,13 @@ vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
 	                      file.spec_id ? Value::INTEGER(*file.spec_id) : Value(),
 	                      file.sort_order_id ? Value::INTEGER(*file.sort_order_id) : Value()};
 	values.resize(columns.size());
+	if (legacy_split_offsets_index.IsValid() && file.split_offsets) {
+		vector<Value> offsets;
+		for (auto offset : *file.split_offsets) {
+			offsets.push_back(Value::BIGINT(offset));
+		}
+		values[legacy_split_offsets_index.GetIndex()] = Value::LIST(LogicalType::BIGINT, std::move(offsets));
+	}
 	if (file.partition && partition_index.IsValid()) {
 		auto &column = columns[partition_index.GetIndex()];
 		vector<Value> tuple(column.children.size());
@@ -360,8 +377,8 @@ ParquetManifestWriter::ParquetManifestWriter(const ParquetManifestWriteContext &
 }
 
 void ParquetManifestWriter::Append(vector<Value> row, const IcebergTracking &tracking,
-                                   const optional<roaring::Roaring> &replaced_positions) {
-	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, replaced_positions);
+                                   optional_ptr<const IcebergManifestTracking> changes) {
+	row[TRACKING_INDEX] = TrackingValue(output.data[TRACKING_INDEX].GetType(), tracking, changes);
 	auto index = output.size();
 	for (idx_t i = 0; i < output.ColumnCount(); i++) {
 		output.data[i].Append(row[i].DefaultCastAs(output.data[i].GetType()));

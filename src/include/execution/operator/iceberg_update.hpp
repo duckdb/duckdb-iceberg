@@ -20,24 +20,20 @@ namespace duckdb {
 
 class IcebergUpdate : public PhysicalOperator {
 public:
-	IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table, vector<PhysicalIndex> columns,
-	              PhysicalOperator &child, PhysicalOperator &delete_op, vector<unique_ptr<Expression>> expressions,
+	IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table, PhysicalOperator &child,
+	              PhysicalOperator &delete_op, vector<unique_ptr<Expression>> expressions,
 	              vector<unique_ptr<Expression>> bound_defaults);
 
 	//! The table to update
 	IcebergTableSchemaVersion &table;
-	//! The order of to-be-inserted columns
-	vector<PhysicalIndex> columns;
 	//! The delete operator for deleting the old data
 	PhysicalOperator &delete_op;
-	//! Index of the _row_id column in the input scan chunk (v3 only)
-	optional_idx row_id_index;
 	vector<unique_ptr<Expression>> expressions;
 
 public:
 	static IcebergUpdate &PlanUpdateOperator(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                         IcebergTableSchemaVersion &table, LogicalUpdate &op,
-	                                         PhysicalOperator &child_plan, IcebergCopyInput &copy_input);
+	                                         PhysicalOperator &child_plan);
 
 public:
 	// Operator interface
@@ -47,18 +43,12 @@ public:
 	                           GlobalOperatorState &gstate, OperatorState &state) const override;
 	OperatorFinalizeResultType FinalExecute(ExecutionContext &context, DataChunk &chunk, GlobalOperatorState &gstate,
 	                                        OperatorState &state) const override;
-	OperatorFinalResultType OperatorFinalize(Pipeline &pipeline, Event &event, ClientContext &context,
-	                                         OperatorFinalizeInput &input) const override;
 
 	bool ParallelOperator() const override {
 		return true;
 	}
 
 	bool RequiresFinalExecute() const override {
-		return true;
-	}
-
-	bool RequiresOperatorFinalize() const override {
 		return true;
 	}
 

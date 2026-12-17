@@ -25,6 +25,7 @@ struct IcebergDeletePlanningContext {
 	const vector<BoundIcebergManifestListEntry> &delete_manifests;
 	const vector<bool> &delete_manifest_matches;
 	IcebergScanPlanProvider &provider;
+	bool complete_delete_files;
 };
 
 struct IcebergDeletePlanner {

@@ -23,10 +23,12 @@ statement ok
 SET VARIABLE ids = {kind:134, path:100, fmt:101, bytes:104, rows:103,
 	tracking:{__duckdb_field_id:147, status:0, snap:1, seq:3, file_seq:4, first_id:142}};
 
+# A MODIFIED leaf entry inherits its data sequence but keeps its original file sequence.
 statement ok
 COPY (SELECT 0 AS kind, 'child-data.parquet' AS path, 'parquet' AS fmt, size AS bytes, 1::BIGINT AS rows,
-	struct_update(tracking(1,NULL), status:=4) AS tracking FROM read_blob('{TEMP_DIR}/child-data.parquet'))
-	TO '{TEMP_DIR}/leaf.parquet' (FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+	struct_insert(struct_update(tracking(0,2), status:=4, seq:=NULL::BIGINT), modified:=1::BIGINT) AS tracking FROM read_blob('{TEMP_DIR}/child-data.parquet'))
+	TO '{TEMP_DIR}/leaf.parquet' (FIELD_IDS struct_update(getvariable('ids'),
+	tracking:=struct_insert(getvariable('ids').tracking, modified:=5)), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 # Every child has one physical entry. The real leaf contributes a MODIFIED entry. The last two children
 # contain only tombstones. No child advertises a spec ID. Bounds use the table field ID despite the name.
@@ -62,12 +64,12 @@ statement ok
 SET iceberg_enable_manifest_cache = ('{pass}' <> 'disabled');
 
 # Missing children make an accidental open fail even if their data files would eventually be filtered out.
-query TI
-SELECT parse_filename(file_path), first_row_id
-FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 20') ORDER BY ALL;
+query TII
+SELECT parse_filename(file_path), first_row_id, sequence_number
+FROM iceberg_scan_plan('{TEMP_DIR}/v4.metadata.json', row_filter='id = 20', produce_sequence_number=true) ORDER BY ALL;
 ----
-child-data.parquet	2
-direct.parquet	0
+child-data.parquet	2	1
+direct.parquet	0	1
 
 query I
 SELECT count(*) FROM iceberg_scan('{TEMP_DIR}/v4.metadata.json') WHERE id=20;

@@ -403,6 +403,12 @@ BuildManifestSchema(const IcebergSnapshot &snapshot, const IcebergTableMetadata 
 		content_size_in_bytes.default_expression = ConstantExpression::FromValue(Value(content_size_in_bytes.type));
 		data_file.children.push_back(content_size_in_bytes);
 	}
+	if (iceberg_version >= 4) {
+		MultiFileColumnDefinition key_metadata("key_metadata", LogicalType::BLOB);
+		key_metadata.identifier = Value::INTEGER(KEY_METADATA);
+		key_metadata.default_expression = ConstantExpression::FromValue(Value(key_metadata.type));
+		data_file.children.push_back(std::move(key_metadata));
+	}
 
 	schema.push_back(data_file);
 	return schema;

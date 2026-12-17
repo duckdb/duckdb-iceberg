@@ -106,6 +106,8 @@ public:
 	unordered_map<int32_t, int64_t> column_sizes;
 	vector<int32_t> equality_ids;
 	vector<int64_t> split_offsets;
+	//! An encrypted legacy file cannot be promoted to a readable V4 data-file entry.
+	bool has_key_metadata = false;
 
 	optional<int32_t> sort_order_id;
 
@@ -192,7 +194,7 @@ static constexpr const int32_t LOWER_BOUNDS_VALUE = 127;
 static constexpr const int32_t UPPER_BOUNDS = 128;
 static constexpr const int32_t UPPER_BOUNDS_KEY = 129;
 static constexpr const int32_t UPPER_BOUNDS_VALUE = 130;
-// static constexpr const int32_t KEY_METADATA = 131; // (optional)
+static constexpr const int32_t KEY_METADATA = 131;
 static constexpr const int32_t SPLIT_OFFSETS = 132;
 static constexpr const int32_t SPLIT_OFFSETS_ELEMENT = 133;
 static constexpr const int32_t EQUALITY_IDS = 135;

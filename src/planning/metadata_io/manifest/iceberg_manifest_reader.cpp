@@ -21,6 +21,22 @@ ManifestReader::ManifestReader(const AvroScan &scan) : BaseManifestReader(scan) 
 ManifestReader::~ManifestReader() {
 }
 
+IcebergManifestListEntry ManifestReader::ReadManifest(const IcebergManifestFile &file,
+                                                      const IcebergTableMetadata &metadata,
+                                                      const IcebergSnapshotScanInfo &snapshot_info,
+                                                      ClientContext &context) {
+	vector<IcebergManifestListEntry> files {file};
+	IcebergOptions options;
+	auto scan = AvroScan::ScanManifest(snapshot_info, files, options, FileSystem::GetFileSystem(context),
+	                                   metadata.location, metadata, context);
+	ManifestReader reader(*scan);
+	while (!reader.Finished()) {
+		reader.Read();
+	}
+	scan->Complete();
+	return std::move(files.front());
+}
+
 void ManifestReader::Read() {
 	if (finished) {
 		return;
@@ -313,6 +329,10 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 		content_offset_entries.emplace(content_offset->Values<int64_t>());
 		content_size_in_bytes_entries.emplace(content_size_in_bytes->Values<int64_t>());
 	}
+	optional<StringEntries> key_metadata_entries;
+	if (table_format_version >= 4) {
+		key_metadata_entries.emplace(data_file_entries[entry_index++].Values<string_t>());
+	}
 
 	struct PartitionColumn {
 		idx_t field_id;
@@ -348,6 +368,7 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 		data_file.file_format = ReadRequiredField<string_t>("file_format", file_format_entries[i]).GetString();
 		data_file.record_count = ReadNonNegativeField("record_count", record_count_entries[i]);
 		data_file.file_size_in_bytes = ReadNonNegativeField("file_size_in_bytes", file_size_in_bytes_entries[i]);
+		data_file.has_key_metadata = key_metadata_entries && (*key_metadata_entries)[i].IsValid();
 
 		data_file.lower_bounds = GetBounds(lower_bounds_entries[i]);
 		data_file.upper_bounds = GetBounds(upper_bounds_entries[i]);

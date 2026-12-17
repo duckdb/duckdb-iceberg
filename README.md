@@ -30,7 +30,7 @@ On Nessie, replacing a table that has a current snapshot requires publishing
 a new snapshot in the same transaction. Use `AS SELECT ... WHERE false` for
 an empty replacement there.
 
-## V4 appends and deletes
+## V4 appends, deletes, and updates
 
 On a V4-capable REST catalog, create a table with `WITH ('format-version' = 4)`
 or upgrade it with `ALTER TABLE ... SET ('format-version' = 4)`. Each `INSERT INTO`
@@ -44,7 +44,8 @@ for appends on the current connection. Set it to `0` to put every data file in
 a leaf. The next append applies the setting to both existing inline files and
 new files. Earlier snapshots retain their original layout.
 
-Merge-on-read `DELETE` supports data files in the Parquet root and its Parquet leaves.
+Merge-on-read `DELETE` supports data files tracked in the Parquet root, Parquet
+leaves, and legacy Avro data manifests.
 It writes the deleted row positions to a Puffin deletion vector referenced by
 the data file's manifest entry. Later deletes combine the old and new positions
 into one vector per file. Surviving rows keep their row IDs and sequence
@@ -52,14 +53,27 @@ numbers, and earlier snapshots retain their original rows.
 
 For a leaf entry, the new root marks the old entry's position in the leaf's
 `manifest_info.dv` and `tracking.replaced_positions`. A new Parquet leaf holds
-the updated entries. If any matching data file is tracked in a legacy Avro
-manifest, or a legacy delete file would need to be retired, the entire commit fails.
+the updated entries. On upgraded tables, the same mechanism applies to legacy
+Avro data manifests, including when `DELETE` creates the first V4 root. The
+new vector incorporates the file's existing deletion vector or applicable
+legacy position deletes. On the root entry for the Avro delete manifest,
+`tracking.deleted_positions` records the positions retired by this snapshot
+and `manifest_info.dv` retains the cumulative mask.
+Other vectors in the same Puffin file and position-delete files shared with
+other data files stay live.
 
 With `write.delete.isolation-level='snapshot'`, a conflicting delete commit
 can retry over concurrent appends, including an append that moved a target
 from the root into a leaf. The delete applies to the rows it originally scanned.
 At the default serializable isolation level, rerun the transaction if another
 writer advances the snapshot. V4 copy-on-write deletes are currently unsupported.
+
+Merge-on-read `UPDATE` writes the replacement rows and the deletion vectors for
+their old positions in one `overwrite` snapshot. It uses the same manifest
+handling as `DELETE`, including on tables upgraded from V2 or V3. Updated rows
+keep their assigned `_row_id` and inherit the new snapshot's sequence number.
+A conflicting commit aborts the update. V4 copy-on-write updates, targets with
+column files, and `UPDATE ... RETURNING` are follow-up work.
 
 ## Tracking written data files
 
@@ -95,7 +109,7 @@ the write committed successfully.
 
 ## Row lineage inside transactions
 
-For format version 3 tables, rows inserted within a transaction have NULL `_row_id`
+For format version 3 and 4 tables, rows inserted within a transaction have NULL `_row_id`
 and `_last_updated_sequence_number` until commit. An UPDATE preserves an already
 assigned `_row_id`, including through repeated updates in the same transaction,
 but its new `_last_updated_sequence_number` remains NULL until commit. Rows from
@@ -112,6 +126,22 @@ rows in the files it rewrites. If an earlier v3 snapshot in the transaction stil
 needs to assign a survivor's row ID or last update sequence, commit the earlier
 changes before running the statement. Removing a whole file or rewriting only
 rows with assigned lineage is supported in the same transaction.
+
+## Columns named like row lineage columns
+
+Iceberg tables can have columns named `_row_id` or `_last_updated_sequence_number`.
+On format version 3 and later, a scan that references such a table column gets a
+binder error. This includes `SELECT *` and references in predicates, in any
+letter case. An update that copies the old column value into a replacement row
+also reads it. You can still select other columns and use `count(*)`.
+
+A write also fails if it needs to store a lineage field with the same name as
+a table column. For example, a copy-on-write delete that rewrites surviving
+rows needs both lineage fields. Appends, `DELETE FROM t` without a predicate,
+and `TRUNCATE t` can run on the original schema. To read the conflicting table
+column or run a rewrite, rename it first, for example with
+`ALTER TABLE t RENAME COLUMN _row_id TO original_row_id`. You can then select
+`original_row_id` for the stored values and `_row_id` for Iceberg row IDs.
 
 ## Reading and writing manifest bitmaps
 

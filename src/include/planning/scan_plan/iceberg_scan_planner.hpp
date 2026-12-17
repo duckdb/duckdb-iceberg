@@ -41,6 +41,8 @@ public:
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void DisableServerSidePlanning();
 	void RequireRowIds();
+	void RequireCompleteDeleteFiles();
+	const IcebergScanConfiguration &Configuration() const;
 
 	const IcebergTableFilters &Filters() const;
 

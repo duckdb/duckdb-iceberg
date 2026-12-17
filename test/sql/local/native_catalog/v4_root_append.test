@@ -142,7 +142,7 @@ SELECT (SELECT count(*) FROM glob(getvariable('base') || '/metadata/*.parquet'))
 statement ok
 COMMIT;
 
-# In a transaction with a staged append, other operations must still check the version independently.
+# Update a committed row while an append is pending, then roll both writes back.
 statement ok
 BEGIN;
 
@@ -154,10 +154,10 @@ SELECT list(id ORDER BY id) FROM my_datalake.default.v4_append;
 ----
 [10, 20, 30, 40, 60]
 
-statement error
+query I
 UPDATE my_datalake.default.v4_append SET id=11 WHERE id=10;
 ----
-not supported for Iceberg format-version 4
+1
 
 statement ok
 ROLLBACK;

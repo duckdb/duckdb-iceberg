@@ -127,6 +127,15 @@ void IcebergScanPlanner::RequireRowIds() {
 	shared_state->RequireRowIds();
 }
 
+void IcebergScanPlanner::RequireCompleteDeleteFiles() {
+	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+	shared_state->RequireCompleteDeleteFiles();
+}
+
+const IcebergScanConfiguration &IcebergScanPlanner::Configuration() const {
+	return shared_state->Configuration();
+}
+
 const IcebergTableFilters &IcebergScanPlanner::Filters() const {
 	return table_filters;
 }
@@ -145,7 +154,8 @@ IcebergDeletePlanningContext IcebergScanPlanner::GetDeletePlanningContext(Iceber
 	        table_filters,
 	        delete_manifests,
 	        delete_manifest_matches,
-	        provider};
+	        provider,
+	        shared_state->Configuration().complete_delete_files};
 }
 
 void IcebergScanPlanner::InitializeView() const {
@@ -171,9 +181,14 @@ void IcebergScanPlanner::InitializeView() const {
 	provider.AppendParquetManifestMatches(pruner, data_scan.matching_manifests);
 	auto &committed_deletes = provider.DeleteManifests();
 	bool has_matching_deletes = false;
+	// A V4 DELETE must find earlier positional deletes for each target file, even when the
+	// deleted rows fall outside WHERE. Its new vector supersedes those positions for future reads.
+	IcebergTableFilters unfiltered;
+	IcebergFilePruner delete_pruner(context, GetMetadata(), GetSchema(),
+	                                shared_state->Configuration().complete_delete_files ? unfiltered : table_filters);
 	for (auto &manifest : committed_deletes) {
 		delete_manifests.emplace_back(manifest);
-		auto matches = pruner.ManifestMatchesFilter(manifest);
+		auto matches = delete_pruner.ManifestMatchesFilter(manifest);
 		delete_manifest_matches.push_back(matches);
 		has_matching_deletes |= matches;
 	}
@@ -476,6 +491,9 @@ vector<IcebergDeleteFile> IcebergScanPlanner::ResolveApplicableDeleteFiles(const
 				if (IcebergDeletePlanner::DeleteEntryAppliesToDataFile(delete_context, handle, delete_entry, data,
 				                                                       partition_values, bounds)) {
 					result.emplace_back(delete_entry.data_file);
+					if (root_ref && delete_context.complete_delete_files) {
+						result.back().manifest_location = root_ref->location;
+					}
 				}
 			}
 		}
