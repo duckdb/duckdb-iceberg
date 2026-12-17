@@ -134,7 +134,9 @@ Iceberg format v4 tables are rejected during preflight.
 The reverse converter chooses Iceberg v2 when sufficient and v3 when supported
 types, defaults, or deletion vectors require it. A catalog can still refuse the
 requested format or staged schema. In particular, a catalog that reassigns field
-IDs during staging is incompatible with file reuse.
+IDs during staging is incompatible with file reuse for that table. For example,
+the Java REST fixture can renumber a nested field when a top-level sibling
+follows it. The converter rejects that table before publishing it.
 
 ### History and time travel
 

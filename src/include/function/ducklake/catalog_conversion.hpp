@@ -45,7 +45,6 @@ struct ConversionTable {
 	string source_uuid;
 	IcebergTableMetadata metadata {IcebergTableMetadataSchemas {}};
 	vector<ConversionState> states;
-	unordered_set<uint64_t> calendar_year_fields;
 
 	string QualifiedName() const;
 };

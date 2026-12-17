@@ -160,8 +160,14 @@ static void CheckExternalFile(MetadataRows &rows, idx_t row, bool allow_partial)
 	}
 }
 
+struct ExportPartitionSpec {
+	int32_t iceberg_id;
+	unordered_set<idx_t> calendar_year_columns;
+};
+
 static void ReadTableFiles(ClientContext &context, Connection &connection, const DuckLakeMetadata &lake,
-                           ConversionTable &table, int64_t table_id, const string &table_path) {
+                           ConversionTable &table, int64_t table_id, const string &table_path,
+                           const map<int64_t, ExportPartitionSpec> &partition_specs) {
 	auto predicate = " WHERE table_id = " + to_string(table_id);
 	MetadataRows data(connection, "SELECT * FROM " + lake.prefix + "ducklake_data_file" + predicate);
 	MetadataRows deletes(connection, "SELECT * FROM " + lake.prefix + "ducklake_delete_file" + predicate);
@@ -184,8 +190,10 @@ static void ReadTableFiles(ClientContext &context, Connection &connection, const
 			}
 			ConversionFile file;
 			file.schema_id = state.schema_id;
-			file.spec_id =
-			    data.Get("partition_id", i).IsNull() ? 0 : NumericCast<int32_t>(data.Number("partition_id", i) + 1);
+			auto partition_id = data.OptionalNumber("partition_id", i);
+			if (partition_id) {
+				file.spec_id = partition_specs.at(*partition_id).iceberg_id;
+			}
 			file.row_id_start = data.OptionalNumber("row_id_start", i);
 			file.footer_size = data.OptionalNumber("footer_size", i);
 			auto &entry = file.entry;
@@ -207,7 +215,7 @@ static void ReadTableFiles(ClientContext &context, Connection &connection, const
 						value = partition_values.Get("partition_value", k);
 						if (!value.IsNull()) {
 							value = value.DefaultCastAs(field.transform.GetSerializedType(column->type));
-							if (table.calendar_year_fields.count(field.partition_field_id)) {
+							if (partition_specs.at(*partition_id).calendar_year_columns.count(j)) {
 								value = Value::INTEGER(NumericCast<int32_t>(value.GetValue<int64_t>() - 1970));
 							}
 						}
@@ -347,7 +355,8 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 		    Query(connection, "SELECT min(begin_snapshot) FROM " + lake.prefix + "ducklake_table" + predicate);
 		auto begin_snapshot = creation->GetValue(0, 0).GetValue<int64_t>();
 		MetadataRows columns(connection, "SELECT * FROM " + lake.prefix + "ducklake_column" + predicate);
-		MetadataRows partitions(connection, "SELECT * FROM " + lake.prefix + "ducklake_partition_info" + predicate);
+		MetadataRows partitions(connection, "SELECT * FROM " + lake.prefix + "ducklake_partition_info" + predicate +
+		                                        " ORDER BY begin_snapshot, partition_id");
 		MetadataRows fields(connection, "SELECT * FROM " + lake.prefix + "ducklake_partition_column" + predicate +
 		                                    " ORDER BY partition_key_index");
 		MetadataRows inlined(connection, "SELECT * FROM " + lake.prefix + "ducklake_inlined_data_tables" + predicate);
@@ -367,7 +376,6 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 				                            table->QualifiedName());
 			}
 		}
-		shared_ptr<IcebergTableSchema> previous;
 		int32_t next_schema = 0;
 		idx_t last_column = 0;
 		for (idx_t j = 0; j < snapshots.Size(); j++) {
@@ -376,10 +384,9 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 				continue;
 			}
 			auto schema = ReadSchema(columns, id, next_schema);
-			if (!previous || !previous->Equals(*schema)) {
+			auto &stored = table->metadata.GetSchemasMutable().AddSchemaOrGetExisting(schema);
+			if (stored.schema_id == next_schema) {
 				next_schema++;
-				previous = schema;
-				table->metadata.GetSchemasMutable().AddSchemaOrGetExisting(schema);
 			}
 			last_column = MaxValue(last_column, schema->last_column_id);
 			for (auto &column : schema->columns) {
@@ -390,12 +397,7 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 			ConversionState state;
 			state.source_id = id;
 			state.timestamp = snapshots.Get("snapshot_time", j).GetValue<timestamp_t>();
-			state.schema_id = previous->schema_id;
-			for (idx_t k = 0; k < partitions.Size(); k++) {
-				if (partitions.Visible(k, id)) {
-					state.spec_id = NumericCast<int32_t>(partitions.Number("partition_id", k) + 1);
-				}
-			}
+			state.schema_id = stored.schema_id;
 			table->states.push_back(std::move(state));
 		}
 		if (table->states.empty()) {
@@ -404,13 +406,12 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 		table->metadata.last_column_id = last_column;
 		table->metadata.SetCurrentSchemaId(table->states.back().schema_id);
 		table->metadata.partition_specs.emplace(0, IcebergPartitionSpec(0));
+		map<int64_t, ExportPartitionSpec> partition_specs;
 		idx_t next_partition_field = 1000;
 		for (idx_t j = 0; j < partitions.Size(); j++) {
 			auto source_id = partitions.Number("partition_id", j);
-			IcebergPartitionSpec spec(NumericCast<int32_t>(source_id + 1));
-			if (table->metadata.partition_specs.count(spec.spec_id)) {
-				continue;
-			}
+			auto &binding = partition_specs[source_id];
+			IcebergPartitionSpec spec(NumericCast<int32_t>(table->metadata.partition_specs.size()));
 			for (idx_t k = 0; k < fields.Size(); k++) {
 				if (fields.Number("partition_id", k) != source_id) {
 					continue;
@@ -420,7 +421,7 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 				field.partition_field_id = next_partition_field++;
 				field.transform = IcebergPartitionTransform(fields.Text("transform", k));
 				if (fields.Text("transform", k) == "year") {
-					table->calendar_year_fields.insert(field.partition_field_id);
+					binding.calendar_year_columns.insert(spec.fields.size());
 				}
 				auto column = table->metadata.FindColumnByFieldId(field.source_id);
 				if (!column) {
@@ -430,16 +431,49 @@ ConversionPlan ReadDuckLake(ClientContext &context, Connection &connection, cons
 				field.SetPartitionSpecFieldName(column->name);
 				spec.fields.push_back(std::move(field));
 			}
-			table->metadata.partition_specs.emplace(spec.spec_id, std::move(spec));
+			// Catalogs assign consecutive spec IDs and reuse an existing equivalent spec.
+			binding.iceberg_id = spec.spec_id;
+			for (auto &existing : table->metadata.partition_specs) {
+				if (spec.Equals(existing.second)) {
+					binding.iceberg_id = existing.first;
+					break;
+				}
+			}
+			if (binding.iceberg_id == spec.spec_id) {
+				table->metadata.partition_specs.emplace(spec.spec_id, std::move(spec));
+			}
+			for (auto &state : table->states) {
+				if (partitions.Visible(j, state.source_id)) {
+					state.spec_id = binding.iceberg_id;
+				}
+			}
 		}
 		table->metadata.last_partition_field_id = next_partition_field - 1;
 		table->metadata.default_spec_id = table->states.back().spec_id;
 		auto path = ResolvePath(context, schema_path, tables.Text("path", i),
 		                        tables.Get("path_is_relative", i).GetValue<bool>());
-		ReadTableFiles(context, connection, lake, *table, table_id, path);
+		ReadTableFiles(context, connection, lake, *table, table_id, path, partition_specs);
 		result.tables.push_back(std::move(table));
 	}
 	return result;
+}
+
+static const IcebergTableSchema &SchemaForPartitionSpec(const IcebergTableMetadata &metadata,
+                                                        const IcebergPartitionSpec &spec) {
+	optional_ptr<const IcebergTableSchema> result;
+	metadata.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) {
+		for (auto &field : spec.fields) {
+			auto column = schema.TryGetColumnByFieldId(field.source_id);
+			if (!column || !field.transform.CanTransform(column->type)) {
+				return;
+			}
+		}
+		result = schema;
+	});
+	if (!result) {
+		throw InvalidInputException("No retained schema can bind partition spec %d", spec.spec_id);
+	}
+	return *result;
 }
 
 static string WriteImportedHistory(ClientContext &context, ConversionTable &table, vector<string> &created_files) {
@@ -466,26 +500,31 @@ static string WriteImportedHistory(ClientContext &context, ConversionTable &tabl
 	};
 	update("assign-uuid").AddString("uuid", metadata.table_uuid);
 	update("upgrade-format-version").Add("format-version", writer.CreateSignedInteger(metadata.iceberg_version));
-	map<int32_t, reference<const IcebergTableSchema>> ordered_schemas;
-	metadata.GetSchemas().ForEachSchema(
-	    [&](const IcebergTableSchema &schema) { ordered_schemas.emplace(schema.schema_id, schema); });
-	for (auto &item : ordered_schemas) {
-		auto &schema = item.second.get();
-		if (schema.schema_id == 0) {
-			continue;
-		}
+	// A staged create supplies the location and UUID. The commit must build the table from empty metadata.
+	update("set-location").AddString("location", metadata.location);
+	metadata.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) {
 		auto value = update("add-schema");
 		value.Add("schema", schema.ToRESTObject().ToJSON(writer));
-		value.Add("last-column-id", writer.CreateUnsignedInteger(metadata.last_column_id.GetIndex()));
-	}
+		value.Add("last-column-id", writer.CreateUnsignedInteger(metadata.GetLastColumnId()));
+	});
 	map<int32_t, reference<const IcebergPartitionSpec>> ordered_specs;
 	for (auto &spec : metadata.partition_specs) {
 		ordered_specs.emplace(spec.first, spec.second);
 	}
 	for (auto &spec : ordered_specs) {
-		if (spec.first != 0) {
-			update("add-spec").Add("spec", spec.second.get().ToJSON(writer));
+		auto &schema = SchemaForPartitionSpec(metadata, spec.second.get());
+		update("set-current-schema").Add("schema-id", writer.CreateSignedInteger(schema.schema_id));
+		update("add-spec").Add("spec", spec.second.get().ToJSON(writer));
+	}
+	update("set-default-spec").Add("spec-id", writer.CreateSignedInteger(metadata.default_spec_id));
+	update("add-sort-order").Add("sort-order", IcebergSortOrder(0).ToJSON(writer));
+	update("set-default-sort-order").Add("sort-order-id", writer.CreateSignedInteger(0));
+	if (!metadata.table_properties.empty()) {
+		auto properties = writer.CreateObject();
+		for (auto &property : metadata.table_properties) {
+			properties.AddString(property.first, property.second);
 		}
+		update("set-properties").Add("updates", properties);
 	}
 	map<string, pair<int64_t, int64_t>> file_origins;
 	map<string, IcebergManifestEntry> previous_files;
@@ -613,7 +652,6 @@ static string WriteImportedHistory(ClientContext &context, ConversionTable &tabl
 		}
 	}
 	update("set-current-schema").Add("schema-id", writer.CreateSignedInteger(metadata.GetCurrentSchemaId()));
-	update("set-default-spec").Add("spec-id", writer.CreateSignedInteger(metadata.default_spec_id));
 	writer.SetRoot(root);
 	return writer.ToString();
 }
@@ -690,6 +728,7 @@ void WriteIceberg(ClientContext &context, Connection &connection, const Conversi
 			}
 			table->metadata.location = staged_metadata.location;
 			table->metadata.table_uuid = staged_metadata.table_uuid;
+			table->metadata.table_properties = staged_metadata.table_properties;
 			auto schema_entry = catalog.GetSchemas().GetEntry(context, StringUtil::Join(table->namespace_items, "."),
 			                                                  OnEntryNotFound::THROW_EXCEPTION);
 			IcebergTable staged_table(catalog, schema_entry->Cast<IcebergSchemaEntry>(), table->name,

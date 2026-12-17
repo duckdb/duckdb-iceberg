@@ -45,6 +45,13 @@ INSERT INTO history_lake.history_source VALUES (2, {'a': 20, 'b': 'b'});
 statement ok
 ALTER TABLE history_lake.history_source ADD COLUMN payload.c BIGINT;
 
+# Revisiting an earlier schema must use its original schema ID.
+statement ok
+ALTER TABLE history_lake.history_source ADD COLUMN transient_col INTEGER;
+
+statement ok
+ALTER TABLE history_lake.history_source DROP COLUMN transient_col;
+
 statement ok
 UPDATE __ducklake_metadata_history_lake.ducklake_snapshot SET snapshot_time = TIMESTAMPTZ '2020-01-01 12:00:00.123456+00' WHERE snapshot_id > 0;
 

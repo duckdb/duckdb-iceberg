@@ -38,6 +38,13 @@ ALTER TABLE part_lake.conversion.partitioned SET PARTITIONED BY (label);
 statement ok
 INSERT INTO part_lake.conversion.partitioned VALUES (4, '2021-01-01', 'O''Brien'), (5, NULL, NULL);
 
+# Repeated DuckLake layouts must reference the same Iceberg spec as their older files.
+statement ok
+ALTER TABLE part_lake.conversion.partitioned SET PARTITIONED BY (bucket(4, id), year(ts));
+
+statement ok
+ALTER TABLE part_lake.conversion.partitioned SET PARTITIONED BY (label);
+
 query I
 CALL ducklake_to_iceberg('part_lake', 'my_datalake', tables := ['conversion.partitioned']);
 ----
