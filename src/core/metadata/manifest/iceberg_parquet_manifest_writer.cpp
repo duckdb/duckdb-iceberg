@@ -1,6 +1,7 @@
 #include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
 
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "core/metadata/partition/iceberg_partition_constants.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 
@@ -50,38 +51,69 @@ bool IsTypePromotion(const LogicalType &from, const LogicalType &to) {
 	}
 }
 
-//! Conform the parent's content_stats type to the schema of the new manifest: drop the stats of removed fields
-//! and promote the bounds of promoted fields. Returns the parent's child index of each stats struct that is kept.
-vector<idx_t> ConformContentStats(Column &stats, const IcebergTableMetadata &metadata,
+//! Stats-only bounds have either a declared type or the result type of a partition transform.
+LogicalType StatsOnlyBoundType(ClientContext &context, const IcebergTableMetadata &metadata,
+                               const IcebergTableSchema &schema, JSONValue definition) {
+	auto data_type = definition.GetMember("data-type");
+	if (data_type.IsString()) {
+		auto type = IcebergColumnDefinition::TryParsePrimitiveTypeString(data_type.GetString());
+		return type.value_or(LogicalType::INVALID);
+	}
+	auto kind = definition.GetMember("type");
+	auto partition_id = definition.GetMember("partition-field-id");
+	if (kind.IsString() && kind.GetString() == "partition-value" &&
+	    partition_id.GetType() == JSONValueType::UNSIGNED_INTEGER) {
+		for (auto &spec : metadata.partition_specs) {
+			for (auto &field : spec.second.fields) {
+				if (field.partition_field_id != partition_id.GetUnsignedInteger() ||
+				    field.transform.Type() == IcebergTransformType::INVALID ||
+				    field.transform.Type() == IcebergTransformType::VOID_TRANSFORM) {
+					continue;
+				}
+				auto source_type =
+				    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+				if (source_type) {
+					return field.transform.GetResultType(*source_type);
+				}
+			}
+		}
+	}
+	// Preserve copied stats of a registered type this writer does not understand.
+	return LogicalType::INVALID;
+}
+
+//! Return the parent indexes for the stats structs included in the new manifest, in output order.
+vector<idx_t> ConformContentStats(ClientContext &context, Column &stats, const IcebergTableMetadata &metadata,
                                   const IcebergTableSchema &schema) {
 	vector<idx_t> sources;
 	vector<Column> kept;
 	for (idx_t i = 0; i < stats.children.size(); i++) {
-		auto field = stats.children[i];
+		auto &field = stats.children[i];
 		auto base = field.GetIdentifierFieldId();
-		// Reserved metadata fields and stats-only fields are not in a table schema. Their stats stay as written.
-		// A field ID that no schema of the table has is taken to be a stats-only field.
-		if (base >= 10000 && base < 200000000 && (base - 10000) % 200 == 0) {
-			auto field_id = (base - 10000) / 200;
-			auto column = schema.TryGetColumnByFieldId(NumericCast<idx_t>(field_id));
-			if (!column && metadata.FindColumnByFieldId(field_id)) {
+		auto id = ColumnIdFromStatsId(base);
+		if (id) {
+			auto column = schema.TryGetColumnByFieldId(*id);
+			auto definition = metadata.stats_fields.find(*id);
+			if (!column && definition == metadata.stats_fields.end()) {
 				continue;
 			}
-			if (column) {
-				for (auto &stat : field.children) {
-					auto offset = stat.GetIdentifierFieldId() - base;
-					if ((offset == 1 || offset == 2) && IsTypePromotion(stat.type, column->type)) {
-						stat.type = column->type;
-					}
+			auto target =
+			    column ? column->type : StatsOnlyBoundType(context, metadata, schema, definition->second->GetRoot());
+			for (auto &stat : field.children) {
+				auto stat_id = stat.GetIdentifierFieldId();
+				if ((stat_id == base + 1 || stat_id == base + 2) && IsTypePromotion(stat.type, target)) {
+					stat.type = target;
 				}
-				field.type = StructType(field.children);
 			}
+			field.type = StructType(field.children);
 		}
 		sources.push_back(i);
 		kept.push_back(std::move(field));
 	}
 	stats.children = std::move(kept);
-	stats.type = StructType(stats.children);
+	if (!stats.children.empty()) {
+		stats.type = StructType(stats.children);
+	}
 	return sources;
 }
 
@@ -262,16 +294,17 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 				auto column = parent[i];
 				column.name = Identifier(field.second);
 				if (field.first == CONTENT_STATS) {
-					stats_children = ConformContentStats(column, metadata, metadata.GetSchemaFromId(schema_id));
-					if (stats_children.empty()) {
+					auto children = ConformContentStats(context, column, metadata, metadata.GetSchemaFromId(schema_id));
+					if (children.empty()) {
 						// Parquet cannot store a struct without fields.
 						continue;
 					}
-					parent_stats = i;
-					stats_index = columns.size();
-				} else {
-					copied_columns.emplace_back(i, columns.size());
+					if (column.type != parent[i].type) {
+						stats_index = columns.size();
+						stats_children = std::move(children);
+					}
 				}
+				copied_columns.emplace_back(i, columns.size());
 				columns.push_back(std::move(column));
 			}
 		}
@@ -365,23 +398,25 @@ vector<Value> ParquetManifestWriteSchema::FileRow(TrackedFileContent content,
 }
 
 void ParquetManifestWriteSchema::CopyParentFields(vector<Value> &row, DataChunk &chunk, idx_t i) const {
-	for (auto &column : copied_columns) {
-		row[column.second] = chunk.GetValue(column.first, i);
-	}
-	if (parent_stats.IsValid()) {
-		auto value = chunk.GetValue(parent_stats.GetIndex(), i);
-		if (!value.IsNull()) {
-			auto &column = columns[stats_index.GetIndex()];
+	for (auto &mapping : copied_columns) {
+		auto value = chunk.GetValue(mapping.first, i);
+		if (stats_index == mapping.second && !value.IsNull()) {
+			auto &column = columns[mapping.second];
 			auto &source = StructValue::GetChildren(value);
 			vector<Value> fields;
 			for (idx_t j = 0; j < stats_children.size(); j++) {
+				auto &field = source[stats_children[j]];
 				auto &type = column.children[j].type;
-				// A bound that the promoted type cannot hold leaves the stats of its field unknown.
-				auto field = source[stats_children[j]].DefaultTryCastAs(type);
-				fields.push_back(field ? std::move(*field) : Value(type));
+				if (field.type() == type) {
+					fields.push_back(field);
+				} else {
+					// A bound outside the promoted type's range makes that field's stats unknown.
+					fields.push_back(field.DefaultTryCastAs(type).value_or(Value(type)));
+				}
 			}
-			row[stats_index.GetIndex()] = Value::STRUCT(column.type, std::move(fields));
+			value = Value::STRUCT(column.type, std::move(fields));
 		}
+		row[mapping.second] = std::move(value);
 	}
 	if (parent_info.IsValid()) {
 		auto value = chunk.GetValue(parent_info.GetIndex(), i);

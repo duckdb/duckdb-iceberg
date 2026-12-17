@@ -21,6 +21,7 @@ public:
 
 public:
 	static LogicalType ParsePrimitiveType(const rest_api_objects::PrimitiveType &type);
+	static optional<LogicalType> TryParsePrimitiveTypeString(const string &type_str);
 	static LogicalType ParsePrimitiveTypeString(const string &type_str);
 	static Value ParsePrimitiveValue(const LogicalType &type,
 	                                 const rest_api_objects::PrimitiveTypeValue &primitive_value);
