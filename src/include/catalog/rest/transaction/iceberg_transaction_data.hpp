@@ -14,6 +14,7 @@
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 
@@ -71,11 +72,24 @@ public:
 	void TableSetProperties(const case_insensitive_map_t<string> &properties);
 	void TableRemoveProperties(const vector<string> &properties);
 	void TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files);
+	//! Remove the branches and tags snapshot expiration found past their max-ref-age-ms
+	void TableExpireRefs(IcebergTableMetadata &metadata, const vector<string> &ref_names);
 	void TableSetLocation();
 	//! Roll main back to an ancestor snapshot (Spark rollback_to_snapshot semantics).
 	void TableRollbackToSnapshot(int64_t snapshot_id);
 	//! Detach main without removing historical snapshots or enumerating their files.
 	void TableReplaceContents(IcebergTableMetadata &metadata);
+	//! Create or replace the branch or tag 'ref_name' in 'metadata' and at commit. As in Iceberg's UpdateRequirements,
+	//! the commit asserts that the ref still points where this transaction first saw it.
+	void TableSetRef(IcebergTableMetadata &metadata, const string &ref_name, rest_api_objects::SnapshotReference ref);
+	void TableRemoveRef(IcebergTableMetadata &metadata, const string &ref_name);
+	//! Make 'branch' the branch the data changes of this transaction commit to, as Spark's writes to 't.branch_x'.
+	//! Points 'metadata', the transaction's table metadata, at the branch, so the changes build on its snapshot.
+	void SetWriteBranch(IcebergTableMetadata &metadata, const string &branch);
+	//! As Spark's CREATE BRANCH on a table without snapshots: commits an empty append that only 'branch' points at.
+	//! 'ref' holds the branch's retention; the commit sets its snapshot id.
+	void CreateBranchWithEmptySnapshot(ClientContext &context, IcebergTableMetadata &metadata, const string &branch,
+	                                   rest_api_objects::SnapshotReference ref);
 
 private:
 	//! 'manifest_list': the manifest list of the table's snapshot, when the caller has read it
@@ -84,6 +98,10 @@ private:
 	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
 	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
+	//! Checks that the ref can change in this transaction and asserts its first seen state at commit
+	void PrepareRefChange(const IcebergTableMetadata &metadata, const string &ref_name);
+	//! Asserts at commit that the ref still points where this transaction first saw it
+	void AssertRefUnchanged(const IcebergTableMetadata &metadata, const string &ref_name);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
 	void AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
 	                       IcebergManifestDeletes &&altered_manifests, bool merge_action);
@@ -141,6 +159,16 @@ public:
 	bool has_assert_create = false;
 	//! Whether this transaction rolls main back (TableRollbackToSnapshot)
 	bool rolls_back = false;
+	//! Whether this transaction points main at another snapshot (TableSetRef)
+	bool sets_main_ref = false;
+	//! Whether this transaction creates, replaces or drops a branch or tag (TableSetRef, TableRemoveRef)
+	bool changes_refs = false;
+	//! Refs the commit asserts the state of, once each
+	unordered_set<string> asserted_refs;
+	//! The branch the data changes of this transaction commit to (SetWriteBranch)
+	string write_branch = IcebergConstants::MainBranch;
+	//! The ref the commit creates for write_branch, when this transaction creates it with its first snapshot
+	optional<rest_api_objects::SnapshotReference> new_write_branch_ref;
 	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
 	bool has_maintenance_rewrite = false;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.

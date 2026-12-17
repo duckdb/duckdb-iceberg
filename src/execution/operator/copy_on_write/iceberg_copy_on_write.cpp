@@ -267,7 +267,7 @@ unique_ptr<LogicalOperator> BindKeepScan(Binder &binder, IcebergTableSchemaVersi
 	auto select = make_uniq<SelectNode>();
 	select->select_list.push_back(make_uniq<StarExpression>());
 	auto table_ref = make_uniq<BaseTableRef>();
-	table_ref->SetQualifiedName(table.ParentSchema().GetQualifiedName(table.name));
+	table_ref->SetQualifiedName(table.GetLookupName());
 	select->from_table = std::move(table_ref);
 
 	auto bound = binder.Bind(*select);

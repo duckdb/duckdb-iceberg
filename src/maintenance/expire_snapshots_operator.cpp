@@ -99,12 +99,17 @@ ExpireSnapshotsPlan ExecuteSnapshotExpiration(ClientContext &context, const Expi
 	auto plan = PlanSnapshotExpiration(visible_table.GetMetadata(), input, now);
 	ValidateGCEnabled(visible_table.GetMetadata());
 
-	if (plan.to_expire.empty()) {
+	if (plan.to_expire.empty() && plan.expired_refs.empty()) {
 		return plan;
 	}
 
 	ApplyTableUpdate(context, guard, visible_table, transaction, [&](IcebergTable &table) {
 		auto &transaction_data = table.GetOrCreateTransactionData(transaction);
+		//! As Iceberg's RemoveSnapshots, the expired refs are removed before their snapshots
+		transaction_data.TableExpireRefs(table.GetMetadataMutable(), plan.expired_refs);
+		if (plan.to_expire.empty()) {
+			return;
+		}
 		transaction_data.TableRemoveSnapshots(plan.to_expire, input.clean_expired_files);
 		//! Mirror the staged update so another call in this transaction replans
 		//! from the remaining snapshots.

@@ -114,6 +114,13 @@ public:
 	static string GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,
 	                              const IcebergOptions &options);
 	optional_ptr<const IcebergSnapshot> GetLatestSnapshot() const;
+	//! The branch or tag named 'ref_name', if the metadata has it
+	optional_ptr<const rest_api_objects::SnapshotReference> FindRef(const string &ref_name) const;
+	//! The snapshot a branch or tag points at. Throws if there is no such ref. 'main' without a ref is the current
+	//! snapshot, as in metadata written before refs existed, or none for a table without snapshots.
+	optional_ptr<const IcebergSnapshot> GetRefSnapshot(const string &ref_name) const;
+	//! Whether 'ancestor_id' is 'snapshot_id' or one of its ancestors
+	bool IsAncestorOf(int64_t ancestor_id, int64_t snapshot_id) const;
 	const IcebergTableSchema &GetLatestSchema() const;
 	bool HasPartitionSpec() const;
 	const IcebergPartitionSpec &GetLatestPartitionSpec() const;

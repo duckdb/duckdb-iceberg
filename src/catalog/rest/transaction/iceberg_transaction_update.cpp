@@ -1,4 +1,5 @@
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
+#include "common/iceberg_constants.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 
 namespace duckdb {
@@ -24,6 +25,22 @@ IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeTable(ClientContext 
 	result.GetMetadata().RequireWritableVersion(max_version);
 	transaction.SetLatestTableState(table_id, IcebergTableStatus::ALIVE);
 	return result;
+}
+
+IcebergTable &IcebergTransactionAlterUpdate::GetOrInitializeWriteTable(ClientContext &context,
+                                                                       const IcebergTableSchemaVersion &entry,
+                                                                       int32_t max_version) {
+	entry.VerifyWriteTarget();
+	auto &table = GetOrInitializeTable(context, entry.table_info, max_version);
+	string branch = entry.selector && entry.selector->IsBranch() ? entry.selector->value : IcebergConstants::MainBranch;
+	if (branch == IcebergConstants::MainBranch && !table.transaction_data) {
+		return table;
+	}
+	auto &transaction_data = table.GetOrCreateTransactionData(transaction);
+	if (transaction_data.write_branch != branch) {
+		transaction_data.SetWriteBranch(table.GetMetadataMutable(), branch);
+	}
+	return table;
 }
 
 bool IcebergTransactionAlterUpdate::HasUpdates() const {

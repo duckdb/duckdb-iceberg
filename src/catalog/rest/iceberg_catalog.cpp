@@ -6,6 +6,8 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 
@@ -15,6 +17,7 @@
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
+#include "common/iceberg_constants.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
 #include "catalog/rest/api/api_utils.hpp"
@@ -54,6 +57,56 @@ optional_ptr<SchemaCatalogEntry> IcebergCatalog::LookupSchema(CatalogTransaction
 	}
 
 	return reinterpret_cast<SchemaCatalogEntry *>(entry.get());
+}
+
+//! The same lookup as Catalog::TryLookupEntryInternal
+CatalogEntryLookup IcebergCatalog::LookupEntryInSchema(CatalogTransaction transaction,
+                                                       const EntryLookupInfo &lookup_info) {
+	auto &full_path = lookup_info.GetQualifiedName().Path();
+	vector<Identifier> schema_path(full_path.begin(), full_path.end() - 1);
+	auto schema_lookup = EntryLookupInfo::SchemaLookup(lookup_info, std::move(schema_path));
+	auto schema_entry = LookupSchema(transaction, schema_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!schema_entry) {
+		return {nullptr, nullptr, ErrorData()};
+	}
+	return {schema_entry, schema_entry->LookupEntry(transaction, lookup_info), ErrorData()};
+}
+
+CatalogEntryLookup IcebergCatalog::TryLookupEntryInternal(CatalogTransaction transaction,
+                                                          const EntryLookupInfo &lookup_info) {
+	auto result = LookupEntryInSchema(transaction, lookup_info);
+	auto &path = lookup_info.GetQualifiedName().Path();
+	//! As in Spark, a selector only applies when the name isn't a table itself
+	if (result.entry || lookup_info.GetCatalogType() != CatalogType::TABLE_ENTRY || path.size() < 3) {
+		return result;
+	}
+	auto selector = IcebergTableSelector::Parse(path.back().GetIdentifierName());
+	if (!selector) {
+		return result;
+	}
+	//! The table without the selector: 'catalog.ns.t.branch_x' names table 'catalog.ns.t'. With the search path,
+	//! 't.branch_x' arrives as 'catalog.t.branch_x' and names table 't' of a schema on the search path.
+	vector<QualifiedName> table_names;
+	table_names.push_back(QualifiedName::FromPath(vector<Identifier>(path.begin(), path.end() - 1)));
+	if (path.size() == 3 && path[0] == GetName()) {
+		auto &search_path = *ClientData::Get(transaction.GetContext()).catalog_search_path;
+		for (auto &schema_name : search_path.GetSchemasForCatalog(path[0])) {
+			table_names.push_back(QualifiedName(path[0], schema_name, path[1]));
+		}
+	}
+	//! Without the time travel clause, which the scan of the selector entry rejects. EntryLookupInfo(parent, nullptr)
+	//! would keep the parent's clause.
+	for (auto &table_name : table_names) {
+		EntryLookupInfo table_lookup(lookup_info.GetCatalogType(), table_name, nullptr, lookup_info.GetErrorContext());
+		auto table_result = LookupEntryInSchema(transaction, table_lookup);
+		if (!table_result.entry || table_result.entry->type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
+		auto &table = table_result.entry->Cast<IcebergTableSchemaVersion>();
+		table_result.entry = table.table_info.GetSelectorEntry(*selector);
+		return table_result;
+	}
+	return result;
 }
 
 optional<Identifier> IcebergCatalog::GetDefaultSchema() const {

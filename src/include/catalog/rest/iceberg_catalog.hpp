@@ -125,6 +125,11 @@ public:
 	optional<Identifier> default_schema;
 
 private:
+	//! Resolves Spark's branch and tag selectors: 'ns.t.branch_x' and 'ns.t.tag_x' name ref x of table 'ns.t'
+	CatalogEntryLookup TryLookupEntryInternal(CatalogTransaction transaction,
+	                                          const EntryLookupInfo &lookup_info) override;
+	CatalogEntryLookup LookupEntryInSchema(CatalogTransaction transaction, const EntryLookupInfo &lookup_info);
+
 	//! Original client selector, used for ATTACH OR REPLACE comparisons.
 	const string attach_path;
 	//! Normalized attach options (after core stripping) used to detect a conflicting ATTACH OR REPLACE

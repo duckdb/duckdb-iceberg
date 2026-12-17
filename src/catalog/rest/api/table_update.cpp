@@ -82,8 +82,9 @@ void AssertCurrentSchemaIdRequirement::CreateRequirement(DatabaseInstance &db, C
 	req.assert_current_schema_id->current_schema_id = current_schema_id;
 }
 
-AssertRefSnapshotId::AssertRefSnapshotId(optional<int64_t> snapshot_id)
-    : IcebergTableRequirement(IcebergTableRequirementType::ASSERT_REF_SNAPSHOT_ID), snapshot_id(snapshot_id) {
+AssertRefSnapshotId::AssertRefSnapshotId(optional<int64_t> snapshot_id, string ref_name_p)
+    : IcebergTableRequirement(IcebergTableRequirementType::ASSERT_REF_SNAPSHOT_ID), snapshot_id(snapshot_id),
+      ref_name(std::move(ref_name_p)) {
 }
 
 void AssertRefSnapshotId::CreateRequirement(DatabaseInstance &db, ClientContext &context,
@@ -92,7 +93,7 @@ void AssertRefSnapshotId::CreateRequirement(DatabaseInstance &db, ClientContext 
 	auto &req = commit_state.table_change.requirements.back();
 	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
 	req.assert_ref_snapshot_id->type = "assert-ref-snapshot-id";
-	req.assert_ref_snapshot_id->ref = "main";
+	req.assert_ref_snapshot_id->ref = ref_name;
 	req.assert_ref_snapshot_id->snapshot_id = snapshot_id;
 }
 
@@ -312,6 +313,11 @@ SetSnapshotRef::SetSnapshotRef(int64_t snapshot_id_p, string ref_name_p)
       ref_name(std::move(ref_name_p)) {
 }
 
+SetSnapshotRef::SetSnapshotRef(string ref_name_p, rest_api_objects::SnapshotReference ref_p)
+    : IcebergTableUpdate(IcebergTableUpdateType::SET_SNAPSHOT_REF), snapshot_id(ref_p.snapshot_id),
+      ref_name(std::move(ref_name_p)), ref(std::move(ref_p)) {
+}
+
 void SetSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                   IcebergCommitState &commit_state) const {
 	(void)db;
@@ -322,7 +328,11 @@ void SetSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
 	req.set_snapshot_ref_update->base_update.action = "set-snapshot-ref";
 	req.set_snapshot_ref_update->ref_name = ref_name;
 	auto &snapshot_reference = req.set_snapshot_ref_update->snapshot_reference;
-	snapshot_reference.type = "branch";
+	if (ref) {
+		snapshot_reference = ref->Copy();
+		return;
+	}
+	snapshot_reference.type = IcebergConstants::RefTypeBranch;
 	auto &refs = commit_state.GetTableMetadata().refs;
 	if (refs) {
 		auto entry = refs->additional_properties.find(ref_name);

@@ -26,6 +26,7 @@
 #include "common/iceberg_default.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 class OAuth2Authorization;
@@ -76,7 +77,7 @@ TableFunction IcebergTableSchemaVersion::GetScanFunction(ClientContext &context,
 
 	// The pinned metadata object's current snapshot is the transaction-visible head. Only an explicit AT clause
 	// selects a different snapshot.
-	auto snapshot_lookup = IcebergSnapshotLookup::FromAtClause(lookup.GetAtClause());
+	auto snapshot_lookup = GetSnapshotLookup(lookup.GetAtClause());
 
 	IcebergSnapshotScanInfo snapshot_info;
 	snapshot_info = metadata.GetSnapshot(snapshot_lookup);
@@ -116,6 +117,60 @@ TableFunction IcebergTableSchemaVersion::GetScanFunction(ClientContext &context,
 	auto &ic_file_list = file_bind_data.file_list->Cast<IcebergMultiFileList>();
 	ic_file_list.SetTable(*this);
 	return iceberg_scan_function;
+}
+
+IcebergSnapshotLookup IcebergTableSchemaVersion::GetSnapshotLookup(optional_ptr<BoundAtClause> at) const {
+	//! The branch the data changes of this transaction go to, which its table metadata points at instead of main
+	auto &transaction_data = table_info.transaction_data;
+	auto write_branch = transaction_data ? transaction_data->write_branch : string(IcebergConstants::MainBranch);
+	if (!ref_lookup) {
+		auto lookup = IcebergSnapshotLookup::FromAtClause(at);
+		if (lookup.IsLatest() && write_branch != IcebergConstants::MainBranch) {
+			throw InvalidInputException(
+			    "Cannot read the main branch of table \"%s\" after writing to branch %s in the same transaction",
+			    table_info.name, write_branch);
+		}
+		return lookup;
+	}
+	if (at) {
+		//! Spark's errors for a selector combined with time travel
+		if (selector->IsBranch()) {
+			throw InvalidInputException("Can't time travel in branch");
+		}
+		throw InvalidInputException("Can't time travel using selector and AT clause at the same time");
+	}
+	//! The branch, with the changes of this transaction
+	if (selector->IsBranch() && transaction_data && selector->value == write_branch) {
+		return IcebergSnapshotLookup::FromLatest();
+	}
+	return *ref_lookup;
+}
+
+QualifiedName IcebergTableSchemaVersion::GetLookupName() const {
+	auto qualified_name = ParentSchema().GetQualifiedName(name);
+	if (!ref_lookup) {
+		return qualified_name;
+	}
+	auto path = qualified_name.Path();
+	path.emplace_back(selector->ToString());
+	return QualifiedName::FromPath(std::move(path));
+}
+
+void IcebergTableSchemaVersion::VerifyWriteTarget() const {
+	if (!ref_lookup) {
+		return;
+	}
+	if (selector->IsBranch() || selector->type == IcebergTableSelectorType::TAG) {
+		auto ref = table_info.GetMetadata().FindRef(selector->value);
+		if (ref && ref->type == IcebergConstants::RefTypeTag) {
+			throw InvalidInputException("%s is a tag, not a branch. Tags cannot be targets for producing snapshots",
+			                            selector->value);
+		}
+	}
+	if (!selector->IsBranch()) {
+		throw InvalidInputException("Cannot write to \"%s.%s\": only a branch can be written", name,
+		                            selector->ToString());
+	}
 }
 
 TableFunction IcebergTableSchemaVersion::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {

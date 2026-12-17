@@ -227,7 +227,9 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	}
 	EntryLookupInfo scan_lookup(CatalogType::TABLE_ENTRY, qualified_name, at_clause.get(), QueryErrorContext());
 	unique_ptr<FunctionData> bind_data;
-	auto rebound = schema_entry->second->GetScanFunction(context, bind_data, scan_lookup);
+	//! A scan with the transaction's changes reads the branch they go to
+	auto &scan_entry = has_transaction_data ? table.GetWriteEntry() : *schema_entry->second;
+	auto rebound = scan_entry.GetScanFunction(context, bind_data, scan_lookup);
 	if (!bind_data || !rebound.function_info) {
 		ThrowCannotCopyScan(qualified_name, "the table could not be rebound");
 	}

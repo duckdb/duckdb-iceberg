@@ -14,6 +14,7 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 
@@ -156,9 +157,9 @@ void IcebergTransactionData::VerifySnapshotExpirationAllowed() const {
 	if (HasTableUpdate(updates, IcebergTableUpdateType::ADD_SNAPSHOT)) {
 		throw TransactionException("Snapshot expiration cannot follow data changes in the same transaction");
 	}
-	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_SNAPSHOT_REF)) {
-		throw TransactionException(
-		    "Snapshot expiration cannot be combined with snapshot rollback in the same transaction");
+	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_SNAPSHOT_REF) || changes_refs) {
+		throw TransactionException("Snapshot expiration cannot be combined with snapshot rollback or branch and tag "
+		                           "changes in the same transaction");
 	}
 	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_PROPERTIES) ||
 	    HasTableUpdate(updates, IcebergTableUpdateType::REMOVE_PROPERTIES)) {
@@ -198,6 +199,10 @@ void IcebergTransactionData::VerifyMergeDeletesComplete() const {
 
 bool IcebergTransactionData::SupportsAppendRetry() const {
 	if (!requirements.empty()) {
+		return false;
+	}
+	//! A retry reloads the table, which points it at main again
+	if (write_branch != IcebergConstants::MainBranch) {
 		return false;
 	}
 	//! A MERGE that only inserts commits a plain append, but its WHEN NOT MATCHED rows were chosen against the
@@ -300,7 +305,7 @@ void IcebergTransactionData::AddPendingDeleteManifests(IcebergAddSnapshot &add_s
 
 void IcebergTransactionData::VerifyCanAddSnapshot() const {
 	VerifyNoSnapshotExpiration(updates, "Data changes");
-	if (rolls_back) {
+	if (rolls_back || sets_main_ref) {
 		throw InvalidInputException("Cannot change table \"%s\" after rolling it back in the same transaction",
 		                            table_info.name);
 	}
@@ -485,11 +490,11 @@ void IcebergTransactionData::TableReplaceContents(IcebergTableMetadata &metadata
 	assert_schema_id = true;
 	metadata.current_snapshot_id.reset();
 	if (metadata.refs) {
-		metadata.refs->additional_properties.erase("main");
+		metadata.refs->additional_properties.erase(IcebergConstants::MainBranch);
 	}
 	existing_manifest_list.clear();
 	base_snapshot_id.reset();
-	updates.push_back(make_uniq<RemoveSnapshotRef>("main"));
+	updates.push_back(make_uniq<RemoveSnapshotRef>(IcebergConstants::MainBranch));
 }
 
 void IcebergTransactionData::TableSetProperties(const case_insensitive_map_t<string> &properties) {
@@ -526,39 +531,33 @@ void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapsho
 		}
 	}
 	updates.push_back(make_uniq<RemoveSnapshots>(snapshot_ids));
-	//! The standard requirement detects changes to main, but cannot detect a
-	//! concurrently created ref or retention-only policy changes.
+	//! The plan depends on where the refs point. This cannot detect a concurrently created ref or retention-only
+	//! policy changes.
 	const auto &metadata = table_info.GetMetadata();
-	requirements.push_back(make_uniq<AssertRefSnapshotId>(metadata.current_snapshot_id));
+	AssertRefUnchanged(metadata, IcebergConstants::MainBranch);
+	if (metadata.refs) {
+		for (auto &entry : metadata.refs->additional_properties) {
+			AssertRefUnchanged(metadata, entry.first);
+		}
+	}
+}
+
+void IcebergTransactionData::TableExpireRefs(IcebergTableMetadata &metadata, const vector<string> &ref_names) {
+	for (auto &ref_name : ref_names) {
+		AssertRefUnchanged(metadata, ref_name);
+		updates.push_back(make_uniq<RemoveSnapshotRef>(ref_name));
+		metadata.refs->additional_properties.erase(ref_name);
+	}
 }
 
 void IcebergTransactionData::TableSetLocation() {
 	updates.push_back(make_uniq<SetLocation>(table_info.GetMetadata().location));
 }
 
-static bool IsAncestorOfCurrentSnapshot(const IcebergTableMetadata &metadata, int64_t target_snapshot_id,
-                                        int64_t current_snapshot_id) {
-	if (target_snapshot_id == current_snapshot_id) {
-		return true;
-	}
-	optional_ptr<const IcebergSnapshot> cursor = metadata.FindSnapshotByIdInternal(current_snapshot_id);
-	while (cursor) {
-		if (!cursor->parent_snapshot_id) {
-			return false;
-		}
-		auto parent_id = *cursor->parent_snapshot_id;
-		if (parent_id == target_snapshot_id) {
-			return true;
-		}
-		cursor = metadata.FindSnapshotByIdInternal(parent_id);
-	}
-	return false;
-}
-
 void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 	VerifyNoSnapshotExpiration(updates, "Snapshot rollback");
 	//! The commit points main at the last snapshot the transaction adds, which would undo the rollback
-	if (!alters.empty() || rolls_back) {
+	if (!alters.empty() || rolls_back || sets_main_ref || write_branch != IcebergConstants::MainBranch) {
 		throw InvalidInputException("Cannot roll back table \"%s\": it was already changed in this transaction",
 		                            table_info.name);
 	}
@@ -573,7 +572,7 @@ void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 		throw InvalidInputException("Cannot roll back table with no current snapshot");
 	}
 	auto current_snapshot_id = current->snapshot_id;
-	if (!IsAncestorOfCurrentSnapshot(metadata, snapshot_id, current_snapshot_id)) {
+	if (!metadata.IsAncestorOf(snapshot_id, current_snapshot_id)) {
 		throw InvalidInputException("Cannot roll back to snapshot, not an ancestor of the current state: %lld",
 		                            snapshot_id);
 	}
@@ -585,6 +584,107 @@ void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 
 	// Iceberg intentionally does not roll current-schema-id back with the snapshot;
 	// schema evolution stays forward-only. See https://github.com/apache/iceberg/issues/5591
+}
+
+void IcebergTransactionData::PrepareRefChange(const IcebergTableMetadata &metadata, const string &ref_name) {
+	VerifyNoSnapshotExpiration(updates, "Branch and tag changes");
+	//! The transaction's metadata points at the written branch instead of main
+	if (write_branch != IcebergConstants::MainBranch) {
+		throw InvalidInputException(
+		    "Cannot change the branches and tags of table \"%s\" after writing to branch %s in the same transaction",
+		    table_info.name, write_branch);
+	}
+	if (ref_name == IcebergConstants::MainBranch) {
+		//! The commit points main at the last snapshot the transaction adds, which would undo the change
+		if (!alters.empty() || rolls_back) {
+			throw InvalidInputException(
+			    "Cannot change the main branch of table \"%s\": it was already changed in this transaction",
+			    table_info.name);
+		}
+		sets_main_ref = true;
+	}
+	changes_refs = true;
+	AssertRefUnchanged(metadata, ref_name);
+}
+
+void IcebergTransactionData::AssertRefUnchanged(const IcebergTableMetadata &metadata, const string &ref_name) {
+	if (!asserted_refs.insert(ref_name).second) {
+		return;
+	}
+	optional<int64_t> snapshot_id;
+	auto ref = metadata.FindRef(ref_name);
+	if (ref) {
+		snapshot_id = ref->snapshot_id;
+	} else if (ref_name == IcebergConstants::MainBranch && !metadata.refs && metadata.current_snapshot_id) {
+		snapshot_id = *metadata.current_snapshot_id;
+	}
+	requirements.push_back(make_uniq<AssertRefSnapshotId>(snapshot_id, ref_name));
+}
+
+void IcebergTransactionData::TableSetRef(IcebergTableMetadata &metadata, const string &ref_name,
+                                         rest_api_objects::SnapshotReference ref) {
+	PrepareRefChange(metadata, ref_name);
+	if (ref_name == IcebergConstants::MainBranch) {
+		metadata.current_snapshot_id = ref.snapshot_id;
+	}
+	if (!metadata.refs) {
+		metadata.refs.emplace();
+	}
+	updates.push_back(make_uniq<SetSnapshotRef>(ref_name, ref.Copy()));
+	metadata.refs->additional_properties[ref_name] = std::move(ref);
+}
+
+void IcebergTransactionData::TableRemoveRef(IcebergTableMetadata &metadata, const string &ref_name) {
+	if (ref_name == IcebergConstants::MainBranch) {
+		throw InternalException("The main branch can't be removed");
+	}
+	PrepareRefChange(metadata, ref_name);
+	updates.push_back(make_uniq<RemoveSnapshotRef>(ref_name));
+	metadata.refs->additional_properties.erase(ref_name);
+}
+
+void IcebergTransactionData::SetWriteBranch(IcebergTableMetadata &metadata, const string &branch) {
+	if (branch == write_branch) {
+		return;
+	}
+	//! One commit moves one branch of a table: the changes build on each other
+	if (write_branch != IcebergConstants::MainBranch || !alters.empty()) {
+		throw InvalidInputException(
+		    "Cannot write to branch %s of table \"%s\": branch %s was already changed in this transaction", branch,
+		    table_info.name, write_branch);
+	}
+	if (rolls_back || sets_main_ref) {
+		throw InvalidInputException(
+		    "Cannot write to branch %s of table \"%s\" after moving its main branch in the same transaction", branch,
+		    table_info.name);
+	}
+	VerifyNoSnapshotExpiration(updates, "Data changes");
+	auto ref = metadata.FindRef(branch);
+	if (!ref) {
+		throw InvalidInputException("Cannot use branch (does not exist): %s", branch);
+	}
+	if (ref->type != IcebergConstants::RefTypeBranch) {
+		throw InvalidInputException("%s is a tag, not a branch. Tags cannot be targets for producing snapshots",
+		                            branch);
+	}
+	metadata.current_snapshot_id = ref->snapshot_id;
+	write_branch = branch;
+}
+
+void IcebergTransactionData::CreateBranchWithEmptySnapshot(ClientContext &context, IcebergTableMetadata &metadata,
+                                                           const string &branch,
+                                                           rest_api_objects::SnapshotReference ref) {
+	D_ASSERT(!metadata.current_snapshot_id && !metadata.FindRef(branch));
+	//! Asserts that the branch does not exist yet
+	PrepareRefChange(metadata, branch);
+	if (!alters.empty()) {
+		throw InvalidInputException(
+		    "Cannot create branch %s of table \"%s\": the table was already changed in this transaction", branch,
+		    table_info.name);
+	}
+	write_branch = branch;
+	new_write_branch_ref = std::move(ref);
+	AddSnapshot(context, IcebergSnapshotOperationType::APPEND, {}, IcebergManifestDeletes(), false);
 }
 
 } // namespace duckdb

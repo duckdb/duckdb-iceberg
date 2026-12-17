@@ -1,0 +1,193 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/read_refs.test
+# description: Reading branches and tags by name: AT (VERSION => 'name') and Spark's 't.branch_x' / 't.tag_x'
+# group: [refs]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.read_refs;
+
+statement ok
+CREATE TABLE my_datalake.default.read_refs (i INTEGER);
+
+# 'main' of a table without snapshots is empty
+query I
+SELECT count(*) FROM my_datalake.default.read_refs.branch_main;
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.read_refs VALUES (1);
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.read_refs', 'audit');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_refs', 'v1');
+
+statement ok
+SET VARIABLE first = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_refs') WHERE name = 'v1');
+
+statement ok
+ALTER TABLE my_datalake.default.read_refs ADD COLUMN j INTEGER;
+
+statement ok
+INSERT INTO my_datalake.default.read_refs VALUES (2, 20);
+
+query II
+FROM my_datalake.default.read_refs ORDER BY i;
+----
+1	NULL
+2	20
+
+# A branch is read with the table schema, a tag with the schema of its snapshot (Iceberg's SnapshotUtil.schemaFor)
+query II
+FROM my_datalake.default.read_refs AT (VERSION => 'audit');
+----
+1	NULL
+
+query I
+FROM my_datalake.default.read_refs AT (VERSION => 'v1');
+----
+1
+
+query II
+FROM my_datalake.default.read_refs.branch_audit;
+----
+1	NULL
+
+query I
+FROM my_datalake.default.read_refs.tag_v1;
+----
+1
+
+query II
+FROM my_datalake.default.read_refs.branch_main ORDER BY i;
+----
+1	NULL
+2	20
+
+query II
+FROM my_datalake.default.read_refs AT (VERSION => 'main') ORDER BY i;
+----
+1	NULL
+2	20
+
+# A number is a snapshot id, also as a string and in a tag selector (which reads VERSION AS OF 'x')
+query I
+FROM my_datalake.default.read_refs AT (VERSION => getvariable('first')::VARCHAR);
+----
+1
+
+statement ok
+SET VARIABLE tag_selector = 'tag_' || getvariable('first');
+
+query I
+SELECT count(*) FROM query('FROM my_datalake.default.read_refs.' || getvariable('tag_selector'));
+----
+1
+
+# A branch selector reads a tag too, as Spark loads 't.branch_x' with table.snapshot(x), with the tag's schema
+query I
+FROM my_datalake.default.read_refs.branch_v1;
+----
+1
+
+statement error
+FROM my_datalake.default.read_refs AT (VERSION => 'missing');
+----
+Cannot find matching snapshot ID or reference name for version missing
+
+statement error
+FROM my_datalake.default.read_refs.branch_missing;
+----
+Cannot use branch (does not exist): missing
+
+statement error
+FROM my_datalake.default.read_refs.tag_missing;
+----
+Cannot find matching snapshot ID or reference name for version missing
+
+statement error
+FROM my_datalake.default.read_refs.branch_audit AT (VERSION => 'v1');
+----
+Can't time travel in branch
+
+statement error
+FROM my_datalake.default.read_refs.tag_v1 AT (VERSION => 'v1');
+----
+Can't time travel using selector and AT clause at the same time
+
+# As Spark, the selector and AT clause conflict before the AT version resolves
+statement error
+FROM my_datalake.default.read_refs.branch_audit AT (VERSION => 1);
+----
+Can't time travel in branch
+
+statement error
+FROM my_datalake.default.read_refs.tag_v1 AT (VERSION => 1);
+----
+Can't time travel using selector and AT clause at the same time
+
+# A name that isn't a selector stays an unknown table
+statement error
+FROM my_datalake.default.read_refs.other;
+----
+does not exist
+
+# The selectors also resolve against the search path
+statement ok
+USE my_datalake.default;
+
+query II
+FROM read_refs.branch_audit;
+----
+1	NULL
+
+statement ok
+USE memory;
+
+# Tags can't be written
+statement error
+INSERT INTO my_datalake.default.read_refs.tag_v1 VALUES (3);
+----
+v1 is a tag, not a branch. Tags cannot be targets for producing snapshots
+
+statement error
+INSERT INTO my_datalake.default.read_refs.branch_v1 VALUES (3);
+----
+v1 is a tag, not a branch. Tags cannot be targets for producing snapshots
+
+statement error
+DELETE FROM my_datalake.default.read_refs.tag_v1;
+----
+v1 is a tag, not a branch. Tags cannot be targets for producing snapshots
+
+# Connections binding selectors of one table at once share its selector entries
+foreach b c1 c2 c3 c4 c5 c6 c7 c8
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.read_refs', '{b}');
+
+endloop
+
+concurrentloop i 1 9
+
+query I
+SELECT count(*) > 0 FROM my_datalake.default.read_refs.branch_c{i};
+----
+true
+
+query I
+FROM my_datalake.default.read_refs.tag_v1;
+----
+1
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.read_refs;

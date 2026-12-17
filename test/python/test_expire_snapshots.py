@@ -189,15 +189,15 @@ class TestExpireSnapshots:
             test.statement_ok("ROLLBACK")
 
     @JAVA_FIXTURE_ONLY
-    def test_non_main_refs_report_first_name_without_staging(
+    def test_non_main_refs_without_expired_snapshots_stage_nothing(
         self,
         registered_metadata_table,
         duckdb_runner,
     ):
         def add_non_main_refs(metadata):
             current_id = metadata["current-snapshot-id"]
-            metadata["refs"]["zeta"] = {"snapshot-id": current_id, "type": "branch"}
-            metadata["refs"]["alpha"] = {"snapshot-id": current_id, "type": "tag"}
+            metadata["refs"]["zeta"] = {"snapshot-id": current_id, "type": "branch", "min-snapshots-to-keep": 2}
+            metadata["refs"]["alpha"] = {"snapshot-id": current_id, "type": "tag", "max-ref-age-ms": 86400000}
 
         _, table_name = registered_metadata_table(
             "default.expire_snapshots_non_main_noop_source",
@@ -210,14 +210,15 @@ class TestExpireSnapshots:
             test.statement_ok("CALL enable_logging('Iceberg')")
             test.statement_ok("CALL truncate_duckdb_logs()")
             test.statement_ok("BEGIN")
-            test.statement_error(
-                _expire_query(table_name, "retain_last => 10"),
-                'found unsupported snapshot reference "alpha"',
-            )
-            # DuckDB aborts an explicit transaction after a statement error.
-            # Rolling it back must not reveal a staged metadata mutation or POST.
-            test.statement_ok("ROLLBACK")
+            # The branch and tag retain the only snapshot and are within their max-ref-age-ms
+            test.query("II", _expire_query(table_name, "retain_last => 10"), [(0, 1)])
+            test.statement_ok("COMMIT")
             test.query("I", f"SELECT count(*) FROM iceberg_snapshots({table_name})", [(1,)])
+            test.query(
+                "T",
+                f"SELECT name FROM iceberg_refs({table_name}) ORDER BY name",
+                [("alpha",), ("main",), ("zeta",)],
+            )
             test.query(
                 "I",
                 """

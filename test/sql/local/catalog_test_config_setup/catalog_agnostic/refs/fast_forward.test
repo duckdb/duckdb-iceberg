@@ -1,0 +1,101 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/fast_forward.test
+# description: iceberg_fast_forward, as Spark's fast_forward procedure
+# group: [refs]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fast_forward;
+
+statement ok
+CREATE TABLE my_datalake.default.fast_forward (i INTEGER);
+
+statement ok
+INSERT INTO my_datalake.default.fast_forward VALUES (1);
+
+statement ok
+SET VARIABLE first = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.fast_forward'));
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.fast_forward', 'behind');
+
+statement ok
+INSERT INTO my_datalake.default.fast_forward VALUES (2);
+
+statement ok
+SET VARIABLE second = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.fast_forward') WHERE name = 'main');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.fast_forward', 'v2');
+
+query III
+SELECT branch_updated, previous_ref = getvariable('first'), updated_ref = getvariable('second')
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'behind', 'main');
+----
+behind	true	true
+
+query I
+FROM my_datalake.default.fast_forward.branch_behind ORDER BY i;
+----
+1
+2
+
+# At the same snapshot nothing changes
+query III
+SELECT branch_updated, previous_ref = getvariable('second'), updated_ref = getvariable('second')
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'behind', 'v2');
+----
+behind	true	true
+
+# A missing branch is created where the other ref points
+query III
+SELECT branch_updated, previous_ref, updated_ref = getvariable('second')
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'new', 'v2');
+----
+new	NULL	true
+
+query II
+SELECT type, snapshot_id = getvariable('second') FROM iceberg_refs('my_datalake.default.fast_forward')
+WHERE name = 'new';
+----
+BRANCH	true
+
+# Main can move back to an older snapshot only with iceberg_replace_branch: fast-forwarding needs an ancestor
+statement ok
+FROM iceberg_create_branch('my_datalake.default.fast_forward', 'old', snapshot_id := getvariable('first'));
+
+statement error
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'main', 'old');
+----
+Cannot fast-forward: main is not an ancestor of old
+
+statement error
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'v2', 'main');
+----
+Ref v2 is a tag not a branch
+
+statement error
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'main', 'missing');
+----
+Ref does not exist: missing
+
+# Fast-forwarding keeps the branch's retention settings
+statement ok
+FROM iceberg_replace_branch('my_datalake.default.fast_forward', 'old', snapshot_id := getvariable('first'),
+	max_reference_age_in_ms := 86400000);
+
+statement ok
+FROM iceberg_fast_forward('my_datalake.default.fast_forward', 'old', 'main');
+
+query II
+SELECT snapshot_id = getvariable('second'), max_reference_age_in_ms FROM iceberg_refs('my_datalake.default.fast_forward')
+WHERE name = 'old';
+----
+true	86400000
+
+statement ok
+DROP TABLE my_datalake.default.fast_forward;

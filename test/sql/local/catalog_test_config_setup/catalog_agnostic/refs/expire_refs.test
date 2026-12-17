@@ -1,0 +1,181 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/expire_refs.test
+# description: Snapshot expiration follows the branch and tag retention policies, as Iceberg's RemoveSnapshots
+# group: [refs]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.expire_refs;
+
+statement ok
+CREATE TABLE my_datalake.default.expire_refs (i INTEGER);
+
+# s1
+statement ok
+INSERT INTO my_datalake.default.expire_refs VALUES (1);
+
+statement ok
+SET VARIABLE s1 = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.expire_refs'));
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.expire_refs', 'v1');
+
+# A ref whose snapshot is older than its max-ref-age-ms expires with its snapshots
+statement ok
+FROM iceberg_create_branch('my_datalake.default.expire_refs', 'gone', snapshot_id := getvariable('s1'), max_reference_age_in_ms := 1);
+
+# s2
+statement ok
+INSERT INTO my_datalake.default.expire_refs VALUES (2);
+
+statement ok
+SET VARIABLE s2 = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.expire_refs') WHERE name = 'main');
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.expire_refs', 'b');
+
+statement ok
+FROM iceberg_create_branch('my_datalake.default.expire_refs', 'k', min_snapshots_to_keep := 2);
+
+# s3 on b; s5 and s6 on k; s4 on main
+statement ok
+INSERT INTO my_datalake.default.expire_refs.branch_b VALUES (3);
+
+statement ok
+INSERT INTO my_datalake.default.expire_refs.branch_k VALUES (5);
+
+statement ok
+INSERT INTO my_datalake.default.expire_refs.branch_k VALUES (6);
+
+statement ok
+INSERT INTO my_datalake.default.expire_refs VALUES (4);
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.expire_refs', 'short', max_reference_age_in_ms := 1);
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.expire_refs');
+----
+6
+
+# A snapshot a live ref points at cannot be expired explicitly; gone is past its max-ref-age-ms and does not count
+statement error
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', snapshot_ids => [getvariable('s1')]);
+----
+because it is still referenced by refs: v1
+
+# Ref changes and expiration cannot share a transaction
+statement ok
+BEGIN;
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.expire_refs', 'in_tx');
+
+statement error
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', retain_last => 1);
+----
+Snapshot expiration cannot be combined with snapshot rollback or branch and tag changes in the same transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+query II
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', snapshot_ids => [getvariable('s2')]);
+----
+1	5
+
+statement error
+FROM iceberg_create_tag('my_datalake.default.expire_refs', 'in_tx');
+----
+Branch and tag changes
+
+statement ok
+ROLLBACK;
+
+# main keeps s4; b keeps s3; k keeps its two latest snapshots s5 and s6; v1 keeps s1.
+# gone and short are past their max-ref-age-ms, so they are removed. s2 is only an ancestor, so it expires.
+query II
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', older_than => TIMESTAMP '2999-01-01', retain_last => 1);
+----
+1	5
+
+query TT
+SELECT name, type FROM iceberg_refs('my_datalake.default.expire_refs') ORDER BY name;
+----
+b	BRANCH
+k	BRANCH
+main	BRANCH
+v1	TAG
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.expire_refs') WHERE snapshot_id = getvariable('s2');
+----
+0
+
+# Every remaining ref still reads its data
+query I
+FROM my_datalake.default.expire_refs ORDER BY i;
+----
+1
+2
+4
+
+query I
+FROM my_datalake.default.expire_refs.branch_b ORDER BY i;
+----
+1
+2
+3
+
+query I
+FROM my_datalake.default.expire_refs.branch_k ORDER BY i;
+----
+1
+2
+5
+6
+
+query I
+FROM my_datalake.default.expire_refs.tag_v1;
+----
+1
+
+statement error
+FROM my_datalake.default.expire_refs.branch_gone;
+----
+Cannot use branch (does not exist): gone
+
+# Dropping the tag makes its snapshot expirable; expiring twice in a transaction replans from the remaining snapshots
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.expire_refs', 'v1');
+
+statement ok
+BEGIN;
+
+query II
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', snapshot_ids => [getvariable('s1')]);
+----
+1	4
+
+query II
+FROM iceberg_expire_snapshots('my_datalake.default.expire_refs', older_than => TIMESTAMP '2999-01-01', retain_last => 1);
+----
+0	4
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.expire_refs');
+----
+4
+
+statement ok
+DROP TABLE my_datalake.default.expire_refs;
