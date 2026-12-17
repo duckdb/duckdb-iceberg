@@ -4,6 +4,10 @@ This repository contains DuckDB's Apache Iceberg extension. It adds support for 
 
 User-facing documentation is available on the [Iceberg extension page](https://duckdb.org/docs/extensions/iceberg).
 
+For metadata-only migration in either direction, see
+[Iceberg and DuckLake conversion](docs/ducklake_conversion.md), including retained
+history, supported file layouts, conversion failures, and shared-file cleanup.
+
 ## Replacing an Iceberg table
 
 `CREATE OR REPLACE TABLE` updates the existing Iceberg table in one catalog

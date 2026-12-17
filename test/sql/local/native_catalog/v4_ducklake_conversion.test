@@ -1,0 +1,25 @@
+# name: test/sql/local/native_catalog/v4_ducklake_conversion.test
+# description: Reject an Iceberg v4 table before writing DuckLake metadata
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require ducklake
+
+statement ok
+CREATE TABLE my_datalake.default.v4_source (id INT) WITH ('format-version' = 4);
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v4_target.ducklake' AS lake (DATA_PATH '{TEST_DIR}/v4_target_files');
+
+statement error
+CALL iceberg_to_ducklake('my_datalake', 'lake', tables := ['default.v4_source']);
+----
+does not support Iceberg format version 4
+
+query I
+SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot;
+----
+0

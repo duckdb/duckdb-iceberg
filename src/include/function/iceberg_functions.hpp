@@ -46,6 +46,7 @@ private:
 	static TableFunctionSet GetIcebergManifestsFunction();
 	static TableFunctionSet GetIcebergFilesFunction();
 	static TableFunctionSet GetIcebergToDuckLakeFunction();
+	static TableFunctionSet GetDuckLakeToIcebergFunction();
 	static TableFunctionSet GetIcebergTablePropertiesFunctions();
 	static TableFunctionSet SetIcebergTablePropertiesFunctions();
 	static TableFunctionSet RemoveIcebergTablePropertiesFunctions();
