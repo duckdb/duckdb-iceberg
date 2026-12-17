@@ -35,7 +35,7 @@ DELETE FROM my_datalake.conversion.position_seed WHERE id % 2 = 0;
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/position_source.ducklake' AS pos_lake
-(DATA_PATH '{TEMP_DIR_ABSOLUTE}/position_files', DATA_INLINING_ROW_LIMIT 0);
+(DATA_PATH '{TEMP_DIR_ABSOLUTE}/position_é', DATA_INLINING_ROW_LIMIT 0);
 
 query I
 CALL iceberg_to_ducklake('my_datalake', 'pos_lake', tables := ['conversion.position_seed']);
@@ -149,6 +149,20 @@ CALL ducklake_to_iceberg('pos_lake', 'my_datalake', tables := ['conversion.nativ
 
 query II
 SELECT count(*), sum(id) FROM my_datalake.conversion.native_position;
+----
+500	250000
+
+# V2 position-delete manifests can identify the data file by its UTF-8 path bounds alone.
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/native_back.ducklake' AS native_back (DATA_PATH '{TEST_DIR}/native_back_files');
+
+query I
+CALL iceberg_to_ducklake('my_datalake', 'native_back', tables := ['conversion.native_position']);
+----
+1
+
+query II
+SELECT count(*), sum(id) FROM native_back.conversion.native_position;
 ----
 500	250000
 

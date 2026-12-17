@@ -552,14 +552,14 @@ string ReferencedDataFile(const ConversionFile &file) {
 	if (data.referenced_data_file) {
 		return *data.referenced_data_file;
 	}
-	auto lower = data.lower_bounds.find(2147483546);
-	auto upper = data.upper_bounds.find(2147483546);
+	auto lower = data.lower_bounds.find(MultiFileReader::DELETE_FILE_PATH_FIELD_ID);
+	auto upper = data.upper_bounds.find(MultiFileReader::DELETE_FILE_PATH_FIELD_ID);
 	if (lower == data.lower_bounds.end() || upper == data.upper_bounds.end() || lower->second.IsNull() ||
 	    lower->second != upper->second) {
 		throw InvalidInputException("Position delete file '%s' must provably reference exactly one data file",
 		                            data.file_path);
 	}
-	return lower->second.GetValue<string>();
+	return StringValue::Get(lower->second);
 }
 
 static void VerifyParquetFields(Connection &connection, const ConversionTable &table, const IcebergDataFile &data) {

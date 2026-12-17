@@ -9,6 +9,7 @@
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/table_description.hpp"
@@ -242,8 +243,10 @@ static void ReadTableFiles(ClientContext &context, Connection &connection, const
 					break;
 				}
 			}
-			output.lower_bounds[2147483546] = Value::BLOB(*output.referenced_data_file);
-			output.upper_bounds[2147483546] = Value::BLOB(*output.referenced_data_file);
+			output.lower_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] =
+			    Value::BLOB_RAW(*output.referenced_data_file);
+			output.upper_bounds[MultiFileReader::DELETE_FILE_PATH_FIELD_ID] =
+			    Value::BLOB_RAW(*output.referenced_data_file);
 			if (puffin) {
 				table.metadata.iceberg_version = 3;
 				if (file.footer_size && *file.footer_size > 0) {
