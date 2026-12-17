@@ -25,6 +25,9 @@ statement ok
 CREATE TABLE history_lake.history_source (id INTEGER, payload STRUCT(a INTEGER));
 
 statement ok
+SET VARIABLE history_empty = (SELECT id FROM ducklake_current_snapshot('history_lake'));
+
+statement ok
 INSERT INTO history_lake.history_source VALUES (1, {'a': 10});
 
 statement ok
@@ -84,6 +87,15 @@ SELECT count(*) FROM __ducklake_metadata_history_back.ducklake_snapshot_changes 
 ----
 
 reset label snapshot_count
+
+# The creation snapshot has an empty manifest list. It must remain queryable after import.
+statement ok
+SET VARIABLE mapped_empty = (SELECT snapshot_id FROM __ducklake_metadata_history_back.ducklake_snapshot_changes WHERE try_cast(commit_extra_info::JSON ->> 'snapshot-id' AS BIGINT) = getvariable('history_empty'));
+
+query I
+SELECT count(*) FROM history_back.main.history_export AT (VERSION => getvariable('mapped_empty'));
+----
+0
 
 statement ok
 SET VARIABLE mapped_history_version = (SELECT snapshot_id FROM __ducklake_metadata_history_back.ducklake_snapshot_changes WHERE try_cast(commit_extra_info::JSON ->> 'snapshot-id' AS BIGINT) = getvariable('history_first_insert'));
