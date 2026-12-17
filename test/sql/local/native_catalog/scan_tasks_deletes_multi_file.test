@@ -1,0 +1,273 @@
+# name: test/sql/local/native_catalog/scan_tasks_deletes_multi_file.test
+# description: A planned task list whose tasks carry position deletes or deletion vectors is read by one multi-file executor
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+foreach version 2 3
+
+# 8 data files of 1000 rows, one per partition
+statement ok
+CREATE TABLE my_datalake.default.scan_tasks_deletes_mf_v{version} (id INTEGER, p INTEGER)
+PARTITIONED BY (p) WITH ('format-version' = '{version}');
+
+statement ok
+INSERT INTO my_datalake.default.scan_tasks_deletes_mf_v{version}
+SELECT i::INTEGER, (i % 8)::INTEGER FROM range(8000) t(i);
+
+# Every data file loses 200 rows: to a position delete file in version 2, to a deletion vector in version 3.
+statement ok
+DELETE FROM my_datalake.default.scan_tasks_deletes_mf_v{version} WHERE id % 5 = 3;
+
+# The planned tasks share the transaction that reads their files.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE tasks = (
+	SELECT list(task) FROM (SELECT * FROM iceberg_scan_plan('my_datalake.default.scan_tasks_deletes_mf_v{version}')) task
+);
+
+query III
+SELECT len(getvariable('tasks')),
+       list_min(list_transform(getvariable('tasks'), lambda t: len(t.delete_files))),
+       list_distinct(list_transform(getvariable('tasks'), lambda t: lower(t.delete_files[1].file_format))) =
+           [CASE WHEN {version} = 2 THEN 'parquet' ELSE 'puffin' END];
+----
+8	1	true
+
+statement ok
+CALL enable_logging('Iceberg');
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(id) FROM iceberg_scan_tasks(getvariable('tasks'));
+----
+6400	25595200
+
+# One executor reads the 8 data files.
+query II
+SELECT count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=multi_file task_count=8'),
+       count(*) FILTER (WHERE message.contains('Iceberg scan tasks executor mode=single_file'))
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+1	0
+
+endloop
+
+statement ok
+RESET threads;
+
+# The rows counted are the rows read: the tasks' record counts include the deleted rows.
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('tasks'));
+----
+6400
+
+# Every row, with its file and its position in that file, is the one the table scan returns. A pushed filter
+# does not renumber the rows that remain.
+foreach predicate true id>=4000 p=3 file_row_number<500
+
+query I
+SELECT count(*) FROM (
+	(SELECT id, p, filename, file_row_number FROM iceberg_scan_tasks(getvariable('tasks')) WHERE {predicate}
+	 EXCEPT ALL
+	 SELECT id, p, filename, file_row_number FROM my_datalake.default.scan_tasks_deletes_mf_v{version} WHERE {predicate})
+	UNION ALL
+	(SELECT id, p, filename, file_row_number FROM my_datalake.default.scan_tasks_deletes_mf_v{version} WHERE {predicate}
+	 EXCEPT ALL
+	 SELECT id, p, filename, file_row_number FROM iceberg_scan_tasks(getvariable('tasks')) WHERE {predicate})
+);
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('tasks')) WHERE id >= 4000;
+----
+3200
+
+# Each task's deletes apply to that task alone: the copies without delete files return every row of their file.
+statement ok
+SET VARIABLE mixed_tasks = list_concat(
+	getvariable('tasks'),
+	list_transform(getvariable('tasks'), lambda t: struct_update(t, delete_files := list_filter(t.delete_files, lambda d: false)))
+);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(id) FROM iceberg_scan_tasks(getvariable('mixed_tasks'));
+----
+14400	57591200
+
+query II
+SELECT count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=multi_file task_count=16'),
+       count(*) FILTER (WHERE message.contains('Iceberg scan tasks executor mode=single_file'))
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+1	0
+
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('mixed_tasks'));
+----
+14400
+
+# Without multi-file execution every task has its own executor, and the rows are the same.
+statement ok
+SET iceberg_enable_multi_file_scan_tasks = false;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(id) FROM iceberg_scan_tasks(getvariable('tasks'));
+----
+6400	25595200
+
+query II
+SELECT count(*) FILTER (WHERE message.contains('Iceberg scan tasks executor mode=multi_file')),
+       count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=single_file task_count=1')
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+0	8
+
+statement ok
+SET iceberg_enable_multi_file_scan_tasks = true;
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+COMMIT;
+
+endloop
+
+# Equality deletes leave state for every data file that lives as long as its executor, so a list with one keeps an
+# executor per task. DuckDB does not write equality deletes: the planned tasks of the version 2 table take one
+# equality delete file on id in place of their position delete files.
+statement ok
+SET VARIABLE id_field_id = (
+	SELECT max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'id')
+	FROM (
+		SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+		FROM iceberg_load_table_response(my_datalake.default.scan_tasks_deletes_mf_v2)
+	)
+);
+
+statement ok
+SET VARIABLE equality_field_ids = {id: getvariable('id_field_id')};
+
+# 1143 ids, some in every data file
+statement ok
+COPY (SELECT i::INTEGER AS id FROM range(0, 8000, 7) t(i))
+TO '{TEST_DIR}/scan_tasks_deletes_mf_eq.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('equality_field_ids'));
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE equality_tasks = (
+	SELECT list(struct_update(task, delete_files := [struct_update(task.delete_files[1],
+		file_path := '{TEST_DIR}/scan_tasks_deletes_mf_eq.parquet',
+		file_format := 'PARQUET',
+		content := 2::INTEGER,
+		file_size_in_bytes := (SELECT size::BIGINT FROM read_blob('{TEST_DIR}/scan_tasks_deletes_mf_eq.parquet')),
+		record_count := 1143::BIGINT,
+		equality_ids := [getvariable('id_field_id')]::INTEGER[],
+		referenced_data_file := NULL::VARCHAR,
+		content_offset := NULL::BIGINT,
+		content_size_in_bytes := NULL::BIGINT)]))
+	FROM (SELECT * FROM iceberg_scan_plan('my_datalake.default.scan_tasks_deletes_mf_v2')) task
+);
+
+statement ok
+CALL enable_logging('Iceberg');
+
+foreach fast_filter true false
+
+statement ok
+SET iceberg_equality_delete_fast_filter = {fast_filter};
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(id) FROM iceberg_scan_tasks(getvariable('equality_tasks'));
+----
+6857	27427429
+
+query II
+SELECT count(*) FILTER (WHERE message.contains('Iceberg scan tasks executor mode=multi_file')),
+       count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=single_file task_count=1')
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+0	8
+
+# The equality key is read for the deletes when the scan needs no column, or another one.
+query I
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('equality_tasks'));
+----
+6857
+
+query I
+SELECT count(p) FROM iceberg_scan_tasks(getvariable('equality_tasks')) WHERE p = 0;
+----
+857
+
+endloop
+
+statement ok
+RESET iceberg_equality_delete_fast_filter;
+
+# One task with an equality delete keeps the tasks with position deletes on that path too.
+statement ok
+SET VARIABLE file_of_id_0 = (SELECT filename FROM my_datalake.default.scan_tasks_deletes_mf_v2 WHERE id = 0);
+
+statement ok
+SET VARIABLE one_equality_task = (
+	SELECT list_concat(list(task),
+		list_filter(getvariable('equality_tasks'), lambda t: t.file_path = getvariable('file_of_id_0')))
+	FROM (SELECT * FROM iceberg_scan_plan('my_datalake.default.scan_tasks_deletes_mf_v2')) task
+);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# 6400 rows of the 8 tasks with position deletes, and 857 of the file of partition 0 again with the equality delete
+query II
+SELECT len(getvariable('one_equality_task')), count(*) FROM iceberg_scan_tasks(getvariable('one_equality_task'));
+----
+9	7257
+
+query II
+SELECT count(*) FILTER (WHERE message.contains('Iceberg scan tasks executor mode=multi_file')),
+       count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=single_file task_count=1')
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+0	9
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+COMMIT;

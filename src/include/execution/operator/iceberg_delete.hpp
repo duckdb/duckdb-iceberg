@@ -147,28 +147,13 @@ public:
 
 class IcebergDelete : public PhysicalOperator {
 public:
-#ifdef ICEBERG_ENABLE_EQUALITY_DELETE_WRITES
 	IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
 	              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
 	              vector<idx_t> row_id_indexes, bool is_equality_delete,
-	              vector<IcebergEqualityDeletePredicate> equality_predicates)
-	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1),
-	      is_equality_delete(is_equality_delete), table(table), multi_file_list(multi_file_list),
-	      row_id_indexes(std::move(row_id_indexes)), equality_predicates(std::move(equality_predicates)) {
-		children.push_back(child);
-	}
-	//! Whether this delete is written as an Iceberg equality-delete file. Hard-wired to a
-	//! `static constexpr false` when the equality-delete write feature is compiled out, so the
-	//! dead branches that reference it can never trigger at runtime in shipped builds.
+	              vector<IcebergEqualityDeletePredicate> equality_predicates);
+
+	//! Whether this delete is written as an Iceberg equality-delete file.
 	bool is_equality_delete;
-#else
-	static constexpr bool is_equality_delete = false;
-#endif
-
-	IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
-	              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
-	              vector<idx_t> row_id_indexes);
-
 	//! The table to delete from
 	IcebergTableSchemaVersion &table;
 	//! MultiFile list of the Iceberg Scan of the table we are deleting from.

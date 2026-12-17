@@ -15,6 +15,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_CONFIG_DIR = REPO_ROOT / "test" / "configs"
 DATA_GENERATORS_DIR = REPO_ROOT / "scripts" / "data_generators"
 ACTIVE_CATALOG_FILE = REPO_ROOT / ".catalogs" / ".active_catalog"
+# Google's mirror of Maven Central. Spark resolves the Iceberg packages from Maven Central, which intermittently
+# refuses downloads from CI runners; Ivy then reports the package as "not found". The mirror is a second source.
+MAVEN_CENTRAL_MIRROR = (DATA_GENERATORS_DIR / "maven-central-mirror.txt").read_text(encoding="utf-8").strip()
 
 REST_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "polaris", "nessie")
 GENERATOR_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "local", "polaris", "nessie")
@@ -52,11 +55,19 @@ class SparkRuntime:
         return f"org.apache.iceberg:iceberg-aws-bundle:{self.iceberg_library_version}"
 
     @property
+    def packages(self) -> str:
+        return f"{self.runtime_package},{self.aws_bundle_package}"
+
+    @property
+    def repositories(self) -> str:
+        """The remote repositories Spark searches for the packages, besides its defaults."""
+        repositories = [self.package_repository] if self.package_repository else []
+        repositories.append(MAVEN_CENTRAL_MIRROR)
+        return ",".join(repositories)
+
+    @property
     def pyspark_submit_args(self) -> str:
-        packages = f"--packages {self.runtime_package},{self.aws_bundle_package} pyspark-shell"
-        if self.package_repository:
-            return f"--repositories {self.package_repository} {packages}"
-        return packages
+        return f"--repositories {self.repositories} --packages {self.packages} pyspark-shell"
 
     def matches_pyspark(self, pyspark_version: Version) -> bool:
         return tuple(pyspark_version.release[:2]) == tuple(self.spark_version.release[:2])
