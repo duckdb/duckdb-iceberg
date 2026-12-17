@@ -43,7 +43,7 @@ DROP SCHEMA cat.ns;
 ----
 Namespace ns is not empty
 
-# Dropping a table only unregisters it, unless the catalog is attached with PURGE_REQUESTED
+# Dropping a table only unregisters it: its files are kept
 statement ok
 DROP TABLE cat.ns.renamed;
 
@@ -68,32 +68,23 @@ SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties;
 statement ok
 DETACH cat;
 
-statement ok
+# Purging a dropped table's files is not supported yet
+statement error
 ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb',
 	PURGE_REQUESTED true);
-
-statement ok
-CREATE SCHEMA cat.purged;
-
-statement ok
-CREATE TABLE cat.purged.t AS SELECT 1 AS i;
-
-query I
-SELECT count(*) > 0 FROM glob('{TEST_DIR}/ddl_wh/purged/t/**');
 ----
-true
+'purge_requested' is not supported for an Iceberg SQL catalog
 
 statement ok
-DROP TABLE cat.purged.t;
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb',
+	PURGE_REQUESTED false);
 
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/ddl_wh/purged/t/**');
-----
-0
-
-# A table location outside the warehouse is never purged
 statement ok
-CREATE TABLE cat.purged.outside WITH ('location' = '{TEST_DIR}/outside_wh/outside') AS SELECT 1 AS i;
+CREATE SCHEMA cat.located;
+
+# A table can be created at an explicit location, also outside the warehouse
+statement ok
+CREATE TABLE cat.located.outside WITH ('location' = '{TEST_DIR}/outside_wh/outside') AS SELECT 1 AS i;
 
 query I
 SELECT metadata_location LIKE '{TEST_DIR}/outside_wh/outside/metadata/%' FROM __iceberg_sql_cat.iceberg_tables;
@@ -101,7 +92,7 @@ SELECT metadata_location LIKE '{TEST_DIR}/outside_wh/outside/metadata/%' FROM __
 true
 
 statement ok
-DROP TABLE cat.purged.outside;
+DROP TABLE cat.located.outside;
 
 query I
 SELECT count(*) > 0 FROM glob('{TEST_DIR}/outside_wh/outside/metadata/*.metadata.json');
@@ -110,18 +101,18 @@ true
 
 # A namespace's 'location' property is where its tables are created by default
 statement ok
-CALL set_iceberg_schema_properties(cat.purged, {'location': '{TEST_DIR}/namespace_location'});
+CALL set_iceberg_schema_properties(cat.located, {'location': '{TEST_DIR}/namespace_location'});
 
 statement ok
-CREATE TABLE cat.purged.located AS SELECT 1 AS i;
+CREATE TABLE cat.located.t AS SELECT 1 AS i;
 
 query I
-SELECT metadata_location LIKE '{TEST_DIR}/namespace_location/located/metadata/%' FROM __iceberg_sql_cat.iceberg_tables;
+SELECT metadata_location LIKE '{TEST_DIR}/namespace_location/t/metadata/%' FROM __iceberg_sql_cat.iceberg_tables;
 ----
 true
 
-# A purge only removes the files the dropped table references: a renamed table keeps its location, which a new table
-# of the old name gets by default too
+# A renamed table keeps its location, which a new table of the old name gets by default too: dropping the new table
+# leaves the renamed one readable
 statement ok
 CREATE SCHEMA cat.reuse;
 
@@ -135,21 +126,7 @@ statement ok
 ALTER TABLE cat.reuse.t RENAME TO kept;
 
 statement ok
-CREATE TABLE kept_files AS SELECT file FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**');
-
-query I
-SELECT count(*) > 0 FROM kept_files;
-----
-true
-
-statement ok
 CREATE TABLE cat.reuse.t AS SELECT 3 AS i;
-
-statement ok
-INSERT INTO cat.reuse.t VALUES (4);
-
-statement ok
-DELETE FROM cat.reuse.t WHERE i = 4;
 
 query I
 SELECT count(DISTINCT regexp_extract(metadata_location, '^(.*)/metadata/', 1)) FROM __iceberg_sql_cat.iceberg_tables
@@ -160,58 +137,13 @@ WHERE table_namespace = 'reuse';
 statement ok
 DROP TABLE cat.reuse.t;
 
-# The files of the dropped table are gone, those of the renamed table are kept
-query II
-SELECT
-	(SELECT count(*) FROM kept_files WHERE file NOT IN (SELECT file FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**'))),
-	(SELECT count(*) FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**') WHERE file NOT IN (SELECT file FROM kept_files));
-----
-0	0
-
 statement ok
 DETACH cat;
 
 statement ok
-ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb',
-	PURGE_REQUESTED true);
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb');
 
 query I
 SELECT sum(i) FROM cat.reuse.kept;
 ----
 3
-
-# Neither does dropping a table created at an explicit location that another table uses
-statement ok
-SET VARIABLE kept_location = (SELECT regexp_extract(metadata_location, '^(.*)/metadata/', 1)
-	FROM __iceberg_sql_cat.iceberg_tables WHERE table_namespace = 'reuse' AND table_name = 'kept');
-
-statement ok
-CREATE TABLE cat.reuse.shared WITH ('location' = getvariable('kept_location')) AS SELECT 5 AS i;
-
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**') WHERE file NOT IN (SELECT file FROM kept_files);
-----
-4
-
-statement ok
-DROP TABLE cat.reuse.shared;
-
-query II
-SELECT
-	(SELECT count(*) FROM kept_files WHERE file NOT IN (SELECT file FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**'))),
-	(SELECT count(*) FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**') WHERE file NOT IN (SELECT file FROM kept_files));
-----
-0	0
-
-query I
-SELECT sum(i) FROM cat.reuse.kept;
-----
-3
-
-statement ok
-DROP TABLE cat.reuse.kept;
-
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/ddl_wh/reuse/t/**');
-----
-0

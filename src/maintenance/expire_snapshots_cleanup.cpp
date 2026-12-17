@@ -148,43 +148,4 @@ ExpiredSnapshotFiles PlanExpiredSnapshotFiles(ClientContext &context, const Iceb
 	return result;
 }
 
-vector<string> PlanTableFiles(ClientContext &context, const IcebergTableMetadata &metadata,
-                              const string &metadata_location) {
-	unordered_set<string> paths;
-	if (!metadata_location.empty()) {
-		paths.insert(metadata_location);
-	}
-	for (auto &entry : metadata.metadata_log) {
-		paths.insert(entry.metadata_file);
-	}
-	unordered_set<string> manifest_paths;
-	for (auto &entry : metadata.snapshots) {
-		auto &snapshot = entry.second;
-		if (!snapshot.manifest_list.empty()) {
-			paths.insert(snapshot.manifest_list);
-		} else if (snapshot.manifests.empty()) {
-			// A v1 snapshot without manifests has no files
-			continue;
-		}
-		// A v1 snapshot can list its manifests inline rather than in a manifest list
-		vector<IcebergManifestListEntry> manifests;
-		ReadManifestList(context, metadata, snapshot, manifests);
-		for (auto &manifest : manifests) {
-			auto &manifest_path = manifest.GetFile().manifest_path;
-			if (!manifest_paths.insert(manifest_path).second) {
-				continue;
-			}
-			paths.insert(manifest_path);
-			ReadLivePaths(context, metadata, snapshot, manifest, paths);
-		}
-	}
-	for (auto &entry : metadata.statistics) {
-		paths.insert(entry.path);
-	}
-	for (auto &entry : metadata.partition_statistics) {
-		paths.insert(entry.path);
-	}
-	return Sorted(paths);
-}
-
 } // namespace duckdb

@@ -59,7 +59,6 @@ unique_ptr<IcebergCatalogBackend> IcebergSqlMetastore::CreateBackend(IcebergAtta
 	string uri;
 	string catalog_name = input.name;
 	bool init_catalog_tables = true;
-	bool purge_requested = false;
 	bool remove_files_on_delete = true;
 	bool support_nested_namespaces = false;
 	for (auto &entry : input.client_options) {
@@ -78,7 +77,11 @@ unique_ptr<IcebergCatalogBackend> IcebergSqlMetastore::CreateBackend(IcebergAtta
 		} else if (option == "init_catalog_tables") {
 			init_catalog_tables = value.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
 		} else if (option == "purge_requested") {
-			purge_requested = value.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
+			if (value.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>()) {
+				throw NotImplementedException("'purge_requested' is not supported for an Iceberg SQL catalog "
+				                              "(CATALOG_TYPE 'sql') yet: DROP TABLE "
+				                              "removes the table from the catalog but keeps its files");
+			}
 		} else if (option == "remove_files_on_delete") {
 			remove_files_on_delete = value.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
 		} else if (option == "support_nested_namespaces") {
@@ -114,7 +117,7 @@ unique_ptr<IcebergCatalogBackend> IcebergSqlMetastore::CreateBackend(IcebergAtta
 	    input.db.GetDatabase(), input.name, IcebergSqlCatalogUri::Parse(uri), catalog_name, std::move(warehouse),
 	    init_catalog_tables, read_only, support_nested_namespaces);
 	metastore->Initialize(input.context);
-	return make_uniq<IcebergMetastoreBackend>(std::move(metastore), purge_requested, remove_files_on_delete);
+	return make_uniq<IcebergMetastoreBackend>(std::move(metastore), remove_files_on_delete);
 }
 
 //===--------------------------------------------------------------------===//
@@ -400,18 +403,6 @@ string IcebergSqlMetastore::DefaultNamespaceLocation(const IcebergNamespace &ns)
 	auto warehouse_root = warehouse;
 	StringUtil::RTrim(warehouse_root, "/");
 	return warehouse_root + "/" + StringUtil::Join(ns.levels, "/");
-}
-
-bool IcebergSqlMetastore::InWarehouse(const string &location) const {
-	auto warehouse_root = warehouse;
-	StringUtil::RTrim(warehouse_root, "/");
-	return !warehouse_root.empty() && StringUtil::StartsWith(location, warehouse_root + "/");
-}
-
-string IcebergSqlMetastore::PurgeLocation(const IcebergTableMetadata &metadata) const {
-	// Only remove files that belong to the catalog's warehouse
-	auto &location = metadata.GetLocation();
-	return InWarehouse(location) ? location : string();
 }
 
 unique_ptr<IcebergMetastoreCommit> IcebergSqlMetastore::BeginCommit(ClientContext &context) {

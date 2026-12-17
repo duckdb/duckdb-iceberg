@@ -49,7 +49,7 @@ public:
 	static constexpr const char *FAULT_SETTING = "iceberg_test_metastore_commit_fault";
 
 public:
-	IcebergMetastoreBackend(unique_ptr<IcebergMetastore> metastore, bool purge_requested, bool remove_files_on_delete);
+	IcebergMetastoreBackend(unique_ptr<IcebergMetastore> metastore, bool remove_files_on_delete);
 	~IcebergMetastoreBackend() override;
 
 public:
@@ -58,9 +58,6 @@ public:
 	}
 	IcebergMetastore &GetMetastore() const {
 		return *metastore;
-	}
-	bool PurgeRequested() const {
-		return purge_requested;
 	}
 
 	bool NamespaceExists(ClientContext &context, const IcebergNamespace &ns) override;
@@ -86,8 +83,6 @@ public:
 
 private:
 	unique_ptr<IcebergMetastore> metastore;
-	//! PURGE_REQUESTED: a dropped table's files are removed (see IcebergMetastore::PurgeLocation)
-	const bool purge_requested;
 };
 
 } // namespace duckdb

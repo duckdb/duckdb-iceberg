@@ -27,11 +27,4 @@ ExpiredSnapshotFiles PlanExpiredSnapshotFiles(ClientContext &context, const Iceb
                                               const vector<IcebergSnapshot> &expired_snapshots,
                                               const IcebergTableMetadata &after);
 
-//! Every file the table metadata at 'metadata_location' references, as Iceberg's CatalogUtil.dropTableData deletes
-//! them when a table is purged: the metadata file and those in its metadata log, the manifest lists of all snapshots,
-//! their manifests and the manifests' live data and delete files, and the statistics files. Sorted, without
-//! duplicates.
-vector<string> PlanTableFiles(ClientContext &context, const IcebergTableMetadata &metadata,
-                              const string &metadata_location);
-
 } // namespace duckdb
