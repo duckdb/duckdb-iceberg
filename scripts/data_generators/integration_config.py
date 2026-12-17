@@ -104,7 +104,7 @@ class CatalogProfile:
     def capabilities(self) -> frozenset[str]:
         test_env = {entry["env_name"] for entry in load_test_config(self.unittest_config)["test_env"]}
         capabilities = {f"format_v{v}" for v in (3, 4) if f"FORMAT_V{v}_SUPPORT" in test_env}
-        if "SPARK_GEOGRAPHY_SUPPORT" in test_env:
+        if "GEOGRAPHY_SUPPORT" in test_env:
             capabilities.add("geography")
         if self.supports_row_lineage:
             capabilities.add("row_lineage")

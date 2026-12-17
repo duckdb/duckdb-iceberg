@@ -3,7 +3,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/geometry.hpp"
 #include "catalog/rest/api/iceberg_type.hpp"
 
 #include "core/expression/iceberg_metrics.hpp"
@@ -11,6 +10,8 @@
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "storage/statistics/iceberg_statistics.hpp"
 #include "storage/statistics/iceberg_variant_statistics.hpp"
+
+#include <limits>
 
 namespace duckdb {
 
@@ -175,12 +176,10 @@ void IcebergDataFileStats::PopulateFromReturnStats(ClientContext &context, Icebe
 				lower.push_back(stats.bbox_zmin);
 				upper.push_back(stats.bbox_zmax);
 			} else if (stats.has_bbox_m) {
-				//! Spark treats a 3-double bound as XYZ always; pad Z with
-				//! ±infinity so XYM encodes unambiguously as 4D.
-				const auto z_max = GeometryExtent::UNKNOWN_MAX;
-				const auto z_min = GeometryExtent::UNKNOWN_MIN;
-				lower.push_back(z_min);
-				upper.push_back(z_max);
+				//! Appendix D encodes XYM corners as X:Y:NaN:M.
+				auto missing_z = std::numeric_limits<double>::quiet_NaN();
+				lower.push_back(missing_z);
+				upper.push_back(missing_z);
 			}
 			if (stats.has_bbox_m) {
 				lower.push_back(stats.bbox_mmin);

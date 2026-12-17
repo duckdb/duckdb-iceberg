@@ -44,10 +44,6 @@
 			"env_value": "true"
 		},
 		{
-			"env_name": "SPARK_GEOGRAPHY_SUPPORT",
-			"env_value": "true"
-		},
-		{
 			"env_name": "TIMESTAMP_NS_SUPPORT",
 			"env_value": "true"
 		},

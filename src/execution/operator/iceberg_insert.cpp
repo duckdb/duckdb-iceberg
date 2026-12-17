@@ -24,9 +24,11 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "common/iceberg_constants.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
@@ -194,6 +196,14 @@ static bool IsWrittenToDataFile(const LogicalType &type) {
 static LogicalType GetWrittenType(const LogicalType &type, const string &path) {
 	D_ASSERT(IsWrittenToDataFile(type));
 	switch (type.id()) {
+	case LogicalTypeId::GEOGRAPHY:
+		// Parquet defines an omitted CRS as OGC:CRS84. Iceberg Java compares explicit CRS strings, so an
+		// expanded PROJJSON definition of CRS84 would fail to match the identifier in the Iceberg schema.
+		if (GeoType::HasCRS(type) &&
+		    StringUtil::CIEquals(GeoType::GetCRS(type).GetIdentifier(), IcebergConstants::DefaultGeometryCRS)) {
+			return LogicalType::GEOGRAPHY();
+		}
+		return type;
 	case LogicalTypeId::STRUCT: {
 		child_list_t<LogicalType> children;
 		for (auto &child : StructType::GetChildTypes(type)) {

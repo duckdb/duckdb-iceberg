@@ -32,8 +32,6 @@ class IcebergTest:
     skips: dict[str, str] = {}
     supported_catalogs: set[str] | None = None
     required_format_version: int | None = None
-    # Capabilities that both the catalog and the Spark runtime must have, e.g. 'geography'
-    required_capabilities: frozenset[str] = frozenset()
     expected_failures: dict[str, str] = {}
 
     @classmethod

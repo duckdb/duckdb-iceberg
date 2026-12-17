@@ -104,7 +104,7 @@ g_83	GEOGRAPHY('OGC:CRS83')
 g	GEOGRAPHY('OGC:CRS84')
 
 # Malformed geography types are refused
-foreach bad_type geography(OGC:CRS84,spherical,x) geography() geography(OGC:CRS84,) geography(,spherical) geographyx
+foreach bad_type geography(OGC:CRS84,spherical,x) geography() geography(OGC:CRS84,) geography(,spherical) geographyx geography(OGC:CRS84
 
 statement ok
 CREATE TABLE my_datalake.default.geography_bad (g GEOGRAPHY) WITH ('format-version' = '3');

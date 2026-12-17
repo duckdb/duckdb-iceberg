@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 
 #include "utf8proc_wrapper.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 #include "common/iceberg_fixed_type.hpp"
 #include "core/expression/iceberg_hash.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -175,7 +176,7 @@ IcebergTransform::IcebergTransform(const string &transform) : raw_transform(tran
 bool IcebergTransform::CanTransform(const LogicalType &source) const {
 	switch (type) {
 	case IcebergTransformType::IDENTITY:
-		return !source.IsNested() && source.id() != LogicalTypeId::GEOMETRY && source.id() != LogicalTypeId::GEOGRAPHY;
+		return !source.IsNested() && !IcebergTypeHelper::IsSpatial(source);
 	case IcebergTransformType::BUCKET:
 		switch (source.id()) {
 		case LogicalTypeId::INTEGER:
@@ -189,9 +190,7 @@ bool IcebergTransform::CanTransform(const LogicalType &source) const {
 		case LogicalTypeId::TIMESTAMP_TZ_NS:
 		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::UUID:
-			return true;
 		case LogicalTypeId::BLOB:
-			// binary and fixed
 			return true;
 		default:
 			return false;

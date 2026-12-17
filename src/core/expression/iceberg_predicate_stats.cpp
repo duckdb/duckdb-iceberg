@@ -129,10 +129,6 @@ IcebergPredicateStats IcebergPredicateStats::DeserializeBounds(ClientContext &co
 	IcebergPredicateStats result;
 	if (IcebergTypeHelper::IsSpatial(type)) {
 		result.geometry_stats = BuildGeometryStats(lower_bound, upper_bound, type);
-		if (!result.geometry_stats) {
-			result.lower_bound.reset();
-			result.upper_bound.reset();
-		}
 		return result;
 	}
 

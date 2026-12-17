@@ -122,5 +122,40 @@ where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''
 ----
 1
 
+# The great-circle edge reaches about 54.74 N between its two vertices at 45 N.
+statement ok
+insert into my_datalake.default.geography_pruning values (4, 'LINESTRING (0 45, 90 45)');
+
+# Two more files have counts only. Keep the point file and prune the all-NULL file.
+statement ok
+alter table my_datalake.default.geography_pruning set ('write.metadata.metrics.column.g'='counts');
+
+statement ok
+insert into my_datalake.default.geography_pruning values (5, 'POINT (45 54)');
+
+statement ok
+insert into my_datalake.default.geography_pruning values (6, NULL);
+
+query I
+select count(*) from iceberg_column_stats(my_datalake.default.geography_pruning)
+where column_name = 'g' and lower_bound is null and upper_bound is null;
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+select id from my_datalake.default.geography_pruning where g && 'POINT (45 54)'::GEOGRAPHY order by id;
+----
+4
+5
+
+query I
+select count(*) from duckdb_logs()
+where type = 'Iceberg' and message.contains('Iceberg Filter Pushdown, skipped ''data_file'':');
+----
+3
+
 statement ok
 drop table my_datalake.default.geography_pruning;

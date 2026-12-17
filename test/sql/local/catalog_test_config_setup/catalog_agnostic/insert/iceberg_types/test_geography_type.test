@@ -258,8 +258,7 @@ drop table my_datalake.default.geography_dml;
 
 endloop
 
-# The data files annotate geography columns with the Parquet GEOGRAPHY type, its CRS as PROJJSON and spherical
-# edges, and carry no GeoParquet metadata
+# Parquet GEOGRAPHY defaults to OGC:CRS84. Non-default CRS definitions are explicit.
 statement ok
 create table my_datalake.default.geography_parquet (g GEOGRAPHY, g83 GEOGRAPHY('OGC:CRS83')) with ('format-version'='3');
 
@@ -277,12 +276,13 @@ SET VARIABLE geography_files = (
 
 query IIII
 SELECT name, type, duckdb_type,
-	regexp_matches(logical_type, '^GeographyType\(crs=\{.*"id":\{"authority":"OGC","code":"CRS8[34]"\}\}, algorithm=SPHERICAL\)$')
+	CASE WHEN name = 'g' THEN logical_type = 'GeographyType(crs=<null>, algorithm=SPHERICAL)'
+	     ELSE regexp_matches(logical_type, '^GeographyType\(crs=\{.*"id":\{"authority":"OGC","code":"CRS83"\}\}, algorithm=SPHERICAL\)$') END
 FROM parquet_schema(getvariable('geography_files'))
 WHERE name IN ('g', 'g83')
 ORDER BY name;
 ----
-g	BYTE_ARRAY	GEOGRAPHY('OGC:CRS84')	true
+g	BYTE_ARRAY	GEOGRAPHY	true
 g83	BYTE_ARRAY	GEOGRAPHY('OGC:CRS83')	true
 
 query I
@@ -343,19 +343,20 @@ statement ok
 create table my_datalake.default.geography_bounds (id INTEGER, g GEOGRAPHY) with ('format-version'='3');
 
 statement ok
-insert into my_datalake.default.geography_bounds values (1, 'POINT (1 2)'), (2, 'POINT (5 -7)');
+insert into my_datalake.default.geography_bounds values (1, 'POINT M (1 2 3)'), (2, 'POINT M (5 -7 9)');
 
 statement ok
 insert into my_datalake.default.geography_bounds values (3, 'LINESTRING (170 0, -170 0)');
 
-query III
-select lower_bound::JSON->>'$.bbox_x', upper_bound::JSON->>'$.bbox_x', lower_bound::JSON->>'$.bbox_y'
+query IIIIII
+select lower_bound::JSON->>'$.bbox_x', upper_bound::JSON->>'$.bbox_x', lower_bound::JSON->>'$.bbox_y',
+       lower_bound::JSON->>'$.bbox_z', lower_bound::JSON->>'$.bbox_m', upper_bound::JSON->>'$.bbox_m'
 from iceberg_column_stats(my_datalake.default.geography_bounds)
 where column_name = 'g'
 order by 1;
 ----
-1.0	5.0	-7.0
-170.0	-170.0	0.0
+1.0	5.0	-7.0	NULL	3.0	9.0
+170.0	-170.0	0.0	NULL	NULL	NULL
 
 statement ok
 drop table my_datalake.default.geography_bounds;
