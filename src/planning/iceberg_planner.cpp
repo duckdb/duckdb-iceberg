@@ -18,6 +18,9 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -25,13 +28,42 @@
 
 namespace duckdb {
 
+//! A merge-on-read write replaces the deletion vector of each data file it touches, so the scan it reads its target
+//! rows from needs every earlier delete of those files, not only the ones matching its predicate. V4 writes are
+//! always merge-on-read; a V3 table can choose copy-on-write per operation, which needs no complete delete files.
+static bool WritesMergeOnRead(TableCatalogEntry &table, const string &write_mode) {
+	if (table.ParentCatalog().GetCatalogType() != "iceberg") {
+		return false;
+	}
+	auto &metadata = table.Cast<IcebergTableSchemaVersion>().table_info.GetMetadata();
+	return metadata.iceberg_version >= 4 || metadata.AllowsMergeOnRead(write_mode);
+}
+
+//! The target GET of a write, from the row-ID column reference the binder added for it
+static TableIndex RowIdTarget(const unique_ptr<Expression> &row_id) {
+	if (row_id->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return TableIndex();
+	}
+	return row_id->Cast<BoundColumnRefExpression>().Binding().table_index;
+}
+
 void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op, TableIndex delete_target) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		VisitScan(op, delete_target);
-	} else if (op.type == LogicalOperatorType::LOGICAL_DELETE && !op.expressions.empty() &&
-	           op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		delete_target = op.expressions.front()->Cast<BoundColumnRefExpression>().Binding().table_index;
+	} else if (op.type == LogicalOperatorType::LOGICAL_DELETE && !op.expressions.empty()) {
+		if (WritesMergeOnRead(op.Cast<LogicalDelete>().table, WRITE_DELETE_MODE)) {
+			delete_target = RowIdTarget(op.expressions.front());
+		}
+	} else if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO && !op.children.empty() &&
+	           !op.children[0]->expressions.empty()) {
+		//! An insert-only MERGE is an append. The UPDATE and DELETE actions of any other MERGE read their row IDs
+		//! from the target GET through the input projection, where BindRowIdColumns appended them last.
+		auto &merge = op.Cast<LogicalMergeInto>();
+		if (WritesMergeOnRead(merge.table, WRITE_MERGE_MODE) && IcebergCatalog::CountUpdateDeleteActions(merge)) {
+			delete_target = RowIdTarget(op.children[0]->expressions.back());
+		}
 	}
+	// UPDATE marks its target GET at bind time (IcebergTableSchemaVersion::BindUpdateConstraints).
 	// Post-bind runs before subqueries are lowered into operator children.
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
 		ExpressionIterator::VisitExpression<BoundSubqueryExpression>(
@@ -71,7 +103,7 @@ void IcebergPlannerRoutine::VisitScan(LogicalOperator &op, TableIndex delete_tar
 	if (format_version >= 3) {
 		planner.GetSchema().VerifyRowLineageRead(get.GetColumnIds());
 	}
-	if (get.table_index == delete_target && format_version >= 4) {
+	if (get.table_index == delete_target && format_version >= 3) {
 		planner.RequireCompleteDeleteFiles();
 	}
 	// Server scan tasks provide the partition and delete-file metadata needed by writes.
