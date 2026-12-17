@@ -20,6 +20,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "GEOGRAPHY_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "FORMAT_V3_SUPPORT",
 			"env_value": "true"
 		},
@@ -114,7 +118,8 @@
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_delete_manifest_filter_pushdown.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/test_in_filter_partition_pruning.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads_v3/test_partitioned_reads_v3.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_do_not_read_equality_deletes.test"
 			]
 		},
 		{
