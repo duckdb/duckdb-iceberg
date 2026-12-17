@@ -1,0 +1,160 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_manifests_partition_values.test
+# description: iceberg_rewrite_manifests clusters NULL partition values first and clusters transformed partition values.
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# NULL partition values sort before all others.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_manifests_null_partition;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_manifests_null_partition (id INTEGER, category VARCHAR)
+PARTITIONED BY (category)
+WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false);
+
+loop i 0 4
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifests_null_partition VALUES ({i}, 'b'), ({i}, NULL), ({i}, 'a');
+
+endloop
+
+# Twelve files into two manifests of six: the four NULL files and two 'a' files, then two 'a' files and four 'b'.
+statement ok
+SET VARIABLE target_size = (
+    SELECT sum(length) // 2 + 1 FROM iceberg_manifests(my_datalake.default.rewrite_manifests_null_partition)
+);
+
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_null_partition',
+    target_manifest_size_bytes => getvariable('target_size'));
+----
+4	2
+
+query IIII
+SELECT
+    partition_summaries[1].contains_null,
+    partition_summaries[1].lower_bound,
+    partition_summaries[1].upper_bound,
+    existing_data_files_count
+FROM iceberg_manifests(my_datalake.default.rewrite_manifests_null_partition)
+ORDER BY 1 DESC;
+----
+true	a	a	6
+false	a	b	6
+
+query II
+SELECT category, count(*) FROM my_datalake.default.rewrite_manifests_null_partition GROUP BY ALL ORDER BY ALL;
+----
+a	4
+b	4
+NULL	4
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_manifests_null_partition;
+
+# Day-transformed values are DATEs although the source column is a TIMESTAMP: one day per manifest.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_manifests_day;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_manifests_day (id INTEGER, ts TIMESTAMP)
+PARTITIONED BY (day(ts))
+WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false);
+
+loop i 0 4
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifests_day VALUES
+    ({i}, TIMESTAMP '2024-03-10 12:00:00' + INTERVAL ({i}) HOUR),
+    ({i}, TIMESTAMP '2024-01-05 08:00:00' + INTERVAL ({i}) HOUR),
+    ({i}, TIMESTAMP '2024-02-20 23:00:00' + INTERVAL ({i}) MINUTE);
+
+endloop
+
+statement ok
+SET VARIABLE target_size = (
+    SELECT sum(length) // 3 + 1 FROM iceberg_manifests(my_datalake.default.rewrite_manifests_day)
+);
+
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_day',
+    target_manifest_size_bytes => getvariable('target_size'));
+----
+4	3
+
+query III
+SELECT partition_summaries[1].lower_bound, partition_summaries[1].upper_bound, existing_data_files_count
+FROM iceberg_manifests(my_datalake.default.rewrite_manifests_day)
+ORDER BY 1;
+----
+2024-01-05	2024-01-05	4
+2024-02-20	2024-02-20	4
+2024-03-10	2024-03-10	4
+
+query II
+SELECT ts::DATE, count(DISTINCT manifest_path)
+FROM iceberg_metadata(my_datalake.default.rewrite_manifests_day) m
+JOIN (SELECT DISTINCT filename, ts::DATE AS ts FROM my_datalake.default.rewrite_manifests_day) t
+ON m.file_path = t.filename
+GROUP BY ALL ORDER BY ALL;
+----
+2024-01-05	1
+2024-02-20	1
+2024-03-10	1
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_manifests_day;
+
+# Bucket values are INTEGERs although the source column is VARCHAR: one bucket per manifest.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_manifests_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_manifests_bucket (id INTEGER, name VARCHAR)
+PARTITIONED BY (bucket(4, name))
+WITH ('format-version' = 2, 'commit.manifest-merge.enabled' = false);
+
+loop i 0 3
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifests_bucket SELECT r, 'name-' || r FROM range(64) t(r);
+
+endloop
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.rewrite_manifests_bucket);
+----
+12
+
+statement ok
+SET VARIABLE target_size = (
+    SELECT sum(length) // 4 + 1 FROM iceberg_manifests(my_datalake.default.rewrite_manifests_bucket)
+);
+
+query II
+CALL iceberg_rewrite_manifests('my_datalake.default.rewrite_manifests_bucket',
+    target_manifest_size_bytes => getvariable('target_size'));
+----
+3	4
+
+query III
+SELECT partition_summaries[1].lower_bound, partition_summaries[1].upper_bound, existing_data_files_count
+FROM iceberg_manifests(my_datalake.default.rewrite_manifests_bucket)
+ORDER BY 1;
+----
+0	0	3
+1	1	3
+2	2	3
+3	3	3
+
+query I
+SELECT count(*) FROM my_datalake.default.rewrite_manifests_bucket;
+----
+192
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_manifests_bucket;
