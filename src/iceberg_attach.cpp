@@ -1,11 +1,14 @@
 #include "iceberg_attach.hpp"
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/common/types/value.hpp"
 
 #include "catalog/metastore/sql/iceberg_sql_metastore.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
+#include "iceberg_logging.hpp"
 
 namespace duckdb {
 
@@ -181,8 +184,11 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 	catalog->SetAttachOptions(options.options);
 	try {
 		SetDefaultSchema(context, *catalog, input, options);
-	} catch (...) {
+	} catch (std::exception &ex) {
 		// The attach fails: release what the backend acquired (e.g. the database a SQL catalog is stored in)
+		ErrorData error(ex);
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg %s '%s' could not be attached, releasing its resources: %s",
+		           catalog->GetBackend().Name(), name, error.RawMessage());
 		catalog->OnDetach(context);
 		throw;
 	}

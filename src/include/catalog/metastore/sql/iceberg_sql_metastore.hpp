@@ -91,6 +91,8 @@ public:
 private:
 	//! Creates the catalog tables if requested, and checks that they exist
 	void InitializeCatalogTables(Connection &connection);
+	//! Detaches the catalog database, logging why and any error
+	void DetachDatabase(ClientContext &context, Connection &connection, const string &reason);
 
 private:
 	DatabaseInstance &db;

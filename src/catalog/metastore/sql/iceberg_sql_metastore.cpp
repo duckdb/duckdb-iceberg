@@ -1,7 +1,9 @@
 #include "catalog/metastore/sql/iceberg_sql_metastore.hpp"
 
 #include "duckdb/common/exception/transaction_exception.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -10,6 +12,7 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_attach.hpp"
+#include "iceberg_logging.hpp"
 
 namespace duckdb {
 
@@ -212,11 +215,14 @@ void IcebergSqlMetastore::Initialize(ClientContext &context) {
 	}
 	try {
 		InitializeCatalogTables(*connection);
-	} catch (...) {
+	} catch (std::exception &ex) {
 		// Don't leave the database attached (and its file locked) by a failed attach; one that another catalog
 		// attached stays
+		ErrorData error(ex);
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg SQL catalog '%s' could not be initialized in '%s': %s",
+		           catalog_name, uri.path, error.RawMessage());
 		if (attached_here) {
-			connection->Query(StringUtil::Format("DETACH DATABASE IF EXISTS %s", SQLIdentifier(database_name)));
+			DetachDatabase(context, *connection, "its initialization failed");
 		}
 		throw;
 	}
@@ -280,11 +286,24 @@ void IcebergSqlMetastore::OnDetach(ClientContext &context) {
 		}
 		auto other_sql = dynamic_cast<IcebergSqlMetastore *>(&metastore_backend->GetMetastore());
 		if (other_sql && other_sql != this && other_sql->database_name == database_name) {
+			DUCKDB_LOG(context, IcebergLogType,
+			           "Iceberg SQL catalog '%s' keeps database '%s' attached: Iceberg catalog '%s' still uses it",
+			           catalog_name, database_name, database->GetName().GetIdentifierName());
 			return;
 		}
 	}
 	auto connection = Connect();
-	connection->Query(StringUtil::Format("DETACH DATABASE IF EXISTS %s", SQLIdentifier(database_name)));
+	DetachDatabase(context, *connection, "the catalog is detached");
+}
+
+void IcebergSqlMetastore::DetachDatabase(ClientContext &context, Connection &connection, const string &reason) {
+	DUCKDB_LOG(context, IcebergLogType, "Iceberg SQL catalog '%s' detaches database '%s' (%s): %s", catalog_name,
+	           database_name, uri.path, reason);
+	auto result = connection.Query(StringUtil::Format("DETACH DATABASE IF EXISTS %s", SQLIdentifier(database_name)));
+	if (result->HasError()) {
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg SQL catalog '%s' could not detach database '%s': %s", catalog_name,
+		           database_name, result->GetError());
+	}
 }
 
 //===--------------------------------------------------------------------===//

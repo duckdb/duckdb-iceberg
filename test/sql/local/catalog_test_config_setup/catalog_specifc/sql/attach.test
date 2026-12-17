@@ -46,6 +46,13 @@ ATTACH '{TEST_DIR}/attach_wh' AS rest_option (TYPE ICEBERG, CATALOG_TYPE 'sql',
 ----
 Unsupported option 'client_id' for an Iceberg SQL catalog
 
+# Releasing the resources of a failed attach is logged
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+CALL truncate_duckdb_logs();
+
 # Without INIT_CATALOG_TABLES the catalog tables have to exist already
 statement error
 ATTACH '{TEST_DIR}/attach_wh' AS no_init (TYPE ICEBERG, CATALOG_TYPE 'sql',
@@ -112,6 +119,21 @@ __iceberg_sql_sharing
 
 statement ok
 DETACH sharing;
+
+query IIIII
+SELECT
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''no_init'' could not be initialized in ''%attach_empty.duckdb'': %has no catalog tables%'),
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''no_init'' detaches database ''__iceberg_sql_no_init'' (%attach_empty.duckdb): its initialization failed'),
+	count(*) FILTER (message LIKE 'Iceberg SQL Catalog ''missing_default'' could not be attached, releasing its resources: default_schema ''does_not_exist'' does not exist%'),
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''missing_default'' detaches database ''__iceberg_sql_missing_default'' (%): the catalog is detached'),
+	count(*) FILTER (message = 'Iceberg SQL catalog ''missing_default'' keeps database ''__iceberg_sql_sharing'' attached: Iceberg catalog ''sharing'' still uses it')
+FROM duckdb_logs()
+WHERE type = 'Iceberg';
+----
+1	1	2	1	1
+
+statement ok
+CALL disable_logging();
 
 # The JDBC URI spelling is accepted too, and 'jdbc' is an alias of the 'sql' catalog type
 statement ok
