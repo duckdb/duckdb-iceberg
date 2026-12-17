@@ -10,6 +10,19 @@
 
 namespace duckdb {
 
+idx_t IcebergCatalog::CountUpdateDeleteActions(const LogicalMergeInto &op) {
+	idx_t count = 0;
+	for (auto &entry : op.actions) {
+		for (auto &action : entry.second) {
+			if (action->action_type == MergeActionType::MERGE_UPDATE ||
+			    action->action_type == MergeActionType::MERGE_DELETE) {
+				count++;
+			}
+		}
+	}
+	return count;
+}
+
 //! A MERGE's actions are planned as DuckDB plans them, by the Iceberg DELETE, UPDATE and INSERT planners. Its UPDATE
 //! and DELETE actions each end in an IcebergDelete. In merge-on-read, those share an IcebergMergeDeleteCollector, and
 //! the last one to finish writes the delete files of all of them. In copy-on-write, IcebergCopyOnWrite::PlanMerge has
@@ -18,15 +31,7 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
                                                 LogicalMergeInto &op, PhysicalOperator &plan) {
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 	table_entry.table_info.VerifyWriteSupported();
-	idx_t update_delete_count = 0;
-	for (auto &entry : op.actions) {
-		for (auto &action : entry.second) {
-			if (action->action_type == MergeActionType::MERGE_UPDATE ||
-			    action->action_type == MergeActionType::MERGE_DELETE) {
-				update_delete_count++;
-			}
-		}
-	}
+	const auto update_delete_count = CountUpdateDeleteActions(op);
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	//! An insert-only MERGE is an append, whatever the write mode
 	optional_ptr<IcebergTableSchemaVersion> copy_on_write_table;

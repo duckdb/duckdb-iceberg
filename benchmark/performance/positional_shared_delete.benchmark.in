@@ -16,9 +16,8 @@ require json
 
 # Each of the 32 delete files holds positions for all eight data files, so the thread that opens the first data
 # file claims every delete file and the threads that open the other data files need them as well. A table scan
-# opens data files concurrently, unlike iceberg_scan_tasks, which runs tasks with delete files one at a time.
-# DuckDB writes one delete file per data file, so the table is written by hand. Local files and disabled
-# external caching isolate CPU costs; OS pages stay warm.
+# opens data files concurrently. DuckDB writes one delete file per data file, so the table is written by hand.
+# Local files and disabled external caching isolate CPU costs; OS pages stay warm.
 load
 SET threads=1;
 SET enable_external_file_cache=false;

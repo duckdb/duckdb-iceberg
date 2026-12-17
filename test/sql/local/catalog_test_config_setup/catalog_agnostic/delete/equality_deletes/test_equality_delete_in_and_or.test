@@ -4,8 +4,6 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-require-env EQUALITY_DELETE_WRITES_ENABLED 1
-
 include test/sql/init_requires
 
 statement ok
@@ -69,6 +67,9 @@ select count(*) from my_datalake.default.eq_delete_in_or;
 992
 
 # --- bounds pruning still applies: a predicate disjoint from every equality-delete range reads no delete file ---
+statement ok
+set iceberg_use_server_side_scan_planning=false;
+
 statement ok
 call enable_logging('HTTP');
 

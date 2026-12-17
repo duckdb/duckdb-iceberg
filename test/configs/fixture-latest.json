@@ -111,6 +111,12 @@
 			]
 		},
 		{
+			"reason": "The fixture REST scan plan omits the equality-delete reference for the file containing NaN when its finite bounds are disjoint from the delete file's bounds.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_equality_mixed_keys.test"
+			]
+		},
+		{
 			"reason": "Expression can't translate to iceberg-rest-fixture catalog scan planning",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_equality_delete_struct_field.test"

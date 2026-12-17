@@ -10,8 +10,6 @@ require-env TIMESTAMP_NS_SUPPORT
 
 require-env TIMETRAVEL_SUPPORT
 
-require-env EQUALITY_DELETE_WRITES_ENABLED 1
-
 include test/sql/init_requires
 
 statement ok
