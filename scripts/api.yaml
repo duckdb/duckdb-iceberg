@@ -3107,6 +3107,11 @@ components:
           type: integer
         last-column-id:
           type: integer
+        stats-fields:
+          description: V4 definitions of derived fields tracked by content_stats, including type-specific properties.
+          type: array
+          items:
+            type: object
         # partition spec tracking
         partition-specs:
           type: array

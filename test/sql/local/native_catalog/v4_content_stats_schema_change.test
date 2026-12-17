@@ -1,0 +1,177 @@
+# name: test/sql/local/native_catalog/v4_content_stats_schema_change.test
+# description: Entries copied to a new V4 root or leaf get content stats that conform to the current schema
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+foreach layout,limit root,10 leaf,0
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 10;
+
+statement ok
+CREATE TABLE my_datalake.default.stats_{layout} (id INT, old INT, score FLOAT, price DECIMAL(8,2), day_us DATE, day_ns DATE, far_day DATE) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.stats_{layout} VALUES
+    (1, 7, 1.25, -12.34, DATE '1969-12-31', DATE '2001-02-03', DATE '2000-01-01'),
+    (2, 8, 2.5, 99.99, DATE '1970-01-01', DATE '2001-02-04', DATE '2400-01-01');
+
+# Another writer replaces the root with typed bounds. Its names and physical field order are independent of the table schema.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE base = (SELECT metadata.location::VARCHAR FROM iceberg_load_table_response(my_datalake.default.stats_{layout}));
+
+statement ok
+SET VARIABLE parent = (SELECT (metadata.snapshots::JSON[])[-1] FROM iceberg_load_table_response(my_datalake.default.stats_{layout}));
+
+statement ok
+COPY (SELECT content_type, struct_update(tracking, status:=0) AS tracking, location, file_format, file_size_in_bytes,
+	record_count, {'old': {'lo':7, 'hi':8}, 'id': {'hi':2, 'lo':1},
+        'score': {'hi':2.5::FLOAT, 'n':2::BIGINT}, 'price': {'lo':-12.34::DECIMAL(8,2)},
+        'day_us': {'lo':DATE '1969-12-31'}, 'day_ns': {'hi':DATE '2001-02-04'},
+        'far_day': {'lo':DATE '2000-01-01', 'hi':DATE '2400-01-01'}} AS content_stats
+	FROM read_parquet(getvariable('base') || '/' || (getvariable('parent')->>'root-manifest')))
+TO (getvariable('base') || '/metadata/with-stats.parquet') (KV_METADATA {'schema-id':'0','format-version':'4'},
+	FIELD_IDS {content_type:134, location:100, file_format:101, file_size_in_bytes:104, record_count:103,
+	tracking:{__duckdb_field_id:147,status:0,snapshot_id:1,modified_snapshot_id:5,sequence_number:3,file_sequence_number:4,first_row_id:142,snapshot_timestamp:8},
+	content_stats:{__duckdb_field_id:146,old:{__duckdb_field_id:10400,lo:10401,hi:10402},id:{__duckdb_field_id:10200,hi:10202,lo:10201},
+        score:{__duckdb_field_id:10600,hi:10602,n:10603},price:{__duckdb_field_id:10800,lo:10801},
+        day_us:{__duckdb_field_id:11000,lo:11001},day_ns:{__duckdb_field_id:11200,hi:11202},
+        far_day:{__duckdb_field_id:11400,lo:11401,hi:11402}}});
+
+statement ok
+SET VARIABLE root_size = (SELECT size FROM read_blob(getvariable('base') || '/metadata/with-stats.parquet'));
+
+statement ok
+COMMIT;
+
+# Promote the fields and replace 'old' with a new field of the same name without writing a new root.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST','/v1/namespaces/default/tables/stats_{layout}',
+	json_object('requirements', [], 'updates', [
+		json_object('action','add-snapshot','snapshot', json_object(
+			'snapshot-id',444,'parent-snapshot-id',getvariable('parent')->'snapshot-id','sequence-number',2,
+			'timestamp-ms',epoch_ms(current_timestamp),'root-manifest','metadata/with-stats.parquet',
+			'root-size-in-bytes',getvariable('root_size'),'schema-id',0,'first-row-id',2,'added-rows',0,
+			'summary',json_object('operation','replace'))),
+		json_object('action','set-snapshot-ref','ref-name','main','type','branch','snapshot-id',444),
+		json_object('action','add-schema','schema',json_object('schema-id',1,'type','struct','fields',[
+			{'id':1,'name':'id','required':false,'type':'long'}, {'id':3,'name':'score','required':false,'type':'double'},
+            {'id':4,'name':'price','required':false,'type':'decimal(18,2)'}, {'id':5,'name':'day_us','required':false,'type':'timestamp'},
+            {'id':6,'name':'day_ns','required':false,'type':'timestamp_ns'}, {'id':7,'name':'far_day','required':false,'type':'timestamp_ns'},
+            {'id':8,'name':'old','required':false,'type':'int'}])),
+		json_object('action','set-current-schema','schema-id',1)]));
+----
+200
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = {limit};
+
+statement ok
+INSERT INTO my_datalake.default.stats_{layout} (id) VALUES (3);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+	FROM iceberg_load_table_response(my_datalake.default.stats_{layout}));
+
+# The copied entry is in the new root, or in the leaf that the new root refers to.
+statement ok
+SET VARIABLE manifest = (SELECT coalesce(max(getvariable('base') || '/' || location), getvariable('root'))
+	FROM read_parquet(getvariable('root')) WHERE content_type = 3);
+
+query I
+SELECT ('{layout}' = 'leaf') = (getvariable('manifest') != getvariable('root'));
+----
+true
+
+query IIII
+SELECT typeof(content_stats.id.lo), content_stats.id.lo, content_stats.id.hi,
+	(SELECT decode(value) FROM parquet_kv_metadata(getvariable('manifest')) WHERE decode(key)='schema-id')
+FROM read_parquet(getvariable('manifest')) WHERE content_stats IS NOT NULL;
+----
+BIGINT	1	2	1
+
+query IIIII
+SELECT typeof(content_stats.score.hi), content_stats.score.hi, content_stats.score.n,
+       typeof(content_stats.price.lo), content_stats.price.lo
+FROM read_parquet(getvariable('manifest')) WHERE content_stats IS NOT NULL;
+----
+DOUBLE	2.5	2	DECIMAL(18,2)	-12.34
+
+# An unrepresentable upper bound makes just that field's stats unknown.
+query IIIII
+SELECT typeof(content_stats.day_us.lo), content_stats.day_us.lo, typeof(content_stats.day_ns.hi),
+       content_stats.day_ns.hi, content_stats.far_day IS NULL
+FROM read_parquet(getvariable('manifest')) WHERE content_stats IS NOT NULL;
+----
+TIMESTAMP	1969-12-31 00:00:00	TIMESTAMP_NS	2001-02-04 00:00:00	true
+
+query III
+SELECT count(*) FILTER (WHERE field_id = 10200), count(*) FILTER (WHERE field_id = 10400), count(*) FILTER (WHERE field_id = 11600)
+FROM parquet_schema(getvariable('manifest'));
+----
+1	0	0
+
+statement ok
+COMMIT;
+
+# The promoted bounds prune the copied file again. The new file has no stats.
+query I
+SELECT count(*) FROM iceberg_scan_plan('my_datalake.default.stats_{layout}', row_filter='id = 9');
+----
+1
+
+query I
+SELECT id FROM my_datalake.default.stats_{layout} ORDER BY id;
+----
+1
+2
+3
+
+endloop
+
+# Retain only the newly added field. None of the parent root's stats apply to it.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST','/v1/namespaces/default/tables/stats_root',
+    json_object('requirements', [], 'updates', [
+        json_object('action','add-schema','schema',json_object('schema-id',2,'type','struct','fields',[
+            {'id':8,'name':'old','required':false,'type':'int'}])),
+        json_object('action','set-current-schema','schema-id',2)]));
+----
+200
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files = 10;
+
+statement ok
+INSERT INTO my_datalake.default.stats_root VALUES (42);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+    FROM iceberg_load_table_response(my_datalake.default.stats_root));
+
+query I
+SELECT count(*) FROM parquet_schema(getvariable('root')) WHERE field_id = 146;
+----
+0
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), sum(old) FROM my_datalake.default.stats_root;
+----
+4	42

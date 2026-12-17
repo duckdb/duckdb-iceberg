@@ -10,16 +10,17 @@
 
 namespace duckdb {
 
-bool IcebergCatalog::MergeWritesDeletes(const LogicalMergeInto &op) {
+idx_t IcebergCatalog::CountUpdateDeleteActions(const LogicalMergeInto &op) {
+	idx_t count = 0;
 	for (auto &entry : op.actions) {
 		for (auto &action : entry.second) {
 			if (action->action_type == MergeActionType::MERGE_UPDATE ||
 			    action->action_type == MergeActionType::MERGE_DELETE) {
-				return true;
+				count++;
 			}
 		}
 	}
-	return false;
+	return count;
 }
 
 //! A MERGE's actions are planned as DuckDB plans them, by the Iceberg DELETE, UPDATE and INSERT planners. Its UPDATE
@@ -30,10 +31,11 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
                                                 LogicalMergeInto &op, PhysicalOperator &plan) {
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
 	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_MERGE_VERSION);
+	const auto update_delete_count = CountUpdateDeleteActions(op);
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	//! An insert-only MERGE is an append, whatever the write mode
 	optional_ptr<IcebergTableSchemaVersion> copy_on_write_table;
-	if (MergeWritesDeletes(op)) {
+	if (update_delete_count > 0) {
 		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
 		                                                                              MAX_ICEBERG_MERGE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
@@ -81,6 +83,7 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 			break;
 		}
 	}
+	D_ASSERT(delete_actions.size() == update_delete_count);
 
 	if (copy_on_write_table) {
 		return IcebergCopyOnWrite::PlanMerge(context, planner, op, plan, *merge, delete_actions, *copy_on_write_table);
@@ -90,7 +93,7 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 		auto &delete_op = delete_actions[i].get();
 		delete_op.merge_action = true;
 		delete_op.merge_delete_action_index = i;
-		delete_op.merge_delete_action_count = delete_actions.size();
+		delete_op.merge_delete_action_count = update_delete_count;
 	}
 	return *merge;
 }

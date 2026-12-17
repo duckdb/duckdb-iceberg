@@ -119,6 +119,14 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveType(const rest_api_objects::
 }
 
 LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type_str) {
+	auto type = TryParsePrimitiveTypeString(type_str);
+	if (!type) {
+		throw InvalidConfigurationException("Unrecognized primitive type: %s", type_str);
+	}
+	return *type;
+}
+
+optional<LogicalType> IcebergColumnDefinition::TryParsePrimitiveTypeString(const string &type_str) {
 	if (type_str == "boolean") {
 		return LogicalType::BOOLEAN;
 	}
@@ -219,7 +227,7 @@ LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type
 	if (StringUtil::StartsWith(type_str, "geography")) {
 		return IcebergGeographyType::Get(type_str);
 	}
-	throw InvalidConfigurationException("Unrecognized primitive type: %s", type_str);
+	return nullopt;
 }
 
 static rest_api_objects::StructField

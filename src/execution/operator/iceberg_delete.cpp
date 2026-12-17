@@ -100,9 +100,11 @@ optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator 
 
 IcebergDelete::IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
                              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
-                             vector<idx_t> row_id_indexes)
-    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1), table(table),
-      multi_file_list(multi_file_list), row_id_indexes(std::move(row_id_indexes)) {
+                             vector<idx_t> row_id_indexes, bool is_equality_delete,
+                             vector<IcebergEqualityDeletePredicate> equality_predicates)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1),
+      is_equality_delete(is_equality_delete), table(table), multi_file_list(multi_file_list),
+      row_id_indexes(std::move(row_id_indexes)), equality_predicates(std::move(equality_predicates)) {
 	children.push_back(child);
 }
 
@@ -635,8 +637,6 @@ partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntri
 		manifest_entry.status = IcebergManifestEntryStatusType::ADDED;
 		auto &data_file = manifest_entry.data_file;
 
-		// This will only ever be triggered when duckdb-iceberg
-		// is built with ICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
 		if (!delete_file.equality_ids.empty()) {
 			//! Equality delete: a global delete identified only by the equality field values.
 			//! It has no referenced data file, no filename bounds and no partition info.
@@ -764,16 +764,12 @@ PhysicalOperator &IcebergDelete::PlanDelete(ClientContext &context, PhysicalPlan
 		DUCKDB_LOG_DEBUG(context, "Could not find IcebergDelete source. Iceberg Multi File list is empty");
 	}
 
-#ifdef ICEBERG_ENABLE_EQUALITY_DELETE_WRITES
 	vector<IcebergEqualityDeletePredicate> equality_predicates;
 	// MERGE deletes only the rows selected by its action conditions, not a broader target-scan predicate.
 	bool is_equality_delete = !IcebergTransaction::Get(context, table.catalog).planning_merge_into &&
 	                          TryGetEqualityDeletePredicates(context, table, child_plan, equality_predicates);
 	return planner.Make<IcebergDelete>(table, multi_file_list, child_plan, std::move(row_id_indexes),
 	                                   is_equality_delete, std::move(equality_predicates));
-#else
-	return planner.Make<IcebergDelete>(table, multi_file_list, child_plan, std::move(row_id_indexes));
-#endif
 }
 
 PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,

@@ -259,8 +259,11 @@ void IcebergTableSchemaVersion::BindUpdateConstraints(Binder &binder, LogicalGet
 	// all updates in DuckDB-Iceberg are deletes + inserts
 	update.update_is_del_and_insert = true;
 
-	if (table_info.GetMetadata().iceberg_version >= 4) {
-		// The replacement vector must include prior deletes outside the UPDATE predicate. Only mark the target GET.
+	auto &update_metadata = table_info.GetMetadata();
+	if (update_metadata.iceberg_version >= 4 ||
+	    (update_metadata.iceberg_version >= 3 && update_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE))) {
+		// A merge-on-read UPDATE replaces the deletion vector of each file it touches. The replacement vector must
+		// include prior deletes outside the UPDATE predicate. Only mark the target GET.
 		auto &bind_data = get.bind_data->Cast<MultiFileBindData>();
 		bind_data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().RequireCompleteDeleteFiles();
 	}

@@ -28,7 +28,7 @@ struct IcebergScanConfiguration {
 	IcebergOptions options;
 	bool server_side_planning_enabled = true;
 	bool row_ids_required = false;
-	//! The target of a V4 DELETE or UPDATE needs all prior deletes to build a replacement vector.
+	//! A V3+ merge-on-read DELETE, UPDATE or MERGE target needs all prior deletes to build a replacement vector.
 	bool complete_delete_files = false;
 };
 

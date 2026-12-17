@@ -109,33 +109,6 @@ jobs:
           upload-name: duckdb-iceberg
           upload-path: build/relassert-artifact.tar.gz
 
-      #- name: Build extension Enable Equality Delete
-      #  env:
-      #    GEN: ninja
-      #    STATIC_LIBCPP: 1
-      #    ENABLE_EXTENSION_AUTOLOADING: 1
-      #    ENABLE_EXTENSION_AUTOINSTALL: 1
-      #    EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
-      #  run: |
-      #    make release
-
-      - name: Build (release)
-        uses: duckdb/duckdb-ci/build-duckdb@main
-        env:
-          STATIC_LIBCPP: 1
-          ENABLE_EXTENSION_AUTOLOADING: 1
-          ENABLE_EXTENSION_AUTOINSTALL: 1
-          EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
-        with:
-          build-type: release
-          build: python3 duckdb/scripts/ci/retry.py -- make release
-          test: ./build/release/test/unittest_iceberg_planning
-          vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
-          bundle: |
-            bash duckdb/scripts/prepare_build_artifact.sh release
-            python3 test/python/test_python_ctas.py check_build build/release-artifact/release
-          upload-name: duckdb-iceberg-equality-delete-support
-
   test-mock:
     name: Test against mock REST catalog
     needs: build_iceberg
@@ -181,15 +154,6 @@ jobs:
   #  with:
   #    artifact-name: duckdb-iceberg-no-link
   #    local-extension-repo: build/release/extension
-
-  test-fixture-equality-delete:
-    name: Test against fixture Equality Deletes enabled
-    needs: test-fixture
-    uses: ./.github/workflows/test-fixture-catalog.yml
-    with:
-      artifact-name: duckdb-iceberg-equality-delete-support
-      equality-delete-writes-enabled: 1
-      build-path: build/release
 
   test-nessie:
     name: Test against Nessie Catalog

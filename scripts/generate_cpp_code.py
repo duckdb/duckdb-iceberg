@@ -1196,7 +1196,7 @@ class CPPClass:
             res.extend(
                 [
                     f'{prefix}if ({source}.IsObject()) {{',
-                    f'{target} = {source};',
+                    f'{target} = {source}.ToString();',
                     '} else {',
                     f"""return "{self.name} property '{target}' is not of type 'object'";""",
                     '}',
@@ -1387,7 +1387,8 @@ class CPPClass:
                 if self.name == 'BlobMetadata':
                     return f'unordered_map<string, {variable_type}>'
                 return f'case_insensitive_map_t<{variable_type}>'
-            return 'JSONValue'
+            # Generated objects outlive the JSONDocument used during parsing. Own the unmodeled JSON.
+            return 'string'
         elif schema.type == Property.Type.ARRAY:
             array_property = cast(ArrayProperty, schema)
             item_type = self.generate_variable_type(array_property.item_type)
@@ -1657,7 +1658,10 @@ class CPPClass:
         if schema.type == Property.Type.OBJECT:
             object_schema = cast(ObjectProperty, schema)
             if object_schema.is_raw_object():
-                return [f"auto {result_name} = writer.CreateCopy({value_expr});"]
+                return [
+                    f"auto {result_name}_doc = JSONDocument::Parse({value_expr}.c_str(), {value_expr}.size());",
+                    f"auto {result_name} = writer.CreateCopy({result_name}_doc->GetRoot());",
+                ]
 
             lines = [f"auto {result_name} = writer.CreateObject();"]
             if object_schema.additional_properties:
