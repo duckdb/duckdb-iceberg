@@ -30,6 +30,12 @@ order by all
 ----
 DATA	0	0
 
+query IIIII
+select manifest_kind, file_format, partition_spec_id, added_data_files_count, added_rows_count
+from iceberg_manifests('{WORKING_DIRECTORY}/data/persistent/iceberg_v1_deprecated/default/legacy_v1')
+----
+DATA	AVRO	0	NULL	NULL
+
 # There is no manifest list path when the snapshot embeds manifests directly.
 query I
 select manifest_list is null

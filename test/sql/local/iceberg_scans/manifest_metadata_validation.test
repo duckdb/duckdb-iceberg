@@ -95,6 +95,13 @@ COPY (
 			json_object('manifest-list', '{TEST_DIR}/validation_list.avro'))]))
 ) TO '{TEST_DIR}/validation.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
+# The list describes the child before its Avro file exists. Unrecorded counts stay unknown.
+query IIII
+SELECT manifest_kind, file_format, added_data_files_count, added_rows_count
+FROM iceberg_manifests('{TEST_DIR}/validation.metadata.json');
+----
+DATA	AVRO	NULL	NULL
+
 # Negative record counts used to reach NumericCast<idx_t> in scan ordering.
 # Status and content must be checked before conversion to their uint8_t enums.
 foreach kind negative_records negative_size negative_nulls empty_path invalid_status negative_status invalid_content negative_content

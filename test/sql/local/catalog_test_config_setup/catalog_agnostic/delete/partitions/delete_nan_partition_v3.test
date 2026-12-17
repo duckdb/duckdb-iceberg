@@ -26,11 +26,11 @@ DELETE FROM my_datalake.default.test_delete_nan_v3 WHERE id IN (2, 3, 5);
 
 # This must exercise deletion vectors, with numeric bounds that exclude NaN.
 query IIIII
-SELECT DISTINCT file_format, m.content, partition_summaries[1].contains_nan, partition_summaries[1].contains_null,
+SELECT DISTINCT d.file_format, m.content, partition_summaries[1].contains_nan, partition_summaries[1].contains_null,
 	partition_summaries[1].upper_bound
 FROM iceberg_metadata(my_datalake.default.test_delete_nan_v3) d
 JOIN iceberg_manifests(my_datalake.default.test_delete_nan_v3) m ON d.manifest_path = m.path
-WHERE file_format = 'puffin';
+WHERE d.file_format = 'puffin';
 ----
 puffin	1	true	true	2.0
 

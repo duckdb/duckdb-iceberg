@@ -21,11 +21,11 @@ from iceberg_scan('data/persistent/iceberg_v1_deprecated/default/legacy_v1/metad
 ----
 Snapshot 2456114553637229296 doesn't record its 'schema-id'
 
-query II
-select snapshot_id, operation
+query IIIIII
+select snapshot_id, operation, schema_id, first_row_id, added_rows, root_manifest
 from iceberg_snapshots('data/persistent/iceberg_v1_deprecated/default/legacy_v1/metadata/no-snapshot-schema-id.metadata.json')
 ----
-2456114553637229296	append
+2456114553637229296	append	NULL	NULL	NULL	NULL
 
 # Snapshot schema-id is optional in every format version: a V3 table where no snapshot has one
 query III
