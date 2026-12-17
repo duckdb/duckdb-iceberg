@@ -97,8 +97,7 @@ jobs:
 
       - name: Install fixture catalog dependencies
         run: |
-          sudo apt update -y -qq
-          sudo apt install -y -qq python3-venv tar pkg-config
+          python3 duckdb/scripts/ci/retry.py -- sh -c 'sudo apt update -y -qq && sudo apt install -y -qq python3-venv tar pkg-config'
 
       - name: Select base ref
         run: |
