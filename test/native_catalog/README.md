@@ -116,7 +116,10 @@ planning tests in the assertion build.
 
 `test/sql/local/native_catalog/delete_files_read_tasks.test` combines several delete
 manifests with shared position and equality delete files, checking cold and cached
-reads with and without async threads.
+reads with and without async threads. It also reads the planned tasks without their
+equality deletes through one multi-file `iceberg_scan_tasks` executor: the rows, one
+read of a shared delete file, a scan that stops early, and a shared delete file that
+cannot be read.
 
 Parsed-manifest cases check shared entry addresses, list-specific inheritance,
 copy-on-write rewrites, key compatibility, eviction, interleaved misses and
