@@ -36,12 +36,13 @@ SET VARIABLE parent_list = (SELECT manifest_list FROM iceberg_snapshots(my_datal
 statement ok
 COPY (SELECT 1 AS status, (SELECT added_snapshot_id FROM read_avro(getvariable('parent_list')) WHERE content = 0) AS snapshot_id,
 	{file_path: file_path, file_format: file_format, partition: {}, record_count: record_count,
-	 file_size_in_bytes: file_size_in_bytes, block_size_in_bytes: 67108864::BIGINT} AS data_file
+	 file_size_in_bytes: file_size_in_bytes, block_size_in_bytes: 67108864::BIGINT, split_offsets: [4::BIGINT]} AS data_file
 	FROM iceberg_files(my_datalake.default.legacy_append) WHERE content = 0)
 TO (getvariable('legacy_data')) (FORMAT AVRO,
 	METADATA {'schema': '{"type":"struct","fields":[{"id":1,"name":"id","required":false,"type":"int"}]}', 'partition-spec': '[]'},
 	FIELD_IDS {status: 0, snapshot_id: 1, data_file: {__duckdb_field_id: 2, file_path: 100, file_format: 101,
-		partition: 102, record_count: 103, file_size_in_bytes: 104, block_size_in_bytes: 105}});
+		partition: 102, record_count: 103, file_size_in_bytes: 104, block_size_in_bytes: 105,
+		split_offsets: {__duckdb_field_id: 132, list: 133}}});
 
 statement ok
 SET VARIABLE legacy_list = getvariable('base') || '/metadata/v2-list.avro';
@@ -139,11 +140,11 @@ SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snap
 statement ok
 SET VARIABLE leaf = (SELECT getvariable('base') || '/' || location FROM read_parquet(getvariable('root')) WHERE manifest_info.format_version=4);
 
-query IIII
-SELECT tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id, deletion_vector.cardinality
+query IIIII
+SELECT tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id, deletion_vector.cardinality, split_offsets
 FROM read_parquet(getvariable('leaf'));
 ----
-0	0	0	2
+0	0	0	2	[4]
 
 query IIII
 SELECT manifest_info.format_version, manifest_info.dv = tracking.deleted_positions, manifest_info.deleted_files_count,

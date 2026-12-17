@@ -22,6 +22,7 @@ namespace duckdb {
 
 class PhysicalTableScan;
 class IcebergMergeDeleteCollector;
+class IcebergInsert;
 struct IcebergMultiFileList;
 
 struct WrittenColumnInfo {
@@ -228,14 +229,14 @@ public:
 	string GetName() const override;
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 	//! Schedule the collected deletes after finalization, or contribute to MERGE until its last action completes.
-	//! UPDATE leaves snapshot staging to the downstream insert sink.
+	//! A standalone UPDATE stages its replacement rows when the delete files are ready.
 	void ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDeleteGlobalState &global_state,
-	                     bool stage_snapshot) const;
+	                     optional_ptr<const IcebergInsert> update = nullptr) const;
 	//! Stage the materialized delete files in this statement's snapshot.
 	void AddDeleteSnapshot(ClientContext &context, IcebergDeleteGlobalState &global_state) const;
 	//! Write a v2 delete file or serialize a v3 vector for subsequent size-based Puffin packing.
 	IcebergDeleteFileWrite MaterializeDeletes(ClientContext &context, const string &filename,
-	                                          const vector<idx_t> &deleted_rows) const;
+	                                          set<idx_t> sorted_deletes) const;
 	//! Walk `plan` for the PhysicalTableScan that emits the row-id virtual columns the delete needs.
 	static optional_ptr<PhysicalTableScan> FindIcebergScan(PhysicalOperator &plan, bool require_marked_target = false);
 
