@@ -97,3 +97,6 @@ statement ok
 DROP TABLE my_datalake."conversion weird"."table's name";
 
 endloop
+
+statement ok
+DROP SCHEMA my_datalake."conversion weird";
