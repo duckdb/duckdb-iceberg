@@ -310,8 +310,8 @@ requires S3 references to use the scan bucket
 statement ok
 DROP SECRET orphan_scan;
 
-# Azure storage is outside the scope of orphan cleanup, including previews.
-foreach root az://container/table abfss://container@acct.dfs.core.windows.net/table
+# Storage without a verified listing and delete route is outside the scope of orphan cleanup, including previews.
+foreach root wasbs://container@acct.blob.core.windows.net/table adl://acct.azuredatalakestore.net/table
 
 statement ok
 FROM orphan_patch_response(json_object(
@@ -324,6 +324,24 @@ FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run 
 unsupported remote scan location
 
 endloop
+
+# GCS and R2 support previews only.
+statement ok
+FROM orphan_patch_response('{"metadata":{"location":"gs://bucket/table"}}');
+
+statement error
+SELECT * FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run => false);
+----
+physical deletion is only supported for local paths, s3:// and Azure
+
+# A fully qualified az:// URL names the container in its first path segment.
+statement ok
+FROM orphan_patch_response('{"metadata":{"location":"az://acct.blob.core.windows.net/container/"}}');
+
+statement error
+SELECT * FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run => false);
+----
+physical deletion requires a directory below the Azure container
 
 # Statistics references from either the metadata file or the catalog protect files.
 statement ok

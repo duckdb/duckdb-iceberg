@@ -19,31 +19,44 @@ struct SecretEntry;
 
 class OrphanPathNormalizer {
 public:
+	//! table_location bounds the references of an Azure scan, see ValidateReferenceRoute.
 	explicit OrphanPathNormalizer(ClientContext &context, const string &scan_root = {},
-	                              optional_ptr<ClientContext> caller = nullptr);
+	                              optional_ptr<ClientContext> caller = nullptr, const string &table_location = {});
 	~OrphanPathNormalizer();
 
-	//! Compare expanded paths conservatively across HTTPFS scheme aliases.
+	//! Compare expanded paths conservatively across HTTPFS and Azure scheme aliases.
 	string ReferenceKey(const string &path, bool validate_file_reference = false) const;
-	const char *GetS3Scheme(const string &path) const;
+	//! The canonical scheme of a supported object store path (s3, gs, r2, abfss, az), or nullptr.
+	const char *GetRemoteScheme(const string &path) const;
 
 private:
-	void ValidateS3Routes(const string &scan_root);
+	void ValidateRemoteRoutes(const string &scan_root);
 	void ValidateReferenceRoute(const string &path, const char *scheme) const;
 	unique_ptr<SecretEntry> ResolveStorageSecret(const string &path) const;
-	void RequireSameS3Route(const string &path) const;
+	void RequireSameRoute(const string &path) const;
 
 	ClientContext &context;
-	string s3_scan_prefix;
-	const char *s3_scan_scheme = nullptr;
-	string s3_scan_bucket;
-	unique_ptr<SecretEntry> s3_scan_secret;
+	string scan_prefix;
+	const char *scan_scheme = nullptr;
+	string scan_bucket;
+	//! Directory prefix of the table location for Azure scans, in comparable form.
+	string azure_table_prefix;
+	unique_ptr<SecretEntry> scan_secret;
 	unordered_set<string> s3_aliases;
 	optional<CatalogTransaction> caller_catalog;
 };
 
+//! Check whether an expanded path uses an Azure scheme (abfs, abfss, az, azure).
+bool IsAzureOrphanPath(const string &path);
+
+//! Check whether an Azure path names a container root, with no directory below it.
+bool IsAzureContainerRoot(const string &path);
+
 //! Check whether an expanded path uses the local filesystem.
 bool IsLocalOrphanPath(const string &path);
+
+//! Append a trailing '/' to a directory path unless it has one.
+string OrphanDirectoryPrefix(const string &path);
 
 //! Join a known child to an expanded location, preserving literal object keys.
 string JoinOrphanPath(FileSystem &fs, const string &directory, const string &child);
