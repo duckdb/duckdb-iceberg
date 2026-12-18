@@ -30,17 +30,21 @@ idx_t IcebergCatalog::CountUpdateDeleteActions(const LogicalMergeInto &op) {
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                 LogicalMergeInto &op, PhysicalOperator &plan) {
 	auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-	table_entry.table_info.VerifyWriteSupported();
+	table_entry.table_info.VerifyWriteSupported(MAX_ICEBERG_MERGE_VERSION);
 	const auto update_delete_count = CountUpdateDeleteActions(op);
 	auto &irc_transaction = IcebergTransaction::Get(context, *this);
 	//! An insert-only MERGE is an append, whatever the write mode
 	optional_ptr<IcebergTableSchemaVersion> copy_on_write_table;
 	if (update_delete_count > 0) {
-		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info);
+		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
+		                                                                              MAX_ICEBERG_MERGE_VERSION);
 		auto &table_metadata = updated_table.GetMetadata();
 		//! On V3 the update action writes each updated row's _row_id, as a merge-on-read MERGE does, and the
 		//! rewrite carries the lineage of the rows it keeps (see IcebergCopyOnWrite)
 		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_MERGE_MODE)) {
+			if (table_metadata.iceberg_version == 4) {
+				throw NotImplementedException("Copy-on-write MERGE INTO is not supported for Iceberg format-version 4");
+			}
 			copy_on_write_table = updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id].get();
 		} else {
 			VerifyMergeOnRead(table_metadata, table_entry.name.GetIdentifierName(), WRITE_MERGE_MODE);

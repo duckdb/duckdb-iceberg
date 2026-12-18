@@ -54,13 +54,13 @@ void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperato
 		if (WritesMergeOnRead(op.Cast<LogicalDelete>().table, WRITE_DELETE_MODE)) {
 			delete_target = RowIdTarget(op.expressions.front());
 		}
-	} else if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO && !op.children.empty() &&
-	           !op.children[0]->expressions.empty()) {
-		//! An insert-only MERGE is an append. The UPDATE and DELETE actions of any other MERGE read their row IDs
-		//! from the target GET through the input projection, where BindRowIdColumns appended them last.
+	} else if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO && !op.children.empty()) {
 		auto &merge = op.Cast<LogicalMergeInto>();
-		if (WritesMergeOnRead(merge.table, WRITE_MERGE_MODE) && IcebergCatalog::CountUpdateDeleteActions(merge)) {
-			delete_target = RowIdTarget(op.children[0]->expressions.back());
+		auto &input = *merge.children[0];
+		// The binder projects the target's row identity at row_id_start, including for self-merges.
+		if (input.type == LogicalOperatorType::LOGICAL_PROJECTION && merge.row_id_start < input.expressions.size() &&
+		    WritesMergeOnRead(merge.table, WRITE_MERGE_MODE) && IcebergCatalog::CountUpdateDeleteActions(merge)) {
+			delete_target = RowIdTarget(input.expressions[merge.row_id_start]);
 		}
 	}
 	// UPDATE marks its target GET at bind time (IcebergTableSchemaVersion::BindUpdateConstraints).

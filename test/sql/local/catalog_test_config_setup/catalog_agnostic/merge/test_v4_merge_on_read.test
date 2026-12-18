@@ -1,0 +1,71 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/test_v4_merge_on_read.test
+# description: V4 MERGE identifies the target of a self-join and sees pending changes across a format upgrade
+# group: [merge]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.v4_merge_txn;
+
+statement ok
+CREATE TABLE my_datalake.default.v4_merge_txn (id INT, p INT) PARTITIONED BY (p)
+WITH ('format-version'=3, 'write.delete.mode'='merge-on-read', 'write.merge.mode'='merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.v4_merge_txn VALUES (0, 0), (1, 0), (2, 0);
+
+statement ok
+INSERT INTO my_datalake.default.v4_merge_txn VALUES (7, 1);
+
+statement ok
+DELETE FROM my_datalake.default.v4_merge_txn WHERE id=0;
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE my_datalake.default.v4_merge_txn SET ('format-version'=4);
+
+# The source projects both physical row identifiers, but the target owns the pre-upgrade deletion vector.
+query I
+MERGE INTO my_datalake.default.v4_merge_txn t
+USING (SELECT id FROM my_datalake.default.v4_merge_txn WHERE p=1 AND length(filename)>0 AND file_row_number=0) s
+ON t.id=s.id-6 WHEN MATCHED THEN DELETE;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.v4_merge_txn VALUES (3, 0);
+
+# Move a committed row to another partition, insert a new row, and delete a transaction-local row.
+query I
+MERGE INTO my_datalake.default.v4_merge_txn t USING (VALUES (2), (3), (4)) s(id) ON t.id=s.id
+WHEN MATCHED AND s.id=2 THEN UPDATE SET p=1
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0);
+----
+3
+
+query IIII
+SELECT id, p, _row_id, _last_updated_sequence_number FROM my_datalake.default.v4_merge_txn ORDER BY id;
+----
+2	1	2	NULL
+4	0	NULL	NULL
+7	1	3	2
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT id, p FROM my_datalake.default.v4_merge_txn ORDER BY id;
+----
+1	0
+2	0
+7	1
+
+statement ok
+DROP TABLE my_datalake.default.v4_merge_txn;

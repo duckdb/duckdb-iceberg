@@ -1,0 +1,52 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/test_v4_merge_batches.test
+# description: Multi-chunk V4 MERGE agrees with a DuckDB table on duplicate targets, NULL keys, and conditional actions
+# group: [merge]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+BEGIN;
+
+# Two physically distinct targets have identical values for every key, including NULL.
+statement ok
+CREATE TEMP TABLE expected AS
+SELECT nullif(i,0)::INT AS k, (i%4)::INT AS p FROM range(4096) r(i), range(2) copies;
+
+statement ok
+CREATE TABLE my_datalake.default.v4_merge_batches (k INT, p INT) PARTITIONED BY (p) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.v4_merge_batches SELECT * FROM expected;
+
+foreach target expected my_datalake.default.v4_merge_batches
+
+query I
+MERGE INTO {target} t
+USING (SELECT nullif(i,0)::INT AS k, CASE WHEN i%8=0 THEN NULL ELSE i%8=4 END AS flag FROM range(0,8192,2) r(i)) s
+ON t.k IS NOT DISTINCT FROM s.k
+WHEN MATCHED AND s.flag THEN DELETE
+WHEN MATCHED AND s.flag IS NULL THEN UPDATE SET p=4
+WHEN MATCHED THEN DO NOTHING
+WHEN NOT MATCHED BY SOURCE AND t.k%4=1 THEN UPDATE SET p=6
+WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (s.k,5);
+----
+6144
+
+endloop
+
+# Compare multiplicities as well as values. A set comparison would miss a lost copy of a target row.
+query I
+SELECT count(*) FROM (
+    (FROM expected EXCEPT ALL FROM my_datalake.default.v4_merge_batches)
+    UNION ALL
+    (FROM my_datalake.default.v4_merge_batches EXCEPT ALL FROM expected)
+);
+----
+0
+
+statement ok
+ROLLBACK;
