@@ -1,6 +1,10 @@
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
-#include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_multi_file_list.hpp"
+#include "core/metadata/manifest/avro/avro_manifest_cache.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "iceberg_logging.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 
 namespace duckdb {
@@ -288,7 +292,8 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 }
 
 IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFileScanInfo &scan,
-                                                        const IcebergManifestListEntry &manifest) const {
+                                                        const IcebergManifestListEntry &manifest,
+                                                        bool streaming) const {
 	auto &file = manifest.GetFile();
 	auto metadata = IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file);
 	file.ValidateHeader(metadata);
@@ -304,7 +309,7 @@ IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFil
 		                                    file.manifest_path, metadata.partition_spec_id);
 	}
 	// Streaming misses enforce this before publishing references; hits must enforce it too.
-	if (scan.read_state && file.counts && file.counts->FilesComplete()) {
+	if (streaming && file.counts && file.counts->FilesComplete()) {
 		auto count =
 		    *file.counts->added_files_count + *file.counts->existing_files_count + *file.counts->deleted_files_count;
 		if (Entries().size() > count) {
@@ -313,6 +318,71 @@ IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFil
 		}
 	}
 	return metadata;
+}
+
+AvroManifestCache::AvroManifestCache(ClientContext &context, IcebergManifestFileScanInfo &info, bool streaming)
+    : context(context), info(info), enabled(ManifestCacheEnabled(context)), streaming(streaming) {
+}
+
+AvroManifestCache::~AvroManifestCache() {
+	DUCKDB_LOG(context, IcebergLogType,
+	           "Iceberg metadata phase=manifest_parse scope=avro_scan manifest_parses=%llu "
+	           "manifest_entries_converted=%llu",
+	           info.manifest_parses.load(), info.manifest_entries_converted.load());
+	DUCKDB_LOG(context, IcebergLogType,
+	           "Iceberg metadata phase=manifest_cache scope=avro_scan parsed_manifest_hits=%llu "
+	           "parsed_manifest_misses=%llu",
+	           hits, misses.size());
+}
+
+bool AvroManifestCache::TryGet(idx_t index) {
+	if (!enabled) {
+		return false;
+	}
+	auto key = ManifestCacheKey(info, index);
+	auto cached = ObjectCache::GetObjectCache(context).GetWithTypePrefix<IcebergParsedManifest>(key);
+	if (!cached) {
+		misses.emplace_back(index, std::move(key));
+		return false;
+	}
+	auto &manifest = info.manifest_files[index];
+	auto metadata = cached->Validate(info, manifest, streaming);
+	manifest.ResetManifestEntries();
+	info.SetManifestMetadata(index, std::move(metadata));
+	manifest.parsed_manifest = std::move(cached);
+	hits++;
+	return true;
+}
+
+void AvroManifestCache::Publish() {
+	context.InterruptCheck();
+	// Cached payloads validate their count below. An uncached root scan must check it as well.
+	if (!enabled) {
+		for (auto index : info.manifest_indexes) {
+			auto &manifest = info.manifest_files[index];
+			manifest.GetFile().ValidateRootEntryCount(
+			    manifest.HasManifestEntries() ? manifest.GetManifestEntries().size() : 0);
+		}
+	}
+	// Build and validate the entire load before touching the shared cache.
+	vector<shared_ptr<IcebergParsedManifest>> payloads;
+	for (auto &miss : misses) {
+		auto &manifest = info.manifest_files[miss.first];
+		auto payload = make_shared_ptr<IcebergParsedManifest>(context, manifest, info.metadata, miss.second.size());
+		payload->Validate(info, manifest, streaming);
+		payloads.push_back(std::move(payload));
+	}
+	context.InterruptCheck();
+	for (idx_t i = 0; i < payloads.size(); i++) {
+		auto &miss = misses[i];
+		auto &manifest = info.manifest_files[miss.first];
+		manifest.parsed_manifest = payloads[i];
+		ObjectCache::GetObjectCache(context).PutWithTypePrefix<IcebergParsedManifest>(miss.second, payloads[i]);
+		if (payloads[i]->DeleteIndex()) {
+			DUCKDB_LOG(context, IcebergLogType,
+			           "Iceberg metadata phase=delete_candidate_index scope=manifest_cache delete_index_builds=1");
+		}
+	}
 }
 
 const vector<IcebergManifestEntry> &IcebergManifestListEntry::GetManifestEntries() const {

@@ -5,8 +5,8 @@
 #include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "core/metadata/manifest/parquet_manifest_reader.hpp"
 
 namespace duckdb {
 
@@ -82,8 +82,8 @@ IcebergManifestListEntry ReadAvroManifest(const ParquetManifestWriteContext &wri
                                           IcebergManifestContentType content) {
 	auto descriptor = IcebergManifestFile::FromRootReference(write.metadata.location, write.metadata,
 	                                                         make_shared_ptr<IcebergManifestRef>(ref), content);
-	return manifest_file::ManifestReader::ReadManifest(descriptor, write.metadata,
-	                                                   {&write.snapshot, write.schema.schema_id}, write.context);
+	return manifest_file::ReadManifest(descriptor, write.metadata, {&write.snapshot, write.schema.schema_id},
+	                                   write.context);
 }
 
 // Both kinds of immutable manifest use the same physical positions, tracking counts and replacement leaf.

@@ -21,6 +21,7 @@
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
 #include "planning/deletes/iceberg_delete_file_scanner.hpp"
@@ -30,7 +31,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
-#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
+#include "core/metadata/manifest/parquet_manifest_reader.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>
@@ -1548,7 +1549,7 @@ TEST_CASE("Iceberg overlapping lazy delete loads publish atomically and propagat
 		retry.LoadManifestList();
 		auto descriptors = retry.DeleteManifests();
 		IcebergManifestFileScanInfo info(context.context, context.metadata, context.snapshot, descriptors,
-		                                 context.options, fs, context.path, nullptr, {0, 1});
+		                                 context.options, fs, context.path, {0, 1});
 		auto &cache = ObjectCache::GetObjectCache(context.context);
 		for (idx_t i = 0; i < 2; i++) {
 			auto cached = cache.GetWithTypePrefix<IcebergParsedManifest>(ManifestCacheKey(info, i));
@@ -1662,7 +1663,7 @@ TEST_CASE("Iceberg delete manifest read failure on a waiting thread reaches the 
 	REQUIRE_THROWS_AS(store.GetDeleteIndexes({1}), InternalException);
 	auto descriptors = store.DeleteManifests();
 	IcebergManifestFileScanInfo info(context.context, context.metadata, context.snapshot, descriptors, context.options,
-	                                 fs, context.path, nullptr, {0, 1});
+	                                 fs, context.path, {0, 1});
 	auto &cache = ObjectCache::GetObjectCache(context.context);
 	for (idx_t i = 0; i < 2; i++) {
 		REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>(ManifestCacheKey(info, i)));
@@ -1897,7 +1898,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 			reader.Read();
 		}
 		scan->Complete();
-		return scan->scan_info->Cast<IcebergManifestFileScanInfo>().manifest_parses.load();
+		return scan->scan_info->manifest_parses.load();
 	};
 	auto first = descriptors;
 	REQUIRE(read(first, {0}) == 1);
@@ -1913,6 +1914,10 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	file.sequence_number = 100;
 	file.added_snapshot_id = 200;
 	file.first_row_id = 300;
+	auto direct = manifest_file::ReadManifest(file, base.GetMetadata(), base.GetSnapshot(), context);
+	REQUIRE(direct.parsed_manifest.get() == owner.get());
+	REQUIRE(&direct.GetManifestEntries()[0] == entry_address);
+	REQUIRE(direct.GetFile().first_row_id == 300);
 	vector<IcebergManifestListEntry> second {IcebergManifestListEntry(file), descriptors[1]};
 	REQUIRE(read(second, {0, 1}) == 1);
 	REQUIRE(second[0].parsed_manifest.get() == owner.get());
@@ -1941,7 +1946,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(&first[0].GetManifestEntries()[0] == entry_address);
 
 	IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(),
-	                                 fs, base.GetPath(), nullptr, {0});
+	                                 fs, base.GetPath(), {0});
 	auto key = ManifestCacheKey(info, 0);
 	auto &cache = ObjectCache::GetObjectCache(context);
 	REQUIRE(cache.GetWithTypePrefix<IcebergParsedManifest>(key).get() == owner.get());
@@ -1951,9 +1956,18 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(cache.EvictToReduceMemory(cache.GetCurrentMemory()) >= weight);
 	REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>(key));
 	REQUIRE(&owner->Entries()[0] == entry_address);
+	auto reloaded = manifest_file::ReadManifest(file, base.GetMetadata(), base.GetSnapshot(), context);
+	REQUIRE(reloaded.parsed_manifest.get() != owner.get());
 	auto after_eviction = descriptors;
-	REQUIRE(read(after_eviction, {0}) == 1);
-	REQUIRE(after_eviction[0].parsed_manifest.get() != owner.get());
+	REQUIRE(read(after_eviction, {0}) == 0);
+	REQUIRE(after_eviction[0].parsed_manifest.get() == reloaded.parsed_manifest.get());
+
+	auto wrong_count = file;
+	auto ref = make_shared_ptr<IcebergManifestRef>();
+	ref->record_count = NumericCast<int64_t>(reloaded.GetManifestEntries().size()) + 1;
+	wrong_count.root_reference = ref;
+	REQUIRE_THROWS_WITH(manifest_file::ReadManifest(wrong_count, base.GetMetadata(), base.GetSnapshot(), context),
+	                    Catch::Contains("entry count"));
 
 	auto invalid_counts = descriptors;
 	invalid_counts[0].GetManifest().counts = IcebergManifestCounts::Zero();
@@ -1964,7 +1978,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	auto invalid_content = descriptors;
 	invalid_content[0].GetManifest().content = IcebergManifestContentType::DELETE;
 	IcebergManifestFileScanInfo delete_info(context, base.GetMetadata(), base.GetSnapshot(), invalid_content,
-	                                        base.GetOptions(), fs, base.GetPath(), nullptr, {0});
+	                                        base.GetOptions(), fs, base.GetPath(), {0});
 	REQUIRE(ManifestCacheKey(delete_info, 0) != key);
 	REQUIRE_THROWS_WITH(read(invalid_content, {0}), Catch::Contains("header does not match"));
 
@@ -2017,7 +2031,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	// Publication-time validation failure cannot destroy entries already exposed
 	// to streaming consumers, nor publish the successful prefix of the load.
 	IcebergManifestFileScanInfo both_info(context, base.GetMetadata(), base.GetSnapshot(), descriptors,
-	                                      base.GetOptions(), fs, base.GetPath(), nullptr, {0, 1});
+	                                      base.GetOptions(), fs, base.GetPath(), {0, 1});
 	auto second_key = ManifestCacheKey(both_info, 1);
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>(key);
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>(second_key);
@@ -2049,7 +2063,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(ManifestCacheKey(info, 0) != key);
 	auto metadata = base.GetMetadata().Copy();
 	IcebergManifestFileScanInfo changed(context, metadata, base.GetSnapshot(), descriptors, base.GetOptions(), fs,
-	                                    base.GetPath(), nullptr, {0});
+	                                    base.GetPath(), {0});
 	REQUIRE(ManifestCacheKey(changed, 0) == key);
 	metadata.table_uuid += "-other";
 	REQUIRE(ManifestCacheKey(changed, 0) != key);
@@ -2062,9 +2076,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	auto moved_options = base.GetOptions();
 	moved_options.allow_moved_paths = true;
 	IcebergManifestFileScanInfo moved_a(context, base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
-	                                    "/moved-a", nullptr, {0});
+	                                    "/moved-a", {0});
 	IcebergManifestFileScanInfo moved_b(context, base.GetMetadata(), base.GetSnapshot(), descriptors, moved_options, fs,
-	                                    "/moved-b", nullptr, {0});
+	                                    "/moved-b", {0});
 	REQUIRE(ManifestCacheKey(moved_a, 0) != ManifestCacheKey(moved_b, 0));
 	REQUIRE(ManifestCacheKey(moved_a, 0) != key);
 }

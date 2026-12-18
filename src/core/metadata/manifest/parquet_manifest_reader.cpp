@@ -1,4 +1,4 @@
-#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
+#include "core/metadata/manifest/parquet_manifest_reader.hpp"
 #include "tracked_file_decoder.hpp"
 #include "common/iceberg_utils.hpp"
 
