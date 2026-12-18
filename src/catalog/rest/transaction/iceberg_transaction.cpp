@@ -574,6 +574,13 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 				throw InvalidConfigurationException("The table UUID changed after snapshot expiration");
 			}
 			auto files = PlanExpiredSnapshotFiles(context, before, transaction_data.expired_snapshots, *after);
+			if (!files.outside_files.empty()) {
+				DUCKDB_LOG(context, IcebergLogType,
+				           "Iceberg Snapshot Expiration, kept %llu file(s) of the expired snapshots of table \"%s\" "
+				           "that are not under its location or write paths",
+				           static_cast<uint64_t>(files.outside_files.size()),
+				           IcebergLogType::Redact(context, table.name));
+			}
 			auto &fs = FileSystem::GetFileSystem(context);
 			RemoveFilesBestEffort(context, fs, files.data_files, "expired data file");
 			RemoveFilesBestEffort(context, fs, files.manifests, "expired manifest");
