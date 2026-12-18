@@ -690,7 +690,7 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 	//! An earlier V3 snapshot in this transaction will assign any lineage that still reads NULL. Only the kept rows
 	//! must have theirs: an updated row's sequence number is NULL on purpose.
 	auto &transaction_data = table.table_info.transaction_data;
-	if (with_row_lineage && transaction_data && transaction_data->has_pending_v3_snapshot) {
+	if (with_row_lineage && transaction_data && transaction_data->HasPendingV3Snapshot()) {
 		rows = make_uniq<LogicalCopyOnWriteLineageCheck>(std::move(rows), statement);
 	}
 

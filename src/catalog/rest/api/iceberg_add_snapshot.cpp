@@ -27,7 +27,7 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
 	auto parent = commit_state.GetLatestSnapshot();
 	if ((operation == IcebergSnapshotOperationType::DELETE || operation == IcebergSnapshotOperationType::OVERWRITE) &&
 	    parent && parent->root_manifest &&
-	    parent->snapshot_id == commit_state.table_info.transaction_data->base_snapshot_id) {
+	    parent->snapshot_id == commit_state.table_info.transaction_data->GetBaseSnapshotId()) {
 		writer.row_delta.updated_leaves = &updated_leaves;
 	}
 	for (const auto &manifest : pending_manifests) {
@@ -62,9 +62,7 @@ void IcebergAddSnapshot::Merge(IcebergAddSnapshot &other) {
 		operation = IcebergSnapshotOperationType::OVERWRITE;
 	}
 	updated_leaves.insert(other.updated_leaves.begin(), other.updated_leaves.end());
-	for (auto &manifest : other.pending_manifests) {
-		AddPendingManifest(std::move(manifest));
-	}
+	pending_manifests.splice(pending_manifests.end(), other.pending_manifests);
 }
 
 void IcebergAddSnapshot::SetManifestDeletes(VersionedIcebergManifestDeletes manifest_deletes_p) {
@@ -75,7 +73,7 @@ void IcebergAddSnapshot::SetSummaryProperty(const string &key, const string &val
 	summary_properties[key] = value;
 }
 
-const vector<IcebergPendingManifest> &IcebergAddSnapshot::GetPendingManifests() const {
+const list<IcebergPendingManifest> &IcebergAddSnapshot::GetPendingManifests() const {
 	return pending_manifests;
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/common/vector.hpp"
+#include "duckdb/common/list.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -28,7 +28,7 @@ public:
 public:
 	bool IsRetryable() const override;
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
-	const vector<IcebergPendingManifest> &GetPendingManifests() const;
+	const list<IcebergPendingManifest> &GetPendingManifests() const;
 	void AddPendingManifest(IcebergPendingManifest manifest);
 	//! Moves another MERGE action's manifests here; the caller merges its file invalidations separately.
 	void Merge(IcebergAddSnapshot &other);
@@ -42,7 +42,8 @@ public:
 	}
 
 private:
-	vector<IcebergPendingManifest> pending_manifests;
+	//! Appending another MERGE action preserves references borrowed by a traversal.
+	list<IcebergPendingManifest> pending_manifests;
 	optional<VersionedIcebergManifestDeletes> manifest_deletes;
 	case_insensitive_map_t<string> summary_properties;
 	int32_t schema_id;
