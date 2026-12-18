@@ -96,6 +96,46 @@ from duckdb_logs() where type='Iceberg';
 ----
 1	0
 
+# The profiler reports the scan counters of the data files, as reading the files directly does.
+statement ok
+pragma enable_profiling = 'json';
+
+statement ok
+pragma profiling_output = '{TEST_DIR}/scan_tasks_metrics_parquet.json';
+
+statement ok
+select sum(id) from read_parquet(['{TEST_DIR}/task_data.parquet', '{TEST_DIR}/task_multi_data.parquet']);
+
+foreach batching true false
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks={batching};
+
+statement ok
+pragma profiling_output = '{TEST_DIR}/scan_tasks_metrics_{batching}.json';
+
+statement ok
+select sum(id) from iceberg_scan_tasks(getvariable('multi_file_task_list_1'));
+
+endloop
+
+statement ok
+pragma disable_profiling;
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks=true;
+
+query IIIII
+select parse_filename(filename), query.total_rows_scanned, query.total_row_groups_scanned,
+       query.total_row_groups_to_scan,
+       query.total_bytes_scanned = (select query.total_bytes_scanned
+                                    from read_json('{TEST_DIR}/scan_tasks_metrics_parquet.json'))
+from read_json('{TEST_DIR}/scan_tasks_metrics_*.json', filename = true) order by all;
+----
+scan_tasks_metrics_false.json	6	2	2	true
+scan_tasks_metrics_parquet.json	6	2	2	true
+scan_tasks_metrics_true.json	6	2	2	true
+
 # An outer filter removes rows without renumbering the surviving physical positions.
 statement ok
 set variable multi_file_task_list_2 = (select list(t order by file_path) from multi_file_tasks t);
