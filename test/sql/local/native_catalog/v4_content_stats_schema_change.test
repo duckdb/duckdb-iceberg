@@ -199,7 +199,7 @@ SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snap
 statement ok
 SET VARIABLE replacement = (SELECT metadata.location::VARCHAR || '/' || r.location
     FROM iceberg_load_table_response(my_datalake.default.stats_leaf), read_parquet(getvariable('root')) r
-    WHERE content_type = 3 AND tracking.status = 1);
+    WHERE content_type = 3 AND manifest_info.modified_files_count = 1);
 
 query IIIII
 SELECT typeof(content_stats.price.lo), content_stats.price.lo, content_stats.price.hi, deletion_vector.cardinality,
