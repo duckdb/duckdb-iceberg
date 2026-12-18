@@ -101,6 +101,13 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Lakekeeper vends credentials scoped to the source Iceberg table. Re-exporting files through DuckLake in a later transaction requires independent access to that storage location.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/imported_position_deletes.test",
+				"test/sql/iceberg_to_ducklake.test_slow"
+			]
+		},
+		{
 			"reason": "Lakekeeper rejects the deliberately backdated 2020 snapshot during staged table creation because it predates its last metadata update.",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/history.test"

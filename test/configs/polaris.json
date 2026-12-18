@@ -101,6 +101,13 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Polaris vends credentials scoped to the source Iceberg table. Re-exporting files through DuckLake in a later transaction requires independent access to that storage location.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/imported_position_deletes.test",
+				"test/sql/iceberg_to_ducklake.test_slow"
+			]
+		},
+		{
 			"reason": "The catalog reassigns nested field IDs while staging this layout. staged_field_ids.test checks rejection before publication and a compatible nested round trip.",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/roundtrip.test"

@@ -237,7 +237,10 @@ metadata files and is best effort.
 
 Both catalogs reference the same data and delete files after conversion.
 Keep those files accessible to every intended reader and preserve the required
-storage credentials. A path on the conversion host is not automatically
+storage credentials. For example, re-exporting a DuckLake table imported from
+Polaris or Lakekeeper requires independent read access to the original Iceberg files. The
+previous import’s table-scoped credentials expire with its transaction.
+A path on the conversion host is not automatically
 accessible to remote Spark workers.
 
 Coordinate snapshot expiration, orphan-file cleanup, table purges, and storage

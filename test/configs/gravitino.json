@@ -98,7 +98,7 @@
 		{
 			"reason": "Gravitino returns HTTP 404 for the prior metadata JSON files listed in the source tables, so their full schema history cannot be imported.",
 			"paths": [
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/deletes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/imported_position_deletes.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/iceberg_to_ducklake.test",
 				"test/sql/iceberg_to_ducklake.test_slow"
 			]
