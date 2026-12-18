@@ -90,6 +90,10 @@ public:
 	                                                                    const IcebergTableMetadata &metadata,
 	                                                                    const IcebergTableSchema &target_schema,
 	                                                                    const IcebergPartitionSpec &spec) const;
+	//! Whether a manifest of `spec` can be written: GetExtendedPartitionInfo needs a type for every field, and a
+	//! field that is not void has one only while its source column is in one of the table's schemas.
+	static bool CanWritePartitionSpec(ClientContext &context, const IcebergTableMetadata &metadata,
+	                                  const IcebergPartitionSpec &spec);
 
 public:
 	void SetFirstRowId(optional<int64_t> first_row_id);
