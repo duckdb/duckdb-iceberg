@@ -71,6 +71,11 @@ struct IcebergPartitionInfo {
 struct IcebergPartition {
 	int32_t partition_spec_id = 0;
 	vector<IcebergPartitionInfo> fields;
+
+public:
+	//! Equal for two value lists exactly when they hold the same values by partition field id, in any order. A NULL
+	//! value is kept apart from an empty string.
+	static string ValuesKey(const vector<IcebergPartitionInfo> &fields);
 };
 
 struct IcebergDataFile {

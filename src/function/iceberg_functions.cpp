@@ -38,6 +38,7 @@ vector<TableFunctionSet> IcebergFunctions::GetTableFunctions(ExtensionLoader &lo
 	functions.push_back(GetIcebergExpireSnapshotsFunction());
 	functions.push_back(GetIcebergRemoveOrphanFilesFunction());
 	functions.push_back(GetIcebergRewriteDataFilesFunction());
+	functions.push_back(GetIcebergRewritePositionDeleteFilesFunction());
 	functions.push_back(GetIcebergRollbackToSnapshotFunction());
 	for (auto &function : GetIcebergRefManagementFunctions()) {
 		functions.push_back(std::move(function));
