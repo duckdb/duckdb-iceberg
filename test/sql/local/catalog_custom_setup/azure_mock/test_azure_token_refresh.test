@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_token_refresh.test
-# description: OAuth2 with a duckdb-azure token secret re-creates the secret when the token is about to expire
+# description: OAuth2 with a duckdb-azure token secret re-creates the secret before the token expires, but not on every request for a short-lived token
 # group: [azure_mock]
 
 # Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
@@ -14,20 +14,54 @@ require json
 statement ok
 SELECT * FROM read_json('http://127.0.0.1:19131/reset');
 
-# The first token expires in 2 minutes, inside the 5 minute refresh margin
+# Every token the mock issues now lasts 2 minutes, less than the 5 minute refresh margin. With a fixed margin, every
+# catalog request would re-create the secret and get another such token.
 statement ok
-SELECT * FROM read_json('http://127.0.0.1:19131/expire_next');
+SELECT * FROM read_json('http://127.0.0.1:19131/token_lifetime?seconds=120');
+
+statement ok
+CREATE SECRET az_short (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+statement ok
+ATTACH 'warehouse' AS short_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'oauth2',
+	SECRET az_short
+);
+
+statement ok
+SHOW ALL TABLES;
+
+statement ok
+SHOW ALL TABLES;
+
+# The margin is at most half the remaining lifetime, so the token is used for about a minute before it is refreshed
+query III
+SELECT last_bearer, token_requests, catalog_requests > 1 FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-1	1	true
+
+statement ok
+DETACH short_catalog;
+
+statement ok
+DROP SECRET az_short;
+
+# A token that lasts 12 seconds is refreshed after about half of that, before it expires
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/token_lifetime?seconds=12');
 
 statement ok
 CREATE SECRET az_refresh (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
 
-query I
-SELECT token_requests FROM read_json('http://127.0.0.1:19131/state');
-----
-1
+# The re-created secret gets a token that lasts an hour
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/token_lifetime?seconds=3600');
 
-# The first catalog request sees the secret's real expiration_epoch_ms and re-creates the secret from
-# refresh_info, which runs the credential chain again. The catalog only ever sees the new token.
 statement ok
 ATTACH 'warehouse' AS refresh_catalog (
 	TYPE ICEBERG,
@@ -39,12 +73,21 @@ ATTACH 'warehouse' AS refresh_catalog (
 query II
 SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
 ----
-azure-mock-token-2	2
+azure-mock-token-1	1
 
-# The new token lasts an hour: no further refresh
+sleep 8 seconds
+
+# Inside its margin now: the next catalog request re-creates the secret from refresh_info, which runs the credential
+# chain again, and carries the new token
 statement ok
 SHOW ALL TABLES;
 
+query III
+SELECT last_bearer, token_requests, unauthorized FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2	0
+
+# The new token lasts an hour: no further refresh
 statement ok
 SHOW ALL TABLES;
 

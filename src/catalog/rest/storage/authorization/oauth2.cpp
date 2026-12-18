@@ -41,8 +41,21 @@ static const case_insensitive_map_t<LogicalType> &IcebergSecretOptions() {
 	return options;
 }
 
-//! Refresh a token read from another secret this long before it expires
+//! Refresh a token read from another secret (e.g. a duckdb-azure EXPORT_TOKEN secret) 5 minutes before it expires, as
+//! the Azure SDK does (Azure.Core's BearerTokenAuthenticationPolicy). It is also the largest margin at which the az cli
+//! hands out a new token: MSAL returns its cached token until less than 5 minutes are left. Entra ID issues access
+//! tokens for 60-90 minutes by default and never for less than 10, but a source may return a cached token with less
+//! time left (managed identity tokens are cached for about 24 hours and cannot be refreshed early). So the margin is at
+//! most half the remaining lifetime: such a token is refreshed a few times before it expires, not on every request.
 constexpr int64_t TOKEN_SECRET_REFRESH_MARGIN_SECONDS = 5 * 60;
+//! After a failed refresh, keep using the token while it is valid and try again this much later (Azure.Core's
+//! tokenRefreshRetryDelay)
+constexpr int64_t TOKEN_SECRET_REFRESH_RETRY_SECONDS = 30;
+
+int64_t EpochSeconds() {
+	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+	    .count();
+}
 
 } // namespace
 
@@ -538,11 +551,16 @@ unique_ptr<HTTPResponse> OAuth2Authorization::Request(RequestType request_type, 
 	// Refresh I/O under lock is acceptable (rare, bounded by token lifetime).
 	// Threads that queue behind the mutex will re-check expiry, see the
 	// fresh token, and skip refresh.
+	// A token read from another secret stays in use while it is valid if its refresh fails.
 	string bearer_token;
 	{
 		annotated_lock_guard<annotated_mutex> lock(token_mutex);
 		if (IsTokenExpiredUnlocked(context) && CanRefreshUnlocked()) {
-			RefreshAccessTokenUnlocked(context);
+			if (token_secret.empty()) {
+				RefreshAccessTokenUnlocked(context);
+			} else {
+				TryRefreshTokenSecretUnlocked(context);
+			}
 		}
 		bearer_token = token;
 	}
@@ -674,8 +692,15 @@ unique_ptr<SecretEntry> OAuth2Authorization::LoadTokenSecretUnlocked(ClientConte
 	token = new_token.ToString();
 	token_secret_refreshable = !kv_secret.TryGetValue("refresh_info").IsNull();
 	auto expiration_ms = kv_secret.TryGetValue("expiration_epoch_ms");
-	token_expires_at =
-	    expiration_ms.IsNull() ? 0 : expiration_ms.GetValue<int64_t>() / 1000 - TOKEN_SECRET_REFRESH_MARGIN_SECONDS;
+	if (expiration_ms.IsNull()) {
+		token_secret_expires_at = 0;
+		token_expires_at = 0;
+	} else {
+		token_secret_expires_at = expiration_ms.GetValue<int64_t>() / 1000;
+		auto remaining = MaxValue<int64_t>(token_secret_expires_at - EpochSeconds(), 0);
+		token_expires_at =
+		    token_secret_expires_at - MinValue<int64_t>(TOKEN_SECRET_REFRESH_MARGIN_SECONDS, remaining / 2);
+	}
 	return secret_entry;
 }
 
@@ -688,6 +713,25 @@ void OAuth2Authorization::RefreshTokenSecretUnlocked(ClientContext &context) {
 	}
 	if (IcebergAuthorization::ReplaySecretRefresh(context, *secret_entry)) {
 		(void)LoadTokenSecretUnlocked(context);
+	}
+}
+
+void OAuth2Authorization::TryRefreshTokenSecretUnlocked(ClientContext &context) {
+	try {
+		RefreshTokenSecretUnlocked(context);
+	} catch (std::exception &ex) {
+		auto now = EpochSeconds();
+		if (token_secret_expires_at != 0 && now >= token_secret_expires_at) {
+			throw;
+		}
+		// Like SigV4, keep the current token, which is still valid, and try again later
+		ErrorData error(ex);
+		DUCKDB_LOG_WARNING(context,
+		                   "Could not refresh the token of secret '%s', the current token is used until it expires: %s",
+		                   token_secret, error.RawMessage());
+		if (token_secret_expires_at != 0) {
+			token_expires_at = MinValue<int64_t>(now + TOKEN_SECRET_REFRESH_RETRY_SECONDS, token_secret_expires_at);
+		}
 	}
 }
 

@@ -88,6 +88,8 @@ private:
 	string token_secret DUCKDB_GUARDED_BY(token_mutex);
 	//! Whether 'token_secret' has a 'refresh_info' to re-create it from
 	bool token_secret_refreshable DUCKDB_GUARDED_BY(token_mutex) = false;
+	//! When the token of 'token_secret' expires (epoch seconds), 0 if the secret does not say
+	int64_t token_secret_expires_at DUCKDB_GUARDED_BY(token_mutex) = 0;
 	int64_t token_expires_at DUCKDB_GUARDED_BY(token_mutex) = 0;
 	int32_t last_expires_in DUCKDB_GUARDED_BY(token_mutex) = 0;
 
@@ -96,6 +98,9 @@ private:
 	//! Re-create 'token_secret' from its 'refresh_info', unless another catalog already did (caller must hold
 	//! token_mutex)
 	void RefreshTokenSecretUnlocked(ClientContext &context) DUCKDB_REQUIRES(token_mutex);
+	//! RefreshTokenSecretUnlocked, except that a failure keeps the current token until it expires, and the refresh is
+	//! tried again later (caller must hold token_mutex)
+	void TryRefreshTokenSecretUnlocked(ClientContext &context) DUCKDB_REQUIRES(token_mutex);
 
 	//! Helper to update token state from OAuth2 response.
 	//! Caller must hold token_mutex, including during initialization.
