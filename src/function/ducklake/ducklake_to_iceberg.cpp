@@ -679,6 +679,11 @@ void WriteIceberg(ClientContext &context, Connection &connection, const Conversi
 		}
 	}
 	for (auto &table : tables) {
+		if (backend.IsNessieCatalog() && table->states.size() > 1) {
+			throw InvalidInputException("Nessie exposes only the current Iceberg snapshot per commit; "
+			                            "cannot preserve the %d retained states of %s",
+			                            table->states.size(), table->QualifiedName());
+		}
 		for (auto &part : table->namespace_items) {
 			if (part.find('.') != string::npos) {
 				throw InvalidInputException("%s: Iceberg cannot distinguish namespace components containing '.'",

@@ -1,8 +1,10 @@
-# name: test/sql/local/catalog_test_config_setup/catalog_specifc/fixture/conversion/staged_field_ids.test
-# description: Export compatible nested fields and reject reassigned IDs before publishing to the Java fixture
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/staged_field_ids.test
+# description: Export compatible nested fields and reject reassigned IDs before publication
 # group: [conversion]
 
-require-env CATALOG_TEST_CONFIG_SETUP fixture
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env STAGED_CREATE_REASSIGNS_FIELD_IDS
 
 include test/sql/init_requires
 

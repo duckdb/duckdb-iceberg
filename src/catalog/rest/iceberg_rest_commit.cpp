@@ -109,9 +109,7 @@ void IcebergRestCommit::CommitTableUpdates() {
 		return;
 	}
 	// Nessie ignores removal of main. Without a new snapshot it would retain the old rows under the new schema.
-	auto nessie = backend.catalog_properties.find("nessie.is-nessie-catalog");
-	if (nessie != backend.catalog_properties.end() && StringUtil::CIEquals(nessie->second, "true") &&
-	    plan.ReplacesTableWithoutNewSnapshot()) {
+	if (backend.IsNessieCatalog() && plan.ReplacesTableWithoutNewSnapshot()) {
 		throw NotImplementedException(
 		    "Nessie cannot commit CREATE OR REPLACE TABLE without a new snapshot because it does not support "
 		    "removing the current snapshot. Use CREATE OR REPLACE TABLE AS SELECT (with WHERE false for an "

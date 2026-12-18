@@ -12,6 +12,10 @@
 	],
 	"test_env": [
 		{
+			"env_name": "STAGED_CREATE_REASSIGNS_FIELD_IDS",
+			"env_value": "true"
+		},
+		{
 			"env_name": "CATALOG_TEST_CONFIG_SETUP",
 			"env_value": "fixture"
 		},
@@ -101,6 +105,12 @@
 		}
 	],
 	"skip_tests": [
+		{
+			"reason": "The catalog reassigns nested field IDs while staging this layout. staged_field_ids.test checks rejection before publication and a compatible nested round trip.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/roundtrip.test"
+			]
+		},
 		{
 			"reason": "Disabled due to bugs in the iceberg-rest-fixture scan-planning implementation",
 			"paths": [

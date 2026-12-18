@@ -136,7 +136,9 @@ types, defaults, or deletion vectors require it. A catalog can still refuse the
 requested format or staged schema. In particular, a catalog that reassigns field
 IDs during staging is incompatible with file reuse for that table. For example,
 the Java REST fixture can renumber a nested field when a top-level sibling
-follows it. The converter rejects that table before publishing it.
+follows it. The converter rejects that table before publishing it. Polaris and Lakekeeper
+also reassign nested field IDs for this layout. Gravitino can reject a namespace
+containing spaces when it constructs the table’s warehouse URI.
 
 ### History and time travel
 
@@ -156,6 +158,15 @@ have source snapshot ID 0. Equal timestamps do not merge distinct snapshots.
 Iceberg timestamps have millisecond precision. Original DuckLake microsecond
 timestamps remain in provenance, but timestamp-based Iceberg queries cannot
 distinguish events inside one millisecond; use snapshot IDs for those states.
+
+Nessie exposes one Iceberg snapshot per catalog commit. Export to Nessie supports
+a single retained DuckLake state per table. A batch containing a multi-state
+table fails before publication. On import, the converter sees the table history
+exposed by the selected Nessie reference.
+
+Lakekeeper can reject preserved snapshot timestamps that predate the staged
+table’s last metadata update. Gravitino can return metadata-log paths whose
+files are unavailable. Both conditions surface as conversion errors.
 
 Only retained history can be converted. Expired snapshots are not recreated, and
 retained snapshots or metadata-log entries whose files have been removed cause

@@ -11,6 +11,10 @@
 	],
 	"test_env": [
 		{
+			"env_name": "STAGED_CREATE_REASSIGNS_FIELD_IDS",
+			"env_value": "true"
+		},
+		{
 			"env_name": "CATALOG_TEST_CONFIG_SETUP",
 			"env_value": "lakekeeper"
 		},
@@ -96,6 +100,18 @@
 		}
 	],
 	"skip_tests": [
+		{
+			"reason": "Lakekeeper rejects the deliberately backdated 2020 snapshot during staged table creation because it predates its last metadata update.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/history.test"
+			]
+		},
+		{
+			"reason": "The catalog reassigns nested field IDs while staging this layout. staged_field_ids.test checks rejection before publication and a compatible nested round trip.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/roundtrip.test"
+			]
+		},
 		{
 			"reason": "Lakekeeper rejects two void partition fields with the same source ID when a V1 partition field is retired a second time.",
 			"paths": [

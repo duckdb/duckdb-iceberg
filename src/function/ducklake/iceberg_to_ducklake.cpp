@@ -8,6 +8,7 @@
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/operator/subtract.hpp"
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 
 namespace duckdb {
@@ -469,9 +470,9 @@ void WriteDuckLake(Connection &connection, const DuckLakeMetadata &metadata, con
 	}
 	auto first_time = events.empty() ? Timestamp::GetCurrentTimestamp()
 	                                 : tables[events.front().table]->states[events.front().state].timestamp;
+	auto initial_time = SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(first_time.value, 1);
 	Query(connection, "UPDATE " + metadata.prefix + "ducklake_snapshot SET snapshot_time = " +
-	                      ValueSQL(Value::TIMESTAMPTZ(timestamp_tz_t(first_time.value))) +
-	                      " - INTERVAL 1 MICROSECOND WHERE snapshot_id = 0");
+	                      ValueSQL(Value::TIMESTAMPTZ(timestamp_tz_t(initial_time))) + " WHERE snapshot_id = 0");
 	if (events.empty()) {
 		Insert(connection, metadata, "ducklake_snapshot",
 		       "snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id",

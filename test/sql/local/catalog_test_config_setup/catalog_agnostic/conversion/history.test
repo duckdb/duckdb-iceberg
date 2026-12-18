@@ -12,6 +12,8 @@ require ducklake
 
 require json
 
+require icu
+
 statement ok
 CREATE SCHEMA IF NOT EXISTS my_datalake.conversion_history;
 

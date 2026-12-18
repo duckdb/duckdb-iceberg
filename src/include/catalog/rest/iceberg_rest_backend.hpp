@@ -138,6 +138,7 @@ public:
 	void ParsePrefix();
 	void Configure(ClientContext &context, const rest_api_objects::CatalogConfig &config);
 	IRCEndpointBuilder GetBaseUrl() const;
+	bool IsNessieCatalog() const;
 	bool CanUseMultiTableCommit(const IcebergCommitChanges &changes) const;
 	const Identifier &GetName() const {
 		return catalog_name;
