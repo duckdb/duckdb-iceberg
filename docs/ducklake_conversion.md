@@ -76,16 +76,17 @@ converter creates the namespaces needed by those tables.
 The supported metadata backend is DuckDB. PostgreSQL, SQLite, and other metadata
 backends are rejected.
 
-The build uses DuckDB’s pinned DuckLake commit
-[`417a9117f590e8141742ac0579d02f6a90162e37`](https://github.com/duckdb/ducklake/commit/417a9117f590e8141742ac0579d02f6a90162e37).
+The build pins DuckLake to the latest mainline revision that accepts the DuckLake
+patches shipped with DuckDB `e621ee2946`. [DuckLake `57ba99cb34`](https://github.com/duckdb/ducklake/commit/57ba99cb342c412649b117ee46a972a61b96516f)
+
 The converters recognize metadata versions `1.0` and `1.1`, as well as the
 matching `1.1-dev1` layout. Required metadata columns and types are checked before writing.
 Other versions or changed layouts require a converter update.
 
-This build applies two compatibility fixes in a generated source copy: correct
-Iceberg position-delete field IDs, and handling of variant container statistics.
-The fetched DuckLake checkout remains unchanged. Existing files written with
-incorrect field IDs are not repaired.
+This revision already handles Parquet VARIANT group statistics. The build
+backports the upstream position-delete writer fix so new Parquet files use the
+reserved Iceberg field IDs. Older files with incorrect IDs require a rewrite.
+[DuckLake writer fix](https://github.com/duckdb/ducklake/pull/1820)
 
 Conversion does not upgrade metadata. Migrate an older DuckLake separately using
 DuckLake's supported migration procedure before converting it.

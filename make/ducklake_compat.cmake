@@ -1,5 +1,5 @@
-# Keep compatibility fixes out of the fetched checkout: extension sync requires
-# that checkout to remain clean at GIT_TAG.
+# Apply the position-delete backport to a build copy. Extension sync checks the
+# fetched checkout against GIT_TAG.
 set(ICEBERG_DUCKLAKE_BUILD_SOURCE "${CMAKE_BINARY_DIR}/ducklake-compat")
 if (NOT "${DUCKDB_EXTENSION_DUCKLAKE_PATH}" STREQUAL "${ICEBERG_DUCKLAKE_BUILD_SOURCE}")
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
