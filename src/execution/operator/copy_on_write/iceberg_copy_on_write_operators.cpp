@@ -225,7 +225,7 @@ SourceResultType IcebergCopyOnWriteRewrite::GetDataInternal(ExecutionContext &co
 	//! An UPDATE returns the rows it updated, a DELETE the rows it removed, a MERGE what the MERGE reported
 	auto count = merged_rows    ? merged_rows->GetCount()
 	             : updated_rows ? updated_rows->GetCount()
-	                            : GetDeletedCount(state.insert_count.load());
+	                            : GetDeletedCount(state.RowCount());
 	chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(count)));
 	chunk.SetChildCardinality(1);
 	if (merge_rows) {
@@ -242,14 +242,14 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	                                                      : IcebergSnapshotOperationType::DELETE);
 	//! Every live row of a touched file is written once, kept or updated, unless an UPDATE ... FROM matched a row
 	//! more than once: then that row is written once per match.
-	if (updated_rows && state.insert_count.load() != touched_rows.GetCount()) {
+	if (updated_rows && state.RowCount() != touched_rows.GetCount()) {
 		throw NotImplementedException(
 		    "The same row was updated multiple times - this is not (yet) supported in Iceberg. Eliminate "
 		    "duplicate matches prior to running the UPDATE");
 	}
 	//! A MERGE writes its new rows itself, so this rewrite writes only the kept rows: touched - kept is the number
 	//! of distinct positions removed. More positions than that means its actions matched a row more than once.
-	if (merge_rows && merge_rows->positions.Count() != GetDeletedCount(state.insert_count.load())) {
+	if (merge_rows && merge_rows->positions.Count() != GetDeletedCount(state.RowCount())) {
 		throw NotImplementedException(
 		    "The same row was updated multiple times - this is not (yet) supported in Iceberg. Eliminate "
 		    "duplicate matches prior to running the MERGE");

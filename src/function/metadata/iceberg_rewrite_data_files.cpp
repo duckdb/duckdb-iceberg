@@ -18,6 +18,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "function/iceberg_functions.hpp"
@@ -240,7 +241,7 @@ static void ProjectRowLineage(LogicalOperator &copy) {
 
 //! Bind a LogicalCopyToFile over the candidate scan. The logical COPY is not
 //! executed as-is: CreatePlan peels it off and rebuilds a PhysicalCopyToFile via
-//! IcebergInsert::PlanCopyForInsert (partitioned IcebergCopyOptions). Binding
+//! IcebergCopyToFile::Plan (partitioned IcebergCopyOptions). Binding
 //! COPY still matters because RemoveUnusedColumns treats LOGICAL_COPY_TO_FILE as
 //! "everything referenced", preserving all table columns for the later physical
 //! rewrite copy.

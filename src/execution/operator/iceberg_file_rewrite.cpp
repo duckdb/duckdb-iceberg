@@ -7,13 +7,14 @@
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "execution/operator/copy/iceberg_copy_to_file.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
 #include "iceberg_logging.hpp"
 
 namespace duckdb {
 
 IcebergFileRewriteGlobalState::IcebergFileRewriteGlobalState(ClientContext &context, IcebergTable &table_info)
-    : IcebergInsertGlobalState(context, table_info.catalog.GetBackend().Capabilities().delete_written_files),
+    : IcebergCopyResultState(context, table_info.catalog.GetBackend().Capabilities().delete_written_files),
       table_info(table_info) {
 }
 
@@ -25,10 +26,10 @@ IcebergFileRewrite::IcebergFileRewrite(PhysicalPlan &physical_plan, vector<Logic
 
 void IcebergFileRewrite::PlanCopy(ClientContext &context, PhysicalPlanGenerator &planner,
                                   const IcebergTableMetadata &metadata, PhysicalOperator &rows,
-                                  optional_idx target_file_size, IcebergInsertVirtualColumns virtual_columns) {
+                                  optional_idx target_file_size, IcebergCopyVirtualColumns virtual_columns) {
 	IcebergCopyInput copy_input(context, metadata, metadata.GetLatestSchema());
 	copy_input.virtual_columns = virtual_columns;
-	auto &copy = IcebergInsert::PlanCopyForInsert(context, planner, copy_input, &rows);
+	auto &copy = IcebergCopyToFile::Plan(context, planner, copy_input, &rows);
 	if (target_file_size.IsValid()) {
 		copy.file_size_bytes = target_file_size;
 		//! Files rotate at row-group boundaries, so a row group must not exceed the requested target.
@@ -66,14 +67,14 @@ SinkResultType IcebergFileRewrite::Sink(ExecutionContext &context, DataChunk &ch
 SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                               OperatorSinkFinalizeInput &input) const {
 	auto &state = input.global_state.Cast<IcebergFileRewriteGlobalState>();
-	auto new_entries = IcebergInsert::GetInsertManifestEntries(state);
+	auto new_entries = state.TakeEntries();
 	state.added_data_files = new_entries.size();
 	auto rewrite = GetRewriteInput(state);
 	if (rewrite.replaced_files.empty()) {
 		if (!new_entries.empty()) {
 			throw InternalException("Iceberg file rewrite produced files without replacing any input files");
 		}
-		state.staged = true;
+		state.MarkStaged();
 		return SinkFinalizeType::READY;
 	}
 
@@ -95,7 +96,7 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
 		StageRewrite(context, transaction_data, state, rewrite.operation, std::move(new_entries),
 		             std::move(replaced_files));
 	});
-	state.staged = true;
+	state.MarkStaged();
 	IcebergWrittenFiles::Record(context, state.table_info, write_operation, files);
 	return SinkFinalizeType::READY;
 }

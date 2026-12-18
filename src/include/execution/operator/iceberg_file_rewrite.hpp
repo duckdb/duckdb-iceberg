@@ -8,13 +8,17 @@
 
 #pragma once
 
-#include "execution/operator/iceberg_insert.hpp"
+#include "duckdb/execution/physical_operator.hpp"
+
+#include "execution/operator/copy/iceberg_copy_options.hpp"
+#include "execution/operator/copy/iceberg_copy_result.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 
 namespace duckdb {
 
+class PhysicalPlanGenerator;
 struct IcebergTransactionData;
 
 struct IcebergFileRewriteInput {
@@ -28,7 +32,7 @@ struct IcebergFileRewriteInput {
 	optional<int64_t> data_sequence_number;
 };
 
-class IcebergFileRewriteGlobalState : public IcebergInsertGlobalState {
+class IcebergFileRewriteGlobalState : public IcebergCopyResultState {
 public:
 	IcebergFileRewriteGlobalState(ClientContext &context, IcebergTable &table_info);
 
@@ -47,7 +51,7 @@ public:
 	//! The rows are the table's columns, followed by the lineage columns that virtual_columns selects
 	void PlanCopy(ClientContext &context, PhysicalPlanGenerator &planner, const IcebergTableMetadata &metadata,
 	              PhysicalOperator &rows, optional_idx target_file_size = optional_idx(),
-	              IcebergInsertVirtualColumns virtual_columns = IcebergInsertVirtualColumns::NONE);
+	              IcebergCopyVirtualColumns virtual_columns = IcebergCopyVirtualColumns::NONE);
 
 	bool IsSink() const override {
 		return !children.empty();
