@@ -1,6 +1,0 @@
-# name: benchmark/performance/deletion_vector_scan_t8.benchmark
-# description: scan of one data file with a deletion vector, 8 threads
-# group: [performance]
-
-template benchmark/performance/deletion_vector_scan.benchmark.in
-THREADS=8

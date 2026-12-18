@@ -1,8 +1,0 @@
-# name: benchmark/rewrite_data_files/select_by_deletes_rewrite.benchmark
-# description: rewrite the 32 of 256 data files that are half deleted
-# group: [rewrite_data_files]
-
-template benchmark/rewrite_data_files/select_by_deletes.benchmark.in
-CASE=rewrite
-RATIO=0.3
-REWRITTEN=32

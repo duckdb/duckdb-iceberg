@@ -1,6 +1,0 @@
-# name: benchmark/performance/count_star_with_deletes_v3.benchmark
-# description: count(*) over a v3 table with a delete file per data file
-# group: [performance]
-
-template benchmark/performance/count_star_with_deletes.benchmark.in
-FORMAT_VERSION=3
