@@ -1,0 +1,28 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/ducklake_export_requires_rest.test
+# description: DuckLake export requires staged REST publication
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+require ducklake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/export_source.ducklake' AS lake (DATA_PATH '{TEST_DIR}/export_files', DATA_INLINING_ROW_LIMIT 0);
+
+statement ok
+CREATE SCHEMA lake.export_source;
+
+statement ok
+CREATE TABLE lake.export_source.t AS SELECT 42 AS id;
+
+statement error
+CALL ducklake_to_iceberg('lake', 'my_datalake', tables := ['export_source.t']);
+----
+requires an Iceberg REST catalog as its destination
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'export_source';
+----
+0

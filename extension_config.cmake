@@ -29,11 +29,19 @@ if (NOT EMSCRIPTEN)
   duckdb_extension_load(tpch)
   duckdb_extension_load(icu)
   duckdb_extension_statically_link(tpch icu httpfs)
-  #  duckdb_extension_load(ducklake
-  #        LOAD_TESTS
-  #        GIT_URL https://github.com/duckdb/ducklake
-  #        GIT_TAG 417a9117f590e8141742ac0579d02f6a90162e37
-  #)
+  duckdb_extension_load(ducklake
+      LOAD_TESTS
+      GIT_URL https://github.com/duckdb/ducklake
+      # The next DuckLake mainline commit changes CopyExtensionSettings, which this core patches.
+      GIT_TAG 57ba99cb342c412649b117ee46a972a61b96516f
+      APPLY_PATCHES
+  )
+  if (DUCKDB_EXTENSION_DUCKLAKE_SHOULD_BUILD)
+    if (NOT DUCKDB_EXTENSION_DUCKLAKE_PREBUILT_PATH)
+      include("${CMAKE_CURRENT_LIST_DIR}/make/ducklake_compat.cmake")
+    endif()
+    duckdb_extension_statically_link(ducklake)
+  endif()
 
   if (NOT MINGW)
     include("${EXTENSION_CONFIG_BASE_DIR}/aws.cmake")

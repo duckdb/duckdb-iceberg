@@ -83,6 +83,11 @@ IcebergRestBackend::ToStorageCredentials(const vector<rest_api_objects::StorageC
 // Configuration
 //===--------------------------------------------------------------------===//
 
+bool IcebergRestBackend::IsNessieCatalog() const {
+	auto property = catalog_properties.find("nessie.is-nessie-catalog");
+	return property != catalog_properties.end() && StringUtil::CIEquals(property->second, "true");
+}
+
 IRCEndpointBuilder IcebergRestBackend::GetBaseUrl() const {
 	auto url_builder = IRCEndpointBuilder();
 	url_builder.SetHost(base_uri);

@@ -49,6 +49,17 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Nessie stores only the latest Iceberg snapshot per commit. The converter rejects multi-state exports before publication. catalog_specifc/nessie/conversion/retained_snapshots.test covers this and single-state export.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/ducklake_to_iceberg.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/history.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/imported_position_deletes.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/partitions.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/roundtrip.test",
+				"test/sql/iceberg_to_ducklake.test_slow"
+			]
+		},
+		{
 			"reason": "Nessie ignores removal of main; bare replacement of a table with a snapshot is rejected unless the transaction publishes a new snapshot. Covered separately in catalog_specifc/nessie/create/test_create_or_replace.test.",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_table.test"

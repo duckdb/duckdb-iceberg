@@ -1010,6 +1010,10 @@ unique_ptr<IcebergManifestList> IcebergManifestList::Load(const string &iceberg_
 	LoadManifestFiles(snapshot_info, metadata, context, ret->manifest_entries, file_secret,
 	                  options.allow_moved_paths ? &iceberg_path : nullptr);
 
+	if (ret->manifest_entries.empty()) {
+		return ret;
+	}
+
 	//! Read all manifest files, producing 'manifest_entry' items
 	auto manifest_scan = AvroScan::ScanManifest(snapshot_info, ret->manifest_entries, options, fs, iceberg_path,
 	                                            metadata, context, nullptr, {}, file_secret);

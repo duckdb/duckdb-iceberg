@@ -1,0 +1,69 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/staged_field_ids.test
+# description: Export compatible nested fields and reject reassigned IDs before publication
+# group: [conversion]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env STAGED_CREATE_REASSIGNS_FIELD_IDS
+
+include test/sql/init_requires
+
+require ducklake
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/stage_{version}.ducklake' AS source_lake (DATA_PATH '{TEST_DIR}/files_{version}', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0);
+
+statement ok
+CREATE SCHEMA source_lake.default;
+
+statement ok
+CREATE TABLE source_lake.default.reassigned_ids AS SELECT {'n': 1} AS nested, 2 AS sibling;
+
+statement error
+CALL ducklake_to_iceberg('source_lake', 'my_datalake', tables := ['default.reassigned_ids']);
+----
+reassigned field IDs
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'reassigned_ids';
+----
+0
+
+statement ok
+CREATE TABLE source_lake.default.compatible_ids AS SELECT 2 AS sibling, {'n': 1} AS nested;
+
+query I
+CALL ducklake_to_iceberg('source_lake', 'my_datalake', tables := ['default.compatible_ids']);
+----
+1
+
+query II
+SELECT sibling, nested.n FROM my_datalake.default.compatible_ids;
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/import_{version}.ducklake' AS imported (DATA_PATH '{TEST_DIR}/import_files_{version}', DUCKLAKE_VERSION '{version}');
+
+query I
+CALL iceberg_to_ducklake('my_datalake', 'imported', tables := ['default.compatible_ids']);
+----
+1
+
+query II
+SELECT sibling, nested.n FROM imported.default.compatible_ids;
+----
+2	1
+
+statement ok
+DROP TABLE my_datalake.default.compatible_ids;
+
+statement ok
+DETACH source_lake;
+
+statement ok
+DETACH imported;
+
+endloop

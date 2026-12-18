@@ -1,988 +1,670 @@
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
-#include "duckdb/common/enums/join_type.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
-#include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/common/enums/joinref_type.hpp"
-#include "duckdb/common/enums/tableref_type.hpp"
-#include "duckdb/parser/tableref/table_function_ref.hpp"
-#include "duckdb/parser/query_node/recursive_cte_node.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/expression/function_expression.hpp"
-#include "duckdb/parser/expression/conjunction_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/parser/expression/comparison_expression.hpp"
-#include "duckdb/parser/expression/star_expression.hpp"
-#include "duckdb/parser/tableref/subqueryref.hpp"
-#include "duckdb/parser/tableref/emptytableref.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/common/file_system.hpp"
-#include "duckdb/common/types/uuid.hpp"
-#include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/printer.hpp"
-#include "duckdb/common/sql_identifier.hpp"
-#include "duckdb/common/operator/cast_operators.hpp"
-
+#include "function/ducklake/catalog_conversion.hpp"
 #include "function/iceberg_functions.hpp"
-#include "common/iceberg_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/iceberg_schema_set.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-
-#include "core/metadata/iceberg_table_metadata.hpp"
-
-#include "function/ducklake/ducklake_column_stats.hpp"
-#include "function/ducklake/ducklake_column.hpp"
-#include "function/ducklake/ducklake_data_file.hpp"
-#include "function/ducklake/ducklake_delete_file.hpp"
-#include "function/ducklake/ducklake_metadata_serializer.hpp"
-#include "function/ducklake/ducklake_partition_column.hpp"
-#include "function/ducklake/ducklake_partition.hpp"
-#include "function/ducklake/ducklake_schema.hpp"
-#include "function/ducklake/ducklake_snapshot.hpp"
-#include "function/ducklake/ducklake_table.hpp"
-#include "function/ducklake/ducklake_utils.hpp"
+#include "duckdb/common/json_document.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/operator/subtract.hpp"
+#include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 
 namespace duckdb {
-
 namespace iceberg {
+namespace conversion {
 
-namespace ducklake {
+static string Provenance(const string &uuid, int64_t snapshot, timestamp_t timestamp, bool synthetic) {
+	JSONWriter writer;
+	auto root = writer.CreateObject();
+	root.AddString("source-format", "iceberg");
+	root.AddString("table-uuid", uuid);
+	root.Add("snapshot-id", writer.CreateSignedInteger(snapshot));
+	root.AddString("source-timestamp", Timestamp::ToString(timestamp) + "Z");
+	root.Add("synthetic", writer.CreateBoolean(synthetic));
+	writer.SetRoot(root);
+	return writer.ToString();
+}
 
-namespace {
+static void ValidatePuffinImport(ClientContext &context, ConversionFile &file) {
+	auto &data = file.entry.data_file;
+	if (data.content_offset && data.content_size_in_bytes && *data.content_offset == 0 &&
+	    *data.content_size_in_bytes == data.file_size_in_bytes) {
+		file.footer_size = 0;
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto footer = IcebergPuffinReader::ReadFooter(fs, data.file_path, data.file_size_in_bytes);
+	if (std::holds_alternative<string>(footer)) {
+		throw InvalidInputException("Cannot import deletion vector %s: %s", data.file_path, std::get<string>(footer));
+	}
+	auto &parsed = std::get<IcebergPuffinFileFooter>(footer);
+	if (parsed.file_metadata.blobs.size() != 1) {
+		throw InvalidInputException("Puffin file %s contains multiple blobs; DuckLake cannot select an Iceberg "
+		                            "blob by offset without rewriting",
+		                            data.file_path);
+	}
+	auto &blob = parsed.file_metadata.blobs[0];
+	if (blob.type != "deletion-vector-v1" || blob.compression_codec || !data.content_offset ||
+	    blob.offset != *data.content_offset || !data.content_size_in_bytes ||
+	    blob.length != *data.content_size_in_bytes) {
+		throw InvalidInputException("Puffin file %s has an incompatible deletion-vector layout", data.file_path);
+	}
+	if (blob.properties && blob.properties->count("ducklake-snapshot-id")) {
+		throw InvalidInputException("Puffin file %s embeds source DuckLake snapshot IDs that need remapping",
+		                            data.file_path);
+	}
+	file.footer_size = parsed.footer_size;
+}
 
-struct DuckLakeSchemaVersionIntermediate {
-	idx_t snapshot_id;
-	idx_t schema_version;
-	unordered_set<string> table_uuids;
-};
+static ConversionState ReadState(ClientContext &context, IcebergTableMetadata &metadata,
+                                 const IcebergSnapshot &snapshot) {
+	ConversionState state;
+	state.source_id = snapshot.snapshot_id;
+	state.timestamp = Cast::Operation<timestamp_ms_t, timestamp_t>(snapshot.timestamp_ms);
+	state.schema_id = snapshot.GetSchemaId();
+	state.spec_id = metadata.default_spec_id;
+	state.provenance = Provenance(metadata.table_uuid, state.source_id, state.timestamp, false);
+	IcebergSnapshotScanInfo scan_info;
+	scan_info.snapshot = snapshot;
+	scan_info.schema_id = snapshot.GetSchemaId();
+	IcebergOptions options;
+	auto manifests = IcebergManifestList::Load(metadata.location, metadata, scan_info, context, options);
+	for (auto &manifest : manifests->GetManifestFilesConst()) {
+		for (auto &entry : manifest.GetManifestEntries()) {
+			if (entry.status == IcebergManifestEntryStatusType::DELETED) {
+				continue;
+			}
+			ConversionFile file;
+			file.entry = entry;
+			file.spec_id = manifest.GetFile().partition_spec_id;
+			file.schema_id = snapshot.GetSchemaId();
+			file.entry.data_file.file_path = ResolvePath(context, metadata.location, entry.data_file.file_path, false);
+			if (file.entry.data_file.content == IcebergManifestEntryContentType::POSITION_DELETES) {
+				file.entry.data_file.referenced_data_file =
+				    ResolvePath(context, metadata.location, ReferencedDataFile(file), false);
+			}
+			file.entry.SetSequenceNumber(entry.GetSequenceNumber(manifest.GetFile()));
+			file.entry.SetFileSequenceNumber(entry.GetFileSequenceNumber(manifest.GetFile()));
+			state.files.push_back(std::move(file));
+		}
+	}
+	// An Iceberg delete can outlive the data it affected; it is not visible in that snapshot.
+	unordered_map<string, int64_t> data_paths;
+	for (auto &file : state.files) {
+		if (file.entry.data_file.content == IcebergManifestEntryContentType::DATA) {
+			data_paths[file.entry.data_file.file_path] = file.entry.ExplicitSequenceNumber().value_or(0);
+		}
+	}
+	unordered_set<string> vector_paths;
+	for (auto &file : state.files) {
+		if (file.entry.data_file.IsDeletionVector()) {
+			auto reference = ReferencedDataFile(file);
+			auto data = data_paths.find(reference);
+			if (data != data_paths.end() && data->second <= file.entry.ExplicitSequenceNumber().value_or(0)) {
+				vector_paths.insert(reference);
+			}
+		}
+	}
+	vector<ConversionFile> live;
+	for (auto &file : state.files) {
+		if (file.entry.data_file.content == IcebergManifestEntryContentType::POSITION_DELETES) {
+			auto reference = ReferencedDataFile(file);
+			auto data = data_paths.find(reference);
+			if (data == data_paths.end() || data->second > file.entry.ExplicitSequenceNumber().value_or(0) ||
+			    (!file.entry.data_file.IsDeletionVector() && vector_paths.count(reference))) {
+				continue;
+			}
+			if (file.entry.data_file.IsDeletionVector()) {
+				ValidatePuffinImport(context, file);
+			}
+		}
+		live.push_back(std::move(file));
+	}
+	state.files = std::move(live);
+	return state;
+}
 
-} // namespace
+static bool SameState(const ConversionState &a, const ConversionState &b) {
+	if (a.schema_id != b.schema_id || a.spec_id != b.spec_id || a.files.size() != b.files.size()) {
+		return false;
+	}
+	unordered_set<string> files;
+	for (auto &file : a.files) {
+		files.insert(file.Identity());
+	}
+	for (auto &file : b.files) {
+		if (!files.count(file.Identity())) {
+			return false;
+		}
+	}
+	return true;
+}
 
-static void SchemaToColumnsInternal(const vector<unique_ptr<IcebergColumnDefinition>> &columns,
-                                    unordered_map<int64_t, DuckLakeColumn> &result,
-                                    optional_ptr<const IcebergColumnDefinition> parent) {
-	for (idx_t i = 0; i < columns.size(); i++) {
-		auto &column = *columns[i];
-		result.emplace(column.id, DuckLakeColumn(column, i, parent));
-		if (!column.GetChildCount()) {
+static void ReadHistory(ClientContext &context, ConversionTable &table) {
+	auto &metadata = table.metadata;
+	vector<IcebergTableMetadata> versions;
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &log : metadata.metadata_log) {
+		auto raw = IcebergTableMetadata::Parse(log.metadata_file, fs,
+		                                       StringUtil::EndsWith(log.metadata_file, ".gz") ? "gzip" : "none");
+		auto historical = IcebergTableMetadata::FromTableMetadata(raw);
+		if (historical.table_uuid != metadata.table_uuid) {
+			throw InvalidInputException("%s has a metadata log for a different table", table.QualifiedName());
+		}
+		versions.push_back(std::move(historical));
+	}
+	versions.push_back(metadata.Copy());
+	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+	for (auto &version : versions) {
+		version.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) {
+			VerifySchema(schema, true);
+			auto existing = schemas.find(schema.schema_id);
+			if (existing != schemas.end() && !existing->second->Equals(schema)) {
+				throw InvalidInputException("%s reuses schema ID %d for different schemas", table.QualifiedName(),
+				                            schema.schema_id);
+			}
+			schemas.emplace(schema.schema_id, schema.Copy());
+		});
+		for (auto &spec : version.GetPartitionSpecs()) {
+			for (auto &field : spec.second.fields) {
+				DuckLakeTransform(field.transform);
+			}
+			metadata.partition_specs.emplace(spec.first, spec.second);
+		}
+	}
+	metadata.GetSchemasMutable() = IcebergTableMetadataSchemas(std::move(schemas));
+	vector<reference<const IcebergSnapshot>> chain;
+	unordered_set<int64_t> seen;
+	auto current = metadata.GetLatestSnapshot();
+	while (current) {
+		if (!seen.insert(current->snapshot_id).second) {
+			throw InvalidInputException("%s has a cyclic snapshot history", table.QualifiedName());
+		}
+		chain.push_back(*current);
+		auto parent = current->parent_snapshot_id ? metadata.snapshots.find(*current->parent_snapshot_id)
+		                                          : metadata.snapshots.end();
+		current = parent == metadata.snapshots.end() ? nullptr : optional_ptr<const IcebergSnapshot>(parent->second);
+	}
+	if (seen.size() != metadata.snapshots.size()) {
+		throw InvalidInputException("%s has branching or rolled-back history; linear DuckLake history cannot "
+		                            "preserve all retained states",
+		                            table.QualifiedName());
+	}
+	unordered_set<int64_t> logged;
+	for (auto &entry : metadata.snapshot_log) {
+		if (seen.count(entry.first) && !logged.insert(entry.first).second) {
+			throw InvalidInputException("%s has rollback events in its snapshot log", table.QualifiedName());
+		}
+	}
+	std::reverse(chain.begin(), chain.end());
+	struct Event {
+		ConversionState state;
+		idx_t rank;
+		idx_t metadata_order;
+	};
+	vector<Event> events;
+	map<int64_t, pair<ConversionState, idx_t>> snapshots;
+	for (idx_t i = 0; i < chain.size(); i++) {
+		auto state = ReadState(context, metadata, chain[i].get());
+		for (auto &version : versions) {
+			if (version.current_snapshot_id && *version.current_snapshot_id == state.source_id) {
+				state.spec_id = version.default_spec_id;
+				break;
+			}
+		}
+		snapshots.emplace(state.source_id, make_pair(state, i + 1));
+		events.push_back({std::move(state), i + 1, 0});
+	}
+	for (idx_t i = 0; i < versions.size(); i++) {
+		auto &version = versions[i];
+		ConversionState state;
+		idx_t rank = 0;
+		state.timestamp = Cast::Operation<timestamp_ms_t, timestamp_t>(version.last_updated_ms);
+		if (version.current_snapshot_id) {
+			auto snapshot = snapshots.find(*version.current_snapshot_id);
+			if (snapshot == snapshots.end()) {
+				continue; // Metadata for an expired snapshot is not retained table history.
+			}
+			state.files = snapshot->second.first.files;
+			rank = snapshot->second.second;
+		} else if (!chain.empty() && version.last_updated_ms > chain.front().get().timestamp_ms) {
+			continue; // A staged bootstrap must not erase imported, backdated snapshots.
+		}
+		state.schema_id = version.GetCurrentSchemaId();
+		state.spec_id = version.default_spec_id;
+		state.synthetic = true;
+		state.provenance = Provenance(metadata.table_uuid, 0, state.timestamp, true);
+		events.push_back({std::move(state), rank, i + 1});
+	}
+	std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
+		if (a.state.timestamp != b.state.timestamp) {
+			return a.state.timestamp < b.state.timestamp;
+		}
+		if (a.rank != b.rank) {
+			return a.rank < b.rank;
+		}
+		return a.metadata_order < b.metadata_order;
+	});
+	for (auto &event : events) {
+		if (event.state.synthetic && !table.states.empty() && SameState(table.states.back(), event.state)) {
 			continue;
 		}
-		SchemaToColumnsInternal(column.GetChildren(), result, column);
+		table.states.push_back(std::move(event.state));
 	}
 }
 
-static unordered_map<int64_t, DuckLakeColumn> SchemaToColumns(const IcebergTableSchema &schema) {
-	unordered_map<int64_t, DuckLakeColumn> result;
-	SchemaToColumnsInternal(schema.columns, result, nullptr);
+ConversionPlan ReadIceberg(ClientContext &context, Connection &connection, const ConversionOptions &options) {
+	auto &catalog = Catalog::GetCatalog(context, Identifier(options.source));
+	if (catalog.GetCatalogType() != "iceberg") {
+		throw InvalidInputException("Source must be an attached Iceberg catalog");
+	}
+	auto &iceberg = catalog.Cast<IcebergCatalog>();
+	auto &backend = iceberg.GetBackend();
+	ConversionPlan result;
+	struct NamespaceSelection {
+		vector<string> parts;
+		set<string> tables;
+	};
+	map<string, NamespaceSelection> selected;
+	if (options.tables) {
+		for (auto &name : *options.tables) {
+			vector<string> parts;
+			for (idx_t i = 0; i + 1 < name.Path().size(); i++) {
+				auto components = backend.ParseNamespace(name.Path()[i].GetIdentifierName()).levels;
+				parts.insert(parts.end(), components.begin(), components.end());
+			}
+			if (!Selected(options, parts, name.Name().GetIdentifierName())) {
+				continue;
+			}
+			auto &entry = selected[QualifiedSQL(parts)];
+			entry.parts = parts;
+			entry.tables.insert(name.Name().GetIdentifierName());
+		}
+	} else {
+		auto schemas = backend.ListNamespaces(context, IcebergNamespace());
+		for (auto &schema : schemas) {
+			result.namespaces.push_back(schema.levels);
+			auto tables = backend.ListEntries(context, schema, IcebergEntryKind::TABLE);
+			if (!tables.Ok()) {
+				tables.error->Throw();
+			}
+			auto &entry = selected[QualifiedSQL(schema.levels)];
+			entry.parts = schema.levels;
+			for (auto &table : tables.value) {
+				if (Selected(options, schema.levels, table.name)) {
+					entry.tables.insert(table.name);
+				}
+			}
+		}
+	}
+	for (auto &item : selected) {
+		auto &selection = item.second;
+		auto schema = iceberg.GetSchemas().MakeEntry(context, selection.parts);
+		for (auto &name : selection.tables) {
+			auto loaded = backend.LoadTable(context, IcebergEntryId(IcebergNamespace(selection.parts), name));
+			if (loaded.Status() == IcebergCatalogStatus::NOT_FOUND && options.tables) {
+				continue;
+			}
+			if (!loaded.Ok()) {
+				loaded.error->Throw();
+			}
+			IcebergTable entry(iceberg, *schema, name, loaded.value);
+			entry.LoadCredentials(context);
+			auto table = make_uniq<ConversionTable>();
+			table->namespace_items = selection.parts;
+			table->name = entry.name;
+			table->metadata = loaded.value->GetMetadata(context, entry, false)->Copy();
+			if (table->metadata.iceberg_version > 3) {
+				throw InvalidInputException("DuckLake conversion does not support Iceberg format version %d in %s",
+				                            table->metadata.iceberg_version, table->QualifiedName());
+			}
+			try {
+				ReadHistory(context, *table);
+			} catch (std::exception &ex) {
+				throw InvalidInputException("Cannot convert %s: %s", table->QualifiedName(), ex.what());
+			}
+			result.tables.push_back(std::move(table));
+		}
+	}
 	return result;
 }
 
-static string GetNumericStats(const unordered_map<int32_t, int64_t> &stats, int64_t column_id) {
-	auto it = stats.find(column_id);
-	if (it == stats.end()) {
-		return "NULL";
-	}
-	return to_string(it->second);
+static void Insert(Connection &connection, const DuckLakeMetadata &metadata, const string &table, const string &columns,
+                   const vector<string> &values) {
+	Query(connection, "INSERT INTO " + metadata.prefix + table + " (" + columns + ") VALUES (" +
+	                      StringUtil::Join(values, ", ") + ")");
 }
 
-struct IcebergToDuckLakeBindData : public TableFunctionData {
-public:
-	IcebergToDuckLakeBindData() {
+static string NullableNumber(optional<int64_t> value) {
+	return value ? to_string(*value) : "NULL";
+}
+
+static string DefaultValue(const unique_ptr<Value> &value) {
+	return value && !value->IsNull() ? StringSQL(value->ToString()) : "NULL";
+}
+
+static void WriteColumns(Connection &connection, const DuckLakeMetadata &metadata,
+                         const vector<unique_ptr<IcebergColumnDefinition>> &columns, int64_t table_id,
+                         int64_t snapshot_id, optional<int32_t> parent = optional<int32_t>()) {
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &column = *columns[i];
+		auto &write_default = column.write_default;
+		auto default_value = DefaultValue(write_default);
+		string default_kind = "'literal'";
+		if (write_default && !write_default->IsNull() && write_default->ToString() == "NULL") {
+			default_value = StringSQL(write_default->ToSQLString());
+			default_kind = "'expression'";
+		}
+		Insert(
+		    connection, metadata, "ducklake_column",
+		    "column_id, begin_snapshot, end_snapshot, table_id, column_order, column_name, column_type, "
+		    "initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect",
+		    {to_string(column.id), to_string(snapshot_id), "NULL", to_string(table_id), to_string(i),
+		     StringSQL(column.name), StringSQL(DuckLakeType(column.type)), DefaultValue(column.initial_default),
+		     default_value, column.required ? "false" : "true", parent ? to_string(*parent) : "NULL", default_kind,
+		     "'duckdb'"});
+		WriteColumns(connection, metadata, column.GetChildren(), table_id, snapshot_id, column.id);
 	}
-
-public:
-	void AddTable(IcebergTable &table_info, ClientContext &context, const IcebergOptions &options) {
-		auto &metadata = table_info.GetMetadata();
-		if (table_names_to_skip.count(table_info.name)) {
-			//! FIXME: perhaps log that the table was skipped
-			return;
-		}
-		if (metadata.snapshots.empty()) {
-			//! The table has no snapshots, so we can't assign any ducklake snapshot as its creator
-			return;
-		}
-
-		map<timestamp_t, reference<const IcebergSnapshot>> snapshots;
-		for (auto &it : metadata.snapshots) {
-			auto timestamp = duckdb::Cast::Operation<timestamp_ms_t, timestamp_t>(it.second.timestamp_ms);
-			snapshots.emplace(timestamp, it.second);
-		}
-
-		auto &schema_entry = table_info.schema;
-		auto &schema = GetSchema(schema_entry.GetNamespaceKey());
-
-		auto &table = GetTable(table_info);
-		schema.tables.push_back(table.table_uuid);
-		table.schema_name = schema.schema_name;
-
-		//! Current schema state
-		optional_ptr<const IcebergTableSchema> last_schema;
-
-		//! Current partition state
-		optional_idx current_partition_spec_id;
-		optional_ptr<DuckLakePartition> current_partition;
-
-		for (auto &it : snapshots) {
-			IcebergSnapshotScanInfo snapshot_info;
-			auto &snapshot = it.second.get();
-			snapshot_info.snapshot = snapshot;
-			snapshot_info.schema_id = snapshot.GetSchemaId();
-			auto &ducklake_snapshot = GetSnapshot(it.first);
-
-			if (!table.has_snapshot) {
-				//! Mark the table as being created by this snapshot
-				table.catalog_id_offset = ducklake_snapshot.AddTable(table_info.GetMetadata().table_uuid);
-				table.start_snapshot = ducklake_snapshot.snapshot_time;
-				table.has_snapshot = true;
-			}
-
-			//! Process the schema changes
-			auto &current_schema = metadata.GetSchemaFromId(snapshot.GetSchemaId());
-			auto current_columns = SchemaToColumns(current_schema);
-			vector<DuckLakeColumn> added_columns;
-			vector<int64_t> dropped_columns;
-			if (last_schema) {
-				if (last_schema->schema_id != current_schema.schema_id) {
-					auto existing_columns = SchemaToColumns(*last_schema);
-
-					vector<reference<DuckLakeColumn>> new_columns;
-					for (auto &it : current_columns) {
-						auto existing_it = existing_columns.find(it.first);
-						if (existing_it == existing_columns.end()) {
-							//! This column is entirely new
-							added_columns.push_back(it.second);
-						}
-						auto &existing_column = it.second;
-						if (existing_column != it.second) {
-							//! This column has been changed in the new schema
-							added_columns.push_back(it.second);
-						}
-					}
-					for (auto &it : existing_columns) {
-						if (!current_columns.count(it.first)) {
-							//! This column is dropped in the new schema
-							dropped_columns.push_back(it.first);
-						}
-					}
-				}
-			} else {
-				for (auto &it : current_columns) {
-					added_columns.push_back(it.second);
-				}
-			}
-
-			for (auto &column : added_columns) {
-				table.AddColumnVersion(column, ducklake_snapshot);
-			}
-			for (auto id : dropped_columns) {
-				table.DropColumnVersion(id, ducklake_snapshot);
-			}
-			last_schema = current_schema;
-
-			auto iceberg_manifest_list =
-			    IcebergManifestList::Load(metadata.location, metadata, snapshot_info, context, options);
-
-			vector<DuckLakeDataFile> new_data_files;
-			vector<string> deleted_data_files;
-
-			vector<DuckLakeDeleteFile> new_delete_files;
-			vector<string> deleted_delete_files;
-			for (auto &entry : iceberg_manifest_list->GetManifestFilesConst()) {
-				auto &manifest = entry.GetFile();
-				auto &entries = entry.GetManifestEntries();
-
-				if (manifest.added_snapshot_id != snapshot.snapshot_id) {
-					//! This is essentially an "EXISTING" manifest
-					//! there just isn't a 'status' field to indicate that
-					continue;
-				}
-
-				if (!current_partition_spec_id.IsValid() ||
-				    static_cast<idx_t>(manifest.partition_spec_id) > current_partition_spec_id.GetIndex()) {
-					auto &partition_spec = *metadata.FindPartitionSpecById(manifest.partition_spec_id);
-					auto new_partition = make_uniq<DuckLakePartition>(partition_spec);
-					current_partition = table.AddPartition(std::move(new_partition), ducklake_snapshot);
-					current_partition_spec_id = manifest.partition_spec_id;
-				}
-
-				switch (manifest.content) {
-				case IcebergManifestContentType::DATA: {
-					for (auto &manifest_entry : entries) {
-						auto &data_file = manifest_entry.data_file;
-						D_ASSERT(data_file.content == IcebergManifestEntryContentType::DATA);
-						if (manifest_entry.status == IcebergManifestEntryStatusType::EXISTING) {
-							//! We don't care about existing entries
-							continue;
-						}
-						if (manifest_entry.status == IcebergManifestEntryStatusType::ADDED) {
-							new_data_files.push_back(
-							    DuckLakeDataFile(manifest_entry, *current_partition, table.table_name));
-						} else {
-							D_ASSERT(manifest_entry.status == IcebergManifestEntryStatusType::DELETED);
-							deleted_data_files.push_back(data_file.file_path);
-						}
-					}
-					break;
-				}
-				case IcebergManifestContentType::DELETE: {
-					unordered_map<string, string> existing_parquet_deletes;
-					for (auto &manifest_entry : entries) {
-						auto &data_file = manifest_entry.data_file;
-						if (data_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES) {
-							throw InvalidInputException(
-							    "Can't convert a table with equality deletes to a DuckLake table");
-						}
-
-						if (manifest_entry.status == IcebergManifestEntryStatusType::DELETED) {
-							deleted_delete_files.push_back(data_file.file_path);
-							continue;
-						}
-						auto delete_file = DuckLakeDeleteFile(manifest_entry, table.table_name);
-						if (manifest_entry.status == IcebergManifestEntryStatusType::EXISTING) {
-							if (delete_file.file_format == "parquet") {
-								//! In Iceberg we ignore remnant parquet deletes, but we have to delete them for
-								//! DuckLake
-								existing_parquet_deletes.emplace(delete_file.data_file_path, delete_file.path);
-							}
-							continue;
-						} else {
-							D_ASSERT(manifest_entry.status == IcebergManifestEntryStatusType::ADDED);
-							if (delete_file.file_format == "puffin") {
-								//! A deletion vector!, check if there's a parquet file referencing the same data file
-								//! that has to be invalidated
-								auto it = existing_parquet_deletes.find(delete_file.data_file_path);
-								if (it != existing_parquet_deletes.end()) {
-									//! There is: delete it
-									deleted_delete_files.push_back(it->second);
-								}
-							}
-							new_delete_files.push_back(delete_file);
-						}
-					}
-					break;
-				}
-				}
-			}
-
-			//! Process changes to delete files
-			for (auto &path : deleted_delete_files) {
-				table.DeleteDeleteFile(path, ducklake_snapshot);
-			}
-			for (auto &delete_file : new_delete_files) {
-				table.AddDeleteFile(delete_file, ducklake_snapshot);
-			}
-
-			//! Process changes to data files
-			for (auto &data_file : new_data_files) {
-				table.AddDataFile(data_file, ducklake_snapshot);
-			}
-			for (auto &path : deleted_data_files) {
-				table.DeleteDataFile(path, ducklake_snapshot);
-			}
-		}
-	}
-	void AssignSchemaBeginSnapshots() {
-		//! Figure out in which snapshot the schemas were created
-		for (auto &it : schemas) {
-			auto &schema = it.second;
-			if (schema.tables.empty()) {
-				//! We can't serialize this, we have no clue when it was added
-				continue;
-			}
-			schema.AssignEarliestSnapshot(tables, snapshots);
-		}
-	}
-
-public:
-	vector<string> CreateSQLStatements(ClientContext &context) {
-		//! Order to process in:
-		// - snapshot + schema_versions
-		// - schema
-		// - table
-		//   - partition_info
-		//     - partition_column
-		//   - data_file
-		//     - file_column_statistics
-		//     - file_partition_value
-		//   - delete_file
-		// - table_stats
-		// - snapshot_changes
-
-		DuckLakeMetadataSerializer serializer;
-		vector<string> sql;
-
-		sql.push_back("BEGIN TRANSACTION;");
-		sql.push_back("DELETE FROM {METADATA_CATALOG}.ducklake_table;");
-		sql.push_back("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot;");
-		sql.push_back("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot_changes;");
-
-		const auto SCHEMA_VERSION_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_schema_versions VALUES(
-				%llu, -- begin_snapshot
-				%llu, -- schema_version
-				%llu -- table_id
-			);
-		)";
-
-		const auto FILE_COLUMN_STATS_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_file_column_stats VALUES(
-				%d, -- data_file_id
-				%d, -- table_id
-				%d, -- column_id
-				%s, -- column_size_bytes
-				%s, -- value_count
-				%s, -- null_count
-				%s, -- min_value
-				%s, -- max_value
-				%s, -- contains_nan
-				%s -- extra_stats
-			);
-		)";
-
-		const auto FILE_PARTITION_VALUE_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_file_partition_value VALUES(
-				%d, -- data_file_id
-				%d, -- table_id
-				%d, -- partition_key_index
-				%s -- partition_value
-			);
-		)";
-
-		const auto TABLE_STATS_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES(
-				%d, -- table_id
-				%d, -- record_count
-				%d, -- next_row_id
-				%d -- file_size_bytes
-			);
-		)";
-
-		const auto TABLE_COLUMN_STATS_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_table_column_stats VALUES(
-				%d, -- table_id
-				%d, -- column_id
-				%s, -- contains_null
-				%s, -- contains_nan
-				%s, -- min_value
-				%s, -- max_value
-				%s -- extra_stats
-			);
-		)";
-
-		const auto SNAPSHOT_CHANGES_SQL = R"(
-			INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes VALUES(
-				%d, -- snapshot_id
-				'%s', -- changes_made
-				%s, -- author
-				%s, -- commit_message
-				%s -- commit_extra_info
-			);
-		)";
-
-		vector<DuckLakeSchemaVersionIntermediate> schema_versions;
-		//! ducklake_snapshot
-		for (auto &it : snapshots) {
-			auto &snapshot = it.second;
-
-			auto insert_statement = snapshot.FinalizeEntry(serializer);
-			if (snapshot.catalog_changes) {
-				auto snapshot_id = snapshot.snapshot_id.GetIndex();
-				auto schema_version = snapshot.base_schema_version;
-				DuckLakeSchemaVersionIntermediate new_schema_version;
-				new_schema_version.snapshot_id = snapshot_id;
-				new_schema_version.schema_version = schema_version;
-				new_schema_version.table_uuids.insert(snapshot.created_table.begin(), snapshot.created_table.end());
-				new_schema_version.table_uuids.insert(snapshot.altered_table.begin(), snapshot.altered_table.end());
-				//! Push a new schema version
-				schema_versions.push_back(new_schema_version);
-			}
-			sql.push_back(insert_statement);
-		}
-
-		//! ducklake_schema
-		for (auto &it : schemas) {
-			auto &schema = it.second;
-
-			if (schema.tables.empty()) {
-				//! We can't serialize this schema, it has no entries, so we can't date it back to any snapshot
-				//! FIXME: we *could* assign it to the earliest snapshot in existence???
-				continue;
-			}
-			auto insert_statement = schema.FinalizeEntry(snapshots);
-			sql.push_back(insert_statement);
-		}
-
-		//! ducklake_table
-		for (auto &it : tables) {
-			auto &table = it.second;
-
-			auto &schema = schemas.at(table.schema_name);
-			auto schema_id = schema.schema_id.GetIndex();
-			auto insert_statement = table.FinalizeEntry(schema_id, snapshots);
-			sql.push_back(insert_statement);
-
-			int64_t table_id = table.table_id.GetIndex();
-			//! ducklake_partition_info
-			for (auto &partition : table.all_partitions) {
-				auto insert_statement = partition->FinalizeEntry(table_id, serializer, snapshots);
-				sql.push_back(insert_statement);
-				D_ASSERT(partition->partition_id.IsValid());
-				auto partition_id = partition->partition_id.GetIndex();
-				//! ducklake_partition_column
-				for (idx_t i = 0; i < partition->columns.size(); i++) {
-					auto &column = partition->columns[i];
-					auto insert_statement = column.FinalizeEntry(table_id, partition_id, i);
-					sql.push_back(insert_statement);
-				}
-			}
-
-			//! ducklake_column
-			for (auto &column : table.all_columns) {
-				auto insert_statement = column.FinalizeEntry(table_id, snapshots);
-				sql.push_back(insert_statement);
-			}
-
-			unordered_map<int32_t, DuckLakeColumnStats> column_stats;
-
-			//! ducklake_data_file
-			for (auto &data_file : table.all_data_files) {
-				auto insert_statement = data_file.FinalizeEntry(table_id, snapshots);
-				sql.push_back(insert_statement);
-
-				auto data_file_id = data_file.data_file_id.GetIndex();
-				auto &start_snapshot = snapshots.at(data_file.start_snapshot);
-
-				//! ducklake_file_column_stats
-				auto columns = table.GetColumnsAtSnapshot(start_snapshot);
-				for (auto &it : columns) {
-					auto column_id = it.first;
-					auto &column = it.second.get();
-					auto &manifest_entry = data_file.manifest_entry;
-					auto &iceberg_data_file = manifest_entry.data_file;
-
-					auto column_size_bytes = GetNumericStats(iceberg_data_file.column_sizes, column_id);
-					auto value_count = GetNumericStats(iceberg_data_file.value_counts, column_id);
-
-					Value lower_bound;
-					Value upper_bound;
-					Value null_count;
-
-					auto lower_bound_it = iceberg_data_file.lower_bounds.find(column.column_id);
-					auto upper_bound_it = iceberg_data_file.upper_bounds.find(column.column_id);
-					if (lower_bound_it != iceberg_data_file.lower_bounds.end()) {
-						lower_bound = lower_bound_it->second;
-					}
-					if (upper_bound_it != iceberg_data_file.upper_bounds.end()) {
-						upper_bound = upper_bound_it->second;
-					}
-
-					LogicalType logical_type;
-					if (!column.IsNested()) {
-						logical_type = DuckLakeUtils::FromStringBaseType(column.column_type);
-					} else {
-						logical_type = LogicalType::VARCHAR;
-					}
-
-					//! Transform the stats stored in the iceberg metadata
-					auto stats = IcebergPredicateStats::DeserializeBounds(context, lower_bound, upper_bound,
-					                                                      column.column_name, logical_type);
-					auto null_counts_it = iceberg_data_file.null_value_counts.find(column.column_id);
-					if (null_counts_it != iceberg_data_file.null_value_counts.end()) {
-						null_count = null_counts_it->second;
-						stats.has_null = null_count != 0;
-					}
-					auto nan_counts_it = iceberg_data_file.nan_value_counts.find(column.column_id);
-					if (nan_counts_it != iceberg_data_file.nan_value_counts.end()) {
-						auto &nan_count = nan_counts_it->second;
-						stats.has_nan = nan_count != 0;
-					}
-
-					auto contains_nan = (!stats.has_nan || *stats.has_nan) ? "true" : "false";
-					auto min_value = !stats.lower_bound || stats.lower_bound->IsNull()
-					                     ? "NULL"
-					                     : "'" + stats.lower_bound->ToString() + "'";
-					auto max_value = !stats.upper_bound || stats.upper_bound->IsNull()
-					                     ? "NULL"
-					                     : "'" + stats.upper_bound->ToString() + "'";
-
-					auto insert_statement = StringUtil::Format(FILE_COLUMN_STATS_SQL,
-					                                           // data_file_id
-					                                           data_file_id,
-					                                           // table_id
-					                                           table_id,
-					                                           // column_id
-					                                           column_id,
-					                                           // column_size_bytes
-					                                           column_size_bytes,
-					                                           // value_count
-					                                           value_count,
-					                                           // null_count
-					                                           null_count.ToString(),
-					                                           // min_value
-					                                           min_value,
-					                                           // max_value
-					                                           max_value,
-					                                           // contains_nan
-					                                           contains_nan,
-					                                           // extra_stats
-					                                           "NULL");
-					sql.push_back(insert_statement);
-
-					if (!data_file.has_end && !column.has_end && !column.IsNested()) {
-						//! This data file is currently active, collect stats for it
-						auto file_stats_it = column_stats.find(column_id);
-						if (file_stats_it == column_stats.end()) {
-							file_stats_it = column_stats.emplace(column_id, column).first;
-						}
-						auto &file_column_stats = file_stats_it->second;
-						file_column_stats.AddStats(stats);
-					}
-				}
-
-				//! ducklake_file_partition_value
-				auto &partition_info = data_file.manifest_entry.data_file.partition_info;
-				auto &partition = data_file.partition;
-
-				// Build a map from partition_field_id to DataFilePartitionInfo for quick lookup
-				unordered_map<uint64_t, reference<const IcebergPartitionInfo>> field_id_to_info;
-				for (auto &pi : partition_info) {
-					field_id_to_info.emplace(pi.field_id, pi);
-				}
-
-				for (idx_t partition_key_index = 0; partition_key_index < partition.columns.size();
-				     partition_key_index++) {
-					auto &partition_column = partition.columns[partition_key_index];
-
-					auto partition_it = field_id_to_info.find(partition_column.partition_field_id);
-					string partition_value;
-					if (partition_it == field_id_to_info.end()) {
-						partition_value = "NULL";
-					} else {
-						partition_value = "'" + partition_it->second.get().value.ToString() + "'";
-					}
-					auto values = StringUtil::Format(FILE_PARTITION_VALUE_SQL,
-					                                 // data_file_id
-					                                 data_file_id,
-					                                 // table_id
-					                                 table_id,
-					                                 // partition_key_index
-					                                 partition_key_index,
-					                                 // partition_value
-					                                 partition_value);
-					sql.push_back(StringUtil::Format(" %s", values));
-				}
-			}
-
-			//! ducklake_delete_file
-			for (auto &delete_file : table.all_delete_files) {
-				auto insert_statement = delete_file.FinalizeEntry(table_id, table.all_data_files, snapshots);
-				sql.push_back(insert_statement);
-			}
-
-			//! ducklake_table_stats
-			idx_t record_count = 0;
-			idx_t file_size_bytes = 0;
-
-			for (auto &it : table.current_data_files) {
-				auto &data_file = table.all_data_files[it.second];
-
-				record_count += data_file.record_count;
-				file_size_bytes += data_file.file_size_bytes;
-			}
-			for (auto &it : table.current_delete_files) {
-				auto &delete_file = table.all_delete_files[it.second];
-
-				record_count -= delete_file.record_count;
-				auto &data_file = table.all_data_files[delete_file.referenced_data_file];
-				D_ASSERT(!data_file.has_end);
-				auto percent_deleted = double(delete_file.record_count) / (data_file.record_count / 100.00);
-				file_size_bytes -= LossyNumericCast<idx_t>(double(data_file.file_size_bytes) / percent_deleted);
-			}
-
-			if (!column_stats.empty()) {
-				//! FIXME: for v2 compatibility this uses the 'record_count' as the 'next_row_id'
-				auto insert_statement = StringUtil::Format(TABLE_STATS_SQL,
-				                                           // table_id
-				                                           table_id,
-				                                           // record_count
-				                                           record_count,
-				                                           // next_row_id
-				                                           record_count,
-				                                           // file_size_bytes
-				                                           file_size_bytes);
-				sql.push_back(insert_statement);
-			}
-
-			//! ducklake_table_column_stats
-			for (auto &it : column_stats) {
-				auto column_id = it.first;
-				auto &stats = it.second;
-
-				auto contains_null = stats.contains_null ? "true" : "false";
-				auto contains_nan = stats.contains_nan ? "true" : "false";
-				auto min_value = stats.min_value.IsNull() ? "NULL" : "'" + stats.min_value.ToString() + "'";
-				auto max_value = stats.max_value.IsNull() ? "NULL" : "'" + stats.max_value.ToString() + "'";
-				auto insert_statement = StringUtil::Format(TABLE_COLUMN_STATS_SQL,
-				                                           // table_id
-				                                           table_id,
-				                                           // column_id
-				                                           column_id,
-				                                           // contains_null
-				                                           contains_null,
-				                                           // contains_nan
-				                                           contains_nan,
-				                                           // min_value
-				                                           min_value,
-				                                           // max_value
-				                                           max_value,
-				                                           // extra_stats
-				                                           "NULL");
-				sql.push_back(insert_statement);
-			}
-		}
-
-		//! ducklake_schema_version
-		for (auto &item : schema_versions) {
-			auto &snapshot_id = item.snapshot_id;
-			auto &schema_version = item.schema_version;
-			for (auto &table_uuid : item.table_uuids) {
-				auto table_it = tables.find(table_uuid);
-				if (table_it == tables.end()) {
-					throw InternalException(
-					    "Corrupt snapshot detected, created/modified table '%s' but no table with that uuid exists",
-					    table_uuid);
-				}
-				auto &table = table_it->second;
-				auto table_id = table.table_id.GetIndex();
-
-				sql.push_back(StringUtil::Format(SCHEMA_VERSION_SQL,
-				                                 //! begin_snapshot
-				                                 snapshot_id,
-				                                 //! schema_version
-				                                 schema_version,
-				                                 //! table_id
-				                                 table_id));
-			}
-		}
-
-		//! ducklake_snapshot_changes
-		for (auto &it : snapshots) {
-			auto &snapshot = it.second;
-
-			vector<string> changes;
-			for (auto &schema_name : snapshot.created_schema) {
-				auto escaped_name = SQLString::ToString(schema_name);
-
-				changes.push_back(StringUtil::Format("created_schema:%s", escaped_name));
-			}
-
-			for (auto &table_uuid : snapshot.created_table) {
-				auto &table = tables.at(table_uuid);
-
-				auto schema_name = SQLString::ToString(table.schema_name);
-				auto table_name = SQLString::ToString(table.table_name);
-
-				changes.push_back(StringUtil::Format("created_table:%s.%s", schema_name, table_name));
-			}
-
-			for (auto &table_uuid : snapshot.inserted_into_table) {
-				auto &table = tables.at(table_uuid);
-
-				auto table_id = table.table_id.GetIndex();
-				changes.push_back(StringUtil::Format("inserted_into_table:%d", table_id));
-			}
-
-			for (auto &table_uuid : snapshot.deleted_from_table) {
-				auto &table = tables.at(table_uuid);
-
-				auto table_id = table.table_id.GetIndex();
-				changes.push_back(StringUtil::Format("deleted_from_table:%d", table_id));
-			}
-
-			for (auto &schema_name : snapshot.dropped_schema) {
-				auto &schema = schemas.at(schema_name);
-				auto schema_id = schema.schema_id.GetIndex();
-
-				changes.push_back(StringUtil::Format("dropped_schema:%d", schema_id));
-			}
-
-			for (auto &table_uuid : snapshot.dropped_table) {
-				auto &table = tables.at(table_uuid);
-
-				auto table_id = table.table_id.GetIndex();
-				changes.push_back(StringUtil::Format("dropped_table:%d", table_id));
-			}
-
-			for (auto &table_uuid : snapshot.altered_table) {
-				if (snapshot.created_table.count(table_uuid)) {
-					//! Table was created in this snapshot,
-					//! any alters to the table made as part of that creation don't have to be recorded as
-					//! 'snapshot_changes'
-					continue;
-				}
-				auto &table = tables.at(table_uuid);
-
-				auto table_id = table.table_id.GetIndex();
-				changes.push_back(StringUtil::Format("altered_table:%d", table_id));
-			}
-			auto snapshot_id = snapshot.snapshot_id.GetIndex();
-			auto insert_statement = StringUtil::Format(SNAPSHOT_CHANGES_SQL,
-			                                           // snapshot_id
-			                                           snapshot_id,
-			                                           // changes_made
-			                                           StringUtil::Join(changes, ","),
-			                                           // author
-			                                           "NULL",
-			                                           // commit_message
-			                                           "NULL",
-			                                           // commit_extra_info
-			                                           "NULL");
-			sql.push_back(insert_statement);
-		}
-		sql.push_back("COMMIT TRANSACTION;");
-
-		return sql;
-	}
-
-private:
-	DuckLakeSnapshot &GetSnapshot(timestamp_t timestamp) {
-		auto it = snapshots.find(timestamp);
-		if (it != snapshots.end()) {
-			return it->second;
-		}
-		auto res = snapshots.emplace(timestamp, DuckLakeSnapshot(timestamp));
-		return res.first->second;
-	}
-
-	DuckLakeTable &GetTable(const IcebergTable &table_info) {
-		auto &metadata = table_info.GetMetadata();
-		auto table_uuid = metadata.table_uuid;
-		auto it = tables.find(table_uuid);
-		if (it != tables.end()) {
-			return it->second;
-		}
-		auto res = tables.emplace(table_uuid, DuckLakeTable(table_uuid, table_info.name));
-		return res.first->second;
-	}
-
-	DuckLakeSchema &GetSchema(const string &schema_name) {
-		auto it = schemas.find(schema_name);
-		if (it != schemas.end()) {
-			return it->second;
-		}
-		auto res = schemas.emplace(schema_name, DuckLakeSchema(schema_name));
-		return res.first->second;
-	}
-
-public:
-	//! timestamp -> snapshot
-	map<timestamp_t, DuckLakeSnapshot> snapshots;
-	//! table_uuid -> table
-	unordered_map<string, DuckLakeTable> tables;
-	//! schema name -> schema
-	unordered_map<string, DuckLakeSchema> schemas;
-
-public:
-	//! Skip these tables (should be set if a table doesn't meet the conversion criteria)
-	set<string> table_names_to_skip;
-
-public:
-	//! The statements to execute on the metadata catalog
-	vector<string> sql_statements;
-	string ducklake_catalog;
+}
+
+struct ImportTableState {
+	int64_t table_id;
+	int32_t schema_id = -1;
+	int32_t active_spec = -1;
+	map<int32_t, int64_t> partitions;
+	map<string, int64_t> data_files;
+	map<string, int64_t> delete_files;
+	int64_t next_row_id = 0;
 };
 
-static unique_ptr<FunctionData> IcebergToDuckLakeBind(ClientContext &context, TableFunctionBindInput &input,
-                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto ret = make_uniq<IcebergToDuckLakeBindData>();
-	auto input_string = input.inputs[0].ToString();
-	ret->ducklake_catalog = input.inputs[1].ToString();
-
-	auto &catalog = Catalog::GetCatalog(context, Identifier(input_string));
-	auto catalog_type = catalog.GetCatalogType();
-	if (catalog_type != "iceberg") {
-		throw InvalidInputException("First parameter must be the name of an attached Iceberg catalog");
-	}
-	auto &iceberg_catalog = catalog.Cast<IcebergCatalog>();
-	auto &schema_set = iceberg_catalog.GetSchemas();
-
-	IcebergOptions options(input.named_parameters);
-	for (auto &kv : input.named_parameters) {
-		auto loption = StringUtil::Lower(kv.first.GetIdentifierName());
-		auto &val = kv.second;
-		if (loption == "skip_tables") {
-			auto &type = kv.second.type();
-			if (kv.second.IsNull() || type.id() != LogicalTypeId::LIST) {
-				throw InvalidInputException("'skip_tables' has to be provided as a list of strings");
-			}
-			auto &child_type = ListType::GetChildType(type);
-			if (child_type.id() != LogicalTypeId::VARCHAR) {
-				throw InvalidInputException("'skip_tables' has to be provided as a list of strings");
-			}
-			auto &tables = ListValue::GetChildren(kv.second);
-			for (auto &table : tables) {
-				ret->table_names_to_skip.insert(table.GetValue<string>());
-			}
+static void CloseFiles(Connection &connection, const DuckLakeMetadata &metadata, const string &table,
+                       const string &id_column, map<string, int64_t> &existing, const unordered_set<string> &live,
+                       int64_t snapshot_id) {
+	for (auto it = existing.begin(); it != existing.end();) {
+		if (live.count(it->first)) {
+			++it;
+			continue;
 		}
+		Query(connection, "UPDATE " + metadata.prefix + table + " SET end_snapshot = " + to_string(snapshot_id) +
+		                      " WHERE " + id_column + " = " + to_string(it->second));
+		it = existing.erase(it);
 	}
-
-	auto schema_entries = schema_set.GetEntries(context);
-	for (auto &schema_entry_ptr : schema_entries) {
-		auto &schema_entry = *schema_entry_ptr;
-		auto &tables = schema_entry.tables;
-		tables.ScanTables(context, [&](IcebergTable &table) {
-			tables.FillEntry(context, table);
-			ret->AddTable(table, context, options);
-		});
-	}
-
-	ret->AssignSchemaBeginSnapshots();
-
-	ret->sql_statements = ret->CreateSQLStatements(context);
-
-	return_types.emplace_back(LogicalType::BIGINT);
-	names.emplace_back("count");
-	return std::move(ret);
 }
 
-} // namespace ducklake
+void WriteDuckLake(Connection &connection, const DuckLakeMetadata &metadata, const ConversionPlan &plan) {
+	auto &tables = plan.tables;
+	if (tables.empty() && plan.namespaces.empty()) {
+		return;
+	}
+	struct Event {
+		idx_t table;
+		idx_t state;
+	};
+	vector<Event> events;
+	for (idx_t i = 0; i < tables.size(); i++) {
+		for (idx_t j = 0; j < tables[i]->states.size(); j++) {
+			events.push_back({i, j});
+		}
+	}
+	std::stable_sort(events.begin(), events.end(), [&](const Event &a, const Event &b) {
+		auto &left = tables[a.table]->states[a.state];
+		auto &right = tables[b.table]->states[b.state];
+		if (left.timestamp != right.timestamp) {
+			return left.timestamp < right.timestamp;
+		}
+		return a.table == b.table ? a.state < b.state : a.table < b.table;
+	});
+	auto initial = Query(connection, "SELECT next_catalog_id, next_file_id, schema_version FROM " + metadata.prefix +
+	                                     "ducklake_snapshot WHERE snapshot_id = 0");
+	int64_t catalog_id = initial->GetValue(0, 0).GetValue<int64_t>();
+	int64_t file_id = initial->GetValue(1, 0).GetValue<int64_t>();
+	int64_t schema_version = initial->GetValue(2, 0).GetValue<int64_t>();
+	int64_t snapshot_id = 0;
+	int64_t partition_id = 0;
+	map<string, int64_t> schemas;
+	auto initial_schemas =
+	    Query(connection, "SELECT schema_name, schema_id FROM " + metadata.prefix + "ducklake_schema");
+	for (idx_t i = 0; i < initial_schemas->RowCount(); i++) {
+		schemas[QualifiedSQL({initial_schemas->GetValue(0, i).ToString()})] =
+		    initial_schemas->GetValue(1, i).GetValue<int64_t>();
+	}
+	auto ensure_schema = [&](const vector<string> &parts, int64_t snapshot, vector<string> &changes) {
+		vector<string> prefix;
+		optional<int64_t> parent;
+		for (auto &part : parts) {
+			prefix.push_back(part);
+			auto name = QualifiedSQL(prefix);
+			auto existing = schemas.find(name);
+			if (existing == schemas.end()) {
+				auto id = catalog_id++;
+				string columns =
+				    "schema_id, schema_uuid, begin_snapshot, end_snapshot, schema_name, path, path_is_relative";
+				vector<string> values {to_string(id),
+				                       StringSQL(UUID::ToString(UUID::GenerateRandomUUID())),
+				                       to_string(snapshot),
+				                       "NULL",
+				                       StringSQL(part),
+				                       StringSQL(UUID::ToString(UUID::GenerateRandomUUID()) + "/"),
+				                       "true"};
+				if (metadata.v11) {
+					columns += ", parent_schema_id";
+					values.push_back(NullableNumber(parent));
+				}
+				Insert(connection, metadata, "ducklake_schema", columns, values);
+				existing = schemas.emplace(name, id).first;
+				schema_version++;
+				changes.push_back("created_schema:" + name);
+			}
+			parent = existing->second;
+		}
+		return *parent;
+	};
+	vector<string> namespace_changes;
+	for (auto &parts : plan.namespaces) {
+		ensure_schema(parts, 1, namespace_changes);
+	}
+	if (events.empty() && namespace_changes.empty()) {
+		return;
+	}
+	auto first_time = events.empty() ? Timestamp::GetCurrentTimestamp()
+	                                 : tables[events.front().table]->states[events.front().state].timestamp;
+	auto initial_time = SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(first_time.value, 1);
+	Query(connection, "UPDATE " + metadata.prefix + "ducklake_snapshot SET snapshot_time = " +
+	                      ValueSQL(Value::TIMESTAMPTZ(timestamp_tz_t(initial_time))) + " WHERE snapshot_id = 0");
+	if (events.empty()) {
+		Insert(connection, metadata, "ducklake_snapshot",
+		       "snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id",
+		       {"1", ValueSQL(Value::TIMESTAMPTZ(timestamp_tz_t(first_time.value))), to_string(schema_version),
+		        to_string(catalog_id), to_string(file_id)});
+		Insert(connection, metadata, "ducklake_snapshot_changes", "snapshot_id, changes_made, author, commit_message",
+		       {"1", StringSQL(StringUtil::Join(namespace_changes, ",")), "'iceberg_to_ducklake'",
+		        "'Imported empty namespaces'"});
+		return;
+	}
+	map<idx_t, ImportTableState> imported;
+	for (auto &event : events) {
+		auto &table = *tables[event.table];
+		auto &source = table.states[event.state];
+		auto &state = imported[event.table];
+		snapshot_id++;
+		vector<string> changes;
+		if (snapshot_id == 1) {
+			changes = std::move(namespace_changes);
+		}
+		if (event.state == 0) {
+			auto schema_id = ensure_schema(table.namespace_items, snapshot_id, changes);
+			state.table_id = catalog_id++;
+			Insert(connection, metadata, "ducklake_table",
+			       "table_id, table_uuid, begin_snapshot, end_snapshot, schema_id, table_name, path, path_is_relative",
+			       {to_string(state.table_id), StringSQL(table.metadata.table_uuid), to_string(snapshot_id), "NULL",
+			        to_string(schema_id), StringSQL(table.name), StringSQL(table.metadata.table_uuid + "/"), "true"});
+			changes.push_back("created_table:" + table.QualifiedName());
+		}
+		bool schema_changed = state.schema_id != source.schema_id;
+		bool partition_changed = state.active_spec != source.spec_id;
+		if (schema_changed) {
+			Query(connection, "UPDATE " + metadata.prefix +
+			                      "ducklake_column SET end_snapshot = " + to_string(snapshot_id) +
+			                      " WHERE table_id = " + to_string(state.table_id) + " AND end_snapshot IS NULL");
+			WriteColumns(connection, metadata, table.metadata.GetSchemaFromId(source.schema_id).columns, state.table_id,
+			             snapshot_id);
+			state.schema_id = source.schema_id;
+		}
+		if (schema_changed || partition_changed) {
+			schema_version++;
+			Insert(connection, metadata, "ducklake_schema_versions", "begin_snapshot, schema_version, table_id",
+			       {to_string(snapshot_id), to_string(schema_version), to_string(state.table_id)});
+			if (event.state != 0) {
+				changes.push_back("altered_table:" + to_string(state.table_id));
+			}
+		}
+		unordered_set<int32_t> needed_specs;
+		needed_specs.insert(source.spec_id);
+		for (auto &file : source.files) {
+			needed_specs.insert(file.spec_id);
+		}
+		for (auto spec_id : needed_specs) {
+			if (state.partitions.count(spec_id)) {
+				continue;
+			}
+			auto &spec = table.metadata.GetPartitionSpecs().at(spec_id);
+			auto id = partition_id++;
+			state.partitions[spec_id] = id;
+			Insert(connection, metadata, "ducklake_partition_info",
+			       "partition_id, table_id, begin_snapshot, end_snapshot",
+			       {to_string(id), to_string(state.table_id), to_string(snapshot_id), to_string(snapshot_id)});
+			for (idx_t i = 0; i < spec.fields.size(); i++) {
+				auto &field = spec.fields[i];
+				Insert(connection, metadata, "ducklake_partition_column",
+				       "partition_id, table_id, partition_key_index, column_id, transform",
+				       {to_string(id), to_string(state.table_id), to_string(i), to_string(field.source_id),
+				        StringSQL(DuckLakeTransform(field.transform))});
+			}
+		}
+		if (partition_changed) {
+			Query(connection, "UPDATE " + metadata.prefix +
+			                      "ducklake_partition_info SET end_snapshot = " + to_string(snapshot_id) +
+			                      " WHERE table_id = " + to_string(state.table_id) + " AND end_snapshot IS NULL");
+			Insert(connection, metadata, "ducklake_partition_info",
+			       "partition_id, table_id, begin_snapshot, end_snapshot",
+			       {to_string(state.partitions.at(source.spec_id)), to_string(state.table_id), to_string(snapshot_id),
+			        "NULL"});
+			state.active_spec = source.spec_id;
+		}
+		unordered_set<string> live_data, live_deletes;
+		for (auto &file : source.files) {
+			(file.entry.data_file.content == IcebergManifestEntryContentType::DATA ? live_data : live_deletes)
+			    .insert(file.Identity());
+		}
+		bool inserted = false;
+		bool deleted = false;
+		for (auto &identity : live_data) {
+			inserted |= !state.data_files.count(identity);
+		}
+		for (auto &file : state.data_files) {
+			deleted |= !live_data.count(file.first);
+		}
+		for (auto &identity : live_deletes) {
+			deleted |= !state.delete_files.count(identity);
+		}
+		for (auto &file : state.delete_files) {
+			inserted |= !live_deletes.count(file.first);
+		}
+		CloseFiles(connection, metadata, "ducklake_delete_file", "delete_file_id", state.delete_files, live_deletes,
+		           snapshot_id);
+		CloseFiles(connection, metadata, "ducklake_data_file", "data_file_id", state.data_files, live_data,
+		           snapshot_id);
+		map<string, int64_t> path_to_id;
+		int64_t records = 0;
+		int64_t bytes = 0;
+		for (auto &file : source.files) {
+			auto &data = file.entry.data_file;
+			if (data.content != IcebergManifestEntryContentType::DATA) {
+				continue;
+			}
+			records += data.record_count;
+			bytes += data.file_size_in_bytes;
+			auto identity = file.Identity();
+			auto found = state.data_files.find(identity);
+			if (found == state.data_files.end()) {
+				auto id = file_id++;
+				auto row_id = state.next_row_id;
+				state.next_row_id += data.record_count;
+				Insert(connection, metadata, "ducklake_data_file",
+				       "data_file_id, table_id, begin_snapshot, end_snapshot, path, path_is_relative, file_format, "
+				       "record_count, file_size_bytes, row_id_start, partition_id, footer_size",
+				       {to_string(id), to_string(state.table_id), to_string(snapshot_id), "NULL",
+				        StringSQL(data.file_path), "false", "'parquet'", to_string(data.record_count),
+				        to_string(data.file_size_in_bytes), to_string(row_id),
+				        to_string(state.partitions.at(file.spec_id)), NullableNumber(file.footer_size)});
+				auto &spec = table.metadata.GetPartitionSpecs().at(file.spec_id);
+				for (idx_t i = 0; i < spec.fields.size(); i++) {
+					Value value;
+					for (auto &partition : data.partition_info) {
+						if (partition.field_id == spec.fields[i].partition_field_id) {
+							value = partition.value;
+						}
+					}
+					Insert(connection, metadata, "ducklake_file_partition_value",
+					       "data_file_id, table_id, partition_key_index, partition_value",
+					       {to_string(id), to_string(state.table_id), to_string(i),
+					        value.IsNull() ? "NULL" : StringSQL(value.ToString())});
+				}
+				found = state.data_files.emplace(identity, id).first;
+			}
+			path_to_id[data.file_path] = found->second;
+		}
+		for (auto &file : source.files) {
+			auto &data = file.entry.data_file;
+			if (data.content == IcebergManifestEntryContentType::DATA) {
+				continue;
+			}
+			records -= data.record_count;
+			if (state.delete_files.count(file.Identity())) {
+				continue;
+			}
+			auto id = file_id++;
+			Insert(connection, metadata, "ducklake_delete_file",
+			       "delete_file_id, table_id, begin_snapshot, end_snapshot, data_file_id, path, path_is_relative, "
+			       "format, delete_count, file_size_bytes, footer_size",
+			       {to_string(id), to_string(state.table_id), to_string(snapshot_id), "NULL",
+			        to_string(path_to_id.at(ReferencedDataFile(file))), StringSQL(data.file_path), "false",
+			        StringSQL(StringUtil::Lower(data.file_format)), to_string(data.record_count),
+			        to_string(data.file_size_in_bytes), NullableNumber(file.footer_size)});
+			state.delete_files[file.Identity()] = id;
+		}
+		if (records < 0) {
+			throw InvalidInputException("%s: delete counts exceed live row counts", table.QualifiedName());
+		}
+		Query(connection,
+		      "DELETE FROM " + metadata.prefix + "ducklake_table_stats WHERE table_id = " + to_string(state.table_id));
+		Insert(connection, metadata, "ducklake_table_stats", "table_id, record_count, next_row_id, file_size_bytes",
+		       {to_string(state.table_id), to_string(records), to_string(state.next_row_id), to_string(bytes)});
+		// Missing column statistics are conservative; readers can consult Parquet footers.
+		Insert(connection, metadata, "ducklake_snapshot",
+		       "snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id",
+		       {to_string(snapshot_id), ValueSQL(Value::TIMESTAMPTZ(timestamp_tz_t(source.timestamp.value))),
+		        to_string(schema_version), to_string(catalog_id), to_string(file_id)});
+		if (inserted) {
+			changes.push_back("inserted_into_table:" + to_string(state.table_id));
+		}
+		if (deleted) {
+			changes.push_back("deleted_from_table:" + to_string(state.table_id));
+		}
+		Insert(connection, metadata, "ducklake_snapshot_changes",
+		       "snapshot_id, changes_made, author, commit_message, commit_extra_info",
+		       {to_string(snapshot_id), StringSQL(StringUtil::Join(changes, ",")), "'iceberg_to_ducklake'",
+		        "'Imported retained Iceberg state'", StringSQL(source.provenance)});
+	}
+}
 
+} // namespace conversion
 } // namespace iceberg
 
-struct IcebergToDuckLakeGlobalTableFunctionState : public GlobalTableFunctionState {
-public:
-	IcebergToDuckLakeGlobalTableFunctionState(unique_ptr<Connection> connection, const string &metadata_catalog)
-	    : connection(std::move(connection)), metadata_catalog(metadata_catalog) {};
-	virtual ~IcebergToDuckLakeGlobalTableFunctionState() {
-		if (connection) {
-			connection.reset();
-		}
-	}
-
-public:
-	void VerifyDuckLakeVersion() {
-		auto version_query =
-		    StringUtil::Replace("SELECT value FROM {METADATA_CATALOG}.ducklake_metadata where key = 'version'",
-		                        "{METADATA_CATALOG}", metadata_catalog);
-		auto result = connection->Query(version_query);
-		if (result->HasError()) {
-			result->ThrowError("'iceberg_to_ducklake' version verification query failed: ");
-		}
-
-		D_ASSERT(result->ColumnCount() == 1);
-		auto chunk = result->Fetch();
-		if (!chunk) {
-			throw InvalidInputException("'iceberg_to_ducklake' version verification query failed, produced no chunks");
-		}
-		if (chunk->size() == 0) {
-			throw InvalidInputException("Metadata catalog does not have a 'version' entry in 'ducklake_metadata'");
-		}
-		auto value = chunk->GetValue(0, 0);
-		if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
-			throw InvalidInputException(
-			    "DuckLake version metadata is corrupt, the value can't be NULL and has to be of type VARCHAR");
-		}
-		auto version_string = value.GetValue<string>();
-		if (!StringUtil::StartsWith(version_string, "0.4")) {
-			throw InvalidInputException(
-			    "'iceberg_to_ducklake' only support version 0.4 currently, detected '%s' instead", version_string);
-		}
-	}
-
-	void VerifyEmptyCatalog() {
-		auto query = StringUtil::Replace("SELECT max(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot;",
-		                                 "{METADATA_CATALOG}", metadata_catalog);
-		auto result = connection->Query(query);
-		if (result->HasError()) {
-			result->ThrowError("'iceberg_to_ducklake' verification query failed: ");
-		}
-
-		D_ASSERT(result->ColumnCount() == 1);
-		auto chunk = result->Fetch();
-		if (!chunk) {
-			throw InvalidInputException("'iceberg_to_ducklake' verification query failed, produced no chunks");
-		}
-		if (chunk->size() == 0) {
-			throw InvalidInputException("Couldn't get 'max(snapshot_id)', produced 0 rows");
-		}
-		auto value = chunk->GetValue(0, 0);
-		if (value.IsNull() || value.type().id() != LogicalTypeId::BIGINT) {
-			throw InvalidInputException(
-			    "'max(snapshot_id)' did not produce a non-null value, or the value type is not BIGINT (int64)");
-		}
-		auto max_snapshot_id = value.GetValue<int64_t>();
-		if (max_snapshot_id != 0) {
-			throw InvalidInputException("'iceberg_to_ducklake' can only be used on empty catalogs currently");
-		}
-	}
-
-public:
-	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
-		auto &bind_data = input.bind_data->Cast<iceberg::ducklake::IcebergToDuckLakeBindData>();
-		auto &input_string = bind_data.ducklake_catalog;
-
-		auto &catalog = Catalog::GetCatalog(context, Identifier(input_string));
-		auto catalog_type = catalog.GetCatalogType();
-		if (catalog_type != "ducklake") {
-			throw InvalidInputException("Second parameter must be the name of an attached DuckLake catalog");
-		}
-
-		auto metadata_catalog = StringUtil::Format("__ducklake_metadata_%s", input_string);
-		//! Verify the existence of the metadata catalog and that it's attached as well.
-		(void)Catalog::GetCatalog(context, Identifier(metadata_catalog));
-
-		auto &db = DatabaseInstance::GetDatabase(context);
-		auto connection = make_uniq<Connection>(db);
-		auto res = make_uniq<IcebergToDuckLakeGlobalTableFunctionState>(std::move(connection), metadata_catalog);
-		res->VerifyDuckLakeVersion();
-		res->VerifyEmptyCatalog();
-		return std::move(res);
-	}
-
-public:
-	//! Connection used to run the SQL statements
-	unique_ptr<Connection> connection;
-	string metadata_catalog;
-};
-
-static void IcebergToDuckLakeFunction(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
-	auto &bind_data = data.bind_data->Cast<iceberg::ducklake::IcebergToDuckLakeBindData>();
-	auto &global_state = data.global_state->Cast<IcebergToDuckLakeGlobalTableFunctionState>();
-
-	auto &connection = *global_state.connection;
-	auto &statements = bind_data.sql_statements;
-
-	auto query = StringUtil::Join(statements, "\n");
-	query = StringUtil::Replace(query, "{METADATA_CATALOG}", StringUtil::Format("%s", global_state.metadata_catalog));
-	auto result = connection.Query(query);
-	if (result->HasError()) {
-		result->ThrowError("'iceberg_to_ducklake' failed to commit to the DuckLake metadata catalog: ");
-	}
-
-	output.SetChildCardinality(0);
-}
-
 TableFunctionSet IcebergFunctions::GetIcebergToDuckLakeFunction() {
-	TableFunctionSet function_set("iceberg_to_ducklake");
-
-	auto fun = TableFunction(FunctionSignature()
-	                             .AddPositionalOnly("iceberg_catalog", LogicalType::VARCHAR)
-	                             .AddPositionalOnly("ducklake_catalog", LogicalType::VARCHAR),
-	                         IcebergToDuckLakeFunction, iceberg::ducklake::IcebergToDuckLakeBind,
-	                         IcebergToDuckLakeGlobalTableFunctionState::Init);
-	fun.GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("skip_tables", LogicalType::LIST(LogicalTypeId::VARCHAR));
-	});
-	fun.stability = FunctionStability::VOLATILE;
-	function_set.AddFunction(fun);
-
-	return function_set;
+	return iceberg::conversion::ConversionFunction(true);
 }
 
 } // namespace duckdb

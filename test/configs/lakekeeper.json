@@ -11,6 +11,10 @@
 	],
 	"test_env": [
 		{
+			"env_name": "STAGED_CREATE_REASSIGNS_FIELD_IDS",
+			"env_value": "true"
+		},
+		{
 			"env_name": "CATALOG_TEST_CONFIG_SETUP",
 			"env_value": "lakekeeper"
 		},
@@ -96,6 +100,25 @@
 		}
 	],
 	"skip_tests": [
+		{
+			"reason": "Lakekeeper vends credentials scoped to the source Iceberg table. Re-exporting files through DuckLake in a later transaction requires independent access to that storage location.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/imported_position_deletes.test",
+				"test/sql/iceberg_to_ducklake.test_slow"
+			]
+		},
+		{
+			"reason": "Lakekeeper rejects the deliberately backdated 2020 snapshot during staged table creation because it predates its last metadata update.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/history.test"
+			]
+		},
+		{
+			"reason": "The catalog reassigns nested field IDs while staging this layout. staged_field_ids.test checks rejection before publication and a compatible nested round trip.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/conversion/roundtrip.test"
+			]
+		},
 		{
 			"reason": "Lakekeeper lets a concurrent DROP SCHEMA remove the namespace together with the table this transaction already created there, so the commit fails with NoSuchTableException instead of a missing-namespace error, and the namespace-level checks after it don't apply.",
 			"paths": [
