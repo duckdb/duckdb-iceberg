@@ -26,6 +26,8 @@ public:
 public:
 	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const EntryLookupInfo &lookup);
 	void Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback);
+	bool TryScanEntry(ClientContext &context, const string &table_name,
+	                  const std::function<void(CatalogEntry &)> &callback);
 	void ScanTables(ClientContext &context, const std::function<void(IcebergTable &)> &callback);
 	void DropEntry(ClientContext &context, DropInfo &info, bool delete_entry);
 	void RenameEntry(const string &name, const string &new_name, IcebergTable &&new_table);
@@ -37,8 +39,8 @@ public:
 
 private:
 	bool TryFillEntryFromCache(ClientContext &context, IcebergTable &table);
-	void ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback)
-	    DUCKDB_REQUIRES(entry_lock);
+	void ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback,
+	                      optional_ptr<const string> table_name = nullptr) DUCKDB_REQUIRES(entry_lock);
 	bool ApplyLoadResult(ClientContext &context, IcebergTable &table, IcebergLoadTableResult result,
 	                     LoadTableCachePublication &publication);
 	CatalogEntry &GetScanEntry(IcebergTable &table_info) const DUCKDB_REQUIRES(entry_lock);

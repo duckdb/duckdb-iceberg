@@ -139,7 +139,8 @@ optional_ptr<IcebergTable> GetVisibleTable(IcebergTransaction &transaction, Iceb
 
 } // namespace
 
-void IcebergTableSet::ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback) {
+void IcebergTableSet::ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback,
+                                       optional_ptr<const string> table_name) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	auto &transaction = IcebergTransaction::Get(context, catalog);
 	auto &scheduler = TaskScheduler::GetScheduler(context);
@@ -147,13 +148,16 @@ void IcebergTableSet::ScanEagerEntries(ClientContext &context, const std::functi
 	const auto window_size = MinValue<idx_t>(8, scheduler.NumberOfThreads() + scheduler.NumberOfAsyncThreads());
 	deque<unique_ptr<PendingTableLoad>> pending;
 	IcebergRequestExecutor executor(context, ic_catalog);
-	auto entry = entries.begin();
+	auto entry = table_name ? entries.find(*table_name) : entries.begin();
 
 	auto schedule_next = [&]() {
 		context.InterruptCheck();
 		auto &table = *entry->second;
 		transaction.tables[table.GetEntryId()] = entry->second;
 		++entry;
+		if (table_name) {
+			entry = entries.end();
+		}
 		auto load = make_uniq<PendingTableLoad>(table);
 		bool needs_load = false;
 		try {
@@ -253,6 +257,43 @@ void IcebergTableSet::Scan(ClientContext &context, const std::function<void(Cata
 			callback(GetScanEntry(*visible_table));
 		}
 	}
+}
+
+bool IcebergTableSet::TryScanEntry(ClientContext &context, const string &table_name,
+                                   const std::function<void(CatalogEntry &)> &callback) {
+	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	if (table_name.empty() || table_name.find_first_of("/\\") != string::npos ||
+	    ic_catalog.FoldIdentifier(table_name) != table_name) {
+		return false;
+	}
+	annotated_lock_guard<annotated_mutex> lock(entry_lock);
+	auto &transaction = IcebergTransaction::Get(context, catalog);
+	auto state = transaction.GetLatestTableState(schema.GetEntryId(table_name));
+	if (state) {
+		if (state->IsAlive()) {
+			callback(GetScanEntry(state->GetInfo()));
+		}
+		return true;
+	}
+	const auto listed = transaction.listed_schemas.count(schema.GetNamespaceKey());
+	if (!listed && !IRCAPI::TryVerifyTableExistence(context, ic_catalog, schema, table_name)) {
+		return false;
+	}
+	auto entry = entries.find(table_name);
+	if (entry == entries.end()) {
+		if (listed) {
+			return true;
+		}
+		entry = entries.emplace(table_name, IcebergTable::CreatePlaceholder(ic_catalog, schema, table_name)).first;
+	}
+	if (ic_catalog.attach_options.table_resolution == IcebergTableResolution::EAGER) {
+		ScanEagerEntries(context, callback, &table_name);
+	} else {
+		auto &table = *entry->second;
+		transaction.tables[table.GetEntryId()] = entry->second;
+		callback(GetScanEntry(table));
+	}
+	return true;
 }
 
 void IcebergTableSet::ScanTables(ClientContext &context, const std::function<void(IcebergTable &)> &callback) {
