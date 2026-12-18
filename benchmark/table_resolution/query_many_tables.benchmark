@@ -1,0 +1,59 @@
+# name: benchmark/table_resolution/query_many_tables.benchmark
+# description: One query over 16 Iceberg tables, against a catalog that adds 50 ms to every response
+# group: [table_resolution]
+
+name Query 16 tables - catalog latency
+group table_resolution
+subgroup query
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# REQUIRES toxiproxy on 127.0.0.1:8182, in front of the fixture catalog on 8181 (see show_all_tables_eager.benchmark).
+#
+# Each run attaches the catalog anew, so no table is loaded yet when the statement binds. The statement reads 16
+# tables: loading them one at a time while binding waits for 16 LoadTable round trips; loading them in parallel
+# before binding waits for about one.
+init
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+
+load benchmark/load_helpers/create_many_tables.sql
+
+run
+DETACH IF EXISTS my_datalake;
+ATTACH OR REPLACE '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8182'
+);
+SELECT sum(c) FROM (
+SELECT count(*) FROM my_datalake.default.t00
+UNION ALL SELECT count(*) FROM my_datalake.default.t01
+UNION ALL SELECT count(*) FROM my_datalake.default.t02
+UNION ALL SELECT count(*) FROM my_datalake.default.t03
+UNION ALL SELECT count(*) FROM my_datalake.default.t04
+UNION ALL SELECT count(*) FROM my_datalake.default.t05
+UNION ALL SELECT count(*) FROM my_datalake.default.t06
+UNION ALL SELECT count(*) FROM my_datalake.default.t07
+UNION ALL SELECT count(*) FROM my_datalake.default.t08
+UNION ALL SELECT count(*) FROM my_datalake.default.t09
+UNION ALL SELECT count(*) FROM my_datalake.default.t10
+UNION ALL SELECT count(*) FROM my_datalake.default.t11
+UNION ALL SELECT count(*) FROM my_datalake.default.t12
+UNION ALL SELECT count(*) FROM my_datalake.default.t13
+UNION ALL SELECT count(*) FROM my_datalake.default.t14
+UNION ALL SELECT count(*) FROM my_datalake.default.t15
+) counts(c);
+
+result I
+0
