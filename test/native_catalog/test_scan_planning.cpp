@@ -612,14 +612,6 @@ TEST_CASE("Iceberg data file batches preserve inheritance across batches and vie
 
 TEST_CASE("Iceberg filtered views recompute delete predicates on a shared provider", "[iceberg_planning]") {
 	PlanningTest test;
-	// Equality writes are optional in production builds.
-	auto setting = test.connection.Query("SELECT value FROM duckdb_settings() "
-	                                     "WHERE name='__iceberg_unsafe_enable_equality_deletes'");
-	REQUIRE_FALSE(setting->HasError());
-	if (!setting->RowCount()) {
-		WARN("Shared-provider delete coverage requires ICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1");
-		return;
-	}
 	Query(test.connection, "SET __iceberg_unsafe_enable_equality_deletes=true");
 	Query(test.connection, "CREATE TABLE lake.default.t (id INTEGER) WITH "
 	                       "('format-version'=2, 'commit.manifest-merge.enabled'='false')");
@@ -1275,13 +1267,6 @@ TEST_CASE("Iceberg server predicates preserve SQL comparisons with either sign o
 TEST_CASE("Iceberg concurrent filtered views share completed indexes without sharing predicates",
           "[iceberg_planning]") {
 	PlanningTest test;
-	auto setting = test.connection.Query("SELECT value FROM duckdb_settings() "
-	                                     "WHERE name='__iceberg_unsafe_enable_equality_deletes'");
-	REQUIRE_FALSE(setting->HasError());
-	if (!setting->RowCount()) {
-		WARN("Concurrent equality planning requires ICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1");
-		return;
-	}
 	Query(test.connection, "SET __iceberg_unsafe_enable_equality_deletes=true");
 	Query(test.connection, "CREATE TABLE lake.default.t (id INTEGER) WITH "
 	                       "('format-version'=2, 'commit.manifest-merge.enabled'='false')");

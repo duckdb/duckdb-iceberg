@@ -63,6 +63,13 @@ TableMetadata TableMetadata::Copy() const {
 		res.last_column_id.emplace();
 		(*res.last_column_id) = (*last_column_id);
 	}
+	if (stats_fields.has_value()) {
+		res.stats_fields.emplace();
+		(*res.stats_fields).reserve((*stats_fields).size());
+		for (auto &item : (*stats_fields)) {
+			(*res.stats_fields).emplace_back(item);
+		}
+	}
 	if (partition_specs.has_value()) {
 		res.partition_specs.emplace();
 		(*res.partition_specs).reserve((*partition_specs).size());
@@ -293,6 +300,33 @@ string TableMetadata::TryFromJSON(JSONValue obj) {
 			    json_utils::GetTypeDescription(last_column_id_val).c_str());
 		}
 		last_column_id = std::move(last_column_id_tmp);
+	}
+	auto stats_fields_val = obj.GetMember("stats-fields");
+	if (stats_fields_val.IsValid()) {
+		vector<string> stats_fields_tmp;
+		if (stats_fields_val.IsArray()) {
+			stats_fields_val.IterateArray([&](JSONValue stats_fields_tmp_item_val) {
+				if (!error.empty()) {
+					return;
+				}
+				string stats_fields_tmp_item;
+				if (stats_fields_tmp_item_val.IsObject()) {
+					stats_fields_tmp_item = stats_fields_tmp_item_val.ToString();
+				} else {
+					error = "TableMetadata property 'stats_fields_tmp_item' is not of type 'object'";
+					return;
+				}
+				stats_fields_tmp.emplace_back(std::move(stats_fields_tmp_item));
+			});
+			if (!error.empty()) {
+				return error;
+			}
+		} else {
+			return StringUtil::Format(
+			    "TableMetadata property 'stats_fields_tmp' is not of type 'array', found %s instead",
+			    json_utils::GetTypeDescription(stats_fields_val).c_str());
+		}
+		stats_fields = std::move(stats_fields_tmp);
 	}
 	auto partition_specs_val = obj.GetMember("partition-specs");
 	if (partition_specs_val.IsValid()) {
@@ -637,6 +671,19 @@ void TableMetadata::PopulateJSON(JSONWriter &writer, JSONMutableValue obj) const
 		auto &last_column_id_value = *last_column_id;
 		auto last_column_id_json = writer.CreateSignedInteger(last_column_id_value);
 		obj.Add("last-column-id", last_column_id_json);
+	}
+
+	// Serialize: stats-fields
+	if (stats_fields.has_value()) {
+		auto &stats_fields_value = *stats_fields;
+		auto stats_fields_json = writer.CreateArray();
+		for (const auto &stats_fields_json_item : stats_fields_value) {
+			auto stats_fields_json_item_json_doc =
+			    JSONDocument::Parse(stats_fields_json_item.c_str(), stats_fields_json_item.size());
+			auto stats_fields_json_item_json = writer.CreateCopy(stats_fields_json_item_json_doc->GetRoot());
+			stats_fields_json.Append(stats_fields_json_item_json);
+		}
+		obj.Add("stats-fields", stats_fields_json);
 	}
 
 	// Serialize: partition-specs

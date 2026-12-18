@@ -19,9 +19,7 @@ class IcebergSparkLocal(IcebergConnection):
         self.con = self.get_connection()
 
     def get_connection(self):
-        os.environ["PYSPARK_SUBMIT_ARGS"] = (
-            f"--packages {self.runtime.runtime_package},{self.runtime.aws_bundle_package} pyspark-shell"
-        )
+        os.environ["PYSPARK_SUBMIT_ARGS"] = self.runtime.pyspark_submit_args
 
         client_id = "root"
         client_secret = "s3cr3t"
@@ -32,7 +30,8 @@ class IcebergSparkLocal(IcebergConnection):
             SparkContext._active_spark_context.stop()
 
         config = SparkConf()
-        config.set("spark.jars.packages", f"{self.runtime.runtime_package},{self.runtime.aws_bundle_package}")
+        config.set("spark.jars.packages", self.runtime.packages)
+        config.set("spark.jars.repositories", self.runtime.repositories)
         config.set("spark.sql.iceberg.vectorization.enabled", "false")
         config.set("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
         config.set("spark.sql.catalog.quickstart_catalog.type", "rest")

@@ -36,12 +36,13 @@ SET VARIABLE parent_list = (SELECT manifest_list FROM iceberg_snapshots(my_datal
 statement ok
 COPY (SELECT 1 AS status, (SELECT added_snapshot_id FROM read_avro(getvariable('parent_list')) WHERE content = 0) AS snapshot_id,
 	{file_path: file_path, file_format: file_format, partition: {}, record_count: record_count,
-	 file_size_in_bytes: file_size_in_bytes, block_size_in_bytes: 67108864::BIGINT} AS data_file
+	 file_size_in_bytes: file_size_in_bytes, block_size_in_bytes: 67108864::BIGINT, split_offsets: [4::BIGINT]} AS data_file
 	FROM iceberg_files(my_datalake.default.legacy_append) WHERE content = 0)
 TO (getvariable('legacy_data')) (FORMAT AVRO,
 	METADATA {'schema': '{"type":"struct","fields":[{"id":1,"name":"id","required":false,"type":"int"}]}', 'partition-spec': '[]'},
 	FIELD_IDS {status: 0, snapshot_id: 1, data_file: {__duckdb_field_id: 2, file_path: 100, file_format: 101,
-		partition: 102, record_count: 103, file_size_in_bytes: 104, block_size_in_bytes: 105}});
+		partition: 102, record_count: 103, file_size_in_bytes: 104, block_size_in_bytes: 105,
+		split_offsets: {__duckdb_field_id: 132, list: 133}}});
 
 statement ok
 SET VARIABLE legacy_list = getvariable('base') || '/metadata/v2-list.avro';
@@ -96,12 +97,51 @@ statement ok
 BEGIN;
 
 statement ok
-SET VARIABLE roots = (SELECT list(metadata.location::VARCHAR || '/' || (s->>'root-manifest'))
-	FROM iceberg_load_table_response(my_datalake.default.legacy_append), unnest(metadata.snapshots::JSON[]) t(s)
-	WHERE (s->>'root-manifest') IS NOT NULL);
+SET VARIABLE roots = (SELECT list(root_manifest) FROM iceberg_snapshots(my_datalake.default.legacy_append)
+	WHERE root_manifest IS NOT NULL);
 
 statement ok
 SET VARIABLE old_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE snapshot_id=33);
+
+query IIIIIII
+SELECT sequence_number, manifest_list IS NOT NULL, root_manifest IS NOT NULL, root_size_in_bytes > 0,
+       schema_id, first_row_id, added_rows
+FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE sequence_number IN (3, 4) ORDER BY sequence_number;
+----
+3	true	false	NULL	0	NULL	NULL
+4	false	true	true	0	0	3
+
+foreach lookup,field snapshot_from_id,snapshot_id snapshot_from_timestamp,timestamp_ms
+
+statement ok
+SET VARIABLE old_snapshot = (SELECT {field} FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE sequence_number=3);
+
+statement ok
+SET VARIABLE new_snapshot = (SELECT {field} FROM iceberg_snapshots(my_datalake.default.legacy_append) WHERE sequence_number=4);
+
+query IIIII
+SELECT manifest_kind, file_format, content, added_data_files_count, added_delete_files_count
+FROM iceberg_manifests(my_datalake.default.legacy_append, {lookup}=getvariable('old_snapshot')) ORDER BY manifest_kind;
+----
+DATA	AVRO	0	1	0
+DELETE	AVRO	1	0	1
+
+query IIIIII
+SELECT manifest_kind, file_format, content, added_data_files_count, added_delete_files_count, added_rows_count
+FROM iceberg_manifests(my_datalake.default.legacy_append, {lookup}=getvariable('new_snapshot')) ORDER BY manifest_kind;
+----
+DATA	AVRO	0	1	0	2
+DELETE	AVRO	1	0	1	1
+ROOT	PARQUET	NULL	NULL	NULL	NULL
+
+endloop
+
+query I
+SELECT root_size_in_bytes = length
+FROM iceberg_snapshots(my_datalake.default.legacy_append) s
+JOIN iceberg_manifests(my_datalake.default.legacy_append) m ON s.root_manifest=m.path;
+----
+true
 
 # Legacy local paths can use Windows separators. V4 relative locations use '/'.
 query IIII
@@ -139,11 +179,11 @@ SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snap
 statement ok
 SET VARIABLE leaf = (SELECT getvariable('base') || '/' || location FROM read_parquet(getvariable('root')) WHERE manifest_info.format_version=4);
 
-query IIII
-SELECT tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id, deletion_vector.cardinality
+query IIIII
+SELECT tracking.sequence_number, tracking.file_sequence_number, tracking.first_row_id, deletion_vector.cardinality, split_offsets
 FROM read_parquet(getvariable('leaf'));
 ----
-0	0	0	2
+0	0	0	2	[4]
 
 query IIII
 SELECT manifest_info.format_version, manifest_info.dv = tracking.deleted_positions, manifest_info.deleted_files_count,

@@ -279,8 +279,8 @@ void IcebergTransactionData::AddSnapshot(ClientContext &context, IcebergSnapshot
 	if (!data_files.empty()) {
 		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
 	}
-	// make sure we are still inserting into the current schema
-	if (table_metadata.current_snapshot_id) {
+	// A MERGE can select unmatched rows from an empty V4 table whose schema changes before commit.
+	if (table_metadata.current_snapshot_id || (merge_action && table_metadata.iceberg_version >= 4)) {
 		TableAddAssertCurrentSchemaId();
 	}
 	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(altered_manifests), merge_action);

@@ -24,9 +24,11 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "common/iceberg_constants.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
@@ -47,7 +49,6 @@
 #include "common/iceberg_utils.hpp"
 #include "common/iceberg_math.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "common/iceberg_geography_type.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
@@ -138,9 +139,8 @@ void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
 }
 
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
-	//! Only an INSERT OVERWRITE removes the files of a statement that fails: it is the one that sets 'staged'
 	bool cleanup_enabled = false;
-	if (overwrite) {
+	if (overwrite || update_delete_op) {
 		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
 		cleanup_enabled = table_info.catalog.GetBackend().Capabilities().delete_written_files;
 	}
@@ -195,6 +195,14 @@ static bool IsWrittenToDataFile(const LogicalType &type) {
 static LogicalType GetWrittenType(const LogicalType &type, const string &path) {
 	D_ASSERT(IsWrittenToDataFile(type));
 	switch (type.id()) {
+	case LogicalTypeId::GEOGRAPHY:
+		// Parquet defines an omitted CRS as OGC:CRS84. Iceberg Java compares explicit CRS strings, so an
+		// expanded PROJJSON definition of CRS84 would fail to match the identifier in the Iceberg schema.
+		if (GeoType::HasCRS(type) &&
+		    StringUtil::CIEquals(GeoType::GetCRS(type).GetIdentifier(), IcebergConstants::DefaultGeometryCRS)) {
+			return LogicalType::GEOGRAPHY();
+		}
+		return type;
 	case LogicalTypeId::STRUCT: {
 		child_list_t<LogicalType> children;
 		for (auto &child : StructType::GetChildTypes(type)) {
@@ -369,7 +377,7 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
-	if (overwrite) {
+	if (overwrite || update_delete_op) {
 		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
 		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
 		global_state.RecordProducedPaths(chunk);
@@ -398,6 +406,32 @@ SourceResultType IcebergInsert::GetDataInternal(ExecutionContext &context, DataC
 //===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
+void IcebergInsert::StageUpdate(ClientContext &context) const {
+	auto &state = sink_state->Cast<IcebergInsertGlobalState>();
+	auto written_files = GetInsertManifestEntries(state);
+	if (written_files.empty()) {
+		return;
+	}
+	auto files = IcebergWrittenFiles::Collect(written_files);
+	auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
+	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
+	auto &delete_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
+	auto delete_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_state);
+	ApplyTableUpdate(
+	    context, table_info, transaction,
+	    [&](IcebergTable &tbl) {
+		    auto &data = tbl.GetOrCreateTransactionData(transaction);
+		    auto &deletes = delete_state.write_result;
+		    data.AddUpdateSnapshot(context, std::move(delete_entries), std::move(written_files),
+		                           std::move(deletes.altered_manifests), merge_action,
+		                           std::move(deletes.updated_leaves));
+	    },
+	    MAX_ICEBERG_UPDATE_VERSION);
+	state.staged = true;
+	IcebergWrittenFiles::Record(
+	    context, table_info, merge_action ? IcebergWriteOperation::MERGE_UPDATE : IcebergWriteOperation::UPDATE, files);
+}
+
 SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                          OperatorSinkFinalizeInput &input) const {
 	auto &global_state = input.global_state.Cast<IcebergInsertGlobalState>();
@@ -407,44 +441,30 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 		// Table does not exist (INSERT INTO) or was not created in Physical Create Iceberg table (CTAS). Throw Error
 		throw InternalException("Table to insert into does not exist.");
 	}
-	auto &irc_table = effective_table->Cast<IcebergTableSchemaVersion>();
-	auto &table_info = irc_table.table_info;
-	auto &transaction = IcebergTransaction::Get(context, effective_table->catalog);
-	auto &iceberg_transaction = transaction.Cast<IcebergTransaction>();
-
 	if (global_state.returned_files) {
 		for (auto &returned_chunk : global_state.returned_files->Chunks()) {
 			AddWrittenFiles(global_state, returned_chunk, effective_table);
 		}
 	}
-	vector<IcebergManifestEntry> written_files;
-	{
-		lock_guard<mutex> guard(global_state.lock);
-		written_files = std::move(global_state.written_files);
-	}
-	auto files = IcebergWrittenFiles::Collect(written_files);
-
 	if (update_delete_op) {
-		// Stage the UPDATE's deletes and replacement rows together, possibly within a shared MERGE snapshot.
-		auto &delete_global_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
-		auto delete_manifest_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_global_state);
-		if (!written_files.empty()) {
-			ApplyTableUpdate(
-			    context, table_info, iceberg_transaction,
-			    [&](IcebergTable &tbl) {
-				    auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
-				    auto &deletes = delete_global_state.write_result;
-				    transaction_data.AddUpdateSnapshot(context, std::move(delete_manifest_entries),
-				                                       std::move(written_files), std::move(deletes.altered_manifests),
-				                                       merge_action, std::move(deletes.updated_leaves));
-			    },
-			    MAX_ICEBERG_UPDATE_VERSION);
+		auto &delete_op = update_delete_op->Cast<IcebergDelete>();
+		auto &delete_state = delete_op.sink_state->Cast<IcebergDeleteGlobalState>();
+		if (merge_action) {
+			// Both MERGE modes stage replacement rows here. Merge-on-read also collects deletes across actions.
+			StageUpdate(context);
+			delete_op.ScheduleDeletes(pipeline, event, delete_state);
+		} else {
+			// COPY has returned its paths. A failed delete write can now clean up the unstaged replacement rows.
+			delete_op.ScheduleDeletes(pipeline, event, delete_state, this);
 		}
-		if (delete_global_state.merge_deletes) {
-			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.
-			update_delete_op->Cast<IcebergDelete>().ScheduleDeletes(pipeline, event, delete_global_state, true);
-		}
-	} else if (overwrite) {
+		return SinkFinalizeType::READY;
+	}
+
+	auto &table_info = effective_table->Cast<IcebergTableSchemaVersion>().table_info;
+	auto &iceberg_transaction = IcebergTransaction::Get(context, table_info.catalog);
+	auto written_files = GetInsertManifestEntries(global_state);
+	auto files = IcebergWrittenFiles::Collect(written_files);
+	if (overwrite) {
 		//! INSERT OVERWRITE: one snapshot that removes the replaced files and adds the written ones
 		ApplyTableUpdate(context, table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
@@ -469,9 +489,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 	}
 	auto operation = IcebergWriteOperation::INSERT;
 	if (merge_action) {
-		operation = update_delete_op ? IcebergWriteOperation::MERGE_UPDATE : IcebergWriteOperation::MERGE_INSERT;
-	} else if (update_delete_op) {
-		operation = IcebergWriteOperation::UPDATE;
+		operation = IcebergWriteOperation::MERGE_INSERT;
 	} else if (ctas_copy_op) {
 		operation = IcebergWriteOperation::CTAS;
 	} else if (overwrite) {
@@ -895,11 +913,6 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
 	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
 	                             WriteSequenceNumber(copy_input.virtual_columns));
-	for (auto &column : schema.columns) {
-		if (IcebergGeographyType::ContainsGeography(column->type)) {
-			throw NotImplementedException("Writing to Iceberg tables with geography columns is not supported");
-		}
-	}
 
 	// Physical columns, in schema order. The child plan produces every schema column, so the source
 	// index is the schema index even when earlier columns are omitted.

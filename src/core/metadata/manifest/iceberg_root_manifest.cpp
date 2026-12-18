@@ -52,8 +52,10 @@ optional<IcebergTracking> IcebergDataManifestRef::ResolveLiveTracking(const Iceb
 	if (manifest_info.IsMasked(position)) {
 		return nullopt;
 	}
-	if (resolved.status == IcebergTrackingStatus::ADDED) {
+	if (resolved.status == IcebergTrackingStatus::ADDED || resolved.status == IcebergTrackingStatus::MODIFIED) {
 		resolved.sequence_number = resolved.sequence_number.value_or(*tracking.sequence_number);
+	}
+	if (resolved.status == IcebergTrackingStatus::ADDED) {
 		resolved.file_sequence_number = resolved.file_sequence_number.value_or(*tracking.sequence_number);
 	}
 	if (!resolved.sequence_number || !resolved.file_sequence_number) {

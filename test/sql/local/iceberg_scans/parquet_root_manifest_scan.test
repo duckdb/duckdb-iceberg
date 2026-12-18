@@ -6,6 +6,53 @@ include test/sql/init_requires
 
 require json
 
+query II
+SELECT (SELECT count(*) FROM iceberg_snapshots('data/persistent/format_version_4/metadata/v1.metadata.json')),
+       (SELECT count(*) FROM iceberg_manifests('data/persistent/format_version_4/metadata/v1.metadata.json'));
+----
+0	0
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM iceberg_snapshots('data/persistent/format_version_4/metadata/v1.metadata.json'));
+----
+sequence_number	UBIGINT
+snapshot_id	UBIGINT
+parent_id	BIGINT
+timestamp_ms	TIMESTAMP_MS
+manifest_list	VARCHAR
+operation	VARCHAR
+summary	MAP(VARCHAR, VARCHAR)
+root_manifest	VARCHAR
+root_size_in_bytes	BIGINT
+schema_id	INTEGER
+first_row_id	BIGINT
+added_rows	BIGINT
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM iceberg_manifests('data/persistent/format_version_4/metadata/v1.metadata.json'));
+----
+content	INTEGER
+path	VARCHAR
+length	BIGINT
+partition_spec_id	INTEGER
+added_snapshot_id	BIGINT
+added_data_files_count	INTEGER
+existing_data_files_count	INTEGER
+deleted_data_files_count	INTEGER
+added_delete_files_count	INTEGER
+existing_delete_files_count	INTEGER
+deleted_delete_files_count	INTEGER
+partition_summaries	STRUCT(contains_null BOOLEAN, contains_nan BOOLEAN, lower_bound VARCHAR, upper_bound VARCHAR)[]
+manifest_kind	VARCHAR
+file_format	VARCHAR
+modified_files_count	INTEGER
+replaced_files_count	INTEGER
+added_rows_count	BIGINT
+existing_rows_count	BIGINT
+deleted_rows_count	BIGINT
+modified_rows_count	BIGINT
+replaced_rows_count	BIGINT
+
 statement ok
 CREATE MACRO snapshot(root) AS {'snapshot-id':1,'sequence-number':1,'timestamp-ms':500,'schema-id':0,
 	'summary':{'operation':'append'},'root-manifest':root,'first-row-id':0,'added-rows':4101};
@@ -41,6 +88,41 @@ query I
 SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/metadata/v0.metadata.json');
 ----
 4101
+
+# The two manifests each describe 2,050 files and carry no single partition spec.
+query IIIIIII
+SELECT parse_filename(path), manifest_kind, file_format, partition_spec_id, added_snapshot_id, added_data_files_count, added_rows_count
+FROM iceberg_manifests('{TEMP_DIR}', version='0') ORDER BY path;
+----
+a.parquet	DATA	PARQUET	NULL	1	2050	2050
+b.parquet	DATA	PARQUET	NULL	1	2050	2050
+root.parquet	ROOT	PARQUET	NULL	NULL	NULL	NULL
+
+query IIIIII
+SELECT s.root_manifest = '{TEMP_DIR}/root.parquet', s.root_size_in_bytes = m.length,
+       s.root_size_in_bytes = (SELECT size FROM read_blob('{TEMP_DIR}/root.parquet')),
+       schema_id, first_row_id, added_rows
+FROM iceberg_snapshots('{TEMP_DIR}/metadata/v0.metadata.json') s
+JOIN iceberg_manifests('{TEMP_DIR}', version='0') m ON s.root_manifest = m.path;
+----
+true	true	true	0	0	4101
+
+# A moved metadata file still lists snapshots when the recorded table location is unreachable.
+statement ok
+COPY (SELECT json_merge_patch(content::JSON, '{"location":"file:///previous-warehouse"}')
+	FROM read_text('{TEMP_DIR}/metadata/v0.metadata.json')) TO '{TEMP_DIR}/metadata/moved.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT root_manifest FROM iceberg_snapshots('{TEMP_DIR}/metadata/moved.metadata.json');
+----
+file:///previous-warehouse/root.parquet
+
+query I
+SELECT count(*) FROM iceberg_snapshots('{TEMP_DIR}/metadata/moved.metadata.json', allow_moved_paths=true) s
+JOIN iceberg_manifests('{TEMP_DIR}/metadata/moved.metadata.json', allow_moved_paths=true) m ON s.root_manifest=m.path;
+----
+1
 
 # These roots carry metadata that DuckDB must reject before opening a data file.
 statement ok
@@ -108,6 +190,17 @@ COPY dv_entries TO '{TEMP_DIR}/with-dv.parquet' (FIELD_IDS getvariable('dv_root_
 
 statement ok
 COPY (SELECT metadata(snapshot('with-dv.parquet'))) TO '{TEMP_DIR}/dv.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+# An early writer omitted the size. A root containing only direct files has no parent descriptor or counts.
+query I
+SELECT root_size_in_bytes FROM iceberg_snapshots('{TEMP_DIR}/dv.metadata.json');
+----
+NULL
+
+query IIIIIIIIIIIIIIIIIIIII
+SELECT * REPLACE (parse_filename(path) AS path) FROM iceberg_manifests('{TEMP_DIR}/dv.metadata.json');
+----
+NULL	with-dv.parquet	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	ROOT	PARQUET	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
 query II
 EXPLAIN (FORMAT JSON) SELECT id FROM iceberg_scan('{TEMP_DIR}/dv.metadata.json');
@@ -283,6 +376,11 @@ COPY (SELECT *, CASE WHEN path = 'two.parquet' THEN [{'loc':'columns.parquet','i
 
 statement ok
 COPY (SELECT metadata(snapshot('with-columns.parquet'))) TO '{TEMP_DIR}/columns.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT manifest_kind FROM iceberg_manifests('{TEMP_DIR}/columns.metadata.json');
+----
+ROOT
 
 statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/columns.metadata.json');

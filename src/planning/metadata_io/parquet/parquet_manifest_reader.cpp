@@ -1,5 +1,6 @@
 #include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
 #include "tracked_file_decoder.hpp"
+#include "common/iceberg_utils.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -151,6 +152,26 @@ struct ParquetManifestScan {
 	TrackedFileDecoder decoder;
 	idx_t position = 0;
 };
+
+OpenFileInfo ParquetManifestReader::ResolveFile(const string &table_location, const string &location,
+                                                optional<int64_t> size, const IcebergFileSecret &file_secret) {
+	OpenFileInfo file(IcebergUtils::ResolveTableRelativeLocation(table_location, location));
+	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	file_secret.Apply(file);
+	if (size) {
+		file.extended_info->options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(*size));
+	}
+	file.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+	return file;
+}
+
+OpenFileInfo ParquetManifestReader::ResolveRootFile(const string &table_location, const IcebergRootManifestRef &ref,
+                                                    const IcebergFileSecret &file_secret) {
+	if (ref.key_id) {
+		throw NotImplementedException("Encrypted Iceberg root manifests are not supported");
+	}
+	return ResolveFile(table_location, ref.location, ref.size_in_bytes, file_secret);
+}
 
 ParquetManifestReader::ParquetManifestReader(ClientContext &context, const OpenFileInfo &file,
                                              optional_ptr<vector<MultiFileColumnDefinition>> projected_columns)

@@ -126,10 +126,7 @@ optional<int32_t> StatsFieldId(int32_t base) {
 	if (base == 9200) {
 		return MultiFileReader::ROW_ID_FIELD_ID;
 	}
-	if (base >= 10000 && base < 200000000 && (base - 10000) % 200 == 0) {
-		return (base - 10000) / 200;
-	}
-	return nullopt;
+	return ColumnIdFromStatsId(base);
 }
 
 Value ReadBound(const Record &stats, int32_t id, int32_t first_coordinate) {

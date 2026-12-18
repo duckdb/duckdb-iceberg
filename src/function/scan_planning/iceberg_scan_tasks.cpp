@@ -28,28 +28,47 @@ struct IcebergScanTasksBindData : public TableFunctionData {
 
 enum class IcebergScanTasksExecutionMode : uint8_t { UNSELECTED, SINGLE_FILE, MULTI_FILE };
 
-enum class IcebergScanTasksListClass : uint8_t { ALL_NULL_FILTERS, COMMON_FILTER, DELETE_FILES, HETEROGENEOUS };
+enum class IcebergScanTasksListClass : uint8_t { ALL_NULL_FILTERS, COMMON_FILTER, EQUALITY_DELETES, HETEROGENEOUS };
 
 struct IcebergScanTasksListClassification {
 	IcebergScanTasksListClass type;
 	string common_filter;
+	//! Whether a task has delete files, for a list of ALL_NULL_FILTERS or COMMON_FILTER
+	bool has_deletes;
 };
 
 static IcebergScanTasksListClassification ClassifyTasks(ClientContext &context, const IcebergScanTasksBindData &bind,
                                                         const vector<Value> &tasks) {
-	//! Delete processing retains per-file reader state for the executor lifetime. Keep every
-	//! delete-bearing list on the established one-task-at-a-time path.
+	//! Field of TaskCodec::DeleteFileType(), which BindInput requires the delete files to have exactly
+	constexpr idx_t DELETE_FILE_CONTENT = 2;
+	//! Position delete files and deletion vectors are read once for the call and kept by its delete state however
+	//! the list is read (IcebergTaskExecutionContext::deletes); a reader only holds a filter over them. An equality
+	//! delete adds state for each data file that lives as long as the executor (IcebergMultiFileReaderGlobalState):
+	//! for a delete file the fast filter does not take, an expression per delete row. A list with an equality
+	//! delete therefore keeps the one-task-at-a-time path.
+	bool has_deletes = false;
 	for (auto &descriptor : tasks) {
 		context.InterruptCheck();
 		if (descriptor.IsNull()) {
-			return {IcebergScanTasksListClass::HETEROGENEOUS, {}};
+			return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
 		}
 		auto deletes = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::DELETE_FILES, true);
 		if (deletes.IsNull()) {
-			return {IcebergScanTasksListClass::HETEROGENEOUS, {}};
+			return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
 		}
-		if (!ListValue::GetChildren(deletes).empty()) {
-			return {IcebergScanTasksListClass::DELETE_FILES, {}};
+		for (auto &delete_file : ListValue::GetChildren(deletes)) {
+			//! A descriptor that the task decoder rejects is reported when its task is reached
+			if (delete_file.IsNull()) {
+				return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
+			}
+			auto &content = StructValue::GetChildren(delete_file)[DELETE_FILE_CONTENT];
+			if (content.IsNull()) {
+				return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
+			}
+			if (IntegerValue::Get(content) != static_cast<int32_t>(IcebergManifestEntryContentType::POSITION_DELETES)) {
+				return {IcebergScanTasksListClass::EQUALITY_DELETES, {}, false};
+			}
+			has_deletes = true;
 		}
 	}
 
@@ -68,16 +87,16 @@ static IcebergScanTasksListClassification ClassifyTasks(ClientContext &context, 
 			continue;
 		}
 		if (filter.IsNull() != first_is_null) {
-			return {IcebergScanTasksListClass::HETEROGENEOUS, {}};
+			return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
 		}
 		if (!first_is_null && StringValue::Get(filter) != common_filter) {
-			return {IcebergScanTasksListClass::HETEROGENEOUS, {}};
+			return {IcebergScanTasksListClass::HETEROGENEOUS, {}, false};
 		}
 	}
 	if (first_is_null) {
-		return {IcebergScanTasksListClass::ALL_NULL_FILTERS, {}};
+		return {IcebergScanTasksListClass::ALL_NULL_FILTERS, {}, has_deletes};
 	}
-	return {IcebergScanTasksListClass::COMMON_FILTER, std::move(common_filter)};
+	return {IcebergScanTasksListClass::COMMON_FILTER, std::move(common_filter), has_deletes};
 }
 
 struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
@@ -396,7 +415,12 @@ static vector<PartitionStatistics> IcebergScanTasksGetPartitionStats(ClientConte
 		return result;
 	}
 	auto &tasks = ListValue::GetChildren(bind.tasks);
-	if (tasks.empty() || ClassifyTasks(context, bind, tasks).type != IcebergScanTasksListClass::ALL_NULL_FILTERS) {
+	if (tasks.empty()) {
+		return result;
+	}
+	//! A task's record count includes the rows that its delete files remove.
+	auto classification = ClassifyTasks(context, bind, tasks);
+	if (classification.type != IcebergScanTasksListClass::ALL_NULL_FILTERS || classification.has_deletes) {
 		return result;
 	}
 	int64_t total = 0;

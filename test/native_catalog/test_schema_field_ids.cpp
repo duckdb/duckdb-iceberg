@@ -263,6 +263,38 @@ TEST_CASE("Replacement field IDs require a valid table high-water mark", "[icebe
 	}
 }
 
+TEST_CASE("V4 stats-only field definitions survive REST metadata copies", "[iceberg_schema]") {
+	auto parse = [](const string &definitions) {
+		auto json =
+		    R"({"format-version":4,"table-uuid":"00000000-0000-0000-0000-000000000001","location":"file:///table",
+		    "last-updated-ms":1,"last-column-id":3,"next-row-id":0,"last-sequence-number":0,"current-schema-id":0,
+		    "schemas":[{"schema-id":0,"type":"struct","fields":[{"id":1,"name":"id","type":"int","required":false}]}],
+		    "partition-specs":[{"spec-id":0,"fields":[]}],"default-spec-id":0,"last-partition-id":999,
+		    "sort-orders":[{"order-id":0,"fields":[]}],"default-sort-order-id":0,"stats-fields":)" +
+		    definitions + "}";
+		auto doc = JSONDocument::Parse(json.c_str(), json.size());
+		return rest_api_objects::TableMetadata::FromJSON(doc->GetRoot());
+	};
+
+	// Both the input document and the source TableMetadata are gone when the copy is serialized.
+	string definitions = R"([{"field-id":3,"type":"future-kind","options":{"path":[1,2]}}])";
+	auto metadata = parse(definitions).Copy();
+	JSONWriter writer;
+	writer.SetRoot(metadata.ToJSON(writer));
+	auto json = writer.ToString();
+	auto doc = JSONDocument::Parse(json.c_str(), json.size());
+	REQUIRE(doc->GetRoot().GetMember("stats-fields").ToString() == definitions);
+
+	REQUIRE_THROWS_WITH(parse("{}"), Catch::Contains("is not of type 'array'"));
+	REQUIRE_THROWS_WITH(parse("[3,{}]"), Catch::Contains("is not of type 'object'"));
+	REQUIRE_THROWS_WITH(IcebergTableMetadata::FromTableMetadata(parse(R"([{"field-id":2147483648}])")),
+	                    Catch::Contains("positive field-id"));
+	REQUIRE_THROWS_WITH(IcebergTableMetadata::FromTableMetadata(parse(R"([{"field-id":3},{"field-id":3}])")),
+	                    Catch::Contains("Duplicate stats-only field ID"));
+	REQUIRE_THROWS_WITH(IcebergTableMetadata::FromTableMetadata(parse(R"([{"type":"partition-value"}])")),
+	                    Catch::Contains("positive field-id"));
+}
+
 int main(int argc, char **argv) {
 	return Catch::Session().run(argc, argv);
 }

@@ -19,6 +19,7 @@ static constexpr int32_t MAX_ICEBERG_WRITE_VERSION = 3;
 static constexpr int32_t MAX_ICEBERG_APPEND_VERSION = 4;
 static constexpr int32_t MAX_ICEBERG_DELETE_VERSION = 4;
 static constexpr int32_t MAX_ICEBERG_UPDATE_VERSION = 4;
+static constexpr int32_t MAX_ICEBERG_MERGE_VERSION = 4;
 
 static constexpr const char *ROOT_MANIFEST_MAX_INLINED_DATA_FILES = "iceberg_root_manifest_max_inlined_data_files";
 static constexpr uint64_t DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES = 1000;
@@ -31,8 +32,8 @@ static constexpr const char *MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE = "ic
 static constexpr uint64_t DEFAULT_MAX_RESERVED_MANIFEST_ENTRIES = 1000000;
 static constexpr uint64_t MAX_MAX_RESERVED_MANIFEST_ENTRIES = 100000000;
 
-// Controls whether eligible delete-free iceberg_scan_tasks descriptor lists share
-// one Parquet multi-file executor. Lists with deletes or distinct residual filters
+// Controls whether eligible iceberg_scan_tasks descriptor lists share one Parquet
+// multi-file executor. Lists with equality deletes or distinct residual filters
 // retain one-task-at-a-time execution.
 static constexpr const char *ENABLE_MULTI_FILE_SCAN_TASKS_CONFIG_VARIABLE = "iceberg_enable_multi_file_scan_tasks";
 static constexpr bool DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS = true;

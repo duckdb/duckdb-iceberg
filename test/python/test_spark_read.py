@@ -16,12 +16,6 @@ SparkSession = pyspark_sql.SparkSession
 SparkContext = pyspark.SparkContext
 Row = pyspark_sql.Row
 
-requires_equality_deletes_available = pytest.mark.skipif(
-    (os.getenv("EQUALITY_DELETE_WRITES_ENABLED", None) is None)
-    or (os.getenv("EQUALITY_DELETE_WRITES_ENABLED", '0') == '0'),
-    reason="Requires an equality-delete-enabled build and EQUALITY_DELETE_WRITES_ENABLED=1",
-)
-
 
 class TestSparkRead:
     @pytest.mark.requires_spark(">=4.0")
@@ -300,7 +294,6 @@ class TestSparkRead:
         ]
 
 
-@requires_equality_deletes_available
 class TestSparkReadEqualityDeletes:
     @pytest.mark.skip(
         reason="Spark errors when reading tables with a column that has an equality delete applied and the column has been dropped"

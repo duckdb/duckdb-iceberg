@@ -1,5 +1,4 @@
 import pytest
-import os
 import datetime
 from decimal import Decimal
 from math import inf
@@ -165,9 +164,6 @@ class TestPyIcebergRead:
         ]
 
 
-@pytest.mark.skipif(
-    os.getenv('EQUALITY_DELETE_WRITES_ENABLED', None) == None, reason="Equality deletes must be turned on for DuckDB"
-)
 class TestPyIcebergReadEqualityDeletes:
     @pytest.mark.skip(reason="PyIceberg does not support equality deletes")
     @pytest.mark.duckdb_setup_tests("catalog_agnostic/delete/equality_deletes/test_equality_delete_reads.test")

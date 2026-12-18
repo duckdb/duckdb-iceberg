@@ -13,17 +13,6 @@
 namespace duckdb {
 namespace {
 
-OpenFileInfo ManifestFileInfo(const IcebergScanPlanContext &context, const string &location, optional<int64_t> size) {
-	OpenFileInfo file(IcebergUtils::ResolveTableRelativeLocation(context.path, location));
-	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	context.file_secret.Apply(file);
-	if (size) {
-		file.extended_info->options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(*size));
-	}
-	file.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
-	return file;
-}
-
 IcebergResolvedDataFile ResolveDataFile(const IcebergScanPlanContext &context,
                                         const IcebergParsedParquetManifest &parsed, idx_t position,
                                         const IcebergTrackedDataFile &entry, const IcebergTracking &tracking) {
@@ -131,7 +120,8 @@ private:
 	void OpenLeaf(IcebergLeafManifestScan &slot) {
 		leaf = &slot;
 		auto &ref = leaf->ref.get();
-		auto file = ManifestFileInfo(context, ref.location, ref.file_size_in_bytes);
+		auto file =
+		    ParquetManifestReader::ResolveFile(context.path, ref.location, ref.file_size_in_bytes, context.file_secret);
 		if (binding_key) {
 			key = ParquetManifestCacheKey(context, *binding_key, file.path, ref.file_size_in_bytes);
 			leaf->parsed = FindCachedManifest<IcebergParsedLeafManifest>(context, key);
@@ -187,10 +177,7 @@ private:
 } // namespace
 
 void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
-	if (ref.key_id) {
-		throw NotImplementedException("Encrypted Iceberg root manifests are not supported");
-	}
-	auto file = ManifestFileInfo(context, ref.location, ref.size_in_bytes);
+	auto file = ParquetManifestReader::ResolveRootFile(context.path, ref, context.file_secret);
 	string key;
 	shared_ptr<IcebergParsedRootManifest> parsed;
 	parquet_binding_key.reset();

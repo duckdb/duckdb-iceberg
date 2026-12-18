@@ -1,0 +1,115 @@
+# name: test/sql/local/native_catalog/v4_merge_transactions.test
+# description: Two V4 merges commit distinct snapshots across inline, leaf, and transaction-local files
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET iceberg_root_manifest_max_inlined_data_files=1;
+
+statement ok
+CREATE TABLE my_datalake.default.merge_txn (id INT, p INT) PARTITIONED BY (p) WITH ('format-version'=4);
+
+statement ok
+INSERT INTO my_datalake.default.merge_txn VALUES (0,0), (1,0), (2,0), (3,0);
+
+statement ok
+INSERT INTO my_datalake.default.merge_txn VALUES (10,1), (11,1), (12,1), (13,1);
+
+statement ok
+CREATE TEMP TABLE original_ids AS SELECT id, _row_id AS original_id FROM my_datalake.default.merge_txn;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+                     FROM iceberg_load_table_response(my_datalake.default.merge_txn));
+
+# One data file is inline and the other has spilled to a Parquet leaf.
+query I
+SELECT list(content_type ORDER BY content_type) FROM read_parquet(getvariable('root'));
+----
+[0, 3]
+
+statement ok
+COMMIT;
+
+statement ok
+DELETE FROM my_datalake.default.merge_txn WHERE id IN (0,10);
+
+statement ok
+BEGIN;
+
+# Each original file has a prior delete, a matched update, an unmatched delete, and a surviving row.
+query I
+MERGE INTO my_datalake.default.merge_txn t USING (VALUES (1),(3),(11),(13),(20)) s(id) ON t.id=s.id
+WHEN MATCHED AND s.id IN (1,11) THEN UPDATE SET p=2
+WHEN MATCHED THEN DO NOTHING
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (s.id,2);
+----
+5
+
+# The second merge touches both original files, a replacement row, and an insert from the first merge.
+query I
+MERGE INTO my_datalake.default.merge_txn t USING (VALUES (3),(11),(20),(21)) s(id) ON t.id=s.id
+WHEN MATCHED AND t.id=20 THEN DELETE
+WHEN MATCHED THEN UPDATE SET p=3
+WHEN NOT MATCHED BY SOURCE AND t.id=13 THEN UPDATE SET p=4
+WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (s.id,3);
+----
+5
+
+query II
+SELECT id, p FROM my_datalake.default.merge_txn ORDER BY id;
+----
+1	2
+3	3
+11	3
+13	4
+21	3
+
+query I observer
+SELECT list(id ORDER BY id) FROM my_datalake.default.merge_txn;
+----
+[1, 2, 3, 11, 12, 13]
+
+statement ok
+COMMIT;
+
+query ITIII
+SELECT (s->>'sequence-number')::INT AS seq, s->'summary'->>'operation', s->'summary'->>'added-dvs',
+       s->'summary'->>'removed-dvs', s->'summary'->>'total-position-deletes'
+FROM iceberg_load_table_response(my_datalake.default.merge_txn), unnest(metadata.snapshots::JSON[]) AS history(s)
+WHERE seq>=4 ORDER BY seq;
+----
+4	overwrite	2	2	6
+5	overwrite	4	2	10
+
+statement ok
+SET VARIABLE first_merge = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.merge_txn) WHERE sequence_number=4);
+
+query IIII
+SELECT id, p, coalesce(t._row_id=original_id, t._row_id>=8), t._last_updated_sequence_number
+FROM my_datalake.default.merge_txn t AT (VERSION => getvariable('first_merge')) LEFT JOIN original_ids USING (id) ORDER BY id;
+----
+1	2	true	4
+3	0	true	1
+11	2	true	4
+13	1	true	2
+20	2	true	4
+
+query IIII
+SELECT id, p, coalesce(t._row_id=original_id, t._row_id>=11), t._last_updated_sequence_number
+FROM my_datalake.default.merge_txn t LEFT JOIN original_ids USING (id) ORDER BY id;
+----
+1	2	true	4
+3	3	true	5
+11	3	true	5
+13	4	true	5
+21	3	true	5
