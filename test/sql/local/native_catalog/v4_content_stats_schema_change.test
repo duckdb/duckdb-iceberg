@@ -34,7 +34,7 @@ SET VARIABLE parent = (SELECT (metadata.snapshots::JSON[])[-1] FROM iceberg_load
 statement ok
 COPY (SELECT content_type, struct_update(tracking, status:=0) AS tracking, location, file_format, file_size_in_bytes,
 	record_count, {'old': {'lo':7, 'hi':8}, 'id': {'hi':2, 'lo':1},
-        'score': {'hi':2.5::FLOAT, 'n':2::BIGINT}, 'price': {'lo':-12.34::DECIMAL(8,2)},
+        'score': {'hi':2.5::FLOAT, 'n':2::BIGINT}, 'price': {'lo':-12.34::DECIMAL(8,2), 'hi':99.99::DECIMAL(8,2)},
         'day_us': {'lo':DATE '1969-12-31'}, 'day_ns': {'hi':DATE '2001-02-04'},
         'far_day': {'lo':DATE '2000-01-01', 'hi':DATE '2400-01-01'}} AS content_stats
 	FROM read_parquet(getvariable('base') || '/' || (getvariable('parent')->>'root-manifest')))
@@ -42,7 +42,7 @@ TO (getvariable('base') || '/metadata/with-stats.parquet') (KV_METADATA {'schema
 	FIELD_IDS {content_type:134, location:100, file_format:101, file_size_in_bytes:104, record_count:103,
 	tracking:{__duckdb_field_id:147,status:0,snapshot_id:1,modified_snapshot_id:5,sequence_number:3,file_sequence_number:4,first_row_id:142,snapshot_timestamp:8},
 	content_stats:{__duckdb_field_id:146,old:{__duckdb_field_id:10400,lo:10401,hi:10402},id:{__duckdb_field_id:10200,hi:10202,lo:10201},
-        score:{__duckdb_field_id:10600,hi:10602,n:10603},price:{__duckdb_field_id:10800,lo:10801},
+        score:{__duckdb_field_id:10600,hi:10602,n:10603},price:{__duckdb_field_id:10800,lo:10801,hi:10802},
         day_us:{__duckdb_field_id:11000,lo:11001},day_ns:{__duckdb_field_id:11200,hi:11202},
         far_day:{__duckdb_field_id:11400,lo:11401,hi:11402}}});
 
@@ -175,3 +175,49 @@ query II
 SELECT count(*), sum(old) FROM my_datalake.default.stats_root;
 ----
 4	42
+
+# UPDATE copies a file from the existing leaf to a replacement leaf after another schema change.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST','/v1/namespaces/default/tables/stats_leaf',
+    json_object('requirements', [], 'updates', [
+        json_object('action','add-schema','schema',json_object('schema-id',2,'type','struct','fields',[
+            {'id':1,'name':'id','required':false,'type':'long'}, {'id':4,'name':'price','required':false,'type':'decimal(24,2)'}])),
+        json_object('action','set-current-schema','schema-id',2)]));
+----
+200
+
+statement ok
+UPDATE my_datalake.default.stats_leaf SET id = 10 WHERE id = 1;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE root = (SELECT metadata.location::VARCHAR || '/' || ((metadata.snapshots::JSON[])[-1]->>'root-manifest')
+    FROM iceberg_load_table_response(my_datalake.default.stats_leaf));
+
+statement ok
+SET VARIABLE replacement = (SELECT metadata.location::VARCHAR || '/' || r.location
+    FROM iceberg_load_table_response(my_datalake.default.stats_leaf), read_parquet(getvariable('root')) r
+    WHERE content_type = 3 AND tracking.status = 1);
+
+query IIIII
+SELECT typeof(content_stats.price.lo), content_stats.price.lo, content_stats.price.hi, deletion_vector.cardinality,
+    (SELECT count(*) FROM parquet_schema(getvariable('replacement')) WHERE field_id = 10600)
+FROM read_parquet(getvariable('replacement'));
+----
+DECIMAL(24,2)	-12.34	99.99	1	0
+
+statement ok
+COMMIT;
+
+# The widened bounds exclude the modified file. The two other files have no bounds.
+query I
+SELECT count(*) FROM iceberg_scan_plan('my_datalake.default.stats_leaf', row_filter='price < -20');
+----
+2
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.stats_leaf;
+----
+[2, 3, 10]
