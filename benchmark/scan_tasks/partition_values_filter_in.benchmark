@@ -1,0 +1,6 @@
+# name: benchmark/scan_tasks/partition_values_filter_in.benchmark
+# description: scan tasks of 256 partitions filtered to 8 by an IN list on the partition column
+# group: [scan_tasks]
+
+template benchmark/scan_tasks/partition_values_filter.benchmark.in
+CASE=in
