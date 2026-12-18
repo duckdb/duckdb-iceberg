@@ -27,22 +27,20 @@ def test_spark_reads_duckdb_tags(spark_con, rest_catalog, unittest_binary, unitt
             test.statement_ok(f"INSERT INTO {duck_table} VALUES (2, 20)")
             test.statement_ok(f"FROM iceberg_create_tag('{duck_table}', 'v2')")
 
+        # Read the refs over REST: Spark's .refs scan opens the metadata file on S3, which Gravitino does not write.
         refs = rest_catalog.load_table(table).refs()
-        assert refs["v1"].snapshot_ref_type.value == "tag"
+        assert sorted((name, ref.snapshot_ref_type.value, ref.max_ref_age_ms) for name, ref in refs.items()) == [
+            ("main", "branch", None),
+            ("v1", "tag", 30 * 60 * 1000),
+            ("v2", "tag", None),
+        ]
         assert refs["v1"].snapshot_id == first
-        assert refs["v1"].max_ref_age_ms == 30 * 60 * 1000
-        assert refs["v2"].snapshot_ref_type.value == "tag"
         assert refs["v2"].snapshot_id == refs["main"].snapshot_id
 
         spark_con.sql(f"REFRESH TABLE {table}")
         # A tag reads with the schema of its snapshot
         assert _rows(spark_con, f"SELECT * FROM {table}.tag_v1") == [(1,)]
         assert _rows(spark_con, f"SELECT * FROM {table} VERSION AS OF 'v2'") == [(1, None), (2, 20)]
-        assert _rows(spark_con, f"SELECT name, type, max_reference_age_in_ms FROM {table}.refs") == [
-            ("main", "BRANCH", None),
-            ("v1", "TAG", 30 * 60 * 1000),
-            ("v2", "TAG", None),
-        ]
     finally:
         spark_con.sql(f"DROP TABLE IF EXISTS {table}")
 
