@@ -1,5 +1,6 @@
 #include "execution/operator/copy/iceberg_copy.hpp"
 
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/set.hpp"
 
 #include "function/copy/iceberg_copy_function.hpp"
@@ -129,7 +130,7 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 		throw;
 	}
 
-	if (!fs.IsRemoteFile(metadata_path)) {
+	if (Path::FromString(metadata_path).IsLocal()) {
 		// create data path if it does not yet exist
 		try {
 			fs.CreateDirectoriesRecursive(metadata_path);
