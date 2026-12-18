@@ -12,6 +12,10 @@ namespace duckdb {
 class IcebergSnapshot;
 struct IcebergRowDelta;
 
+//! Convert an added data entry for root or leaf placement. The snapshot writer assigns its row ID range.
+IcebergTrackedDataFile TrackAddedDataFile(const string &table_location, const IcebergPartitionSpec &spec,
+                                          const IcebergManifestEntry &entry, const IcebergSnapshot &snapshot);
+
 enum class ParquetManifestKind : uint8_t { ROOT, LEAF };
 
 struct ParquetManifestWriteOptions {

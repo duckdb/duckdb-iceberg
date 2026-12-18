@@ -33,7 +33,7 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
 	for (const auto &manifest : pending_manifests) {
 		writer.WriteManifest(manifest);
 	}
-	auto written = IcebergWrittenSnapshot::Create(std::move(writer));
+	auto written = std::move(writer).Finish();
 	for (auto &property : summary_properties) {
 		written.snapshot.summary[property.first] = property.second;
 	}

@@ -8,6 +8,8 @@
 namespace duckdb {
 
 struct IcebergRowDelta {
+	void AddDeletionVectors(const string &table_location, const vector<IcebergManifestEntry> &entries);
+
 	//! Keyed by the resolved data-file path. Every new vector must be attached exactly once.
 	unordered_map<string, IcebergDeletionVectorRef> deletion_vectors;
 	unordered_set<IcebergFileIdentity, IcebergFileIdentityHash> superseded_files;

@@ -145,7 +145,7 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 		writer.WriteManifest(IcebergPendingManifest(
 		    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA),
 		    std::move(written_files)));
-		auto written = IcebergWrittenSnapshot::Create(std::move(writer));
+		auto written = std::move(writer).Finish();
 		auto &snapshot = written.snapshot;
 
 		// Update table metadata with snapshot
