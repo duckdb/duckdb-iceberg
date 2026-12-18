@@ -1890,6 +1890,18 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	IcebergManifestList::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
 	REQUIRE(descriptors.size() == 2);
 	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
+	// Orphan cleanup projects just the paths. It reports the reads and leaves both decoded manifests cold.
+	Query(test.connection, "CALL enable_logging('Iceberg', storage='memory')");
+	auto projected = descriptors;
+	idx_t paths = 0;
+	manifest_file::ReadPaths(projected, base.GetMetadata(), context, {}, [&](const string &) { paths++; });
+	REQUIRE(paths == 2);
+	auto logged = test.connection.Query(
+	    "SELECT count(*) FROM duckdb_logs() WHERE type='Iceberg' AND message="
+	    "'Iceberg metadata phase=manifest_parse scope=avro_scan manifest_parses=2 manifest_entries_converted=0'");
+	REQUIRE_FALSE(logged->HasError());
+	REQUIRE(logged->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	Query(test.connection, "CALL disable_logging()");
 	auto read = [&](vector<IcebergManifestListEntry> &files, vector<idx_t> indexes) {
 		auto scan = AvroScan::ScanManifest(base.GetSnapshot(), files, base.GetOptions(), fs, base.GetPath(),
 		                                   base.GetMetadata(), context, nullptr, std::move(indexes));

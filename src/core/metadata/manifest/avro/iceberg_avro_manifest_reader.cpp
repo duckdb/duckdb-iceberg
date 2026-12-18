@@ -71,7 +71,9 @@ void ReadPaths(vector<IcebergManifestListEntry> &manifest_files, const IcebergTa
 	                                                              options, FileSystem::GetFileSystem(context),
 	                                                              metadata.GetLocation(), vector<idx_t> {}, true);
 	scan_info->file_secret = file_secret;
-	AvroFileScan scan(context, "placeholder", std::move(scan_info));
+	// Path projections report file parses without looking up or publishing decoded manifest entries.
+	AvroManifestReadMetrics metrics {context, *scan_info};
+	AvroFileScan scan(context, "placeholder", scan_info);
 	AvroFileReader reader(scan);
 	while (auto chunk = reader.Read()) {
 		auto statuses = chunk->data[0].Values<int32_t>();

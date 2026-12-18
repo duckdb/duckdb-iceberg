@@ -321,10 +321,11 @@ IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFil
 }
 
 AvroManifestCache::AvroManifestCache(ClientContext &context, IcebergManifestFileScanInfo &info, bool streaming)
-    : context(context), info(info), enabled(ManifestCacheEnabled(context)), streaming(streaming) {
+    : context(context), info(info), enabled(ManifestCacheEnabled(context)),
+      streaming(streaming), metrics {context, info} {
 }
 
-AvroManifestCache::~AvroManifestCache() {
+AvroManifestReadMetrics::~AvroManifestReadMetrics() {
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg metadata phase=manifest_parse scope=avro_scan manifest_parses=%llu "
 	           "manifest_entries_converted=%llu",
@@ -332,7 +333,7 @@ AvroManifestCache::~AvroManifestCache() {
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg metadata phase=manifest_cache scope=avro_scan parsed_manifest_hits=%llu "
 	           "parsed_manifest_misses=%llu",
-	           hits, misses.size());
+	           cache_hits, cache_misses);
 }
 
 bool AvroManifestCache::TryGet(idx_t index) {
@@ -343,6 +344,7 @@ bool AvroManifestCache::TryGet(idx_t index) {
 	auto cached = ObjectCache::GetObjectCache(context).GetWithTypePrefix<IcebergParsedManifest>(key);
 	if (!cached) {
 		misses.emplace_back(index, std::move(key));
+		metrics.cache_misses++;
 		return false;
 	}
 	auto &manifest = info.manifest_files[index];
@@ -350,7 +352,7 @@ bool AvroManifestCache::TryGet(idx_t index) {
 	manifest.ResetManifestEntries();
 	info.SetManifestMetadata(index, std::move(metadata));
 	manifest.parsed_manifest = std::move(cached);
-	hits++;
+	metrics.cache_hits++;
 	return true;
 }
 
