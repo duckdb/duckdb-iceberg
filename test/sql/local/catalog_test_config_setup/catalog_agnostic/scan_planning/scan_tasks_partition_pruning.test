@@ -345,13 +345,13 @@ commit;
 query TIII
 select mode, n, table_skips, task_skips from transform_skips order by mode, n;
 ----
-false	0	9	9
-false	1	10	10
+false	0	10	10
+false	1	11	11
 false	2	6	6
 false	3	6	6
 false	4	9	9
-true	0	9	9
-true	1	10	10
+true	0	10	10
+true	1	11	11
 true	2	6	6
 true	3	6	6
 true	4	9	9
