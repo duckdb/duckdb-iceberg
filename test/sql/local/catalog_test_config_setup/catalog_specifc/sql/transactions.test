@@ -1,0 +1,179 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/transactions.test
+# description: What one transaction can commit to an Iceberg SQL catalog, and concurrent commits to the same table
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+statement ok
+ATTACH '{TEST_DIR}/tx_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/tx_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+CREATE TABLE cat.ns.a AS SELECT 1 AS i;
+
+statement ok
+CREATE TABLE cat.ns.b AS SELECT 1 AS i;
+
+# The SQL database publishes namespace changes, a new table and updates of several tables in one SQL transaction
+statement ok
+BEGIN;
+
+statement ok
+CREATE SCHEMA cat.ns2;
+
+statement ok
+INSERT INTO cat.ns.a VALUES (2);
+
+statement ok
+INSERT INTO cat.ns.b VALUES (2);
+
+statement ok
+CREATE TABLE cat.ns2.c AS SELECT 3 AS i;
+
+statement ok
+COMMIT;
+
+query III
+SELECT (SELECT sum(i) FROM cat.ns.a), (SELECT sum(i) FROM cat.ns.b), (SELECT sum(i) FROM cat.ns2.c);
+----
+3	3	3
+
+query II
+SELECT table_namespace, table_name FROM __iceberg_sql_cat.iceberg_tables ORDER BY ALL;
+----
+ns	a
+ns	b
+ns2	c
+
+# A transaction holds either table updates, or one drop, or one rename
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO cat.ns.a VALUES (3);
+
+statement error
+DROP TABLE cat.ns.b;
+----
+Iceberg SQL Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE cat.ns.b;
+
+statement error
+INSERT INTO cat.ns.a VALUES (4);
+----
+Iceberg SQL Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE cat.ns.a RENAME TO a2;
+
+statement error
+DROP TABLE cat.ns.b;
+----
+Iceberg SQL Catalog cannot commit this transaction atomically because it mixes table updates with rename/drop requests
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT sum(i) FROM cat.ns.a;
+----
+3
+
+# Two connections append to the same table: the second commit finds that the table's metadata location moved,
+# reloads the table and commits again
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO cat.ns.a VALUES (10);
+
+statement ok con2
+INSERT INTO cat.ns.a VALUES (20);
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT count(*), sum(i) FROM cat.ns.a;
+----
+4	33
+
+# Each commit replaced the metadata location it was based on
+query I
+SELECT regexp_extract(metadata_location, '/(\d+)-[^/]*\.metadata\.json$', 1)
+FROM __iceberg_sql_cat.iceberg_tables WHERE table_name = 'a';
+----
+00003
+
+# A transaction that creates a schema which a concurrent transaction created first fails as a whole: none of its
+# changes are published
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE SCHEMA cat.race;
+
+statement ok con1
+INSERT INTO cat.ns.a VALUES (100);
+
+statement ok con2
+CREATE SCHEMA cat.race;
+
+statement error con1
+COMMIT;
+----
+Schema with name "race" already exists
+
+query II
+SELECT count(*), sum(i) FROM cat.ns.a;
+----
+4	33
+
+query I
+SELECT regexp_extract(metadata_location, '/(\d+)-[^/]*\.metadata\.json$', 1)
+FROM __iceberg_sql_cat.iceberg_tables WHERE table_name = 'a';
+----
+00003
+
+# The schema the concurrent transaction created is visible
+statement ok
+CREATE TABLE cat.race.t AS SELECT 1 AS i;
+
+# With IF NOT EXISTS a concurrently created schema is not a conflict
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE SCHEMA IF NOT EXISTS cat.race2;
+
+statement ok con1
+INSERT INTO cat.ns.a VALUES (100);
+
+statement ok con2
+CREATE SCHEMA cat.race2;
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT count(*), sum(i) FROM cat.ns.a;
+----
+5	133

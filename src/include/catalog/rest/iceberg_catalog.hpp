@@ -74,6 +74,7 @@ public:
 
 public:
 	void Initialize(bool load_builtin) override;
+	void OnDetach(ClientContext &context) override;
 	string GetCatalogType() override {
 		return "iceberg";
 	}

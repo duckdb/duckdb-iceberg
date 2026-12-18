@@ -135,6 +135,20 @@ SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(cons
 	return schema_property_updates[namespace_items];
 }
 
+void IcebergTransaction::DiscardSchemaProperties(const vector<string> &namespace_items) {
+	lock_guard<mutex> guard(table_update_lock);
+	schema_properties.erase(namespace_items);
+	schema_property_updates.erase(namespace_items);
+}
+
+void IcebergTransaction::ResetSchemaProperties(const vector<string> &namespace_items,
+                                               case_insensitive_map_t<string> properties) {
+	lock_guard<mutex> guard(table_update_lock);
+	auto &info = schema_properties[namespace_items];
+	info.properties = std::move(properties);
+	info.properties_loaded = true;
+}
+
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {
 	return std::get_if<IcebergTransactionAlterUpdate>(&transaction_update);
 }
