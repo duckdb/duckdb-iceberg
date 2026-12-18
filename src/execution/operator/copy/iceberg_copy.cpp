@@ -3,7 +3,8 @@
 #include "duckdb/common/set.hpp"
 
 #include "function/copy/iceberg_copy_function.hpp"
-#include "execution/operator/iceberg_insert.hpp"
+#include "execution/operator/copy/iceberg_copy_result.hpp"
+#include "execution/operator/copy/iceberg_copy_to_file.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
@@ -75,7 +76,7 @@ PhysicalOperator &IcebergLogicalCopy::CreatePlan(ClientContext &context, Physica
 	IcebergCopyInput copy_input(context, *copy_bind_data.table_metadata, *copy_bind_data.table_schema);
 
 	// Create a parquet copy operator as the child
-	auto &physical_copy = IcebergInsert::PlanCopyForInsert(context, planner, copy_input, &child_plan);
+	auto &physical_copy = IcebergCopyToFile::Plan(context, planner, copy_input, &child_plan);
 
 	// Create the IcebergPhysicalCopy operator and move bind_data to keep metadata alive
 	auto &op = planner.Make<IcebergPhysicalCopy>(types, estimated_cardinality);
@@ -90,7 +91,7 @@ CopyIcebergLocalState::CopyIcebergLocalState(ClientContext &context) : LocalSink
 }
 
 unique_ptr<GlobalSinkState> IcebergPhysicalCopy::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<IcebergInsertGlobalState>(context);
+	return make_uniq<IcebergCopyResultState>(context);
 }
 
 unique_ptr<LocalSinkState> IcebergPhysicalCopy::GetLocalSinkState(ExecutionContext &context) const {
@@ -98,7 +99,7 @@ unique_ptr<LocalSinkState> IcebergPhysicalCopy::GetLocalSinkState(ExecutionConte
 }
 
 SinkResultType IcebergPhysicalCopy::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
-	auto &gstate = input.global_state.Cast<IcebergInsertGlobalState>();
+	auto &gstate = input.global_state.Cast<IcebergCopyResultState>();
 	auto &copy_bind_data = bind_data->Cast<CopyIcebergBindData>();
 
 	gstate.AddFiles(chunk, "local_iceberg_table", *copy_bind_data.table_metadata);
@@ -177,14 +178,10 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 
 SinkFinalizeType IcebergPhysicalCopy::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                                OperatorSinkFinalizeInput &input) const {
-	auto &gstate = input.global_state.Cast<IcebergInsertGlobalState>();
+	auto &gstate = input.global_state.Cast<IcebergCopyResultState>();
 	auto &copy_bind_data = bind_data->Cast<CopyIcebergBindData>();
 
-	vector<IcebergManifestEntry> written_files;
-	{
-		lock_guard<mutex> guard(gstate.lock);
-		written_files = std::move(gstate.written_files);
-	}
+	auto written_files = gstate.TakeEntries();
 
 	// Write manifest files, manifest list, and metadata.json
 	// This is where we differ from IcebergInsert - we write a complete metadata.json
@@ -196,8 +193,8 @@ SinkFinalizeType IcebergPhysicalCopy::Finalize(Pipeline &pipeline, Event &event,
 
 SourceResultType IcebergPhysicalCopy::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                       OperatorSourceInput &input) const {
-	auto &gstate = sink_state->Cast<IcebergInsertGlobalState>();
-	auto value = Value::BIGINT(gstate.insert_count);
+	auto &gstate = sink_state->Cast<IcebergCopyResultState>();
+	auto value = Value::BIGINT(gstate.RowCount());
 	chunk.data[0].Append(value);
 	return SourceResultType::FINISHED;
 }

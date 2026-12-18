@@ -9,6 +9,7 @@
 
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
+#include "execution/operator/copy/iceberg_copy_to_file.hpp"
 #include "execution/operator/iceberg_insert.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -237,15 +238,15 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	}
 
 	// Plan the copy operator with update_op as child.
-	// PlanCopyForInsert will add a partition projection on top if needed.
+	// IcebergCopyToFile::Plan adds a partition projection on top if needed.
 	IcebergCopyInput copy_input(context, table_metadata, schema);
 	if (table_metadata.iceberg_version >= 3) {
-		copy_input.virtual_columns = IcebergInsertVirtualColumns::WRITE_ROW_ID;
+		copy_input.virtual_columns = IcebergCopyVirtualColumns::WRITE_ROW_ID;
 	}
 	auto &update_op = IcebergUpdate::PlanUpdateOperator(context, planner, updated_table_entry, op, child_plan);
 
 	optional_ptr<PhysicalOperator> plan = &update_op;
-	auto &copy_op = IcebergInsert::PlanCopyForInsert(context, planner, copy_input, plan);
+	auto &copy_op = IcebergCopyToFile::Plan(context, planner, copy_input, plan);
 
 	// Plan the insert sink and wire it up
 	auto &insert_op = IcebergInsert::PlanInsert(context, planner, updated_table_entry).Cast<IcebergInsert>();

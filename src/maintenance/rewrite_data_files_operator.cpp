@@ -83,8 +83,8 @@ PhysicalOperator &LogicalRewriteDataFiles::CreatePlan(ClientContext &context, Ph
 	//! and BindCandidateCopy's table scan bind calls PrepareIcebergScanFromEntry.
 	//! SPEC: a V3 rewrite copies each row's _row_id and _last_updated_sequence_number; BindCandidateCopy scans them.
 	rewrite.PlanCopy(context, planner, metadata, scan, NumericCast<idx_t>(rewrite.plan.target_file_size_bytes),
-	                 metadata.iceberg_version >= 3 ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
-	                                               : IcebergInsertVirtualColumns::NONE);
+	                 metadata.iceberg_version >= 3 ? IcebergCopyVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
+	                                               : IcebergCopyVirtualColumns::NONE);
 	return rewrite;
 }
 

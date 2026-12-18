@@ -132,7 +132,7 @@ CopyIcebergBindData::CopyIcebergBindData(const CopyInfo &info, vector<string> &&
 	table_metadata->default_sort_order_id = 0;
 
 	// Thread COPY options (e.g. "write.target-file-size-bytes", "write.parquet.row-group-size") into the
-	// table properties so IcebergInsert::GetCopyOptions applies them to the parquet writer. The parser has
+	// table properties so the shared COPY binder applies them to the parquet writer. The parser has
 	// already extracted FORMAT into info.format, so everything left here is an Iceberg write property, except
 	// for "format-version".
 	for (auto &option : info.options) {

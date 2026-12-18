@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// execution/operator/iceberg_copy_to_file.hpp
+// execution/operator/copy/iceberg_copy_to_file.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -10,12 +10,12 @@
 
 #include "duckdb/common/thread_annotation.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
-#include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
+#include "execution/operator/copy/iceberg_copy_options.hpp"
 
 namespace duckdb {
 
 class IcebergTableSchemaVersion;
-struct IcebergCopyOptions;
+class PhysicalPlanGenerator;
 
 class IcebergCopyToFile : public PhysicalCopyToFile {
 public:
@@ -24,12 +24,12 @@ public:
 	                  unique_ptr<BoundCreateTableInfo> ctas_info);
 
 public:
+	//! Plan the Parquet write for the supplied rows, including any storage casts, ordering and partition projection.
+	static IcebergCopyToFile &Plan(ClientContext &context, PhysicalPlanGenerator &planner, IcebergCopyInput &copy_input,
+	                               optional_ptr<PhysicalOperator> plan);
+
 	//! For CTAS: creates the table (once) and applies the resulting copy options (field ids & location)
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
-
-	//! Apply CopyOptions for Iceberg Tables. Called by the planner, and again from
-	//! GetGlobalSinkState for a CTAS, once the table it writes to actually exists.
-	void ApplyCopyOptions(IcebergCopyOptions &copy_options);
 
 	//! The table this copy created, for a CTAS. Until GetGlobalSinkState has run this is NULL
 	//! Read by the IcebergInsert above this operator, which has no table entry of its own.
@@ -43,6 +43,10 @@ public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 private:
+	//! Apply CopyOptions for Iceberg Tables. Called by the planner, and again from
+	//! GetGlobalSinkState for a CTAS, once the table it writes to actually exists.
+	void ApplyCopyOptions(IcebergCopyOptions &copy_options);
+
 	void EnsureTableCreated(ClientContext &context) const;
 
 private:
