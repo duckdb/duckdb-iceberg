@@ -2,6 +2,7 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 
@@ -54,7 +55,7 @@ unique_ptr<GlobalSinkState> IcebergCopyToFile::GetGlobalSinkState(ClientContext 
 	// table has to exist - and its copy options have to be installed - before we hand over to the base class.
 	EnsureTableCreated(context);
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!file_path.empty() && !fs.IsRemoteFile(file_path)) {
+	if (!file_path.empty() && Path::FromString(file_path).IsLocal()) {
 		// COPY creates the output directory, but its parents may not exist yet.
 		try {
 			fs.CreateDirectoriesRecursive(file_path);
