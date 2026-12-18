@@ -77,6 +77,10 @@ public:
 	void TableRollbackToSnapshot(int64_t snapshot_id);
 	//! Detach main without removing historical snapshots or enumerating their files.
 	void TableReplaceContents(IcebergTableMetadata &metadata);
+	//! Create or replace the tag 'ref_name' in 'metadata' and at commit. The commit asserts that the ref still points
+	//! where this transaction first saw it, so a concurrent change of the ref fails the commit.
+	void TableSetRef(IcebergTableMetadata &metadata, const string &ref_name, rest_api_objects::SnapshotReference ref);
+	void TableRemoveRef(IcebergTableMetadata &metadata, const string &ref_name);
 
 private:
 	//! 'manifest_list': the manifest list of the table's snapshot, when the caller has read it
@@ -84,6 +88,8 @@ private:
 	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
 	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
+	//! Checks that the ref can change in this transaction and asserts its first seen state at commit
+	void PrepareRefChange(const IcebergTableMetadata &metadata, const string &ref_name);
 	void AddDeleteFileSnapshot(IcebergSnapshotOperationType operation, partitioned_manifest_entry_map_t &&delete_files,
 	                           IcebergManifestDeletes &&altered_manifests, bool merge_action);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
@@ -144,6 +150,10 @@ public:
 	bool has_assert_create = false;
 	//! Whether this transaction rolls main back (TableRollbackToSnapshot)
 	bool rolls_back = false;
+	//! Whether this transaction creates, replaces or drops a tag (TableSetRef, TableRemoveRef)
+	bool changes_refs = false;
+	//! Refs the commit asserts the state of, once each
+	unordered_set<string> asserted_refs;
 	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
 	//! What a maintenance rewrite staged in this transaction rewrote ("data files", "delete files"); empty if none
 	string maintenance_rewrite;

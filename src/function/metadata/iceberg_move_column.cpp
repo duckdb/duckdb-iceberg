@@ -83,14 +83,7 @@ static unique_ptr<FunctionData> IcebergMoveColumnBind(ClientContext &context, Ta
 		throw InvalidInputException("Cannot call iceberg_move_column on non-iceberg table");
 	}
 	ret->iceberg_table = table_entry->Cast<IcebergTableSchemaVersion>();
-
-	if (input.binder) {
-		//! The table entry belongs to the transaction that binds it: a prepared statement resolves it again
-		input.binder->SetAlwaysRequireRebind();
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(table_entry->ParentCatalog(), context, modification);
-	}
+	IcebergUtils::RegisterTableChange(context, input.binder, *table_entry);
 
 	return_types.push_back(LogicalType::INTEGER);
 	return_types.push_back(LogicalType::INTEGER);

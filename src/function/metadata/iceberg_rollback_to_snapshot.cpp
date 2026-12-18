@@ -31,28 +31,6 @@ struct IcebergRollbackToSnapshotGlobalState : public GlobalTableFunctionState {
 	bool finished = false;
 };
 
-static bool CheckTableIsIcebergTable(optional_ptr<CatalogEntry> entry) {
-	auto &catalog_entry = entry->Cast<InCatalogEntry>();
-	auto &catalog = catalog_entry.catalog;
-	if (catalog.GetCatalogType() != "iceberg") {
-		return false;
-	}
-	if (entry->type != CatalogType::TABLE_ENTRY) {
-		return false;
-	}
-	return true;
-}
-
-static void VerifyInputIsNotAFile(ClientContext &context, string &input_string) {
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-	if (qualified_name.size() == 1) {
-		auto &fs = FileSystem::GetFileSystem(context);
-		if (fs.DirectoryExists(input_string) || fs.FileExists(input_string)) {
-			throw InvalidInputException("Cannot call iceberg_rollback_to_snapshot() on a file/directory");
-		}
-	}
-}
-
 static unique_ptr<FunctionData> IcebergRollbackToSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
                                                               vector<LogicalType> &return_types,
                                                               vector<Identifier> &names) {
@@ -62,22 +40,13 @@ static unique_ptr<FunctionData> IcebergRollbackToSnapshotBind(ClientContext &con
 		throw InvalidInputException("iceberg_rollback_to_snapshot: snapshot_id cannot be NULL");
 	}
 
-	auto input_string = input.inputs[0].ToString();
-	VerifyInputIsNotAFile(context, input_string);
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
-	if (!CheckTableIsIcebergTable(iceberg_table)) {
-		throw InvalidInputException("Cannot call iceberg_rollback_to_snapshot on non-iceberg table");
-	}
-	ret->iceberg_table = iceberg_table->Cast<IcebergTableSchemaVersion>();
+	auto &iceberg_table = IcebergUtils::GetIcebergTable(context, input.inputs[0], "iceberg_rollback_to_snapshot");
+	ret->iceberg_table = iceberg_table;
 	// Accept BIGINT / UBIGINT from iceberg_snapshots without overflowing signed range unexpectedly.
 	auto snapshot_value = input.inputs[1].DefaultCastAs(LogicalType::BIGINT);
 	ret->snapshot_id = snapshot_value.GetValue<int64_t>();
 
-	if (input.binder) {
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(iceberg_table->ParentCatalog(), context, modification);
-	}
+	IcebergUtils::RegisterTableChange(context, input.binder, iceberg_table);
 
 	return_types.push_back(LogicalType::BIGINT);
 	return_types.push_back(LogicalType::BIGINT);
