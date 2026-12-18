@@ -205,7 +205,7 @@ void IcebergRefFunction(ClientContext &context, TableFunctionInput &data, DataCh
 	auto &table_info = bind_data.iceberg_table->table_info;
 	auto &iceberg_transaction = IcebergTransaction::Get(context, bind_data.iceberg_table->catalog);
 	idx_t count = 0;
-	ApplyTableUpdate(context, table_info, iceberg_transaction, [&](IcebergTable &table) {
+	ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &table) {
 		auto &transaction_data = table.GetOrCreateTransactionData(iceberg_transaction);
 		if (bind_data.info.action == RefAction::DROP) {
 			auto ref = DropTag(bind_data, table, transaction_data);
@@ -228,7 +228,6 @@ TableFunctionSet GetRefFunction() {
 	signature.AddPositionalOnly("table_name", LogicalType::VARCHAR).AddPositionalOnly("tag", LogicalType::VARCHAR);
 	TableFunction function(std::move(signature), IcebergRefFunction, IcebergRefBindFor<INFO>,
 	                       IcebergRefGlobalState::Init);
-	function.stability = FunctionStability::VOLATILE;
 	function.GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		if (INFO.action == RefAction::DROP) {
 			options.Add(IF_EXISTS, LogicalType::BOOLEAN);
