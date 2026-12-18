@@ -1,0 +1,88 @@
+# name: benchmark/storage_latency/read_metadata_files.benchmark
+# description: iceberg_scan of 8 metadata.json files, through object storage that adds 50 ms to every response
+# group: [storage_latency]
+
+name Read 8 metadata files - storage latency
+group storage_latency
+subgroup metadata_files
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# REQUIRES toxiproxy on 127.0.0.1:9002, in front of the fixture's object storage on 9000:
+#
+#   toxiproxy-server > /dev/null 2>&1 &
+#   toxiproxy-cli create --listen 127.0.0.1:9002 --upstream 127.0.0.1:9000 object-storage
+#   toxiproxy-cli toxic add --type latency --attribute latency=50 --attribute jitter=5 object-storage
+#
+# The load writes 8 small tables through the catalog and keeps the location of each one's metadata.json. The timed
+# query reads each table by that location, so every metadata file is fetched from object storage. Reading a file
+# whole in one GET waits for one round trip; asking for its size first (HEAD) and then reading it waits for two.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9002',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_0;
+CREATE TABLE my_datalake.default.metadata_file_0 AS SELECT i AS id FROM range(0, 10) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_1;
+CREATE TABLE my_datalake.default.metadata_file_1 AS SELECT i AS id FROM range(10, 20) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_2;
+CREATE TABLE my_datalake.default.metadata_file_2 AS SELECT i AS id FROM range(20, 30) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_3;
+CREATE TABLE my_datalake.default.metadata_file_3 AS SELECT i AS id FROM range(30, 40) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_4;
+CREATE TABLE my_datalake.default.metadata_file_4 AS SELECT i AS id FROM range(40, 50) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_5;
+CREATE TABLE my_datalake.default.metadata_file_5 AS SELECT i AS id FROM range(50, 60) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_6;
+CREATE TABLE my_datalake.default.metadata_file_6 AS SELECT i AS id FROM range(60, 70) t(i);
+DROP TABLE IF EXISTS my_datalake.default.metadata_file_7;
+CREATE TABLE my_datalake.default.metadata_file_7 AS SELECT i AS id FROM range(70, 80) t(i);
+CREATE TABLE metadata_locations AS
+SELECT 0 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_0')
+UNION ALL SELECT 1 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_1')
+UNION ALL SELECT 2 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_2')
+UNION ALL SELECT 3 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_3')
+UNION ALL SELECT 4 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_4')
+UNION ALL SELECT 5 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_5')
+UNION ALL SELECT 6 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_6')
+UNION ALL SELECT 7 AS k, metadata_location FROM iceberg_load_table_response('my_datalake.default.metadata_file_7');
+SET VARIABLE metadata_0 = (SELECT metadata_location FROM metadata_locations WHERE k = 0);
+SET VARIABLE metadata_1 = (SELECT metadata_location FROM metadata_locations WHERE k = 1);
+SET VARIABLE metadata_2 = (SELECT metadata_location FROM metadata_locations WHERE k = 2);
+SET VARIABLE metadata_3 = (SELECT metadata_location FROM metadata_locations WHERE k = 3);
+SET VARIABLE metadata_4 = (SELECT metadata_location FROM metadata_locations WHERE k = 4);
+SET VARIABLE metadata_5 = (SELECT metadata_location FROM metadata_locations WHERE k = 5);
+SET VARIABLE metadata_6 = (SELECT metadata_location FROM metadata_locations WHERE k = 6);
+SET VARIABLE metadata_7 = (SELECT metadata_location FROM metadata_locations WHERE k = 7);
+
+run
+SET enable_external_file_cache=false;
+SELECT sum(c) FROM (
+SELECT count(*) FROM iceberg_scan(getvariable('metadata_0'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_1'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_2'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_3'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_4'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_5'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_6'))
+UNION ALL SELECT count(*) FROM iceberg_scan(getvariable('metadata_7'))
+) counts(c);
+
+result I
+80

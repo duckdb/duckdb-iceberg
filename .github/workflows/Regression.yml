@@ -194,7 +194,7 @@ jobs:
       # namespace, which would grow every ListTables response the steps above make and add noise to
       # timings that are compared against the base build.
       # toxiproxy fronts the fixture catalog on 8182 with a fixed per-response latency. The catalog
-      - name: Regression Test Table Resolution Benchmarks
+      - name: Regression Test Storage Latency And Table Resolution Benchmarks
         run: |
           set -euo pipefail
           trap 'pkill -f toxiproxy-server || true' EXIT
@@ -216,6 +216,12 @@ jobs:
           fi
           toxiproxy-cli create --listen 127.0.0.1:8182 --upstream 127.0.0.1:8181 iceberg-catalog
           toxiproxy-cli toxic add --type latency --attribute latency=50 --attribute jitter=5 iceberg-catalog
+          # The same latency in front of the fixture's object storage, for the storage_latency benchmarks.
+          toxiproxy-cli create --listen 127.0.0.1:9002 --upstream 127.0.0.1:9000 object-storage
+          toxiproxy-cli toxic add --type latency --attribute latency=50 --attribute jitter=5 object-storage
+
+          ls benchmark/storage_latency/*.benchmark > .github/regression/storage_latency.csv
+          python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/storage_latency.csv --verbose --threads 2
 
           ls benchmark/table_resolution/*.benchmark > .github/regression/table_resolution.csv
           python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/table_resolution.csv --verbose --threads 2
