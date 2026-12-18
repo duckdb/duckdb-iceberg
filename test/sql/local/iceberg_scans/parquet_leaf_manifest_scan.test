@@ -99,8 +99,12 @@ COPY (SELECT l.* REPLACE (struct_insert(struct_update(tracking, status:=4, seq:=
 	info:=struct_insert(getvariable('root_ids').info, mask:=522)), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT l.* REPLACE (CASE WHEN i=0 THEN path ELSE 'unread-leaf.parquet' END AS path)
-	FROM single_leaf('leaf.parquet',2050,100) l, range(2) r(i) ORDER BY i) TO '{TEMP_DIR}/lazy-root.parquet'
+COPY (SELECT l.* REPLACE (name AS path, struct_update(tracking, status:=state) AS tracking,
+	CASE WHEN name='unread-leaf.parquet' THEN struct_update(info, a:=2040, e:=1, m:=2, d:=3, r:=4,
+	ar:=4100000000::BIGINT, er:=6::BIGINT, mr:=7::BIGINT, dr:=8::BIGINT, rr:=9::BIGINT) ELSE info END AS info)
+	FROM single_leaf('leaf.parquet',2050,100) l,
+	(VALUES ('leaf.parquet',1), ('unread-leaf.parquet',1), ('deleted.parquet',2), ('replaced.parquet',3)) refs(name,state)
+	ORDER BY name) TO '{TEMP_DIR}/lazy-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
@@ -152,6 +156,16 @@ COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.meta
 	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 endloop
+
+# Listing reads the root descriptor even when the referenced leaf cannot be opened.
+query IIIIIIIIIIII
+SELECT path = '{TEMP_DIR_ABSOLUTE}/unread-leaf.parquet', partition_spec_id,
+       added_data_files_count, existing_data_files_count, modified_files_count, deleted_data_files_count, replaced_files_count,
+       added_rows_count, existing_rows_count, modified_rows_count, deleted_rows_count, replaced_rows_count
+FROM iceberg_manifests('{TEMP_DIR}/lazy.metadata.json') WHERE manifest_kind='DATA' ORDER BY path;
+----
+false	NULL	2050	0	0	0	0	2050	0	0	0	0
+true	NULL	2040	1	2	3	4	4100000000	6	7	8	9
 
 # With one worker a LIMIT can consume the first chunk and retire its queued reader.
 statement ok
@@ -330,6 +344,29 @@ SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/missing-seq-{scenario}.metadata.json
 Missing sequence number for V4 data file
 
 endloop
+
+# The leaf spans two partition specs. Its parent descriptor has no single spec ID.
+statement ok
+COPY (SELECT *, (path='data-1.parquet')::INT AS spec,
+	CASE WHEN path='data-1.parquet' THEN {'id':1} END AS part FROM entries(2))
+	TO '{TEMP_DIR}/mixed-spec.parquet' (FIELD_IDS struct_insert(getvariable('ids'), spec:=141, part:={__duckdb_field_id:102,id:1000}),
+	KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('mixed-spec.parquet',2,100)) TO '{TEMP_DIR}/mixed-spec-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT json_merge_patch(metadata('mixed-spec-root.parquet'),
+	'{"default-spec-id":1,"last-partition-id":1000,"partition-specs":[{"spec-id":0,"fields":[]},
+	{"spec-id":1,"fields":[{"source-id":1,"field-id":1000,"name":"id","transform":"identity"}]}]}'))
+	TO '{TEMP_DIR}/mixed-spec.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT (SELECT list(partition_spec_id ORDER BY partition_spec_id) FROM iceberg_scan_plan('{TEMP_DIR}/mixed-spec.metadata.json')),
+	partition_spec_id FROM iceberg_manifests('{TEMP_DIR}/mixed-spec.metadata.json') WHERE manifest_kind='DATA';
+----
+[0, 1]	NULL
 
 # The Avro child has one physical entry. A root claiming more or fewer must fail
 # whether the scan prepares a parsed cache entry or only streams its batches.

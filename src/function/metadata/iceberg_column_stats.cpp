@@ -37,7 +37,7 @@ public:
 	unordered_map<uint64_t, ColumnIndex>::const_iterator column_it;
 };
 
-//! GEOMETRY columns don't have a single scalar lower/upper bound; instead Iceberg stores the
+//! GEOMETRY and GEOGRAPHY columns don't have a single scalar lower/upper bound; instead Iceberg stores the
 //! min/max corner of the file's bounding box per coordinate axis (x, y, optional z, optional m).
 //! There is no scalar string that represents this, so we serialize the corner as a JSON object
 //! into the lower_bound / upper_bound columns. Callers that want a specific axis can cast the
@@ -227,10 +227,9 @@ static void IcebergColumnStatsFunction(ClientContext &context, TableFunctionInpu
 				} else {
 					auto stats = IcebergPredicateStats::DeserializeBounds(context, lower_bound, upper_bound,
 					                                                      column.name, column.type);
-					//! GEOMETRY bounds are a bounding box (no scalar min/max), so lower_bound /
+					//! GEOMETRY and GEOGRAPHY bounds are a bounding box (no scalar min/max), so lower_bound /
 					//! upper_bound carry the box serialized as a JSON object instead of a scalar.
-					bool is_geometry = column.type.id() == LogicalTypeId::GEOMETRY && stats.geometry_stats;
-					if (is_geometry) {
+					if (stats.geometry_stats) {
 						auto &extent = GeometryStats::GetExtent(*stats.geometry_stats);
 						lower_bound_str = GeometryBoundJson(extent, true);
 						upper_bound_str = GeometryBoundJson(extent, false);

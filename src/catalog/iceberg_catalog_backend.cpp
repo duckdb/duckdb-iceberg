@@ -61,4 +61,7 @@ const case_insensitive_map_t<string> &IcebergCatalogBackend::GetCatalogPropertie
 void IcebergCatalogBackend::Abort(ClientContext &context, IcebergCommitPlan &plan) {
 }
 
+void IcebergCatalogBackend::OnDetach(ClientContext &context) {
+}
+
 } // namespace duckdb

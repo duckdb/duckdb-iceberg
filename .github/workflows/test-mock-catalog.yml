@@ -26,6 +26,19 @@ jobs:
           name: ${{ inputs.artifact-name }}
           path: build
 
+      # download-artifact can stop partway and still succeed, so check the archive and download it once more if needed
+      - name: Check DuckDB-Iceberg artifact
+        id: check-artifact
+        continue-on-error: true
+        run: gzip -t build/relassert-artifact.tar.gz
+
+      - name: Download DuckDB-Iceberg artifact again
+        if: steps.check-artifact.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: build
+
       - name: Extract build artifact
         run: tar -xzf build/relassert-artifact.tar.gz -C build
 
@@ -35,8 +48,7 @@ jobs:
 
       - name: Prepare sanitizer support
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm
+          python3 duckdb/scripts/ci/retry.py -- sh -c 'sudo apt-get update -qq && sudo apt-get install -y -qq llvm'
           python3 - <<'PY'
           from pathlib import Path
           Path(".combined-sanitizer-leak-suppressions.txt").write_text(

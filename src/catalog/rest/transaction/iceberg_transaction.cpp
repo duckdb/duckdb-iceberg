@@ -135,6 +135,20 @@ SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(cons
 	return schema_property_updates[namespace_items];
 }
 
+void IcebergTransaction::DiscardSchemaProperties(const vector<string> &namespace_items) {
+	lock_guard<mutex> guard(table_update_lock);
+	schema_properties.erase(namespace_items);
+	schema_property_updates.erase(namespace_items);
+}
+
+void IcebergTransaction::ResetSchemaProperties(const vector<string> &namespace_items,
+                                               case_insensitive_map_t<string> properties) {
+	lock_guard<mutex> guard(table_update_lock);
+	auto &info = schema_properties[namespace_items];
+	info.properties = std::move(properties);
+	info.properties_loaded = true;
+}
+
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {
 	return std::get_if<IcebergTransactionAlterUpdate>(&transaction_update);
 }
@@ -346,18 +360,13 @@ void IcebergTransaction::CleanupFiles() {
 				continue;
 			}
 			auto &transaction_data = table.transaction_data;
-			//! Batched per table: the keys PrepareIcebergScanFromEntry registers below belong to this table, so
-			//! the files have to be deleted before moving on to the next one.
+			//! Delete each table's files while its storage credentials are in scope.
 			vector<string> data_files;
 			unordered_set<string> seen_paths;
 			for (auto &update : transaction_data->updates) {
 				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
 					continue;
 				}
-				// we need to recreate the keys in the current context.
-				auto &ic_table_entry = table.GetLatestSchema()->Cast<IcebergTableSchemaVersion>();
-				ic_table_entry.PrepareIcebergScanFromEntry(temp_context);
-
 				auto &add_snapshot = update->Cast<IcebergAddSnapshot>();
 				for (const auto &manifest : add_snapshot.GetPendingManifests()) {
 					for (const auto &manifest_entry : manifest.GetEntries()) {
@@ -368,6 +377,18 @@ void IcebergTransaction::CleanupFiles() {
 						}
 					}
 				}
+			}
+			if (data_files.empty()) {
+				continue;
+			}
+			try {
+				//! A failed refresh can leave the table without a usable schema entry.
+				table.LoadCredentials(temp_context);
+			} catch (std::exception &ex) {
+				DUCKDB_LOG(temp_context, IcebergLogType,
+				           "Iceberg Transaction Cleanup, failed to load credentials for %llu data_file(s): %s",
+				           static_cast<uint64_t>(data_files.size()), ex.what());
+				continue;
 			}
 			RemoveFilesBestEffort(temp_context, fs, data_files, "data_file");
 		}

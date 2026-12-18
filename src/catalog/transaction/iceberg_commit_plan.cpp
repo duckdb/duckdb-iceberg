@@ -277,11 +277,15 @@ vector<IcebergNamespace> IcebergCommitPlan::DroppedNamespaces() const {
 	return Namespaces(dropped_namespaces);
 }
 
+void IcebergCommitPlan::CheckNamespaceCreate(idx_t index, bool already_exists) const {
+	if (already_exists) {
+		transaction.created_schemas.OnNamespaceExists(created_namespaces[index].schema_name);
+	}
+}
+
 void IcebergCommitPlan::OnNamespaceCreated(idx_t index, bool already_existed) {
 	auto &schema_name = created_namespaces[index].schema_name;
-	if (already_existed) {
-		transaction.created_schemas.OnNamespaceExists(schema_name);
-	}
+	CheckNamespaceCreate(index, already_existed);
 	auto entry = transaction.created_schemas.GetSharedEntry(schema_name);
 	if (!entry) {
 		throw InternalException("Created namespace '%s' is not part of the transaction", schema_name);

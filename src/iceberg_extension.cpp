@@ -1,4 +1,6 @@
 #include "iceberg_extension.hpp"
+#include "catalog/metastore/iceberg_metastore_backend.hpp"
+#include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
@@ -133,6 +135,15 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "structural Puffin footer verification. Set to false to require a valid Puffin footer; this rejects "
 	    "Delta deletion-vector files referenced by UniForm and legacy DuckDB bare-blob files.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_SKIP_PUFFIN_VERIFICATION), nullptr, SetScope::GLOBAL);
+	config.AddExtensionOption(IcebergClientCommitVerifier::SETTING_NAME,
+	                          "DEBUG SETTING: also apply every table commit sent to a REST catalog client-side, and "
+	                          "verify that the result matches the table metadata the catalog produced",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	config.AddExtensionOption(
+	    IcebergMetastoreBackend::FAULT_SETTING,
+	    "DEBUG SETTING: in metastore catalogs (e.g. SQL), fail after a successful change with a "
+	    "lost response ('lose_response'), and also fail checking what was applied ('unreachable')",
+	    LogicalType::VARCHAR, Value());
 	config.AddExtensionOption("iceberg_test_force_token_expiry",
 	                          "DEBUG SETTING: force OAuth2 token expiry for testing automatic refresh",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
@@ -184,7 +195,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    ENABLE_MULTI_FILE_SCAN_TASKS_CONFIG_VARIABLE,
-	    "Execute eligible delete-free iceberg_scan_tasks descriptor lists through one Parquet multi-file scan.",
+	    "Execute eligible iceberg_scan_tasks descriptor lists through one Parquet multi-file scan.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    ENABLE_SCAN_SERIALIZATION_CONFIG_VARIABLE,
@@ -206,7 +217,6 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "DANGEROUS TESTING-ONLY SETTING: interpret a null Iceberg STRUCT default as an empty struct whose fields "
 	    "use their own defaults. The only non-null value accepted is '{}'.",
 	    LogicalType::VARCHAR, Value(LogicalType::VARCHAR), SetUnsafeStructNullDefaultInterpretation, SetScope::GLOBAL);
-#ifdef ICEBERG_ENABLE_EQUALITY_DELETE_WRITES
 	config.AddExtensionOption(
 	    ENABLE_EQUALITY_DELETES_CONFIG_VARIABLE,
 	    "DANGEROUS TESTING-ONLY SETTING: when enabled, a DELETE on a v2 or v3 Iceberg table whose WHERE clause is a "
@@ -214,7 +224,6 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "conjunction of equality predicates writes an Iceberg equality-delete file. Used to exercise the "
 	    "equality-delete read path.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
-#endif
 
 	// Iceberg Types
 	IcebergFixedType::Register(loader);

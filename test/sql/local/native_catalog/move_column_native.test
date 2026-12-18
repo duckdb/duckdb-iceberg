@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/move_column_native.test
-# description: iceberg_move_column refuses geography fields like ALTER TABLE does, and keeps identifier-field-ids
+# description: iceberg_move_column keeps identifier-field-ids
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -8,99 +8,7 @@ include test/sql/init_requires
 
 require json
 
-# DuckDB can't create geography fields, so create the table with geometry and switch the fields to geography
-# through REST, as geography_column.test does.
-statement ok
-CREATE TABLE my_datalake.default.move_geography (
-	id BIGINT,
-	g GEOMETRY('OGC:CRS84'),
-	s STRUCT(a INTEGER, g GEOMETRY('OGC:CRS84')),
-	note VARCHAR
-) WITH ('format-version' = '3');
-
-statement ok
-SET VARIABLE table_metadata = (
-	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/move_geography', NULL)
-);
-
-query I
-SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/move_geography',
-	'{"requirements":[],"updates":[
-		{"action":"add-schema","schema":' ||
-			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
-				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
-				'"schema-id":0', '"schema-id":1') || '},
-		{"action":"set-current-schema","schema-id":1}]}');
-----
-200
-
-query II
-SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.move_geography);
-----
-id	BIGINT
-g	geography(OGC:CRS84, spherical)
-s	STRUCT(a INTEGER, g geography(OGC:CRS84, spherical))
-note	VARCHAR
-
-# A geography field, or a column that holds one, can't be moved: the error of ALTER TABLE (geography_column.test)
-statement error
-CALL iceberg_move_column('my_datalake.default.move_geography', 'g', first => true);
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-CALL iceberg_move_column('my_datalake.default.move_geography', 'g', after => 'note');
-----
-Not implemented Error: Altering geography column "g" is not supported
-
-statement error
-CALL iceberg_move_column('my_datalake.default.move_geography', 's.g', first => true);
-----
-Not implemented Error: Altering geography column "s.g" is not supported
-
-statement error
-CALL iceberg_move_column('my_datalake.default.move_geography', 's', first => true);
-----
-Not implemented Error: Altering geography column "s" is not supported
-
-query II
-SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.move_geography);
-----
-id	BIGINT
-g	geography(OGC:CRS84, spherical)
-s	STRUCT(a INTEGER, g geography(OGC:CRS84, spherical))
-note	VARCHAR
-
-# The other columns of the table move, also next to a geography field
-statement ok
-CALL iceberg_move_column('my_datalake.default.move_geography', 'note', after => 'id');
-
-statement ok
-CALL iceberg_move_column('my_datalake.default.move_geography', 's.a', after => 's.g');
-
-query II
-SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.move_geography);
-----
-id	BIGINT
-note	VARCHAR
-g	geography(OGC:CRS84, spherical)
-s	STRUCT(g geography(OGC:CRS84, spherical), a INTEGER)
-
-# and the geography types reach the catalog as it sent them
-query IIII
-SELECT
-	json_extract_string(body, '$.metadata.schemas[-1].fields[1].name'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[3].type.fields[0].type'),
-	json_extract_string(body, '$.metadata.schemas[-1].fields[3].type.fields[1].name')
-FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/move_geography', NULL);
-----
-note	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	a
-
-statement ok
-DROP TABLE my_datalake.default.move_geography;
-
-# DuckDB can't declare identifier fields either: add them to the schema through REST
+# DuckDB can't declare identifier fields: add them to the schema through REST
 statement ok
 CREATE TABLE my_datalake.default.move_identifier (id BIGINT NOT NULL, data VARCHAR, extra INTEGER);
 

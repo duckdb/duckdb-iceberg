@@ -636,7 +636,7 @@ static string WriteImportedHistory(ClientContext &context, ConversionTable &tabl
 			metrics[change.first] = to_string(change.second);
 		}
 		snapshot.metrics = IcebergSnapshotMetrics(metrics);
-		auto serialized = snapshot.ToRESTObject();
+		auto serialized = snapshot.ToRESTObject(metadata);
 		serialized.summary.additional_properties["ducklake.snapshot-id"] = to_string(state.source_id);
 		serialized.summary.additional_properties["ducklake.timestamp-us"] = to_string(state.timestamp.value);
 		serialized.summary.additional_properties["ducklake.table-uuid"] = table.source_uuid;
@@ -660,8 +660,9 @@ void WriteIceberg(ClientContext &context, Connection &connection, const Conversi
                   const ConversionPlan &plan) {
 	auto &tables = plan.tables;
 	auto &base = Catalog::GetCatalog(context, Identifier(options.destination));
-	if (base.GetCatalogType() != "iceberg") {
-		throw InvalidInputException("Destination must be an attached Iceberg REST catalog");
+	if (base.GetCatalogType() != "iceberg" ||
+	    base.Cast<IcebergCatalog>().GetBackend().GetBackendType() != IcebergBackendType::REST) {
+		throw InvalidInputException("ducklake_to_iceberg requires an Iceberg REST catalog as its destination");
 	}
 	auto &catalog = base.Cast<IcebergCatalog>();
 	auto &backend = IcebergRestBackend::Get(catalog);

@@ -68,7 +68,7 @@ SELECT count(*) FROM iceberg_scan('{TEST_DIR}/valid_metadata.json');
 ----
 0
 
-# A CRS-only geography keeps the supplied CRS and defaults the algorithm.
+# A CRS-only geography keeps the supplied CRS and defaults the algorithm to spherical, so it's a DuckDB GEOGRAPHY
 foreach crs OGC:CRS84 srid:4326
 
 statement ok
@@ -76,7 +76,7 @@ COPY (SELECT json_merge_patch(metadata_with_field(metadata_field('geography( {cr
 TO '{TEST_DIR}/geography_metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 query I
-SELECT type = 'geography({crs}, spherical)' FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
+SELECT type = 'GEOGRAPHY(''{crs}'')' FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
 ----
 true
 

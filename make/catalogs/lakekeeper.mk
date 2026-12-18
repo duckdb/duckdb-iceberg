@@ -44,6 +44,7 @@ lakekeeper: lakekeeper-clone
 	@echo "Bootstrapping Lakekeeper..."
 	cd "$(LAKEKEEPER_COMPOSE_DIR)" && \
 	docker compose run --rm --no-deps \
+		-e 'PYSPARK_SUBMIT_ARGS=--repositories $(shell cat "$(PROJ_DIR)scripts/data_generators/maven-central-mirror.txt") pyspark-shell' \
 		-e SPARK_LOCAL_DIRS='$(LAKEKEEPER_SPARK_LOCAL_DIR)' \
 		jupyter bash -lc '\
 			rm -rf "$$SPARK_LOCAL_DIRS" /tmp/blockmgr-* /tmp/spark-* && \

@@ -1,0 +1,45 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_create_table_in_concurrently_dropped_namespace.test
+# description: A table create fails to commit when a concurrent transaction dropped its namespace, and publishes nothing
+# group: [transactions]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.dropped_under_create;
+
+statement ok
+CREATE SCHEMA my_datalake.dropped_under_create;
+
+statement ok creator
+BEGIN;
+
+statement ok creator
+CREATE TABLE my_datalake.dropped_under_create.t AS SELECT 1 AS i;
+
+statement ok dropper
+DROP SCHEMA my_datalake.dropped_under_create;
+
+# Catalogs word it differently, some naming the namespace ("Namespace <name> does not exist")
+statement error creator
+COMMIT;
+----
+<REGEX>:.*Namespace (dropped_under_create )?does not exist.*
+
+# Neither the table nor the namespace was published
+statement error
+CREATE TABLE my_datalake.dropped_under_create.t2 AS SELECT 1 AS i;
+----
+does not exist
+
+statement ok
+CREATE SCHEMA my_datalake.dropped_under_create;
+
+query I
+SELECT count(*) FROM (SHOW ALL TABLES) WHERE database = 'my_datalake' AND schema = 'dropped_under_create';
+----
+0
+
+statement ok
+DROP SCHEMA my_datalake.dropped_under_create;

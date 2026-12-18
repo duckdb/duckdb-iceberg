@@ -6,6 +6,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
+#include "catalog/rest/api/iceberg_type.hpp"
 #include "iceberg_logging.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "storage/statistics/iceberg_variant_statistics.hpp"
@@ -313,7 +314,7 @@ IcebergMetricsMatch IcebergFilePruner::MatchColumnMetrics(const IcebergFileMetri
 			                                                           column.type);
 		}
 
-		if (column.type.id() == LogicalTypeId::GEOMETRY && !stats.geometry_stats) {
+		if (IcebergTypeHelper::IsSpatial(column.type) && !stats.geometry_stats) {
 			// A missing bbox is unknown, but the null counts can still prove that no geometry matches.
 			stats.geometry_stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(column.type));
 		}
@@ -623,10 +624,13 @@ bool IcebergFilePruner::DeleteFileMatchesDataFile(const IcebergDataFile &delete_
 		throw InvalidInputException("Delete manifest references partition_spec_id %d which doesn't exist",
 		                            delete_spec_id);
 	}
+	const bool unpartitioned_delete = partition_spec_it->second.IsUnpartitioned();
 	//! Equality deletes of an unpartitioned spec apply to every partition
-	const bool global_delete = partition_spec_it->second.IsUnpartitioned() &&
-	                           delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
-	if (!global_delete) {
+	const bool global_delete =
+	    unpartitioned_delete && delete_file.content == IcebergManifestEntryContentType::EQUALITY_DELETES;
+	//! A V4 entry has no spec ID when its file is unpartitioned, so it has the partition of an unpartitioned delete
+	const bool both_unpartitioned = unpartitioned_delete && data_spec_id == IcebergPartitionSpec::NO_SPEC_ID;
+	if (!global_delete && !both_unpartitioned) {
 		if (delete_spec_id != data_spec_id) {
 			return false;
 		}

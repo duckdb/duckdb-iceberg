@@ -241,7 +241,10 @@ optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifest
 	ParquetManifestReader reader(write.context, OpenFileInfo(path), &columns);
 	ParquetManifestWriteOptions options;
 	options.write_deletion_vectors = true;
-	ParquetManifestWriteSchema schema(write.context, write.metadata, reader.header.schema_id, columns, options);
+	// The source leaf's schema must still exist, as it must for a scan. The replacement is a new manifest, so it is
+	// written with the current schema, like the root that refers to it.
+	write.metadata.GetSchemaFromId(reader.header.schema_id);
+	ParquetManifestWriteSchema schema(write.context, write.metadata, write.schema.schema_id, columns, options);
 	LeafReplacements replacements(write, schema, ref);
 	vector<IcebergTrackedDataFile> entries;
 	idx_t position = 0;

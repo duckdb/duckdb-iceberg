@@ -74,6 +74,7 @@ public:
 
 public:
 	void Initialize(bool load_builtin) override;
+	void OnDetach(ClientContext &context) override;
 	string GetCatalogType() override {
 		return "iceberg";
 	}
@@ -102,6 +103,7 @@ public:
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op) override;
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                             PhysicalOperator &plan) override;
+	static idx_t CountUpdateDeleteActions(const LogicalMergeInto &op);
 	PhysicalOperator &PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
 	                                PhysicalOperator &plan) override;
 	unique_ptr<LogicalOperator> BindCreateIndex(Binder &binder, CreateStatement &stmt, TableCatalogEntry &table,

@@ -50,6 +50,7 @@ public:
 	Value GetInitialDefault() const;
 
 private:
+	static LogicalType ParseGeographyType(const string &type_str);
 	Value GetWriteDefault() const;
 	//! The write defaults of a STRUCT: `struct_default` is used when the STRUCT is missing, `field_defaults` when a
 	//! supplied STRUCT is missing some of its fields. Internal only, never written to Iceberg metadata.

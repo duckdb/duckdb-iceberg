@@ -1,10 +1,14 @@
 #include "iceberg_attach.hpp"
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/common/types/value.hpp"
 
+#include "catalog/metastore/sql/iceberg_sql_metastore.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
+#include "iceberg_logging.hpp"
 
 namespace duckdb {
 
@@ -82,33 +86,67 @@ void IcebergAttachInput::VerifyDefaultSchemaPolicy() const {
 	}
 }
 
-unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
-                                          AttachedDatabase &db, const string &name, AttachInfo &info,
-                                          AttachOptions &options) {
-	IcebergAttachInput input(context, db, name, info, options);
-	input.client_options = NormalizeIcebergAttachOptions(info.options);
+namespace {
+
+using IcebergBackendFactory = unique_ptr<IcebergCatalogBackend> (*)(IcebergAttachInput &input);
+
+//! A value of the CATALOG_TYPE option, and the backend it attaches
+struct IcebergCatalogTypeEntry {
+	const char *name;
+	IcebergBackendFactory create;
+};
+
+unique_ptr<IcebergCatalogBackend> CreateRestBackend(IcebergAttachInput &input) {
 	auto backend = make_uniq<IcebergRestBackend>(Identifier(input.name));
 	backend->Attach(input);
-	auto catalog =
-	    make_uniq<IcebergCatalog>(db, options.access_mode, input.attach_options, info.path, std::move(backend));
-	catalog->SetAttachOptions(options.options);
+	return std::move(backend);
+}
 
+const IcebergCatalogTypeEntry CATALOG_TYPES[] = {{"rest", CreateRestBackend},
+                                                 {"sql", IcebergSqlMetastore::CreateBackend},
+                                                 {"jdbc", IcebergSqlMetastore::CreateBackend}};
+
+//! Takes the CATALOG_TYPE option out of the ATTACH options, and returns the backend factory it selects (REST by
+//! default)
+IcebergBackendFactory TakeBackendFactory(unordered_map<string, Value> &client_options) {
+	auto entry = client_options.find("catalog_type");
+	if (entry == client_options.end()) {
+		return CreateRestBackend;
+	}
+	auto catalog_type = StringUtil::Lower(entry->second.ToString());
+	client_options.erase(entry);
+	for (auto &type : CATALOG_TYPES) {
+		if (catalog_type == type.name) {
+			return type.create;
+		}
+	}
+	auto accepted =
+	    StringUtil::Join(CATALOG_TYPES, ", ", [](const IcebergCatalogTypeEntry &type) { return type.name; });
+	throw InvalidConfigurationException("Unrecognized 'catalog_type' (%s), accepted options are: %s", catalog_type,
+	                                    accepted);
+}
+
+} // namespace
+
+//! Sets the catalog's default schema, and checks that it exists (or creates it) as DEFAULT_SCHEMA_POLICY says
+static void SetDefaultSchema(ClientContext &context, IcebergCatalog &catalog, IcebergAttachInput &input,
+                             AttachOptions &options) {
 	auto default_schema = input.default_schema;
 	if (default_schema) {
-		default_schema = Identifier(catalog->FoldIdentifier(default_schema->GetIdentifierName()));
+		default_schema = Identifier(catalog.FoldIdentifier(default_schema->GetIdentifierName()));
 	}
-	catalog->default_schema = default_schema;
+	catalog.default_schema = default_schema;
 	auto policy = input.attach_options.default_schema_policy;
 	if (!default_schema) {
-		return std::move(catalog);
+		return;
 	}
 	auto &schema_name = default_schema->GetIdentifierName();
-	auto &catalog_backend = catalog->GetBackend();
+	auto &catalog_backend = catalog.GetBackend();
 	auto ns = catalog_backend.ParseNamespace(schema_name);
 	switch (policy) {
 	case IcebergDefaultSchemaPolicy::UNENFORCED:
 		// no round trip here: IcebergSchemaSet verifies the default schema on its first lookup
-		return std::move(catalog);
+		return;
 	case IcebergDefaultSchemaPolicy::THROW:
 		if (!catalog_backend.NamespaceExists(context, ns)) {
 			throw InvalidConfigurationException(
@@ -116,11 +154,11 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 			    "DEFAULT_SCHEMA_POLICY 'create' to create it",
 			    schema_name);
 		}
-		return std::move(catalog);
+		return;
 	case IcebergDefaultSchemaPolicy::CREATE: {
 		// check before creating: a create of an existing namespace costs a 409 plus a re-check
 		if (catalog_backend.NamespaceExists(context, ns)) {
-			return std::move(catalog);
+			return;
 		}
 		if (options.access_mode == AccessMode::READ_ONLY) {
 			throw InvalidConfigurationException("default_schema '%s' does not exist, and DEFAULT_SCHEMA_POLICY "
@@ -128,10 +166,33 @@ unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> sto
 			                                    schema_name);
 		}
 		catalog_backend.CreateNamespace(context, ns);
-		return std::move(catalog);
+		return;
 	}
 	}
 	throw InternalException("Unknown IcebergDefaultSchemaPolicy");
+}
+
+unique_ptr<Catalog> IcebergAttach::Attach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
+                                          AttachedDatabase &db, const string &name, AttachInfo &info,
+                                          AttachOptions &options) {
+	IcebergAttachInput input(context, db, name, info, options);
+	input.client_options = NormalizeIcebergAttachOptions(info.options);
+	auto create_backend = TakeBackendFactory(input.client_options);
+	auto backend = create_backend(input);
+	auto catalog =
+	    make_uniq<IcebergCatalog>(db, options.access_mode, input.attach_options, info.path, std::move(backend));
+	catalog->SetAttachOptions(options.options);
+	try {
+		SetDefaultSchema(context, *catalog, input, options);
+	} catch (std::exception &ex) {
+		// The attach fails: release what the backend acquired (e.g. the database a SQL catalog is stored in)
+		ErrorData error(ex);
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg %s '%s' could not be attached, releasing its resources: %s",
+		           catalog->GetBackend().Name(), name, error.RawMessage());
+		catalog->OnDetach(context);
+		throw;
+	}
+	return std::move(catalog);
 }
 
 } // namespace duckdb

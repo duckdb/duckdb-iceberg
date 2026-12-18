@@ -109,6 +109,10 @@ public:
 	void ValidateCommit(optional<IcebergCatalogChange> addition = nullopt) const;
 	case_insensitive_map_t<string> &GetSchemaProperties(ClientContext &context, const IcebergSchemaEntry &schema);
 	SchemaPropertyUpdates &GetOrCreateSchemaPropertyUpdates(const vector<string> &namespace_items);
+	//! The namespace was dropped: discards its loaded properties and the edits the transaction made to them
+	void DiscardSchemaProperties(const vector<string> &namespace_items);
+	//! The namespace was dropped and is created again: it starts with the properties of a new namespace
+	void ResetSchemaProperties(const vector<string> &namespace_items, case_insensitive_map_t<string> properties);
 	//! Register a table the backend published at statement time, which exists ahead of the commit.
 	void TableCreatedInCatalog(IcebergEntryId id, shared_ptr<const IcebergLoadedTable> created);
 

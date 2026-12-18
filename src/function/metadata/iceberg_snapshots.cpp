@@ -38,52 +38,31 @@ static Value SummaryValue(const case_insensitive_map_t<string> &summary) {
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(keys), std::move(values));
 }
 
-struct IcebergSnaphotsBindData : public TableFunctionData {
-	IcebergSnaphotsBindData() {};
+struct IcebergSnapshotsBindData : public TableFunctionData {
+	string table_location;
 	shared_ptr<const IcebergTableMetadata> metadata;
 };
 
 struct IcebergSnapshotGlobalTableFunctionState : public GlobalTableFunctionState {
 public:
 	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
-		auto &bind_data = input.bind_data->Cast<IcebergSnaphotsBindData>();
+		auto &bind_data = input.bind_data->Cast<IcebergSnapshotsBindData>();
 		auto global_state = make_uniq<IcebergSnapshotGlobalTableFunctionState>();
 
-		global_state->metadata = bind_data.metadata;
-
-		auto &info = global_state->metadata;
-		global_state->snapshot_it = info->snapshots.begin();
+		global_state->snapshot_it = bind_data.metadata->snapshots.begin();
 		return std::move(global_state);
 	}
 
-	shared_ptr<const IcebergTableMetadata> metadata;
 	unordered_map<int64_t, IcebergSnapshot>::const_iterator snapshot_it;
 };
 
 static unique_ptr<FunctionData> IcebergSnapshotsBind(ClientContext &context, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto bind_data = make_uniq<IcebergSnaphotsBindData>();
-	IcebergOptions options;
-	for (auto &kv : input.named_parameters) {
-		auto loption = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (loption == "metadata_compression_codec") {
-			options.metadata_compression_codec = StringValue::Get(kv.second);
-		} else if (loption == "version") {
-			options.table_version = StringValue::Get(kv.second.DefaultCastAs(LogicalType::VARCHAR));
-			options.version_explicitly_set = true;
-		} else if (loption == "version_name_format") {
-			auto value = StringValue::Get(kv.second);
-			auto string_substitutions = IcebergUtils::CountOccurrences(value, "%s");
-			if (string_substitutions != 2) {
-				throw InvalidInputException(
-				    "'version_name_format' has to contain two occurrences of '%%s' in it, found %d",
-				    string_substitutions);
-			}
-			options.version_name_format = value;
-		}
-	}
-	auto input_string = input.inputs[0].ToString();
-	bind_data->metadata = std::move(IcebergUtils::ResolveTableMetadata(context, input_string, options).metadata);
+	auto bind_data = make_uniq<IcebergSnapshotsBindData>();
+	IcebergOptions options(input.named_parameters);
+	auto resolved = IcebergUtils::ResolveTableMetadata(context, input.inputs[0].ToString(), options);
+	bind_data->metadata = std::move(resolved.metadata);
+	bind_data->table_location = std::move(resolved.table_location);
 
 	names.emplace_back("sequence_number");
 	return_types.emplace_back(LogicalType::UBIGINT);
@@ -106,6 +85,21 @@ static unique_ptr<FunctionData> IcebergSnapshotsBind(ClientContext &context, Tab
 	names.emplace_back("summary");
 	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 
+	names.emplace_back("root_manifest");
+	return_types.emplace_back(LogicalType::VARCHAR);
+
+	names.emplace_back("root_size_in_bytes");
+	return_types.emplace_back(LogicalType::BIGINT);
+
+	names.emplace_back("schema_id");
+	return_types.emplace_back(LogicalType::INTEGER);
+
+	names.emplace_back("first_row_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+
+	names.emplace_back("added_rows");
+	return_types.emplace_back(LogicalType::BIGINT);
+
 	return std::move(bind_data);
 }
 
@@ -114,7 +108,8 @@ static void IcebergSnapshotsFunction(ClientContext &context, TableFunctionInput 
 	auto &global_state = data.global_state->Cast<IcebergSnapshotGlobalTableFunctionState>();
 	idx_t i = 0;
 	auto &it = global_state.snapshot_it;
-	auto end = global_state.metadata->snapshots.end();
+	auto &bind_data = data.bind_data->Cast<IcebergSnapshotsBindData>();
+	auto end = bind_data.metadata->snapshots.end();
 	for (; it != end; it++) {
 		if (i >= STANDARD_VECTOR_SIZE) {
 			break;
@@ -143,6 +138,15 @@ static void IcebergSnapshotsFunction(ClientContext &context, TableFunctionInput 
 		FlatVector::GetDataMutable<string_t>(output.data[5])[i] =
 		    StringVector::AddString(output.data[5], operation_str);
 		output.data[6].SetValue(i, SummaryValue(snapshot.summary));
+		auto &root = snapshot.root_manifest;
+		output.SetValue(
+		    7, i,
+		    root ? Value(IcebergUtils::ResolveTableRelativeLocation(bind_data.table_location, root->location))
+		         : Value());
+		output.SetValue(8, i, root && root->size_in_bytes ? Value::BIGINT(*root->size_in_bytes) : Value());
+		output.SetValue(9, i, snapshot.HasSchemaId() ? Value::INTEGER(snapshot.GetSchemaId()) : Value());
+		output.SetValue(10, i, snapshot.first_row_id ? Value::BIGINT(*snapshot.first_row_id) : Value());
+		output.SetValue(11, i, snapshot.added_rows ? Value::BIGINT(*snapshot.added_rows) : Value());
 		i++;
 	}
 	output.SetChildCardinality(i);
@@ -154,7 +158,8 @@ TableFunctionSet IcebergFunctions::GetIcebergSnapshotsFunction() {
 	                             IcebergSnapshotsFunction, IcebergSnapshotsBind,
 	                             IcebergSnapshotGlobalTableFunctionState::Init);
 	table_function.GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("metadata_compression_codec", LogicalType::VARCHAR)
+		options.Add("allow_moved_paths", LogicalType::BOOLEAN)
+		    .Add("metadata_compression_codec", LogicalType::VARCHAR)
 		    .Add("version", LogicalType::ANY)
 		    .Add("version_name_format", LogicalType::VARCHAR);
 	});

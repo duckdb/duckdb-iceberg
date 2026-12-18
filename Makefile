@@ -25,10 +25,6 @@ unexport DUCKDB_VERSION
 endif
 endif
 
-ifeq (${EQUALITY_DELETE_WRITES_ENABLED}, 1)
-	EXT_FLAGS:=${EXT_FLAGS} -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
-endif
-
 # CI runs slow tests in the dedicated catalog workflows.
 ifeq ($(GITHUB_ACTIONS),true)
 T ?= '"test/*"~"*.test_slow"'
@@ -44,6 +40,7 @@ include make/catalogs/lakekeeper.mk
 include make/catalogs/nessie.mk
 include make/catalogs/polaris.mk
 include make/catalogs/mock.mk
+include make/catalogs/sql.mk
 
 # The shared CI workflow calls these standard targets. Finish the native catalog
 # suite before the delegated test recipe, keeping its config scoped to that suite.

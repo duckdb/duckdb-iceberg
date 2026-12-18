@@ -13,7 +13,8 @@ an error; the converter does not silently omit the affected table or its history
 ## Setup and calls
 
 Load both extensions and attach the source and destination catalogs. The examples
-below assume `ice` is an attached Iceberg REST catalog.
+below assume `ice` is an attached Iceberg REST catalog. An Iceberg SQL catalog
+can also serve as the source of `iceberg_to_ducklake`.
 
 ```sql
 LOAD iceberg;
