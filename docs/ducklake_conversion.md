@@ -84,9 +84,10 @@ matching `1.1-dev1` layout. Required metadata columns and types are checked befo
 Other versions or changed layouts require a converter update.
 
 This revision already handles Parquet VARIANT group statistics. The build
-backports the upstream position-delete writer fix so new Parquet files use the
-reserved Iceberg field IDs. Older files with incorrect IDs require a rewrite.
-[DuckLake writer fix](https://github.com/duckdb/ducklake/pull/1820)
+backports two upstream writer fixes. New position-delete files use the reserved
+Iceberg field IDs, and inserts after `RESET PARTITIONED BY` use the
+unpartitioned writer. Older delete files with incorrect IDs require a rewrite.
+[Position-delete fix](https://github.com/duckdb/ducklake/pull/1820) · [Partition reset fix](https://github.com/duckdb/ducklake/pull/1881)
 
 Conversion does not upgrade metadata. Migrate an older DuckLake separately using
 DuckLake's supported migration procedure before converting it.

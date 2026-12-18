@@ -1,4 +1,4 @@
-# Apply the position-delete backport to a build copy. Extension sync checks the
+# Apply the upstream writer backports to a build copy. Extension sync checks the
 # fetched checkout against GIT_TAG.
 set(ICEBERG_DUCKLAKE_BUILD_SOURCE "${CMAKE_BINARY_DIR}/ducklake-compat")
 if (NOT "${DUCKDB_EXTENSION_DUCKLAKE_PATH}" STREQUAL "${ICEBERG_DUCKLAKE_BUILD_SOURCE}")
