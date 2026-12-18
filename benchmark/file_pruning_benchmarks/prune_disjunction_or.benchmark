@@ -1,7 +1,0 @@
-# name: benchmark/file_pruning_benchmarks/prune_disjunction_or.benchmark
-# description: Scan 2 of 128 day-partitions selected by an OR of two ranges
-# group: [file_pruning_benchmarks]
-
-template benchmark/file_pruning_benchmarks/prune_disjunction.benchmark.in
-CASE=or
-PREDICATE=(event_date > DATE '2024-01-05' AND event_date < DATE '2024-01-07') OR event_date > DATE '2024-05-06'

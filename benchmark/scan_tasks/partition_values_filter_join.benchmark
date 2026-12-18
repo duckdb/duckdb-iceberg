@@ -1,6 +1,0 @@
-# name: benchmark/scan_tasks/partition_values_filter_join.benchmark
-# description: scan tasks of 256 partitions joined to 8 partition keys
-# group: [scan_tasks]
-
-template benchmark/scan_tasks/partition_values_filter.benchmark.in
-CASE=join
