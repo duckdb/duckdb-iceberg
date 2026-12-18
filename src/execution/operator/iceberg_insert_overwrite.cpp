@@ -1,6 +1,6 @@
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
-#include "catalog/rest/api/iceberg_add_snapshot.hpp"
+#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"

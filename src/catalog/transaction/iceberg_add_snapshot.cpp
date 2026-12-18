@@ -1,21 +1,18 @@
-#include "catalog/rest/api/iceberg_add_snapshot.hpp"
+#include "catalog/transaction/iceberg_add_snapshot.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "catalog/transaction/iceberg_commit_state.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
 
 namespace duckdb {
 
-IcebergAddSnapshot::IcebergAddSnapshot(const IcebergTable &table_info, IcebergSnapshotOperationType operation)
-    : IcebergTableUpdate(IcebergTableUpdateType::ADD_SNAPSHOT), operation(operation) {
-	//! FIXME: Do we also need to capture the current partition spec and sort order?
-	//! This is a bit of a code smell, the `IcebergTable` should instead be const
-	//! and all transactional changes should live in the IcebergTransactionData
-	schema_id = table_info.GetMetadata().GetCurrentSchemaId();
+IcebergAddSnapshot::IcebergAddSnapshot(int32_t schema_id, IcebergSnapshotOperationType operation)
+    : IcebergTableUpdate(TYPE), schema_id(schema_id), operation(operation) {
 }
 
 bool IcebergAddSnapshot::IsRetryable() const {
-	//! DELETE-retry safety is enforced in StageSingleTableCommit.
+	//! The commit plan checks the ancestry and isolation level for DELETE on retry.
 	return operation == IcebergSnapshotOperationType::APPEND || operation == IcebergSnapshotOperationType::DELETE;
 }
 
@@ -40,8 +37,19 @@ void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &conte
 	commit_state.AddWrittenSnapshot(std::move(written));
 }
 
-void IcebergAddSnapshot::AddPendingManifest(IcebergPendingManifest manifest) {
-	pending_manifests.push_back(std::move(manifest));
+void IcebergAddSnapshot::AddDataFiles(const IcebergTableMetadata &metadata, vector<IcebergManifestEntry> &&data_files) {
+	pending_manifests.emplace_back(
+	    IcebergManifestMetadata::FromTableMetadata(metadata, IcebergManifestContentType::DATA), std::move(data_files));
+}
+
+void IcebergAddSnapshot::AddDeleteFiles(const IcebergTableMetadata &metadata,
+                                        partitioned_manifest_entry_map_t &&delete_files) {
+	//! Each delete manifest uses the partition spec of its target files.
+	for (auto &entry : delete_files) {
+		auto manifest_metadata =
+		    IcebergManifestMetadata::FromTableMetadata(metadata, IcebergManifestContentType::DELETE, entry.first);
+		pending_manifests.emplace_back(std::move(manifest_metadata), std::move(entry.second));
+	}
 }
 
 void IcebergAddSnapshot::Merge(IcebergAddSnapshot &other) {
@@ -63,7 +71,7 @@ void IcebergAddSnapshot::Merge(IcebergAddSnapshot &other) {
 	}
 	updated_leaves.insert(other.updated_leaves.begin(), other.updated_leaves.end());
 	for (auto &manifest : other.pending_manifests) {
-		AddPendingManifest(std::move(manifest));
+		pending_manifests.push_back(std::move(manifest));
 	}
 }
 

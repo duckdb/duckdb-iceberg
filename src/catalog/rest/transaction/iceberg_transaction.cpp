@@ -8,7 +8,7 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/context.hpp"
 
-#include "catalog/rest/api/iceberg_add_snapshot.hpp"
+#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_table_prefetch.hpp"

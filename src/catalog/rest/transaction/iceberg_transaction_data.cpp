@@ -109,32 +109,6 @@ IcebergTransactionData::IcebergTransactionData(IcebergTransaction &transaction, 
 	}
 }
 
-int64_t IcebergTransactionData::GetCommitRetryCount() const {
-	static constexpr const int64_t DEFAULT_RETRY_COUNT = 4;
-	auto it = table_info.GetMetadata().table_properties.find("commit.retry.num-retries");
-	if (it == table_info.GetMetadata().table_properties.end()) {
-		return DEFAULT_RETRY_COUNT;
-	}
-	int64_t result;
-	try {
-		size_t processed = 0;
-		result = std::stoll(it->second, &processed);
-		if (processed != it->second.size()) {
-			throw InvalidInputException(
-			    "Invalid value '%s' for table property 'commit.retry.num-retries': expected an integer", it->second);
-		}
-	} catch (std::exception &) {
-		throw InvalidInputException(
-		    "Invalid value '%s' for table property 'commit.retry.num-retries': expected an integer", it->second);
-	}
-	if (result < 0) {
-		throw InvalidInputException(
-		    "Invalid value '%s' for table property 'commit.retry.num-retries': expected a non-negative integer",
-		    it->second);
-	}
-	return result;
-}
-
 bool IcebergTransactionData::HasUpdate(IcebergTableUpdateType type) const {
 	return HasTableUpdate(updates, type);
 }
@@ -202,7 +176,7 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 	}
 	//! A MERGE that only inserts commits a plain append, but its WHEN NOT MATCHED rows were chosen against the
 	//! snapshot it read. Re-applying them on top of a concurrent commit could insert rows that now match.
-	if (contains_merge) {
+	if (merge_query_id) {
 		return false;
 	}
 	//! Likewise the files an INSERT OVERWRITE replaced, also when it only removes them (a DELETE snapshot).
@@ -240,64 +214,6 @@ bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const 
 	return true;
 }
 
-void IcebergTransactionData::CacheExistingManifestList(
-    ClientContext &context, lock_guard<mutex> &guard, const IcebergTableMetadata &metadata,
-    optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
-	if (!alters.empty()) {
-		return;
-	}
-	base_snapshot_id = LoadExistingManifestList(context, metadata, existing_manifest_list, manifest_list);
-	scan_sequence_number = IcebergSnapshot::NextSequenceNumber(metadata.last_sequence_number);
-}
-
-void IcebergTransactionData::AddSnapshot(ClientContext &context, IcebergSnapshotOperationType operation,
-                                         vector<IcebergManifestEntry> &&data_files,
-                                         IcebergManifestDeletes &&altered_manifests, bool merge_action) {
-	//! Serialize snapshot operations so transaction scans retain their insertion order.
-	lock_guard<mutex> guard(lock);
-	VerifyNoSnapshotExpiration(updates, "Data changes");
-
-	auto &table_metadata = table_info.GetMetadata();
-	CacheExistingManifestList(context, guard, table_metadata);
-
-	IcebergManifestContentType manifest_content_type;
-	switch (operation) {
-	case IcebergSnapshotOperationType::APPEND:
-	case IcebergSnapshotOperationType::REPLACE:
-	case IcebergSnapshotOperationType::OVERWRITE:
-		//! This helper currently writes DATA manifest entries; REPLACE itself is not limited to data files.
-		manifest_content_type = IcebergManifestContentType::DATA;
-		break;
-	default:
-		throw NotImplementedException("Snapshot operation type %d does not write data manifests",
-		                              static_cast<uint8_t>(operation));
-	};
-
-	auto manifest_metadata = IcebergManifestMetadata::FromTableMetadata(table_metadata, manifest_content_type);
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
-	//! A REPLACE may only remove fully deleted input files, without adding any data files.
-	if (!data_files.empty()) {
-		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
-	}
-	// A MERGE can select unmatched rows from an empty V4 table whose schema changes before commit.
-	if (table_metadata.current_snapshot_id || (merge_action && table_metadata.iceberg_version >= 4)) {
-		TableAddAssertCurrentSchemaId();
-	}
-	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(altered_manifests), merge_action);
-}
-
-void IcebergTransactionData::AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot,
-                                                       partitioned_manifest_entry_map_t &&delete_files) {
-	auto &table_metadata = table_info.GetMetadata();
-	//! One manifest per partition spec: a manifest declares a single spec, and the entries it holds carry
-	//! partition values in that spec.
-	for (auto &entry : delete_files) {
-		auto manifest_metadata =
-		    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DELETE, entry.first);
-		add_snapshot.AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(entry.second)));
-	}
-}
-
 void IcebergTransactionData::VerifyCanAddSnapshot() const {
 	VerifyNoSnapshotExpiration(updates, "Data changes");
 	if (rolls_back) {
@@ -310,113 +226,125 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 	}
 }
 
-void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+void IcebergTransactionData::StageSnapshot(
+    ClientContext &context, IcebergSnapshotOperationType operation, IcebergManifestDeletes &&altered_manifests,
+    bool merge_action, const std::function<void(IcebergAddSnapshot &, const IcebergTableMetadata &)> &prepare,
+    optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
+	//! Action sinks from the same MERGE can finalize concurrently.
+	lock_guard<mutex> guard(lock);
 	VerifyCanAddSnapshot();
-	contains_merge |= merge_action;
-	// All action sinks share this execution's query ID; a later statement gets a different ID.
-	auto query_id = context.transaction.GetActiveQuery();
-	if (merge_action && merge_query_id && *merge_query_id == query_id) {
-		// Keeping one alter gives every action the same transaction-local sequence number.
-		auto &snapshot = alters[merge_alter_index].get();
-		snapshot.Merge(*add_snapshot);
-		// Invalidation versions must identify the shared snapshot that removes these files.
-		auto versioned_deletes = manifest_deletes.AtVersion(merge_alter_index);
-		if (versioned_deletes.Merge(std::move(altered_manifests))) {
-			snapshot.SetManifestDeletes(std::move(versioned_deletes));
-		}
-		return;
+	auto &metadata = table_info.GetMetadata();
+	if (alters.empty()) {
+		base_snapshot_id = LoadExistingManifestList(context, metadata, existing_manifest_list, manifest_list);
+		scan_sequence_number = IcebergSnapshot::NextSequenceNumber(metadata.last_sequence_number);
 	}
 
-	auto versioned_deletes = manifest_deletes.AtVersion(alters.size());
+	auto snapshot = make_uniq<IcebergAddSnapshot>(metadata.GetCurrentSchemaId(), operation);
+	prepare(*snapshot, metadata);
+	AddSnapshotUpdate(context, std::move(snapshot), std::move(altered_manifests), merge_action);
+}
+
+void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
+                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+	auto alter_index = alters.size();
+	auto query_id = context.transaction.GetActiveQuery();
+	if (merge_action && merge_query_id && *merge_query_id == query_id) {
+		//! All actions of this MERGE share its transaction-local sequence number.
+		alter_index = merge_alter_index;
+		alters[alter_index].get().Merge(*add_snapshot);
+	} else {
+		//! updates owns DDL and DML in replay order. alters indexes just the data changes for scans.
+		auto &snapshot = *add_snapshot;
+		updates.push_back(std::move(add_snapshot));
+		alters.push_back(snapshot);
+		if (merge_action) {
+			merge_query_id = query_id;
+			merge_alter_index = alter_index;
+		}
+		has_pending_v3_snapshot |= table_info.GetMetadata().iceberg_version >= 3;
+	}
+
+	auto versioned_deletes = manifest_deletes.AtVersion(alter_index);
 	if (versioned_deletes.Merge(std::move(altered_manifests))) {
-		add_snapshot->SetManifestDeletes(std::move(versioned_deletes));
+		alters[alter_index].get().SetManifestDeletes(std::move(versioned_deletes));
 	}
-	if (merge_action) {
-		// The first action that writes files establishes the snapshot, regardless of finalization order.
-		merge_query_id = query_id;
-		merge_alter_index = alters.size();
+}
+
+void IcebergTransactionData::AddSnapshot(ClientContext &context, IcebergSnapshotOperationType operation,
+                                         vector<IcebergManifestEntry> &&data_files,
+                                         IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+	switch (operation) {
+	case IcebergSnapshotOperationType::APPEND:
+	case IcebergSnapshotOperationType::REPLACE:
+	case IcebergSnapshotOperationType::OVERWRITE:
+		break;
+	default:
+		throw NotImplementedException("Snapshot operation type %d does not write data manifests",
+		                              static_cast<uint8_t>(operation));
 	}
-	alters.push_back(*add_snapshot);
-	updates.push_back(std::move(add_snapshot));
-	has_pending_v3_snapshot |= table_info.GetMetadata().iceberg_version >= 3;
+
+	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
+		//! A REPLACE may only remove fully deleted files. A replacement CTAS can publish an empty append.
+		if (!data_files.empty()) {
+			snapshot.AddDataFiles(metadata, std::move(data_files));
+		}
+		//! A MERGE can select unmatched rows from an empty V4 table whose schema changes before commit.
+		if (metadata.current_snapshot_id || (merge_action && metadata.iceberg_version >= 4)) {
+			TableAddAssertCurrentSchemaId();
+		}
+	};
+	StageSnapshot(context, operation, std::move(altered_manifests), merge_action, prepare);
 }
 
 void IcebergTransactionData::AddDeleteSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
                                                IcebergManifestDeletes &&altered_manifests, bool merge_action,
                                                unordered_set<string> updated_leaves) {
-	//! Serialize snapshot operations so transaction scans retain their insertion order.
-	lock_guard<mutex> guard(lock);
-	VerifyNoSnapshotExpiration(updates, "Data changes");
-
-	auto &table_metadata = table_info.GetMetadata();
-	CacheExistingManifestList(context, guard, table_metadata);
-
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, IcebergSnapshotOperationType::DELETE);
-	add_snapshot->updated_leaves = std::move(updated_leaves);
-	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
-	// make sure we are still inserting into the current schema
-	if (table_metadata.current_snapshot_id) {
-		TableAddAssertCurrentSchemaId();
-	}
-	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(altered_manifests), merge_action);
+	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
+		snapshot.updated_leaves = std::move(updated_leaves);
+		snapshot.AddDeleteFiles(metadata, std::move(delete_files));
+		if (metadata.current_snapshot_id) {
+			TableAddAssertCurrentSchemaId();
+		}
+	};
+	StageSnapshot(context, IcebergSnapshotOperationType::DELETE, std::move(altered_manifests), merge_action, prepare);
 }
 
 void IcebergTransactionData::AddOverwriteSnapshot(ClientContext &context, vector<IcebergManifestEntry> &&data_files,
                                                   IcebergManifestDeletes &&replaced_files, bool replace_partitions,
                                                   optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
-	//! Serialize snapshot operations so transaction scans retain their insertion order.
-	lock_guard<mutex> guard(lock);
-	VerifyNoSnapshotExpiration(updates, "Data changes");
-
-	auto &table_metadata = table_info.GetMetadata();
-	CacheExistingManifestList(context, guard, table_metadata, manifest_list);
-
 	//! Without written rows the snapshot only removes files, which is a DELETE.
 	auto operation =
 	    data_files.empty() ? IcebergSnapshotOperationType::DELETE : IcebergSnapshotOperationType::OVERWRITE;
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
-	if (!data_files.empty()) {
-		auto manifest_metadata =
-		    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
-		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
-	}
-	// make sure we are still inserting into the current schema
-	if (table_metadata.current_snapshot_id) {
-		TableAddAssertCurrentSchemaId();
-	}
-	if (replace_partitions) {
-		//! The summary property with which Iceberg marks the snapshot of a ReplacePartitions operation
-		add_snapshot->SetSummaryProperty("replace-partitions", "true");
-	}
-	contains_overwrite = true;
-	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(replaced_files), false);
+	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
+		if (!data_files.empty()) {
+			snapshot.AddDataFiles(metadata, std::move(data_files));
+		}
+		if (metadata.current_snapshot_id) {
+			TableAddAssertCurrentSchemaId();
+		}
+		if (replace_partitions) {
+			snapshot.SetSummaryProperty("replace-partitions", "true");
+		}
+		contains_overwrite = true;
+	};
+	StageSnapshot(context, operation, std::move(replaced_files), false, prepare, manifest_list);
 }
 
 void IcebergTransactionData::AddUpdateSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
                                                vector<IcebergManifestEntry> &&data_files,
                                                IcebergManifestDeletes &&altered_manifests, bool merge_action,
                                                unordered_set<string> updated_leaves) {
-	//! Serialize snapshot operations so transaction scans retain their insertion order.
-	lock_guard<mutex> guard(lock);
-	VerifyNoSnapshotExpiration(updates, "Data changes");
-
-	auto &table_metadata = table_info.GetMetadata();
-
-	CacheExistingManifestList(context, guard, table_metadata);
-
-	auto data_manifest_metadata =
-	    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
-
-	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info);
-	if (table_metadata.iceberg_version >= 4) {
-		// A metadata-only schema change can leave the scanned snapshot current but invalidate the replacement rows.
-		TableAddAssertCurrentSchemaId();
-		add_snapshot->updated_leaves = std::move(updated_leaves);
-	}
-	AddPendingDeleteManifests(*add_snapshot, std::move(delete_files));
-	add_snapshot->AddPendingManifest(IcebergPendingManifest(data_manifest_metadata, std::move(data_files)));
-	AddSnapshotUpdate(context, std::move(add_snapshot), std::move(altered_manifests), merge_action);
+	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
+		if (metadata.iceberg_version >= 4) {
+			//! A schema change can leave the scanned snapshot current but invalidate the replacement rows.
+			TableAddAssertCurrentSchemaId();
+			snapshot.updated_leaves = std::move(updated_leaves);
+		}
+		snapshot.AddDeleteFiles(metadata, std::move(delete_files));
+		snapshot.AddDataFiles(metadata, std::move(data_files));
+	};
+	StageSnapshot(context, IcebergSnapshotOperationType::OVERWRITE, std::move(altered_manifests), merge_action,
+	              prepare);
 }
 
 void IcebergTransactionData::TableAddSchema(int32_t schema_id) {
