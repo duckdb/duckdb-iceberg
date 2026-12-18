@@ -618,6 +618,25 @@ TEST_CASE("Historical transaction metadata has its own owner outside the head ca
 	REQUIRE(current->cached_result->GetMetadata(*test.connection.context, table) == head);
 }
 
+TEST_CASE("A V4 metadata-log location is resolved against the table location", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &table = test.Table();
+	auto historical = table.GetMetadataOwner()->Copy();
+	historical.table_properties["owner-test"] = "historical";
+	const string relative = "metadata/historical.metadata.json";
+	historical.WriteMetadata(*test.connection.context, table.GetMetadata().GetLocation() + "/" + relative);
+
+	auto future_table = table.Copy();
+	auto &future = future_table.GetMetadataMutable();
+	auto start = IcebergUtils::GetTransactionStartTimeMS(*test.connection.context);
+	future.iceberg_version = 4;
+	future.last_updated_ms = timestamp_ms_t(start.value + 60000);
+	future.metadata_log.clear();
+	future.metadata_log.emplace_back(relative, timestamp_ms_t(start.value - 1));
+	auto reconstructed = future_table.Copy(*test.connection.context);
+	REQUIRE(reconstructed.GetMetadata().GetTableProperty("owner-test") == "historical");
+}
+
 TEST_CASE("LoadTable does not revalidate expired Azure vended credentials", "[iceberg_cache]") {
 	for (const string scheme : {"abfs", "abfss", "az"}) {
 		for (const bool scoped : {false, true}) {
