@@ -1,0 +1,50 @@
+# name: benchmark/performance/deletion_vectors_many_files.benchmark
+# description: Scan a v3 table of 256 data files, each with its own deletion vector, with 5 ms per file operation
+# group: [performance]
+
+name Deletion vectors - 256 data files
+group performance
+subgroup deletion_vectors
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# 256 identity partitions with one data file each. One merge-on-read DELETE gives every data file a deletion vector,
+# all in one Puffin file. The scan reads each vector by its offset and length; every extra read per vector (such as
+# the Puffin footer) adds a 5 ms wait, like a request to object storage.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.dv_many_files;
+CREATE TABLE my_datalake.default.dv_many_files (p INTEGER, id BIGINT)
+PARTITIONED BY (p) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+INSERT INTO my_datalake.default.dv_many_files SELECT i % 256, i FROM range(256000) t(i);
+DELETE FROM my_datalake.default.dv_many_files WHERE id % 97 = 7;
+
+run
+SET threads=8;
+SET debug_fs_delay_mean_ms=5;
+SET enable_external_file_cache=false;
+SELECT count(*), sum(id) FROM my_datalake.default.dv_many_files;
+
+cleanup
+SET debug_fs_delay_mean_ms=0;
+
+result II
+253360	32429955960
