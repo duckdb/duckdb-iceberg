@@ -1,0 +1,6 @@
+# name: benchmark/performance/deletion_vector_scan_t1.benchmark
+# description: scan of one data file with a deletion vector, 1 threads
+# group: [performance]
+
+template benchmark/performance/deletion_vector_scan.benchmark.in
+THREADS=1

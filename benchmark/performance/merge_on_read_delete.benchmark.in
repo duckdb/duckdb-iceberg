@@ -1,0 +1,21 @@
+# name: ${FILE_PATH}
+# description: Merge-on-read DELETE of ${LOCALITY} rows of a v${FORMAT_VERSION} table
+# group: [performance]
+
+name Merge-on-read DELETE - ${LOCALITY} - v${FORMAT_VERSION}
+group performance
+subgroup merge_on_read_delete
+
+include benchmark/performance/merge_on_read_load.benchmark.in
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+DELETE FROM my_datalake.default.${TABLE} WHERE ${PREDICATE};
+
+result_query III
+SELECT (SELECT * FROM __answer), count(*),
+    (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
+FROM my_datalake.default.${TABLE};
+----
+${EXPECTED}	${REMAINING}	${DELETE_FILES}

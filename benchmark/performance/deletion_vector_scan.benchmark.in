@@ -1,0 +1,47 @@
+# name: ${FILE_PATH}
+# description: Scan one data file of 16,000,000 rows whose deletion vector removes 1% of them, ${THREADS} threads
+# group: [performance]
+
+name Deletion vector scan - ${THREADS} threads
+group performance
+subgroup deletion_vectors
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# A v3 table with a single data file of 123 row groups: the load writes it with one thread. A merge-on-read DELETE of every 100th row
+# gives that file one deletion vector. Every thread that scans a row group of the file filters it with the same
+# vector, so the cost of the filter and any contention between the threads shows in the scan time.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.dv_scan_t${THREADS};
+CREATE TABLE my_datalake.default.dv_scan_t${THREADS} (id BIGINT, v BIGINT)
+WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read', 'write.parquet.row-group-size' = '131072');
+SET threads=1;
+INSERT INTO my_datalake.default.dv_scan_t${THREADS} SELECT i, i % 1000 FROM range(16000000) t(i);
+DELETE FROM my_datalake.default.dv_scan_t${THREADS} WHERE id % 100 = 0;
+
+run
+SET threads=${THREADS};
+SET enable_external_file_cache=false;
+SELECT count(*), sum(v) FROM my_datalake.default.dv_scan_t${THREADS};
+
+result II
+15840000	7920000000

@@ -1,0 +1,8 @@
+# name: benchmark/rewrite_data_files/select_by_deletes_none.benchmark
+# description: plan a rewrite of 256 data files with deletes, none of which reaches the threshold
+# group: [rewrite_data_files]
+
+template benchmark/rewrite_data_files/select_by_deletes.benchmark.in
+CASE=none
+RATIO=0.9
+REWRITTEN=0

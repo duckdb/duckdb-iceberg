@@ -1,0 +1,61 @@
+# name: ${FILE_PATH}
+# description: iceberg_rewrite_data_files over 256 data files with deletes, delete_ratio_threshold ${RATIO}
+# group: [rewrite_data_files]
+
+name Rewrite data files selected by their deletes - ${CASE}
+group rewrite_data_files
+subgroup select_by_deletes
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# 256 identity partitions with one data file of 4,000 rows each. One merge-on-read DELETE gives every file a position
+# delete file: files with p < 32 lose half of their rows, the others one row in ten. min_file_size_bytes => 0 keeps
+# the size rules from selecting a file, so only the delete counts do: with a ratio of 0.3 the 32 half-deleted files
+# are rewritten, with a ratio of 0.9 none is and the call only plans. After each run the table is rolled back to the
+# loaded snapshot.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.rewrite_select_${CASE};
+CREATE TABLE my_datalake.default.rewrite_select_${CASE} (p INTEGER, id BIGINT, payload VARCHAR)
+PARTITIONED BY (p) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+INSERT INTO my_datalake.default.rewrite_select_${CASE} SELECT i % 256, i, 'payload-' || i FROM range(1024000) t(i);
+DELETE FROM my_datalake.default.rewrite_select_${CASE} WHERE (p < 32 AND (id // 256) % 2 = 0) OR (p >= 32 AND (id // 256) % 10 = 1);
+DROP TABLE IF EXISTS my_datalake.default.rewrite_select_${CASE}_snapshot;
+CREATE TABLE my_datalake.default.rewrite_select_${CASE}_snapshot AS
+    SELECT snapshot_id::BIGINT snapshot_id
+    FROM iceberg_snapshots('my_datalake.default.rewrite_select_${CASE}')
+    ORDER BY sequence_number DESC
+    LIMIT 1;
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+SELECT * FROM iceberg_rewrite_data_files('my_datalake.default.rewrite_select_${CASE}',
+    min_file_size_bytes => 0, delete_ratio_threshold => ${RATIO});
+
+cleanup
+SET VARIABLE loaded_snapshot = (SELECT snapshot_id FROM my_datalake.default.rewrite_select_${CASE}_snapshot);
+SELECT * FROM iceberg_rollback_to_snapshot('my_datalake.default.rewrite_select_${CASE}', getvariable('loaded_snapshot'));
+
+result_query I
+SELECT (SELECT rewritten_data_files_count FROM __answer);
+----
+${REWRITTEN}
