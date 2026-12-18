@@ -7,21 +7,14 @@
 
 namespace duckdb {
 
-class IcebergSnapshotWriter;
-
 //! Metadata files have been written, but publication is still the caller's responsibility.
 struct IcebergWrittenSnapshot {
-	//! Consume the writer and persist its snapshot root file. Publication remains with the caller.
-	static IcebergWrittenSnapshot Create(IcebergSnapshotWriter writer);
-
 	IcebergSnapshot snapshot;
 	vector<IcebergManifestListEntry> manifests;
 };
 
 //! Assembles one snapshot in one commit attempt. Pending content remains reusable for retries.
 class IcebergSnapshotWriter {
-	friend struct IcebergWrittenSnapshot;
-
 public:
 	IcebergSnapshotWriter(ClientContext &context, const IcebergTableMetadata &table_metadata, int32_t schema_id,
 	                      IcebergSnapshotOperationType operation, sequence_number_t sequence_number,
@@ -40,6 +33,9 @@ public:
 	                                                  optional<int64_t> first_row_id);
 	void RemoveManifestEntry(const IcebergManifestEntry &entry);
 	void SetTotalFilesSize(int64_t total_files_size);
+	//! Write the snapshot's root manifest or manifest list and hand the result to the caller for publication.
+	IcebergWrittenSnapshot Finish() &&;
+
 	IcebergRowDelta row_delta;
 
 private:
