@@ -273,22 +273,25 @@ COPY (SELECT 1 AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number
 	content:134,file_path:100,file_format:101,partition:102,record_count:103,file_size_in_bytes:104,
 	equality_ids:{__duckdb_field_id:135,list:136}}});
 
+# A V4 writer omits the spec ID of an unpartitioned data file. The deletes of unpartitioned spec 0 still apply.
+foreach spec 0 NULL
+
 statement ok
-COPY (SELECT * REPLACE (CASE WHEN path='data-0.parquet' THEN dv END AS dv), 0 AS spec FROM dv_entries
+COPY (SELECT * REPLACE (CASE WHEN path='data-0.parquet' THEN dv END AS dv), {spec}::INT AS spec FROM dv_entries
 	UNION ALL BY NAME SELECT 4 AS kind, 'deletes.avro' AS path, 'avro' AS fmt, size::BIGINT AS bytes, 2::BIGINT AS rows,
 	{'state':1,'snap':2::BIGINT,'seq':2::BIGINT,'file_seq':2::BIGINT,'first_id':NULL::BIGINT} AS lineage, 0 AS spec,
 	{'v':0,'a':2,'e':0,'m':0,'d':0,'r':0,'ar':3::BIGINT,'er':0::BIGINT,'mr':0::BIGINT,'dr':0::BIGINT,'rr':0::BIGINT,'seq':2::BIGINT} AS child
-	FROM read_blob('{TEMP_DIR}/deletes.avro')) TO '{TEMP_DIR}/mixed-deletes.parquet'
+	FROM read_blob('{TEMP_DIR}/deletes.avro')) TO '{TEMP_DIR}/mixed-deletes-{spec}.parquet'
 	(FIELD_IDS struct_insert(getvariable('dv_root_ids'), spec := 141, child := {__duckdb_field_id:150,v:521,a:504,e:505,m:525,d:506,r:523,
 	ar:512,er:513,mr:526,dr:514,rr:524,seq:516}), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (SELECT json_merge_patch(metadata(struct_update(snapshot('mixed-deletes.parquet'), "snapshot-id":=2, "sequence-number":=2)),
-	'{"current-snapshot-id":2,"last-sequence-number":2}')) TO '{TEMP_DIR}/mixed-deletes.metadata.json'
+COPY (SELECT json_merge_patch(metadata(struct_update(snapshot('mixed-deletes-{spec}.parquet'), "snapshot-id":=2, "sequence-number":=2)),
+	'{"current-snapshot-id":2,"last-sequence-number":2}')) TO '{TEMP_DIR}/mixed-deletes-{spec}.metadata.json'
 	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 statement ok
-SET VARIABLE mixed = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/mixed-deletes.metadata.json') t);
+SET VARIABLE mixed = (SELECT list(t) FROM iceberg_scan_plan('{TEMP_DIR}/mixed-deletes-{spec}.metadata.json') t);
 
 query TT
 SELECT parse_filename(t.file_path), list_sort([parse_filename(d.file_path) FOR d IN t.delete_files])
@@ -298,7 +301,7 @@ data-0.parquet	[equality.parquet, vectors.puffin]
 data-1.parquet	[equality.parquet, positions.parquet]
 
 query I
-SELECT list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/mixed-deletes.metadata.json');
+SELECT list(id ORDER BY id) FROM iceberg_scan('{TEMP_DIR}/mixed-deletes-{spec}.metadata.json');
 ----
 [0, 11, 12]
 
@@ -306,6 +309,8 @@ query I
 SELECT list(id ORDER BY id) FROM iceberg_scan_tasks(getvariable('mixed'));
 ----
 [0, 11, 12]
+
+endloop
 
 # Corrupt ranges and bitmaps must fail when read. Encryption must fail before the plan can lose key metadata.
 foreach fault range footer bitmap encrypted
