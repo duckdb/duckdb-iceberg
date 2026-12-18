@@ -21,7 +21,6 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "re2/re2.h"
 #include "rest_catalog/objects/json_utils.hpp"
