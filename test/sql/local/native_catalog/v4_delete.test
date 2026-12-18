@@ -55,6 +55,11 @@ SELECT id, _row_id, _last_updated_sequence_number FROM my_datalake.default.del_{
 ----
 40	3	1
 
+query I observer
+SELECT list(id ORDER BY id) FROM my_datalake.default.del_{layout};
+----
+[10, 30, 40]
+
 statement ok
 COMMIT;
 
