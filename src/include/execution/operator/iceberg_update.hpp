@@ -8,26 +8,20 @@
 
 #pragma once
 
-#include "duckdb/execution/physical_operator.hpp"
-#include "duckdb/planner/operator/logical_delete.hpp"
-#include "duckdb/common/multi_file/multi_file_reader.hpp"
-
-#include "execution/operator/iceberg_insert.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "execution/operator/iceberg_delete_state.hpp"
 
 namespace duckdb {
 
+class IcebergInsertGlobalState;
+class LogicalUpdate;
+class PhysicalPlanGenerator;
+
 class IcebergUpdate : public PhysicalOperator {
 public:
-	IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table, PhysicalOperator &child,
-	              PhysicalOperator &delete_op, vector<unique_ptr<Expression>> expressions,
-	              vector<unique_ptr<Expression>> bound_defaults);
+	IcebergUpdate(PhysicalPlan &physical_plan, PhysicalOperator &child, IcebergDeleteAction deletes,
+	              vector<unique_ptr<Expression>> expressions, vector<unique_ptr<Expression>> bound_defaults);
 
-	//! The table to update
-	IcebergTableSchemaVersion &table;
-	//! The delete operator for deleting the old data
-	PhysicalOperator &delete_op;
+	IcebergDeleteAction deletes;
 	vector<unique_ptr<Expression>> expressions;
 
 public:
@@ -43,6 +37,8 @@ public:
 	                           GlobalOperatorState &gstate, OperatorState &state) const override;
 	OperatorFinalizeResultType FinalExecute(ExecutionContext &context, DataChunk &chunk, GlobalOperatorState &gstate,
 	                                        OperatorState &state) const override;
+
+	void Finish(Pipeline &pipeline, Event &event, IcebergInsertGlobalState &replacements, bool merge_action) const;
 
 	bool ParallelOperator() const override {
 		return true;

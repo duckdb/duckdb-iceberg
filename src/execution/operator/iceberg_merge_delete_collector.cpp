@@ -19,16 +19,7 @@ optional<IcebergPendingDeletes> IcebergMergeDeleteCollector::CompleteAction(idx_
 	if (completed_actions[action_index]) {
 		throw InternalException("MERGE delete action completed more than once");
 	}
-	for (auto &entry : deletes.rows_by_file) {
-		auto existing = pending_deletes.rows_by_file.find(entry.first);
-		if (existing == pending_deletes.rows_by_file.end()) {
-			pending_deletes.rows_by_file.emplace(entry.first, std::move(entry.second));
-		} else {
-			auto &positions = existing->second;
-			// Preserve duplicates for the writer's duplicate-target check.
-			positions.insert(positions.end(), entry.second.begin(), entry.second.end());
-		}
-	}
+	pending_deletes.Merge(std::move(deletes));
 	completed_actions[action_index] = true;
 	completed_count++;
 	if (completed_count != completed_actions.size()) {

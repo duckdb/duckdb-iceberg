@@ -43,7 +43,7 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
-#include "execution/operator/iceberg_delete.hpp"
+#include "execution/operator/iceberg_delete_state.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
 #include "core/deletes/iceberg_delete_data.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
@@ -497,7 +497,7 @@ PhysicalOperator &IcebergCopyOnWrite::PlanUpdate(ClientContext &context, Physica
 PhysicalOperator &IcebergCopyOnWrite::PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner,
                                                 LogicalMergeInto &op, PhysicalOperator &plan,
                                                 PhysicalOperator &merge_plan,
-                                                const vector<reference<IcebergDelete>> &delete_actions,
+                                                const vector<reference<IcebergDeleteAction>> &delete_actions,
                                                 IcebergTableSchemaVersion &table) {
 	op.table.Cast<IcebergTableSchemaVersion>().PrepareIcebergScanFromEntry(context);
 	//! The join ends with the target's row id columns, filename and file_row_number first

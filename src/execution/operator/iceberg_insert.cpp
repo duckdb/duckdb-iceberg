@@ -31,7 +31,7 @@
 #include "common/iceberg_constants.hpp"
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "execution/operator/iceberg_delete.hpp"
+#include "execution/operator/iceberg_update.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
@@ -140,7 +140,7 @@ void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
 
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
 	bool cleanup_enabled = false;
-	if (overwrite || update_delete_op) {
+	if (overwrite || update) {
 		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
 		cleanup_enabled = table_info.catalog.GetBackend().Capabilities().delete_written_files;
 	}
@@ -377,7 +377,7 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
-	if (overwrite || update_delete_op) {
+	if (overwrite || update) {
 		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
 		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
 		global_state.RecordProducedPaths(chunk);
@@ -406,28 +406,25 @@ SourceResultType IcebergInsert::GetDataInternal(ExecutionContext &context, DataC
 //===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
-void IcebergInsert::StageUpdate(ClientContext &context) const {
-	auto &state = sink_state->Cast<IcebergInsertGlobalState>();
-	auto written_files = GetInsertManifestEntries(state);
+void IcebergInsertGlobalState::StageUpdate(IcebergTableSchemaVersion &table, IcebergDeleteWriteResult deletes,
+                                           bool merge_action) {
+	auto written_files = IcebergInsert::GetInsertManifestEntries(*this);
 	if (written_files.empty()) {
 		return;
 	}
 	auto files = IcebergWrittenFiles::Collect(written_files);
-	auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
+	auto &table_info = table.table_info;
 	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
-	auto &delete_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
-	auto delete_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_state);
 	ApplyTableUpdate(
 	    context, table_info, transaction,
 	    [&](IcebergTable &tbl) {
 		    auto &data = tbl.GetOrCreateTransactionData(transaction);
-		    auto &deletes = delete_state.write_result;
-		    data.AddUpdateSnapshot(context, std::move(delete_entries), std::move(written_files),
+		    data.AddUpdateSnapshot(context, std::move(deletes.entries), std::move(written_files),
 		                           std::move(deletes.altered_manifests), merge_action,
 		                           std::move(deletes.updated_leaves));
 	    },
 	    MAX_ICEBERG_UPDATE_VERSION);
-	state.staged = true;
+	staged = true;
 	IcebergWrittenFiles::Record(
 	    context, table_info, merge_action ? IcebergWriteOperation::MERGE_UPDATE : IcebergWriteOperation::UPDATE, files);
 }
@@ -446,17 +443,8 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 			AddWrittenFiles(global_state, returned_chunk, effective_table);
 		}
 	}
-	if (update_delete_op) {
-		auto &delete_op = update_delete_op->Cast<IcebergDelete>();
-		auto &delete_state = delete_op.sink_state->Cast<IcebergDeleteGlobalState>();
-		if (merge_action) {
-			// Both MERGE modes stage replacement rows here. Merge-on-read also collects deletes across actions.
-			StageUpdate(context);
-			delete_op.ScheduleDeletes(pipeline, event, delete_state);
-		} else {
-			// COPY has returned its paths. A failed delete write can now clean up the unstaged replacement rows.
-			delete_op.ScheduleDeletes(pipeline, event, delete_state, this);
-		}
+	if (update) {
+		update->Finish(pipeline, event, global_state, merge_action);
 		return SinkFinalizeType::READY;
 	}
 

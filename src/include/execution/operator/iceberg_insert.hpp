@@ -23,6 +23,9 @@
 
 namespace duckdb {
 
+class IcebergUpdate;
+struct IcebergDeleteWriteResult;
+
 enum class IcebergInsertVirtualColumns { NONE, WRITE_ROW_ID, WRITE_SEQUENCE_NUMBER, WRITE_ROW_ID_AND_SEQUENCE_NUMBER };
 
 struct IcebergCopyInput {
@@ -92,6 +95,7 @@ public:
 	~IcebergInsertGlobalState() override;
 
 public:
+	void StageUpdate(IcebergTableSchemaVersion &table, IcebergDeleteWriteResult deletes, bool merge_action);
 	void AddFiles(DataChunk &chunk, const string &table_name, const IcebergTableMetadata &table_metadata);
 	//! Records the files of a chunk the copy returned: they are removed with this state unless it is staged
 	void RecordProducedPaths(DataChunk &chunk);
@@ -125,9 +129,8 @@ public:
 	optional_ptr<TableCatalogEntry> table;
 	//! column_index_map
 	physical_index_vector_t<idx_t> column_index_map;
-	//! When set, this insert is part of an UPDATE: points to the delete operator so Finalize
-	//! can call AddUpdateSnapshot instead of AddSnapshot.
-	optional_ptr<PhysicalOperator> update_delete_op;
+	//! UPDATE collects the physical positions corresponding to these replacement rows.
+	optional_ptr<IcebergUpdate> update;
 	//! Contribute this action's files to the active MERGE's snapshot.
 	bool merge_action = false;
 	//! Set for INSERT OVERWRITE: the written files replace data files of the table
@@ -161,9 +164,6 @@ public:
 
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    IcebergTableSchemaVersion &table);
-	//! Stage the replacement rows together with the materialized deletes and transfer file ownership to the
-	//! transaction.
-	void StageUpdate(ClientContext &context) const;
 	static vector<IcebergManifestEntry> GetInsertManifestEntries(IcebergInsertGlobalState &global_state);
 	static void AddWrittenFiles(IcebergInsertGlobalState &global_state, DataChunk &chunk,
 	                            optional_ptr<TableCatalogEntry> table);

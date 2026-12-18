@@ -7,6 +7,7 @@
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_insert.hpp"
+#include "execution/operator/iceberg_update.hpp"
 
 namespace duckdb {
 
@@ -24,7 +25,7 @@ idx_t IcebergCatalog::CountUpdateDeleteActions(const LogicalMergeInto &op) {
 }
 
 //! A MERGE's actions are planned as DuckDB plans them, by the Iceberg DELETE, UPDATE and INSERT planners. Its UPDATE
-//! and DELETE actions each end in an IcebergDelete. In merge-on-read, those share an IcebergMergeDeleteCollector, and
+//! and DELETE actions share an IcebergMergeDeleteCollector in merge-on-read mode, and
 //! the last one to finish writes the delete files of all of them. In copy-on-write, IcebergCopyOnWrite::PlanMerge has
 //! them collect their rows instead, and adds the rewrite of the matched data files.
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -63,21 +64,21 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	}
 
 	//! Retain MERGE membership on the sinks: the planning flag is no longer set when they finalize
-	vector<reference<IcebergDelete>> delete_actions;
+	vector<reference<IcebergDeleteAction>> delete_actions;
 	for (auto &action : merge->Cast<PhysicalMergeInto>().actions) {
 		switch (action->action_type) {
 		case MergeActionType::MERGE_INSERT:
 			action->op->Cast<IcebergInsert>().merge_action = true;
 			break;
 		case MergeActionType::MERGE_UPDATE: {
-			//! An UPDATE action writes the new rows itself, and removes the old ones with its IcebergDelete
+			//! An UPDATE action writes the new rows itself, and removes the old ones through its delete action
 			auto &insert = action->op->Cast<IcebergInsert>();
 			insert.merge_action = true;
-			delete_actions.push_back(insert.update_delete_op->Cast<IcebergDelete>());
+			delete_actions.push_back(insert.update->deletes);
 			break;
 		}
 		case MergeActionType::MERGE_DELETE:
-			delete_actions.push_back(action->op->Cast<IcebergDelete>());
+			delete_actions.push_back(action->op->Cast<IcebergDelete>().deletes);
 			break;
 		default:
 			break;
@@ -90,10 +91,9 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	}
 	//! Every delete-producing action takes part in the shared collector, including actions that select no rows
 	for (idx_t i = 0; i < delete_actions.size(); i++) {
-		auto &delete_op = delete_actions[i].get();
-		delete_op.merge_action = true;
-		delete_op.merge_delete_action_index = i;
-		delete_op.merge_delete_action_count = update_delete_count;
+		auto &action = delete_actions[i].get();
+		action.merge_delete_action_index = i;
+		action.merge_delete_action_count = update_delete_count;
 	}
 	return *merge;
 }

@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-class IcebergDelete;
+struct IcebergDeleteAction;
 class IcebergTableSchemaVersion;
 class LogicalDelete;
 class LogicalMergeInto;
@@ -49,7 +49,7 @@ class PhysicalPlanGenerator;
 //! kept rows UNION ALL those new versions. Every live row of a touched file is then written exactly once, unless an
 //! UPDATE ... FROM matched a row more than once, which the rewrite detects as more rows written than touched.
 //!
-//! A copy-on-write MERGE is planned as merge-on-read, except that the IcebergDelete of its UPDATE and DELETE actions
+//! A copy-on-write MERGE is planned as merge-on-read, except that its UPDATE and DELETE actions
 //! collects the rows they take instead of writing delete files (IcebergCopyOnWriteMergeRows): a file number and the
 //! file_row_number per row, and the filename once per file. Those are deletee and dict directly, so there is no raw:
 //!
@@ -71,11 +71,11 @@ struct IcebergCopyOnWrite {
 	                                    IcebergTableSchemaVersion &table);
 	static PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                                    IcebergTableSchemaVersion &table);
-	//! A copy-on-write MERGE: merge_plan is the MERGE planned on plan (its join), and delete_actions the IcebergDelete
-	//! of each of its UPDATE and DELETE actions, which are made to collect the rows they take
+	//! A copy-on-write MERGE: merge_plan is the MERGE planned on plan (its join), and delete_actions collects the rows
+	//! taken by its UPDATE and DELETE actions
 	static PhysicalOperator &PlanMerge(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
 	                                   PhysicalOperator &plan, PhysicalOperator &merge_plan,
-	                                   const vector<reference<IcebergDelete>> &delete_actions,
+	                                   const vector<reference<IcebergDeleteAction>> &delete_actions,
 	                                   IcebergTableSchemaVersion &table);
 };
 
