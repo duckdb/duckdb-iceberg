@@ -108,10 +108,10 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 	if (transaction_data.replaces_table) {
 		AssertRefSnapshotId requirement(transaction_data.initial_snapshot_id);
 		requirement.CreateRequirement(db, context, commit_state);
-	} else if (current_snapshot && !transaction_data.alters.empty()) {
+	} else if (current_snapshot && transaction_data.HasPendingSnapshots()) {
 		AssertRefSnapshotId requirement(current_snapshot->snapshot_id);
 		requirement.CreateRequirement(db, context, commit_state);
-	} else if (!current_snapshot && !transaction_data.alters.empty() && !has_assert_create) {
+	} else if (!current_snapshot && transaction_data.HasPendingSnapshots() && !has_assert_create) {
 		AssertRefSnapshotId requirement(nullopt);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
@@ -176,13 +176,11 @@ static void VerifyDeleteRetryability(const IcebergTable &table_info,
 	}
 	//! No base snapshot: the delete targets data created in this transaction, so there is no
 	//! committed base to rebase against and nothing to verify.
-	if (!transaction_data.base_snapshot_id) {
+	auto base_snapshot_id = transaction_data.GetBaseSnapshotId();
+	if (!base_snapshot_id || !current_snapshot) {
 		return;
 	}
-	if (!current_snapshot) {
-		return;
-	}
-	auto scan_snapshot_id = *transaction_data.base_snapshot_id;
+	auto scan_snapshot_id = *base_snapshot_id;
 	auto tip_snapshot_id = current_snapshot->snapshot_id;
 
 	//! Nothing to reconcile if the tip hasn't moved since we scanned (e.g. the first attempt).
@@ -221,9 +219,10 @@ static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, Cli
 	auto retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
 	info.retry_config = first_table ? retry_config : info.retry_config.MostLenient(retry_config);
 	info.retryable = (first_table || info.retryable) && transaction_data.SupportsAppendRetry();
-	if (!transaction_data.alters.empty()) {
+	const bool has_pending_snapshots = transaction_data.HasPendingSnapshots();
+	if (has_pending_snapshots) {
 		table_info.LoadCredentials(context);
-		commit_state.LoadExistingManifests(db, std::move(transaction_data.existing_manifest_list));
+		commit_state.LoadExistingManifests(db, transaction_data.TakeExistingManifestList());
 	}
 	VerifyDeleteRetryability(commit_state.table_info, current_snapshot);
 
@@ -233,7 +232,7 @@ static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, Cli
 
 	CreateTableRequirements(db, context, commit_state, transaction_data, current_snapshot);
 
-	if (!transaction_data.alters.empty()) {
+	if (has_pending_snapshots) {
 		auto &snapshot = *commit_state.GetLatestSnapshot();
 		SetSnapshotRef set_snapshot_ref(snapshot.snapshot_id);
 		set_snapshot_ref.CreateUpdate(db, context, commit_state);
@@ -277,11 +276,15 @@ vector<IcebergNamespace> IcebergCommitPlan::DroppedNamespaces() const {
 	return Namespaces(dropped_namespaces);
 }
 
+void IcebergCommitPlan::CheckNamespaceCreate(idx_t index, bool already_exists) const {
+	if (already_exists) {
+		transaction.created_schemas.OnNamespaceExists(created_namespaces[index].schema_name);
+	}
+}
+
 void IcebergCommitPlan::OnNamespaceCreated(idx_t index, bool already_existed) {
 	auto &schema_name = created_namespaces[index].schema_name;
-	if (already_existed) {
-		transaction.created_schemas.OnNamespaceExists(schema_name);
-	}
+	CheckNamespaceCreate(index, already_existed);
 	auto entry = transaction.created_schemas.GetSharedEntry(schema_name);
 	if (!entry) {
 		throw InternalException("Created namespace '%s' is not part of the transaction", schema_name);
@@ -322,7 +325,7 @@ bool IcebergCommitPlan::ReplacesTableWithoutNewSnapshot() const {
 	}
 	for (const auto &entry : updates->updated_tables) {
 		const auto &data = entry.second.get().transaction_data;
-		if (data && data->replaces_table && data->initial_snapshot_id && data->alters.empty()) {
+		if (data && data->replaces_table && data->initial_snapshot_id && !data->HasPendingSnapshots()) {
 			return true;
 		}
 	}

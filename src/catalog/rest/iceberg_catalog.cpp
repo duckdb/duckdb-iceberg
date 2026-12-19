@@ -38,6 +38,10 @@ IcebergCatalog::~IcebergCatalog() = default;
 void IcebergCatalog::Initialize(bool load_builtin) {
 }
 
+void IcebergCatalog::OnDetach(ClientContext &context) {
+	GetBackend().OnDetach(context);
+}
+
 void IcebergCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
 	schemas.Scan(context, [&](CatalogEntry &schema) { callback(schema.Cast<IcebergSchemaEntry>()); });
 }
@@ -110,8 +114,8 @@ optional_ptr<CatalogEntry> IcebergCatalog::CreateSchema(CatalogTransaction trans
 		return created_schema.get();
 	}
 
-	bool schema_exists = !iceberg_transaction.deleted_schemas.count(schema_name) &&
-	                     GetBackend().NamespaceExists(*context, GetBackend().ParseNamespace(schema_name));
+	const bool recreates = iceberg_transaction.deleted_schemas.count(schema_name) > 0;
+	bool schema_exists = !recreates && GetBackend().NamespaceExists(*context, GetBackend().ParseNamespace(schema_name));
 
 	if (schema_exists) {
 		if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
@@ -132,6 +136,13 @@ optional_ptr<CatalogEntry> IcebergCatalog::CreateSchema(CatalogTransaction trans
 	iceberg_transaction.ValidateCommit(IcebergCatalogChange::NAMESPACE);
 	auto new_schema = schemas.MakeEntry(*context, GetBackend().ParseNamespace(schema_name).levels);
 	auto result = new_schema.get();
+	if (recreates) {
+		// The schema this transaction dropped is created again: the commit drops the namespace, then creates it, so
+		// it starts with the properties of a new namespace rather than those of the dropped one
+		iceberg_transaction.ResetSchemaProperties(
+		    new_schema->namespace_items,
+		    GetBackend().NewNamespaceProperties(IcebergNamespace(new_schema->namespace_items)));
+	}
 	iceberg_transaction.created_schemas.Add(schema_name, std::move(new_schema), info.on_conflict);
 	return result;
 }
@@ -164,10 +175,20 @@ void IcebergCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 		throw CatalogException("Schema with name %s does not exist", Identifier(schema_name));
 	}
 
+	if (iceberg_transaction.created_schemas.Contains(schema_name)) {
+		// Dropping a schema this transaction created undoes the create. If the transaction dropped the schema
+		// before creating it again, the earlier drop stays.
+		iceberg_transaction.ValidateCommit(IcebergCatalogChange::NAMESPACE);
+		iceberg_transaction.created_schemas.Remove(schema_name);
+		iceberg_transaction.DiscardSchemaProperties(GetBackend().ParseNamespace(schema_name).levels);
+		return;
+	}
+
 	// Schema exists - defer the server deletion to commit
 	if (!iceberg_transaction.deleted_schemas.count(schema_name)) {
 		iceberg_transaction.ValidateCommit(IcebergCatalogChange::NAMESPACE);
 		iceberg_transaction.deleted_schemas.insert(schema_name);
+		iceberg_transaction.DiscardSchemaProperties(GetBackend().ParseNamespace(schema_name).levels);
 	}
 }
 

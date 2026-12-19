@@ -1,0 +1,83 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/v1_metadata.test
+# description: The metadata files the Iceberg SQL catalog writes for format version 1 tables have the fields v1 requires
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/v1_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/v1_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+CREATE TABLE cat.ns.t (a INT, b VARCHAR) PARTITIONED BY (a) WITH ('format-version' = 1);
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables);
+
+# v1 requires the current schema as 'schema' and the fields of the default spec as 'partition-spec', consistent with
+# 'schemas'/'current-schema-id' and 'partition-specs'/'default-spec-id'
+query IIIIII
+SELECT
+	m->>'format-version',
+	m->'schema'->>'schema-id' = m->>'current-schema-id',
+	json_array_length(m->'schema'->'fields'),
+	(SELECT s FROM unnest(json_extract(m, '$.schemas[*]')) AS u(s) WHERE s->>'schema-id' = m->>'current-schema-id') = m->'schema',
+	(SELECT p->'fields' FROM unnest(json_extract(m, '$.partition-specs[*]')) AS u(p) WHERE p->>'spec-id' = m->>'default-spec-id') = m->'partition-spec',
+	m->'partition-spec'->0->>'name'
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+1	true	2	true	true	a
+
+# After a schema evolution 'schema' is the new current schema
+statement ok
+ALTER TABLE cat.ns.t ADD COLUMN c INT;
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables);
+
+query IIIIIII
+SELECT
+	m->>'format-version',
+	m->>'current-schema-id',
+	m->'schema'->>'schema-id' = m->>'current-schema-id',
+	json_array_length(m->'schema'->'fields'),
+	(SELECT s FROM unnest(json_extract(m, '$.schemas[*]')) AS u(s) WHERE s->>'schema-id' = m->>'current-schema-id') = m->'schema',
+	(SELECT p->'fields' FROM unnest(json_extract(m, '$.partition-specs[*]')) AS u(p) WHERE p->>'spec-id' = m->>'default-spec-id') = m->'partition-spec',
+	m->'schema'->'fields'->2->>'name'
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+1	1	true	3	true	true	c
+
+# An unpartitioned v1 table has an empty 'partition-spec'
+statement ok
+CREATE TABLE cat.ns.unpartitioned (a INT) WITH ('format-version' = 1);
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables
+	WHERE table_name = 'unpartitioned');
+
+query II
+SELECT m->'partition-spec', m->'schema'->>'schema-id' = m->>'current-schema-id'
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+[]	true
+
+# v2 metadata has neither field
+statement ok
+CREATE TABLE cat.ns.v2 (a INT) WITH ('format-version' = 2);
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables
+	WHERE table_name = 'v2');
+
+query II
+SELECT json_exists(m, '$.schema'), json_exists(m, '$.partition-spec')
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+false	false

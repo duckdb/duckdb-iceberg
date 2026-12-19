@@ -30,7 +30,7 @@
 #include "iceberg_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/orphan_scanner.hpp"
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 #include <algorithm>
@@ -155,9 +155,8 @@ private:
 			auto end = std::remove_if(manifest_files.begin(), manifest_files.end(), already_collected);
 			manifest_files.erase(end, manifest_files.end());
 			if (!manifest_files.empty()) {
-				manifest_file::ManifestReader::ReadPaths(
-				    manifest_files, metadata, *decoder.context, file_secret,
-				    [&](const string &path) { AddReference(path, "data or delete file"); });
+				manifest_file::ReadPaths(manifest_files, metadata, *decoder.context, file_secret,
+				                         [&](const string &path) { AddReference(path, "data or delete file"); });
 			}
 		}
 	}

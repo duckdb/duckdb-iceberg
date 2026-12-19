@@ -1,6 +1,5 @@
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
-#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
@@ -360,10 +359,10 @@ struct ReplacedFileCollector {
 
 		auto result = make_shared_ptr<IcebergOverwriteManifests>();
 		result->snapshot_id = snapshot->snapshot_id;
-		if (transaction_data && !transaction_data->alters.empty()) {
+		if (transaction_data && transaction_data->HasPendingSnapshots()) {
 			//! The transaction kept the manifest list when it added its first snapshot. The entries it loaded for
 			//! manifests without file counts are left out: those of the selected manifests are read below
-			for (auto &list_entry : transaction_data->existing_manifest_list) {
+			for (const auto &list_entry : transaction_data->GetExistingManifestList()) {
 				result->manifest_list.emplace_back(list_entry.GetFile());
 			}
 		} else {
@@ -392,6 +391,8 @@ struct ReplacedFileCollector {
 	//! Collects from 'manifests' and from the files written earlier in the transaction. Data files first: which
 	//! delete files go depends on them
 	void Collect(ClientContext &context, optional_ptr<const IcebergOverwriteManifests> manifests) {
+		auto pending_manifests = transaction_data ? transaction_data->GetPendingManifests()
+		                                          : vector<IcebergTransactionData::PendingManifest>();
 		for (auto content : {IcebergManifestContentType::DATA, IcebergManifestContentType::DELETE}) {
 			if (manifests) {
 				for (const auto &list_entry : manifests->manifests) {
@@ -400,17 +401,10 @@ struct ReplacedFileCollector {
 					}
 				}
 			}
-			if (!transaction_data) {
-				continue;
-			}
-			auto sequence_number = transaction_data->scan_sequence_number;
-			for (auto &alter : transaction_data->alters) {
-				for (const auto &pending_manifest : alter.get().GetPendingManifests()) {
-					if (pending_manifest.GetMetadata().content == content) {
-						AddManifest(pending_manifest.CreateScanEntry(context, metadata, sequence_number));
-					}
+			for (const auto &pending : pending_manifests) {
+				if (pending.manifest.GetMetadata().content == content) {
+					AddManifest(pending.manifest.CreateScanEntry(context, metadata, pending.GetScanSequenceNumber()));
 				}
-				sequence_number++;
 			}
 		}
 	}

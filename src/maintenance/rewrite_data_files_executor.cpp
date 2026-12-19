@@ -24,15 +24,13 @@ void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_
 }
 
 void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data) {
-	bool pending = !transaction_data.alters.empty();
 	for (auto &update : transaction_data.updates) {
 		//! A format upgrade is the one change maintenance already follows.
-		pending |= update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION;
-	}
-	if (pending) {
-		throw NotImplementedException(
-		    "iceberg_rewrite_data_files: table '%s' has uncommitted changes in this transaction; commit them first",
-		    transaction_data.table_info.name);
+		if (update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION) {
+			throw NotImplementedException(
+			    "iceberg_rewrite_data_files: table '%s' has uncommitted changes in this transaction; commit them first",
+			    transaction_data.table_info.name);
+		}
 	}
 }
 

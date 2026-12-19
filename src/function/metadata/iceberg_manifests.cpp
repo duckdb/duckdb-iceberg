@@ -4,7 +4,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/expression/iceberg_predicate_stats.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
+#include "core/metadata/manifest/parquet_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 namespace duckdb {

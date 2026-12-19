@@ -106,9 +106,6 @@ public:
 	const IcebergManifestContentType content;
 };
 
-unordered_map<string, string> GetManifestMetadataMap(const IcebergTableMetadata &table_metadata,
-                                                     const IcebergManifestMetadata &manifest_metadata);
-
 //! Manifest attributes shared by in-memory content and Avro files.
 struct IcebergManifest {
 public:
@@ -287,7 +284,6 @@ public:
 
 public:
 	static LogicalType FieldSummaryType();
-	static Value FieldSummaryFieldIds();
 	static void LoadManifestFiles(const IcebergSnapshotScanInfo &snapshot_info, const IcebergTableMetadata &metadata,
 	                              ClientContext &context, vector<IcebergManifestListEntry> &result,
 	                              IcebergFileSecret file_secret = {},
@@ -324,9 +320,6 @@ static constexpr const int32_t FIELD_SUMMARY_LOWER_BOUND = 510;
 static constexpr const int32_t FIELD_SUMMARY_UPPER_BOUND = 511;
 static constexpr const int32_t KEY_METADATA = 519;
 static constexpr const int32_t FIRST_ROW_ID = 520;
-
-void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManifestList &manifest_list,
-                 CopyFunction &copy_function, DatabaseInstance &db, ClientContext &context);
 
 } // namespace manifest_list
 

@@ -118,9 +118,13 @@ TEST_CASE("Replacement detaches main while preserving historical metadata and ot
 	metadata.refs->additional_properties["branch"] = metadata.refs->additional_properties.at("main").Copy();
 	metadata.refs->additional_properties["tag"] = metadata.refs->additional_properties.at("main").Copy();
 	metadata.refs->additional_properties.at("tag").type = "tag";
-	data.base_snapshot_id = old_id;
-	data.existing_manifest_list.emplace_back(
-	    IcebergManifestFile("unread.avro", 0, old_id, IcebergManifest(0, IcebergManifestContentType::DATA, 1)));
+	// Sequence exhaustion leaves a cached base without registering the attempted snapshot.
+	metadata.last_sequence_number = NumericLimits<int64_t>::Maximum();
+	REQUIRE_THROWS_AS(data.AddSnapshot(*test.connection.context, IcebergSnapshotOperationType::APPEND, {}, {}),
+	                  InvalidConfigurationException);
+	metadata.last_sequence_number = original->last_sequence_number;
+	REQUIRE(data.GetBaseSnapshotId() == old_id);
+	REQUIRE_FALSE(data.GetExistingManifestList().empty());
 	data.TableReplaceContents(metadata);
 	REQUIRE_FALSE(metadata.current_snapshot_id);
 	REQUIRE(metadata.refs->additional_properties.count("main") == 0);
@@ -134,8 +138,8 @@ TEST_CASE("Replacement detaches main while preserving historical metadata and ot
 	REQUIRE(metadata.location == original->location);
 	REQUIRE(metadata.GetCurrentSchemaId() == original->GetCurrentSchemaId());
 	REQUIRE(data.initial_snapshot_id == original->current_snapshot_id);
-	REQUIRE(data.existing_manifest_list.empty());
-	REQUIRE_FALSE(data.base_snapshot_id);
+	REQUIRE(data.GetExistingManifestList().empty());
+	REQUIRE_FALSE(data.GetBaseSnapshotId());
 	REQUIRE_FALSE(data.SupportsAppendRetry());
 	// The metadata owner held by existing readers is unchanged.
 	REQUIRE(original->current_snapshot_id);
@@ -186,6 +190,54 @@ TEST_CASE("Replacement commits or rolls back through the normal transaction mach
 			CheckRows(test.connection, {1, 2}, "AT (VERSION => getvariable('old_snapshot'))");
 		}
 	}
+}
+
+TEST_CASE("Pending manifests retain their snapshot sequence across replacement writes", "[iceberg_replacement]") {
+	ReplacementTest test;
+	Query(test.connection, "SET active_grammar_extensions = '[iceberg_insert_overwrite]'::VARCHAR[]");
+	Query(test.connection, "BEGIN");
+	auto &table = test.WritableTable();
+	auto &data = *table.transaction_data;
+	// Leave four representable sequences for the statements below.
+	const auto base_sequence = NumericLimits<sequence_number_t>::Maximum() - 4;
+	table.GetMetadataMutable().last_sequence_number = base_sequence;
+	test.Replace();
+	Query(test.connection, "INSERT INTO lake.default.t VALUES (3)");
+	auto first = data.GetPendingManifests();
+	REQUIRE(first.size() == 1);
+	REQUIRE(first[0].GetScanSequenceNumber() == base_sequence + 1);
+
+	// An empty overwrite invalidates the first file and consumes a sequence without producing a manifest.
+	Query(test.connection, "INSERT OVERWRITE lake.default.t SELECT 0 WHERE false");
+	Query(test.connection, "INSERT INTO lake.default.t VALUES (4), (6)");
+	Query(test.connection, "MERGE INTO lake.default.t t USING (VALUES (4), (5)) s(id) ON t.id = s.id "
+	                       "WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.id)");
+	auto pending = data.GetPendingManifests();
+	REQUIRE(pending.size() == 4);
+	REQUIRE(&pending[0].manifest == &first[0].manifest);
+	REQUIRE(pending[1].GetScanSequenceNumber() == base_sequence + 3);
+	REQUIRE(pending[2].GetScanSequenceNumber() == base_sequence + 4);
+	REQUIRE(pending[3].GetScanSequenceNumber() == base_sequence + 4);
+	CheckRows(test.connection, {5, 6});
+
+	// This last file cannot receive a scan sequence, but rollback still owns it.
+	Query(test.connection, "INSERT INTO lake.default.t VALUES (7)");
+	auto all = data.GetPendingManifests();
+	REQUIRE(all.size() == pending.size() + 1);
+	REQUIRE_THROWS_AS(all.back().GetScanSequenceNumber(), InvalidConfigurationException);
+	unordered_set<string> paths;
+	auto &fs = FileSystem::GetFileSystem(*test.connection.context);
+	for (const auto &group : all) {
+		for (const auto &entry : group.manifest.GetEntries()) {
+			REQUIRE(fs.FileExists(entry.data_file.file_path));
+			paths.insert(entry.data_file.file_path);
+		}
+	}
+	Query(test.connection, "ROLLBACK");
+	for (const auto &path : paths) {
+		REQUIRE_FALSE(fs.FileExists(path));
+	}
+	CheckRows(test.connection, {1, 2});
 }
 
 TEST_CASE("Replacement asserts the original head even if it had no snapshot", "[iceberg_replacement]") {

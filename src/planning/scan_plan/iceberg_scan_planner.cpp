@@ -386,14 +386,11 @@ unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(column_t colu
 }
 
 void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) const {
+	// Manifest counts still include files invalidated by uncommitted rewrites.
 	if (GetMetadata().iceberg_version == 1 || HasInvalidatedFiles() || table_filters.HasFilters()) {
 		return;
 	}
 	auto &transaction_data = shared_state->Configuration().scan_info->transaction_data;
-	// Manifest counts still include files invalidated by uncommitted rewrites.
-	if (transaction_data && !transaction_data->manifest_deletes.IsEmpty()) {
-		return;
-	}
 	PartitionStatistics stats;
 	if (GetSnapshot().HasRootManifest() || (transaction_data && GetMetadata().iceberg_version >= 4)) {
 		// Child summaries describe groups of files. Inspect the visible entries to validate formats

@@ -1,0 +1,149 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/ddl.test
+# description: Renames, drops and table locations in the Iceberg SQL catalog
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+statement ok
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+CREATE TABLE cat.ns.t AS SELECT range AS i FROM range(4);
+
+# A rename only updates the table's row, the files stay where they are
+statement ok
+SET VARIABLE location_before = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables);
+
+statement ok
+ALTER TABLE cat.ns.t RENAME TO renamed;
+
+query II
+SELECT table_name, metadata_location = getvariable('location_before') FROM __iceberg_sql_cat.iceberg_tables;
+----
+renamed	true
+
+query I
+SELECT sum(i) FROM cat.ns.renamed;
+----
+6
+
+statement error
+SELECT * FROM cat.ns.t;
+----
+does not exist
+
+# A schema can only be dropped once it is empty
+statement error
+DROP SCHEMA cat.ns;
+----
+Namespace ns is not empty
+
+# Dropping a table only unregisters it: its files are kept
+statement ok
+DROP TABLE cat.ns.renamed;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_tables;
+----
+0
+
+query I
+SELECT count(*) > 0 FROM glob('{TEST_DIR}/ddl_wh/ns/t/metadata/*.metadata.json');
+----
+true
+
+statement ok
+DROP SCHEMA cat.ns;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties;
+----
+0
+
+statement ok
+DETACH cat;
+
+# Purging a dropped table's files is not supported yet
+statement error
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb',
+	PURGE_REQUESTED true);
+----
+'purge_requested' is not supported for an Iceberg SQL catalog
+
+statement ok
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb',
+	PURGE_REQUESTED false);
+
+statement ok
+CREATE SCHEMA cat.located;
+
+# A table can be created at an explicit location, also outside the warehouse
+statement ok
+CREATE TABLE cat.located.outside WITH ('location' = '{TEST_DIR}/outside_wh/outside') AS SELECT 1 AS i;
+
+query I
+SELECT metadata_location LIKE '{TEST_DIR}/outside_wh/outside/metadata/%' FROM __iceberg_sql_cat.iceberg_tables;
+----
+true
+
+statement ok
+DROP TABLE cat.located.outside;
+
+query I
+SELECT count(*) > 0 FROM glob('{TEST_DIR}/outside_wh/outside/metadata/*.metadata.json');
+----
+true
+
+# A namespace's 'location' property is where its tables are created by default
+statement ok
+CALL set_iceberg_schema_properties(cat.located, {'location': '{TEST_DIR}/namespace_location'});
+
+statement ok
+CREATE TABLE cat.located.t AS SELECT 1 AS i;
+
+query I
+SELECT metadata_location LIKE '{TEST_DIR}/namespace_location/t/metadata/%' FROM __iceberg_sql_cat.iceberg_tables;
+----
+true
+
+# A renamed table keeps its location, which a new table of the old name gets by default too: dropping the new table
+# leaves the renamed one readable
+statement ok
+CREATE SCHEMA cat.reuse;
+
+statement ok
+CREATE TABLE cat.reuse.t AS SELECT 1 AS i;
+
+statement ok
+INSERT INTO cat.reuse.t VALUES (2);
+
+statement ok
+ALTER TABLE cat.reuse.t RENAME TO kept;
+
+statement ok
+CREATE TABLE cat.reuse.t AS SELECT 3 AS i;
+
+query I
+SELECT count(DISTINCT regexp_extract(metadata_location, '^(.*)/metadata/', 1)) FROM __iceberg_sql_cat.iceberg_tables
+WHERE table_namespace = 'reuse';
+----
+1
+
+statement ok
+DROP TABLE cat.reuse.t;
+
+statement ok
+DETACH cat;
+
+statement ok
+ATTACH '{TEST_DIR}/ddl_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/ddl_catalog.duckdb');
+
+query I
+SELECT sum(i) FROM cat.reuse.kept;
+----
+3

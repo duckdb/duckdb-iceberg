@@ -6,8 +6,6 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
-#include "planning/metadata_io/avro/avro_scan.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 
 #include <algorithm>
 
@@ -178,11 +176,7 @@ void IcebergCommitState::AddWrittenSnapshot(IcebergWrittenSnapshot written) {
 	table_update.add_snapshot_update = rest_api_objects::AddSnapshotUpdate();
 	auto &update = *table_update.add_snapshot_update;
 	update.base_update.action = "add-snapshot";
-	auto &metadata = GetTableMetadata();
-	if (metadata.iceberg_version >= 3 && !written.snapshot.first_row_id) {
-		throw InvalidConfigurationException("first-row-id required for V3 tables!");
-	}
-	update.snapshot = written.snapshot.ToRESTObject();
+	update.snapshot = written.snapshot.ToRESTObject(GetTableMetadata());
 	//! Summary properties besides the operation and the metrics, such as 'replace-partitions'
 	for (auto &property : written.snapshot.summary) {
 		update.snapshot.summary.additional_properties.emplace(property.first, property.second);

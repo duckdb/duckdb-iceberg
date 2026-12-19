@@ -2,7 +2,8 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/manifest/iceberg_root_manifest_writer.hpp"
+#include "core/metadata/manifest/iceberg_avro_manifest_writer.hpp"
+#include "core/metadata/manifest/iceberg_parquet_manifest_writer.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -89,50 +90,20 @@ IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergM
 
 void IcebergSnapshotWriter::WriteManifest(const IcebergPendingManifest &pending) {
 	if (snapshot.root_manifest) {
-		snapshot.metrics.AddManifestEntries(pending.GetMetadata().content, pending.GetEntries());
-		if (pending.GetMetadata().content == IcebergManifestContentType::DELETE) {
-			for (const auto &entry : pending.GetEntries()) {
-				const auto &file = entry.data_file;
-				if (entry.status != IcebergManifestEntryStatusType::ADDED || !file.IsDeletionVector()) {
-					throw InternalException("V4 row deletes require a deletion vector");
-				}
-				IcebergDeletionVectorRef dv {IcebergUtils::RelativizeLocation(table_metadata.location, file.file_path),
-				                             *file.content_offset, *file.content_size_in_bytes, file.record_count,
-				                             nullopt};
-				if (!row_delta.deletion_vectors
-				         .emplace(IcebergUtils::DeletePathKey(*file.referenced_data_file), std::move(dv))
-				         .second) {
-					throw InternalException("Multiple new deletion vectors for '%s'", *file.referenced_data_file);
-				}
-			}
+		const auto &metadata = pending.GetMetadata();
+		const auto &entries = pending.GetEntries();
+		snapshot.metrics.AddManifestEntries(metadata.content, entries);
+		if (metadata.content == IcebergManifestContentType::DELETE) {
+			row_delta.AddDeletionVectors(table_metadata.location, entries);
 			return;
 		}
-		const auto spec = table_metadata.FindPartitionSpecById(pending.GetMetadata().partition_spec_id);
+		const auto spec = table_metadata.FindPartitionSpecById(metadata.partition_spec_id);
 		if (!spec) {
-			throw InvalidConfigurationException("Missing partition spec %d for V4 append",
-			                                    pending.GetMetadata().partition_spec_id);
+			throw InvalidConfigurationException("Missing partition spec %d for V4 append", metadata.partition_spec_id);
 		}
-		for (const auto &entry : pending.GetEntries()) {
-			if (entry.status != IcebergManifestEntryStatusType::ADDED ||
-			    entry.data_file.content != IcebergManifestEntryContentType::DATA) {
-				throw InternalException("V4 appends require added data files");
-			}
-			const auto &file = entry.data_file;
-			IcebergTrackedDataFile tracked;
-			tracked.location = IcebergUtils::RelativizeLocation(table_metadata.location, file.file_path);
-			tracked.file_format = file.file_format;
-			tracked.file_size_in_bytes = file.file_size_in_bytes;
-			tracked.record_count = file.record_count;
-			tracked.sort_order_id = file.sort_order_id;
-			if (spec->IsPartitioned()) {
-				tracked.spec_id = spec->spec_id;
-				tracked.partition = file.partition_info;
-			}
-			tracked.tracking.status = IcebergTrackingStatus::ADDED;
-			tracked.tracking.snapshot_id = snapshot.snapshot_id;
-			tracked.tracking.sequence_number = snapshot.sequence_number;
-			tracked.tracking.file_sequence_number = snapshot.sequence_number;
-			tracked.tracking.first_row_id = row_ids.AllocateDataFile(file.record_count);
+		for (const auto &entry : entries) {
+			auto tracked = TrackAddedDataFile(table_metadata.location, *spec, entry, snapshot);
+			tracked.tracking.first_row_id = row_ids.AllocateDataFile(tracked.record_count);
 			direct_files.push_back(std::move(tracked));
 		}
 		return;
@@ -160,25 +131,21 @@ void IcebergSnapshotWriter::SetTotalFilesSize(int64_t total_files_size) {
 	snapshot.metrics.SetTotalFilesSize(total_files_size);
 }
 
-IcebergWrittenSnapshot IcebergWrittenSnapshot::Create(IcebergSnapshotWriter writer) {
-	vector<IcebergManifestListEntry> manifests;
-	if (writer.table_metadata.iceberg_version >= 3) {
-		writer.row_ids.CompleteSnapshot(writer.snapshot);
+IcebergWrittenSnapshot IcebergSnapshotWriter::Finish() && {
+	if (table_metadata.iceberg_version >= 3) {
+		row_ids.CompleteSnapshot(snapshot);
 	}
-	if (writer.snapshot.root_manifest) {
-		auto &ref = *writer.snapshot.root_manifest;
-		auto path = IcebergUtils::ResolveTableRelativeLocation(writer.table_metadata.location, ref.location);
-		ref.size_in_bytes =
-		    WriteIcebergRootManifest(writer.context, writer.metadata_copy, path, writer.table_metadata, writer.snapshot,
-		                             writer.parent_snapshot, writer.manifest_list.GetManifestFilesConst(),
-		                             writer.direct_files, writer.row_delta, writer.created_metadata_files);
-	} else {
-		writer.created_metadata_files.push_back(writer.snapshot.manifest_list);
-		manifest_list::WriteToFile(writer.table_metadata, writer.manifest_list, writer.metadata_copy, writer.db,
-		                           writer.context);
-		manifests = writer.manifest_list.TakeManifestListEntries();
+	if (snapshot.root_manifest) {
+		auto &ref = *snapshot.root_manifest;
+		auto path = IcebergUtils::ResolveTableRelativeLocation(table_metadata.location, ref.location);
+		ref.size_in_bytes = WriteIcebergRootManifest(context, metadata_copy, path, table_metadata, snapshot,
+		                                             parent_snapshot, manifest_list.GetManifestFilesConst(),
+		                                             direct_files, row_delta, created_metadata_files);
+		return {std::move(snapshot), {}};
 	}
-	return {std::move(writer.snapshot), std::move(manifests)};
+	created_metadata_files.push_back(snapshot.manifest_list);
+	manifest_list::WriteToFile(table_metadata, manifest_list, metadata_copy, db, context);
+	return {std::move(snapshot), manifest_list.TakeManifestListEntries()};
 }
 
 } // namespace duckdb

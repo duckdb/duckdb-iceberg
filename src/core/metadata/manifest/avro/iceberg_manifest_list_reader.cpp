@@ -1,5 +1,6 @@
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
+#include "core/metadata/manifest/avro/avro_file_scan.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_multi_file_list.hpp"
+#include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -9,19 +10,6 @@
 namespace duckdb {
 
 namespace manifest_list {
-
-ManifestListReader::ManifestListReader(const AvroScan &scan) : BaseManifestReader(scan) {
-}
-
-ManifestListReader::~ManifestListReader() {
-}
-
-void ManifestListReader::Read() {
-	if (finished) {
-		return;
-	}
-	ScanInternal();
-}
 
 template <class T>
 static T ReadRequiredField(const char *name, const typename VectorIterator<T>::ValueEntry &entry) {
@@ -51,8 +39,7 @@ static optional<idx_t> ReadOptionalCount(const char *name, const typename Vector
 	return NumericCast<idx_t>(value);
 }
 
-void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
-                                   vector<IcebergManifestListEntry> &result) {
+static void ReadChunk(DataChunk &chunk, idx_t table_format_version, vector<IcebergManifestListEntry> &result) {
 	auto count = chunk.size();
 
 	//! Setup logic
@@ -205,6 +192,18 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 			file.key_metadata = Value::BLOB(const_data_ptr_cast(bytes.GetData()), bytes.GetSize());
 		}
 		result.emplace_back(std::move(file));
+	}
+}
+
+void ReadManifestList(const IcebergSnapshotScanInfo &snapshot_info, const IcebergTableMetadata &metadata,
+                      ClientContext &context, const string &path, vector<IcebergManifestListEntry> &result,
+                      IcebergFileSecret file_secret) {
+	auto info = make_shared_ptr<IcebergAvroScanInfo>(AvroScanInfoType::MANIFEST_LIST, metadata, snapshot_info);
+	info->file_secret = std::move(file_secret);
+	AvroFileScan scan(context, path, std::move(info));
+	AvroFileReader reader(scan);
+	while (auto chunk = reader.Read()) {
+		ReadChunk(*chunk, metadata.iceberg_version, result);
 	}
 }
 

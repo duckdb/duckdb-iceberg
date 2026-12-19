@@ -83,7 +83,8 @@ COPY (FROM single_leaf('leaf.parquet',2050,9223372036854775807)) TO '{TEMP_DIR}/
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
-COPY (FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/full-root.parquet'
+COPY (SELECT * REPLACE (tracking(1,21,6,100) AS tracking, struct_update(info, seq:=6::BIGINT) AS info)
+	FROM single_leaf('leaf.parquet',2050,100)) TO '{TEMP_DIR}/full-root.parquet'
 	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
@@ -149,7 +150,13 @@ COPY (SELECT json_merge_patch(metadata('dv-22-root.parquet'), json_object('snaps
 	to_json(struct_insert(snapshot('dv-22-root.parquet',22,7), "parent-snapshot-id":=21))])))
 	TO '{TEMP_DIR}/dv-history.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
-foreach scenario wrong-count truncated overflow lazy encrypted columns missing-seq-existing missing-seq-modified full partial
+statement ok
+COPY (SELECT json_merge_patch(metadata('partial-root.parquet'), json_object('snapshots',[
+	to_json(snapshot('full-root.parquet',21,6)),
+	to_json(struct_insert(snapshot('partial-root.parquet',22,7), "parent-snapshot-id":=21))])))
+	TO '{TEMP_DIR}/leaf-history.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+foreach scenario wrong-count truncated overflow lazy encrypted columns missing-seq-existing missing-seq-modified
 
 statement ok
 COPY (SELECT metadata('{scenario}-root.parquet')) TO '{TEMP_DIR}/{scenario}.metadata.json'
@@ -197,13 +204,13 @@ CREATE MACRO cache_events(manifest_kind, hits) AS (SELECT count(*) FROM duckdb_l
 	'_manifest parsed_manifest_hits=' || hits || ' %');
 
 statement ok
-CREATE MACRO planned(root_name) AS TABLE SELECT count(*), min(first_row_id), max(first_row_id),
+CREATE MACRO planned(snap) AS TABLE SELECT count(*), min(first_row_id), max(first_row_id),
 	min(sequence_number), max(sequence_number), count(*) FILTER (WHERE suffix(file_path, '/data-2048.parquet'))
-	FROM iceberg_scan_plan('{TEMP_DIR}/' || root_name || '.metadata.json', produce_sequence_number=true);
+	FROM iceberg_scan_plan('{TEMP_DIR}/leaf-history.metadata.json', snapshot_from_id=snap, produce_sequence_number=true);
 
 # The first root hides positions in both chunks. They still consume inherited row IDs.
 query IIIIII
-FROM planned('partial');
+FROM planned(22);
 ----
 2048	11	2059	5	5	0
 
@@ -217,9 +224,9 @@ CALL truncate_duckdb_logs();
 
 # A different root reuses the same physical leaf and exposes both previously masked files.
 query IIIIII
-FROM planned('full');
+FROM planned(21);
 ----
-2050	100	2149	7	7	1
+2050	100	2149	6	6	1
 
 query II
 SELECT cache_events('root', 0), cache_events('leaf', 1);
@@ -230,7 +237,7 @@ statement ok
 CALL truncate_duckdb_logs();
 
 query IIIIII
-FROM planned('partial');
+FROM planned(22);
 ----
 2048	11	2059	5	5	0
 
@@ -245,10 +252,17 @@ SET iceberg_enable_manifest_cache=false;
 statement ok
 CALL truncate_duckdb_logs();
 
-query IIIIII
-FROM planned('full');
+# Revisit the same snapshots with no parsed payloads. Position 2048 is in the second chunk.
+foreach snap 22 21 22
+
+query I
+SELECT [n, lo, hi, min_seq, max_seq, at_boundary] =
+	CASE WHEN {snap}=21 THEN [2050,100,2149,6,6,1] ELSE [2048,11,2059,5,5,0] END
+FROM planned({snap}) p(n,lo,hi,min_seq,max_seq,at_boundary);
 ----
-2050	100	2149	7	7	1
+true
+
+endloop
 
 query II
 SELECT cache_events('root', 1), cache_events('leaf', 1);

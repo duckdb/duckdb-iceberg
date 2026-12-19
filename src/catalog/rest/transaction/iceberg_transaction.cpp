@@ -8,10 +8,10 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/context.hpp"
 
-#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_table_prefetch.hpp"
+#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
 #include "maintenance/expire_snapshots_cleanup.hpp"
@@ -133,6 +133,20 @@ SchemaPropertyUpdates &IcebergTransaction::GetOrCreateSchemaPropertyUpdates(cons
 	}
 	ValidateCommit(IcebergCatalogChange::NAMESPACE);
 	return schema_property_updates[namespace_items];
+}
+
+void IcebergTransaction::DiscardSchemaProperties(const vector<string> &namespace_items) {
+	lock_guard<mutex> guard(table_update_lock);
+	schema_properties.erase(namespace_items);
+	schema_property_updates.erase(namespace_items);
+}
+
+void IcebergTransaction::ResetSchemaProperties(const vector<string> &namespace_items,
+                                               case_insensitive_map_t<string> properties) {
+	lock_guard<mutex> guard(table_update_lock);
+	auto &info = schema_properties[namespace_items];
+	info.properties = std::move(properties);
+	info.properties_loaded = true;
 }
 
 IcebergTransactionAlterUpdate *IcebergTransaction::GetAlterUpdate() {
@@ -345,22 +359,15 @@ void IcebergTransaction::CleanupFiles() {
 				// an iceberg table schema due to type incompatabilities
 				continue;
 			}
-			auto &transaction_data = table.transaction_data;
 			//! Delete each table's files while its storage credentials are in scope.
 			vector<string> data_files;
 			unordered_set<string> seen_paths;
-			for (auto &update : transaction_data->updates) {
-				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
-					continue;
-				}
-				auto &add_snapshot = update->Cast<IcebergAddSnapshot>();
-				for (const auto &manifest : add_snapshot.GetPendingManifests()) {
-					for (const auto &manifest_entry : manifest.GetEntries()) {
-						// Several deletion-vector entries can reference the same physical Puffin file.
-						const auto &path = manifest_entry.data_file.file_path;
-						if (seen_paths.insert(path).second) {
-							data_files.push_back(path);
-						}
+			for (const auto &pending : table.transaction_data->GetPendingManifests()) {
+				for (const auto &entry : pending.manifest.GetEntries()) {
+					// Include superseded entries. Several deletion vectors can share one physical Puffin file.
+					const auto &path = entry.data_file.file_path;
+					if (seen_paths.insert(path).second) {
+						data_files.push_back(path);
 					}
 				}
 			}
