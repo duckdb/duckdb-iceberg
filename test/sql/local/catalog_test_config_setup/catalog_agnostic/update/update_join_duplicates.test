@@ -62,4 +62,12 @@ SELECT COUNT(*), SUM(id), AVG(id) FROM my_datalake.default.test
 ----
 10	5045	504.5
 
+# Equality-delete writing also needs the join's duplicate-target check when the target scan pushes down id = 1.
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement error
+UPDATE my_datalake.default.test t SET id = t.id + 1 FROM (VALUES (1), (1)) s(k) WHERE t.id = 1 AND t.id = s.k;
+----
+The same row was updated multiple times
 
