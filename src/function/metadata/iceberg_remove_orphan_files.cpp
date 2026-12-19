@@ -5,7 +5,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/remove_orphan_files_operator.hpp"

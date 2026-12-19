@@ -4,8 +4,8 @@
 #include "execution/operator/iceberg_insert.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "common/iceberg_utils.hpp"
 
 #include "duckdb/catalog/catalog.hpp"

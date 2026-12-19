@@ -10,7 +10,7 @@
 #include "duckdb/common/unordered_set.hpp"
 
 #include "catalog/iceberg_catalog_types.hpp"
-#include "catalog/rest/api/iceberg_retry.hpp"
+#include "catalog/transaction/iceberg_retry.hpp"
 
 namespace duckdb {
 

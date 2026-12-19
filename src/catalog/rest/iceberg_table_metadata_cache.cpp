@@ -3,9 +3,9 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_file_credentials.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_file_credentials.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "iceberg_logging.hpp"
 

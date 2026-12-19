@@ -10,7 +10,7 @@
 #include "duckdb/parser/parsed_data/create_secret_info.hpp"
 
 #include "catalog/rest/api/url_utils.hpp"
-#include "iceberg_attach.hpp"
+#include "catalog/iceberg_attach.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "rest_catalog/objects/load_view_result.hpp"
 
