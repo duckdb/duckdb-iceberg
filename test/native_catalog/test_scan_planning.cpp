@@ -1,4 +1,5 @@
 #define CATCH_CONFIG_RUNNER
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
 #include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/main/context.hpp"
@@ -230,7 +231,7 @@ TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-p
 				file.content = IcebergManifestEntryContentType::DATA;
 				file.record_count = 2;
 				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
-				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				auto bound = IcebergBounds::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
 				REQUIRE_FALSE(bound.HasError());
 				REQUIRE(bound.HasValue());
 				file.lower_bounds[17] = bound.GetValue();
@@ -292,7 +293,7 @@ TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips d
 				file.content = IcebergManifestEntryContentType::DATA;
 				file.record_count = 2;
 				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
-				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				auto bound = IcebergBounds::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
 				REQUIRE_FALSE(bound.HasError());
 				REQUIRE(bound.HasValue());
 				file.lower_bounds[17] = bound.GetValue();
@@ -2597,8 +2598,8 @@ void CheckComparison(ClientContext &context, ExpressionType comparison, const Va
 }
 
 void SetIntegerMetrics(IcebergDataFile &file, int32_t field_id, int32_t lower, int32_t upper) {
-	auto lo = IcebergValue::SerializeValue(Value(lower), LogicalType::INTEGER, SerializeBound::LOWER_BOUND);
-	auto hi = IcebergValue::SerializeValue(Value(upper), LogicalType::INTEGER, SerializeBound::UPPER_BOUND);
+	auto lo = IcebergBounds::SerializeValue(Value(lower), LogicalType::INTEGER, SerializeBound::LOWER_BOUND);
+	auto hi = IcebergBounds::SerializeValue(Value(upper), LogicalType::INTEGER, SerializeBound::UPPER_BOUND);
 	REQUIRE_FALSE(lo.HasError());
 	REQUIRE_FALSE(hi.HasError());
 	file.lower_bounds[field_id] = lo.GetValue();
@@ -2828,8 +2829,8 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 		auto one = Value(1).DefaultCastAs(type);
 		auto two = Value(2).DefaultCastAs(type);
 		auto nan = Value("NaN").DefaultCastAs(type);
-		file.lower_bounds[field_id] = IcebergValue::SerializeValue(one, type, SerializeBound::LOWER_BOUND).GetValue();
-		file.upper_bounds[field_id] = IcebergValue::SerializeValue(one, type, SerializeBound::UPPER_BOUND).GetValue();
+		file.lower_bounds[field_id] = IcebergBounds::SerializeValue(one, type, SerializeBound::LOWER_BOUND).GetValue();
+		file.upper_bounds[field_id] = IcebergBounds::SerializeValue(one, type, SerializeBound::UPPER_BOUND).GetValue();
 		auto check = [&](ExpressionType comparison, const Value &constant, Match expected) {
 			auto filter = ExpressionFilter::CreateComparisonFilter(comparison, constant);
 			INFO(filter->ToString("x"));

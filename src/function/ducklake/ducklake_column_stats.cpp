@@ -8,13 +8,13 @@ namespace ducklake {
 
 DuckLakeColumnStats::DuckLakeColumnStats(DuckLakeColumn &column) : column(column) {
 }
-void DuckLakeColumnStats::AddStats(IcebergPredicateStats &stats) {
+void DuckLakeColumnStats::AddStats(const IcebergDecodedBounds &stats, bool has_null, bool has_nan) {
 	//! Update the stats
-	if (stats.has_null) {
+	if (has_null) {
 		contains_null = true;
 	}
 	//! DuckLake's boolean stats conservatively include unknown NaN presence.
-	if (!stats.has_nan || *stats.has_nan) {
+	if (has_nan) {
 		contains_nan = true;
 	}
 

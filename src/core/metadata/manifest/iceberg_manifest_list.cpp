@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "common/iceberg_location.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -569,8 +570,8 @@ void ManifestPartitions::Create(ClientContext &context, const IcebergTableMetada
 			auto blob_bounds = value_type.id() == LogicalTypeId::BLOB;
 			auto lower_input = blob_bounds ? min_values[i] : min_values[i].DefaultCastAs(LogicalType::VARCHAR);
 			auto upper_input = blob_bounds ? max_values[i] : max_values[i].DefaultCastAs(LogicalType::VARCHAR);
-			lower_result = IcebergValue::SerializeValue(lower_input, value_type, SerializeBound::LOWER_BOUND);
-			upper_result = IcebergValue::SerializeValue(upper_input, value_type, SerializeBound::UPPER_BOUND);
+			lower_result = IcebergBounds::SerializeValue(lower_input, value_type, SerializeBound::LOWER_BOUND);
+			upper_result = IcebergBounds::SerializeValue(upper_input, value_type, SerializeBound::UPPER_BOUND);
 		}
 
 		if (!lower_result.HasValue() || !upper_result.HasValue()) {

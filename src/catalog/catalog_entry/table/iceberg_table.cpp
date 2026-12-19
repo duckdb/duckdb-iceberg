@@ -1,3 +1,5 @@
+#include "catalog/catalog_entry/table/iceberg_schema_binding.hpp"
+#include "catalog/catalog_entry/table/iceberg_transform_binding.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "common/iceberg_location.hpp"
@@ -419,7 +421,7 @@ optional_ptr<CatalogEntry> IcebergTable::CreateSchemaVersion(const IcebergTableS
 	}
 	for (auto &col : table_schema.columns) {
 		LogicalIndex column_index(info.columns.LogicalColumnCount());
-		info.columns.AddColumn(col->GetColumnDefinition());
+		info.columns.AddColumn(GetColumnDefinition(*col));
 		//! Expose required top-level fields as NOT NULL, so DESCRIBE, information_schema and duckdb_constraints()
 		//! report them correctly. Required fields inside structs have no DuckDB constraint to map to.
 		if (col->required) {
@@ -525,7 +527,7 @@ static IcebergPartitionSpec BuildPartitionSpecFields(const vector<unique_ptr<Par
 
 	for (auto &key : partition_keys) {
 		vector<reference<const IcebergColumnDefinition>> source_columns;
-		auto transform = IcebergTransform::FromExpression(*key, schema, source_columns);
+		auto transform = IcebergTransformBinding::FromExpression(*key, schema, source_columns);
 		if (source_columns.size() != 1) {
 			throw InvalidInputException("Multi-argument transforms are not supported yet!");
 		}
@@ -558,7 +560,7 @@ IcebergSortOrder IcebergTable::BuildSortOrder(ClientContext &context, const vect
 
 	for (auto &order : orders) {
 		vector<reference<const IcebergColumnDefinition>> source_columns;
-		auto transform = IcebergTransform::FromExpression(*order.expression, schema, source_columns);
+		auto transform = IcebergTransformBinding::FromExpression(*order.expression, schema, source_columns);
 		if (source_columns.size() != 1) {
 			throw InvalidInputException("Multi-argument transforms are not supported yet!");
 		}

@@ -1,42 +1,16 @@
+#include "iceberg_options.hpp"
 #include "function/ducklake/ducklake_metadata_conversion.hpp"
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
-#include "duckdb/common/enums/join_type.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
-#include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/common/enums/joinref_type.hpp"
-#include "duckdb/common/enums/tableref_type.hpp"
-#include "duckdb/parser/tableref/table_function_ref.hpp"
-#include "duckdb/parser/query_node/recursive_cte_node.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/expression/function_expression.hpp"
-#include "duckdb/parser/expression/conjunction_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/parser/expression/comparison_expression.hpp"
-#include "duckdb/parser/expression/star_expression.hpp"
-#include "duckdb/parser/tableref/subqueryref.hpp"
-#include "duckdb/parser/tableref/emptytableref.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/common/file_system.hpp"
-#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/printer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
-
-#include "function/iceberg_functions.hpp"
-#include "common/iceberg_utils.hpp"
-#include "catalog/iceberg_catalog.hpp"
-#include "catalog/transaction/iceberg_transaction.hpp"
-#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "catalog/iceberg_schema_set.hpp"
 #include "catalog/iceberg_table_set.hpp"
-#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
-
-#include "core/metadata/iceberg_table_metadata.hpp"
-
+#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "common/iceberg_utils.hpp"
 #include "function/ducklake/ducklake_column_stats.hpp"
 #include "function/ducklake/ducklake_column.hpp"
 #include "function/ducklake/ducklake_data_file.hpp"
@@ -93,10 +67,6 @@ static string GetNumericStats(const unordered_map<int32_t, int64_t> &stats, int6
 }
 
 struct DuckLakeMetadataConversion {
-public:
-	DuckLakeMetadataConversion() {
-	}
-
 public:
 	void AddTable(IcebergTable &table_info, ClientContext &context, const IcebergOptions &options) {
 		auto &metadata = table_info.GetMetadata();
@@ -491,20 +461,17 @@ public:
 					}
 
 					//! Transform the stats stored in the iceberg metadata
-					auto stats = IcebergPredicateStats::DeserializeBounds(context, lower_bound, upper_bound,
-					                                                      column.column_name, logical_type);
+					auto stats = IcebergBounds::DeserializeBounds(context, lower_bound, upper_bound, column.column_name,
+					                                              logical_type);
 					auto null_counts_it = iceberg_data_file.null_value_counts.find(column.column_id);
 					if (null_counts_it != iceberg_data_file.null_value_counts.end()) {
 						null_count = null_counts_it->second;
-						stats.has_null = null_count != 0;
 					}
 					auto nan_counts_it = iceberg_data_file.nan_value_counts.find(column.column_id);
-					if (nan_counts_it != iceberg_data_file.nan_value_counts.end()) {
-						auto &nan_count = nan_counts_it->second;
-						stats.has_nan = nan_count != 0;
-					}
-
-					auto contains_nan = (!stats.has_nan || *stats.has_nan) ? "true" : "false";
+					bool has_null = null_counts_it == iceberg_data_file.null_value_counts.end() || null_count != 0;
+					bool has_nan =
+					    nan_counts_it == iceberg_data_file.nan_value_counts.end() || nan_counts_it->second != 0;
+					auto contains_nan = has_nan ? "true" : "false";
 					auto min_value = !stats.lower_bound || stats.lower_bound->IsNull()
 					                     ? "NULL"
 					                     : "'" + stats.lower_bound->ToString() + "'";
@@ -542,7 +509,7 @@ public:
 							file_stats_it = column_stats.emplace(column_id, column).first;
 						}
 						auto &file_column_stats = file_stats_it->second;
-						file_column_stats.AddStats(stats);
+						file_column_stats.AddStats(stats, has_null, has_nan);
 					}
 				}
 

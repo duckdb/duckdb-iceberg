@@ -11,107 +11,11 @@
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "common/iceberg_default.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 
 namespace duckdb {
 
 // https://iceberg.apache.org/spec/#schemas
-
-//! Hexadecimal values are given without the proper escape sequences, so we add them, for simplicity of conversion
-static string AddEscapesToBlob(const string &hexadecimal_string) {
-	string result;
-	if (hexadecimal_string.size() % 2 != 0) {
-		throw InvalidConfigurationException("Invalid hexadecimal default: expected an even number of digits");
-	}
-	for (auto c : hexadecimal_string) {
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-			throw InvalidConfigurationException("Invalid hexadecimal default: expected hexadecimal digits");
-		}
-	}
-	for (idx_t i = 0; i < hexadecimal_string.size() / 2; i++) {
-		result += "\\x";
-		result += hexadecimal_string.substr(i * 2, 2);
-	}
-	return result;
-}
-
-Value IcebergColumnDefinition::ParsePrimitiveValue(const LogicalType &type,
-                                                   const rest_api_objects::PrimitiveTypeValue &default_value) {
-	if (default_value.null_type_value) {
-		return Value(type);
-	}
-	if (type.IsNested() && type.id() != LogicalTypeId::STRUCT) {
-		throw InvalidConfigurationException("Can't parse default value for nested type (%s)", type.ToString());
-	}
-
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN: {
-		if (!default_value.boolean_type_value) {
-			break;
-		}
-		return Value::BOOLEAN(default_value.boolean_type_value->value);
-	}
-	case LogicalTypeId::INTEGER: {
-		if (!default_value.integer_type_value) {
-			break;
-		}
-		return Value::INTEGER(default_value.integer_type_value->value);
-	}
-	case LogicalTypeId::BIGINT: {
-		if (!default_value.long_type_value) {
-			break;
-		}
-		return Value::BIGINT(default_value.long_type_value->value);
-	}
-	case LogicalTypeId::FLOAT: {
-		if (!default_value.float_type_value) {
-			break;
-		}
-		return Value::FLOAT(default_value.float_type_value->value);
-	}
-	case LogicalTypeId::DOUBLE: {
-		if (!default_value.double_type_value) {
-			break;
-		}
-		return Value::DOUBLE(default_value.double_type_value->value);
-	}
-	case LogicalTypeId::DECIMAL:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::UUID: {
-		if (!default_value.string_type_value) {
-			break;
-		}
-		string error;
-		auto value = Value(default_value.string_type_value->value).DefaultTryCastAs(type, &error, true);
-		if (!value) {
-			throw InvalidConfigurationException("Invalid default value for %s: %s", type.ToString(), error);
-		}
-		return std::move(*value);
-	}
-	case LogicalTypeId::BLOB: {
-		if (!default_value.fixed_type_value && !default_value.binary_type_value) {
-			break;
-		}
-		auto &hex = default_value.fixed_type_value ? default_value.fixed_type_value->value
-		                                           : default_value.binary_type_value->value;
-		auto value = Value::BLOB(AddEscapesToBlob(hex));
-		if (IcebergFixedType::IsFixed(type) &&
-		    value.GetValueUnsafe<string_t>().GetSize() != NumericCast<idx_t>(IcebergFixedType::GetLength(type))) {
-			throw InvalidConfigurationException("Invalid default length for %s", type.ToString());
-		}
-		return value.WithType(type);
-	}
-	default:
-		throw NotImplementedException("ParsePrimitiveValue not implemented for type: %s", type.ToString());
-	}
-	throw InvalidConfigurationException("Invalid JSON default value for %s", type.ToString());
-}
 
 LogicalType IcebergColumnDefinition::ParsePrimitiveType(const rest_api_objects::PrimitiveType &type) {
 	auto &type_str = type.value;
@@ -258,88 +162,6 @@ optional<LogicalType> IcebergColumnDefinition::TryParsePrimitiveTypeString(const
 	return nullopt;
 }
 
-static rest_api_objects::StructField
-CreateStructField(const string &name, int32_t field_id, bool required, const rest_api_objects::Type &iceberg_type,
-                  const optional<string> &doc = std::nullopt,
-                  const optional<rest_api_objects::PrimitiveTypeValue> &initial_default = std::nullopt,
-                  const optional<rest_api_objects::PrimitiveTypeValue> &write_default = std::nullopt) {
-	rest_api_objects::StructField result;
-	result.id = field_id;
-	result.name = name;
-	result.type = make_uniq<rest_api_objects::Type>(iceberg_type.Copy());
-	result.required = required;
-	result._doc = doc;
-	if (initial_default) {
-		result.initial_default = initial_default->Copy();
-	}
-	if (write_default) {
-		result.write_default = write_default->Copy();
-	}
-	return result;
-}
-
-unique_ptr<IcebergColumnDefinition>
-IcebergColumnDefinition::ParseStructField(const rest_api_objects::StructField &field) {
-	if (field.id <= 0) {
-		throw InvalidConfigurationException("Invalid field id %d for column '%s'", field.id, field.name);
-	}
-	auto res = make_uniq<IcebergColumnDefinition>();
-	res->id = field.id;
-	res->required = field.required;
-	res->name = field.name;
-	if (field._doc) {
-		res->doc = *field._doc;
-	}
-
-	auto &type = *field.type;
-	if (type.variant_type) {
-		res->type = LogicalType::VARIANT();
-	} else if (type.primitive_type) {
-		res->type = ParsePrimitiveType(*type.primitive_type);
-		if (field.required && res->type.id() == LogicalTypeId::SQLNULL) {
-			throw InvalidConfigurationException("Iceberg field '%s' of type unknown must be optional", field.name);
-		}
-	} else if (type.struct_type) {
-		auto &struct_type = *type.struct_type;
-		child_list_t<LogicalType> struct_children;
-		for (auto &field_p : struct_type.fields) {
-			auto &child_field = *field_p;
-			auto child = ParseStructField(child_field);
-			struct_children.emplace_back(child->name, child->type);
-			res->AddChild(std::move(child));
-		}
-		res->type = LogicalType::STRUCT(std::move(struct_children));
-	} else if (type.list_type) {
-		auto &list_type = *type.list_type;
-		auto child_field =
-		    CreateStructField("element", list_type.element_id, list_type.element_required, *list_type.element);
-		auto child = ParseStructField(child_field);
-		res->type = LogicalType::LIST(child->type);
-		res->AddChild(std::move(child));
-	} else if (type.map_type) {
-		auto &map_type = *type.map_type;
-		auto key_field = CreateStructField("key", map_type.key_id, true, *map_type.key);
-		auto value_field = CreateStructField("value", map_type.value_id, map_type.value_required, *map_type.value);
-
-		auto key = ParseStructField(key_field);
-		auto value = ParseStructField(value_field);
-		res->type = LogicalType::MAP(key->type, value->type);
-		res->AddChild(std::move(key));
-		res->AddChild(std::move(value));
-	} else {
-		throw InvalidConfigurationException("Encountered an invalid type in JSON schema");
-	}
-
-	if (field.initial_default) {
-		res->initial_default = make_uniq<Value>(ParsePrimitiveValue(res->type, *field.initial_default));
-	}
-	if (field.write_default) {
-		res->write_default = make_uniq<Value>(ParsePrimitiveValue(res->type, *field.write_default));
-	}
-
-	return res;
-}
-
 bool IcebergColumnDefinition::IsIcebergPrimitiveType() const {
 	switch (type.id()) {
 	case LogicalTypeId::TINYINT:
@@ -390,19 +212,6 @@ unique_ptr<IcebergColumnDefinition> IcebergColumnDefinition::Copy() const {
 	return res;
 }
 
-MultiFileColumnDefinition IcebergColumnDefinition::GetMultiFileColumnDefinition() const {
-	MultiFileColumnDefinition column(name, type);
-	column.default_expression = ConstantExpression::FromValue(GetInitialDefault());
-	column.identifier = Value::INTEGER(id);
-	for (auto &child : children) {
-		column.children.push_back(child->GetMultiFileColumnDefinition());
-	}
-	if (type.id() == LogicalTypeId::MAP) {
-		column.children[0].default_expression.reset();
-	}
-	return column;
-}
-
 Value IcebergColumnDefinition::GetInitialDefault() const {
 	Value result = initial_default ? *initial_default : Value(type);
 	if (type.id() != LogicalTypeId::STRUCT || !result.IsNull() || !IcebergDefault::InterpretStructNullAsEmpty()) {
@@ -414,66 +223,6 @@ Value IcebergColumnDefinition::GetInitialDefault() const {
 		child_defaults.push_back(child->GetInitialDefault());
 	}
 	return Value::STRUCT(type, std::move(child_defaults));
-}
-
-Value IcebergColumnDefinition::GetWriteDefault() const {
-	//! An omitted write-default is null - the initial-default only applies to rows written before the field existed
-	Value result = write_default ? *write_default : Value(type);
-	if (type.id() != LogicalTypeId::STRUCT || !result.IsNull() || !IcebergDefault::InterpretStructNullAsEmpty()) {
-		return result;
-	}
-	vector<Value> child_defaults;
-	child_defaults.reserve(children.size());
-	for (auto &child : children) {
-		child_defaults.push_back(child->GetWriteDefault());
-	}
-	return Value::STRUCT(type, std::move(child_defaults));
-}
-
-Value IcebergColumnDefinition::GetWriteDefaultDescriptor() const {
-	D_ASSERT(type.id() == LogicalTypeId::STRUCT);
-
-	// Keep the default for every direct child. For nested STRUCT children, keep another descriptor instead of
-	// eagerly materializing their children. The projection resolver can then distinguish:
-	//   * an omitted nested STRUCT, which uses that child's `struct_default`; and
-	//   * a supplied, non-NULL nested STRUCT, which recursively uses that child's `field_defaults`.
-	child_list_t<Value> field_defaults;
-	for (auto &child : children) {
-		if (child->type.id() == LogicalTypeId::STRUCT) {
-			field_defaults.emplace_back(child->name, child->GetWriteDefaultDescriptor());
-		} else {
-			field_defaults.emplace_back(child->name, child->GetWriteDefault());
-		}
-	}
-	child_list_t<Value> descriptor;
-	descriptor.emplace_back("struct_default", GetWriteDefault());
-	descriptor.emplace_back("field_defaults", Value::STRUCT(std::move(field_defaults)));
-	return Value::STRUCT(std::move(descriptor));
-}
-
-ColumnDefinition IcebergColumnDefinition::GetColumnDefinition() const {
-	auto res = ColumnDefinition(Identifier(name), type);
-
-	auto write_default = GetWriteDefault();
-	if (type.id() == LogicalTypeId::STRUCT) {
-		// struct_extract(<descriptor>, 'struct_default') evaluates to the STRUCT's own default, and also carries
-		// its fields' defaults for the projection resolver
-		vector<unique_ptr<ParsedExpression>> arguments;
-		arguments.push_back(ConstantExpression::FromValue(GetWriteDefaultDescriptor()));
-		arguments.push_back(ConstantExpression::FromValue(Value("struct_default")));
-		res.SetDefaultValue(make_uniq<FunctionExpression>(Identifier(StructExtractFun::Name), std::move(arguments)));
-	} else if (!write_default.IsNull()) {
-		if (type.IsNested()) {
-			throw NotImplementedException("DEFAULT values for nested types are not supported yet");
-		}
-		res.SetDefaultValue(ConstantExpression::FromValue(write_default));
-	}
-
-	if (doc) {
-		//! Surface the Iceberg field `doc` as the DuckDB column comment
-		res.SetComment(Value(*doc));
-	}
-	return res;
 }
 
 void IcebergColumnDefinition::SetWriteDefault(const Value &default_value, idx_t iceberg_version) {

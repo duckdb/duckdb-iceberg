@@ -6,6 +6,7 @@ add_library(
   iceberg_hash.cpp
   iceberg_location.cpp
   iceberg_math.cpp
+  iceberg_type.cpp
   iceberg_utils.cpp
   iceberg_value.cpp)
 set(ALL_OBJECT_FILES

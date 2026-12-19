@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional.hpp"
@@ -9,16 +10,15 @@ namespace duckdb {
 class BaseStatistics;
 class ClientContext;
 
-struct IcebergPredicateStats {
+struct IcebergPredicateStats : public IcebergDecodedBounds {
 public:
 	IcebergPredicateStats() {
+	}
+	explicit IcebergPredicateStats(IcebergDecodedBounds decoded) : IcebergDecodedBounds(std::move(decoded)) {
 	}
 	IcebergPredicateStats(const IcebergPredicateStats &other) = default;
 
 public:
-	static IcebergPredicateStats DeserializeBounds(ClientContext &context, const Value &lower_bound,
-	                                               const Value &upper_bound, const string &name,
-	                                               const LogicalType &type);
 	static IcebergPredicateStats DeserializeBoundsForPruning(ClientContext &context, const Value &lower_bound,
 	                                                         const Value &upper_bound, const string &name,
 	                                                         const LogicalType &type);
@@ -29,16 +29,10 @@ public:
 	shared_ptr<BaseStatistics> BuildColumnStats(const LogicalType &type) const;
 
 public:
-	optional<Value> lower_bound;
-	optional<Value> upper_bound;
 	bool has_null = true;
 	bool has_not_null = true;
 	//! Unset means NaN presence is unknown.
 	optional<bool> has_nan;
-	//! For GEOMETRY columns: a GEOMETRY_STATS BaseStatistics carrying the file's
-	//! bounding-box extent, used to delegate spatial predicate pruning to
-	//! GeometryStats::CheckZonemap. Null for non-geometry columns.
-	shared_ptr<BaseStatistics> geometry_stats;
 };
 
 } // namespace duckdb

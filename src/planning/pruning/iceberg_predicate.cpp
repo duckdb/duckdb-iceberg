@@ -74,6 +74,79 @@ static bool NaNMayMatch(const Value &constant, ExpressionType comparison_type, c
 	}
 }
 
+struct IdentityTransformBounds {
+	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return constant >= stats.lower_bound && constant <= stats.upper_bound;
+	}
+	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.lower_bound < constant;
+	}
+	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.lower_bound <= constant;
+	}
+	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.upper_bound > constant;
+	}
+	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.upper_bound >= constant;
+	}
+};
+
+struct TruncateTransformBounds {
+	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return constant >= stats.lower_bound && constant <= stats.upper_bound;
+	}
+	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.lower_bound <= constant;
+	}
+	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.lower_bound <= constant;
+	}
+	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.upper_bound >= constant;
+	}
+	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		return stats.upper_bound >= constant;
+	}
+};
+
+struct BucketTransformBounds {
+	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		// ApplyTransform returns null for null inputs (Iceberg spec) and for
+		// unsupported types; in both cases skip filtering (conservative).
+		if (constant.IsNull()) {
+			return true;
+		}
+		if (!stats.lower_bound || stats.lower_bound->IsNull()) {
+			return true;
+		}
+		if (!stats.upper_bound || stats.upper_bound->IsNull()) {
+			return true;
+		}
+
+		int32_t bucket_id = constant.GetValue<int32_t>();
+		int32_t lower_bucket = stats.lower_bound->GetValue<int32_t>();
+		int32_t upper_bucket = stats.upper_bound->GetValue<int32_t>();
+		return (bucket_id >= lower_bucket && bucket_id <= upper_bucket);
+	}
+	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
+		// Bucket transform doesn't preserve order, so we can't filter on <
+		return true;
+	}
+	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		// Bucket transform doesn't preserve order, so we can't filter on <=
+		return true;
+	}
+	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
+		// Bucket transform doesn't preserve order, so we can't filter on >
+		return true;
+	}
+	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
+		// Bucket transform doesn't preserve order, so we can't filter on >=
+		return true;
+	}
+};
+
 template <class TRANSFORM>
 static bool MatchBoundsConstantTemplated(const Value &constant, ExpressionType comparison_type,
                                          const IcebergPredicateStats &stats, const IcebergTransform &transform,
@@ -90,7 +163,7 @@ static bool MatchBoundsConstantTemplated(const Value &constant, ExpressionType c
 		}
 	}
 
-	auto constant_value = TRANSFORM::ApplyTransform(constant, transform);
+	auto constant_value = transform.ApplyTransform(constant);
 	if (constant_value.IsNull()) {
 		//! Comparison with NULL is never true here
 		return false;
@@ -155,21 +228,21 @@ static bool MatchBoundsConstant(const Value &constant, ExpressionType comparison
                                 const IcebergPredicateStats &stats, const IcebergTransform &transform) {
 	switch (transform.Type()) {
 	case IcebergTransformType::IDENTITY:
-		return MatchBoundsConstantTemplated<IdentityTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<IdentityTransformBounds>(constant, comparison_type, stats, transform);
 	case IcebergTransformType::BUCKET:
-		return MatchBoundsConstantTemplated<BucketTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<BucketTransformBounds>(constant, comparison_type, stats, transform);
 	case IcebergTransformType::TRUNCATE:
-		return MatchBoundsConstantTemplated<TruncateTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<TruncateTransformBounds>(constant, comparison_type, stats, transform);
 	case IcebergTransformType::YEAR:
-		return MatchBoundsConstantTemplated<YearTransform>(constant, comparison_type, stats, transform, true);
+		return MatchBoundsConstantTemplated<TruncateTransformBounds>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::MONTH:
-		return MatchBoundsConstantTemplated<MonthTransform>(constant, comparison_type, stats, transform, true);
+		return MatchBoundsConstantTemplated<TruncateTransformBounds>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::DAY:
 		// day(DATE) directly stores the epoch day and has no rounding step.
-		return MatchBoundsConstantTemplated<DayTransform>(constant, comparison_type, stats, transform,
-		                                                  constant.type().id() != LogicalTypeId::DATE);
+		return MatchBoundsConstantTemplated<TruncateTransformBounds>(constant, comparison_type, stats, transform,
+		                                                             constant.type().id() != LogicalTypeId::DATE);
 	case IcebergTransformType::HOUR:
-		return MatchBoundsConstantTemplated<HourTransform>(constant, comparison_type, stats, transform, true);
+		return MatchBoundsConstantTemplated<TruncateTransformBounds>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::VOID_TRANSFORM:
 		return true;
 	default:

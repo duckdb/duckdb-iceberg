@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/iceberg_math.hpp"
-#include "planning/pruning/iceberg_predicate_stats.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
 
@@ -54,9 +54,6 @@ public:
 		return raw_transform;
 	}
 
-	static IcebergTransform FromExpression(const ParsedExpression &expr, const IcebergTableSchema &schema,
-	                                       vector<reference<const IcebergColumnDefinition>> &source_columns);
-
 	static bool TransformFunctionSupported(const string &transform_name);
 	bool CanTransform(const LogicalType &source) const;
 	LogicalType GetSerializedType(const LogicalType &input) const;
@@ -78,40 +75,10 @@ struct IdentityTransform {
 	static Value ApplyTransform(const Value &constant, const IcebergTransform &transform) {
 		return constant;
 	}
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound < constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound > constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct TruncateTransform {
 	static Value ApplyTransform(const Value &constant, const IcebergTransform &transform);
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct YearTransform {
@@ -151,21 +118,6 @@ struct YearTransform {
 		}
 		return constant;
 	}
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct MonthTransform {
@@ -203,21 +155,6 @@ struct MonthTransform {
 		}
 		return constant;
 	}
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct DayTransform {
@@ -248,21 +185,6 @@ struct DayTransform {
 		}
 		return constant;
 	}
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct HourTransform {
@@ -292,60 +214,10 @@ struct HourTransform {
 		}
 		return constant;
 	}
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return constant >= stats.lower_bound && constant <= stats.upper_bound;
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.lower_bound <= constant;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		return stats.upper_bound >= constant;
-	}
 };
 
 struct BucketTransform {
 	static Value ApplyTransform(const Value &constant, const IcebergTransform &transform);
-
-	static bool CompareEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		// ApplyTransform returns null for null inputs (Iceberg spec) and for
-		// unsupported types; in both cases skip filtering (conservative).
-		if (constant.IsNull()) {
-			return true;
-		}
-		if (!stats.lower_bound || stats.lower_bound->IsNull()) {
-			return true;
-		}
-		if (!stats.upper_bound || stats.upper_bound->IsNull()) {
-			return true;
-		}
-
-		int32_t bucket_id = constant.GetValue<int32_t>();
-		int32_t lower_bucket = stats.lower_bound->GetValue<int32_t>();
-		int32_t upper_bucket = stats.upper_bound->GetValue<int32_t>();
-		return (bucket_id >= lower_bucket && bucket_id <= upper_bucket);
-	}
-	static bool CompareLessThan(const Value &constant, const IcebergPredicateStats &stats) {
-		// Bucket transform doesn't preserve order, so we can't filter on <
-		return true;
-	}
-	static bool CompareLessThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		// Bucket transform doesn't preserve order, so we can't filter on <=
-		return true;
-	}
-	static bool CompareGreaterThan(const Value &constant, const IcebergPredicateStats &stats) {
-		// Bucket transform doesn't preserve order, so we can't filter on >
-		return true;
-	}
-	static bool CompareGreaterThanOrEqual(const Value &constant, const IcebergPredicateStats &stats) {
-		// Bucket transform doesn't preserve order, so we can't filter on >=
-		return true;
-	}
 };
 
 } // namespace duckdb

@@ -2,7 +2,7 @@
 
 #include "common/iceberg_value.hpp"
 #include "duckdb/common/types/geometry.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -30,38 +30,6 @@ bool IcebergPredicateStats::BoundsAreNull() const {
 
 bool IcebergPredicateStats::HasMissingOrNullBounds() const {
 	return !lower_bound || !upper_bound || lower_bound->IsNull() || upper_bound->IsNull();
-}
-
-static shared_ptr<BaseStatistics> BuildGeometryStats(const Value &lower_bound, const Value &upper_bound,
-                                                     const LogicalType &type) {
-	if (lower_bound.IsNull() || upper_bound.IsNull()) {
-		return nullptr;
-	}
-	auto lower_blob = lower_bound.GetValueUnsafe<string_t>();
-	auto upper_blob = upper_bound.GetValueUnsafe<string_t>();
-	const auto lower_coordinate_card = lower_blob.GetSize() / sizeof(double);
-	const auto upper_coordinate_card = upper_blob.GetSize() / sizeof(double);
-	if (lower_coordinate_card < 2 || upper_coordinate_card < 2) {
-		return nullptr;
-	}
-	const auto *lo = reinterpret_cast<const double *>(lower_blob.GetData());
-	const auto *hi = reinterpret_cast<const double *>(upper_blob.GetData());
-
-	auto stats = make_shared_ptr<BaseStatistics>(GeometryStats::CreateUnknown(type));
-	auto &extent = GeometryStats::GetExtent(*stats);
-	extent.x_min = lo[0];
-	extent.y_min = lo[1];
-	extent.x_max = hi[0];
-	extent.y_max = hi[1];
-	if (lower_coordinate_card >= 3 && upper_coordinate_card >= 3) {
-		extent.z_min = lo[2];
-		extent.z_max = hi[2];
-	}
-	if (lower_coordinate_card >= 4 && upper_coordinate_card >= 4) {
-		extent.m_min = lo[3];
-		extent.m_max = hi[3];
-	}
-	return stats;
 }
 
 shared_ptr<BaseStatistics> IcebergPredicateStats::BuildColumnStats(const LogicalType &type) const {
@@ -123,46 +91,10 @@ shared_ptr<BaseStatistics> IcebergPredicateStats::BuildColumnStats(const Logical
 	}
 }
 
-IcebergPredicateStats IcebergPredicateStats::DeserializeBounds(ClientContext &context, const Value &lower_bound,
-                                                               const Value &upper_bound, const string &name,
-                                                               const LogicalType &type) {
-	IcebergPredicateStats result;
-	if (IcebergTypeHelper::IsSpatial(type)) {
-		result.geometry_stats = BuildGeometryStats(lower_bound, upper_bound, type);
-		return result;
-	}
-
-	if (!lower_bound.IsNull()) {
-		D_ASSERT(lower_bound.type().id() == LogicalTypeId::BLOB);
-		auto deserialized =
-		    IcebergValue::DeserializeValue(lower_bound.GetValueUnsafe<string_t>(), type, SerializeBound::LOWER_BOUND);
-		if (deserialized.HasError()) {
-			// Bounds are optional, so omit one that cannot be deserialized rather than failing the scan.
-			DUCKDB_LOG(context, IcebergLogType, "Omitting invalid lower bound for column '%s' of type %s", name,
-			           type.ToString());
-		} else {
-			result.SetLowerBound(deserialized.GetValue());
-		}
-	}
-	if (!upper_bound.IsNull()) {
-		D_ASSERT(upper_bound.type().id() == LogicalTypeId::BLOB);
-		auto deserialized =
-		    IcebergValue::DeserializeValue(upper_bound.GetValueUnsafe<string_t>(), type, SerializeBound::UPPER_BOUND);
-		if (deserialized.HasError()) {
-			// Bounds are optional, so omit one that cannot be deserialized rather than failing the scan.
-			DUCKDB_LOG(context, IcebergLogType, "Omitting invalid upper bound for column '%s' of type %s", name,
-			           type.ToString());
-		} else {
-			result.SetUpperBound(deserialized.GetValue());
-		}
-	}
-	return result;
-}
-
 IcebergPredicateStats IcebergPredicateStats::DeserializeBoundsForPruning(ClientContext &context, const Value &lower,
                                                                          const Value &upper, const string &name,
                                                                          const LogicalType &type) {
-	auto stats = DeserializeBounds(context, lower, upper, name, type);
+	IcebergPredicateStats stats(IcebergBounds::DeserializeBounds(context, lower, upper, name, type));
 	if (type.id() != LogicalTypeId::UUID) {
 		return stats;
 	}

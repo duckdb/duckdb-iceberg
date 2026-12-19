@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_schema_json.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
 
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
@@ -16,7 +17,7 @@
 
 #include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "common/iceberg_default.hpp"
 
 namespace duckdb {
@@ -29,101 +30,6 @@ IcebergCreateTableRequest::IcebergCreateTableRequest(string name_p, shared_ptr<I
     : name(std::move(name_p)), schema(std::move(schema_p)), partition_spec(std::move(partition_spec_p)),
       sort_order(std::move(sort_order_p)), iceberg_version(iceberg_version_p),
       table_properties(std::move(table_properties_p)), location(std::move(location_p)) {
-}
-
-static void AddUnnamedField(JSONWriter &writer, JSONMutableValue field_obj, const IcebergColumnDefinition &column);
-
-static void AddNamedField(JSONWriter &writer, JSONMutableValue field_obj, const IcebergColumnDefinition &column) {
-	field_obj.AddString("name", column.name);
-	field_obj.Add("id", writer.CreateUnsignedInteger(column.id));
-	field_obj.Add("required", writer.CreateBoolean(column.required));
-	if (column.doc) {
-		field_obj.AddString("doc", *column.doc);
-	}
-
-	if (column.type.id() != LogicalTypeId::VARIANT && column.type.IsNested()) {
-		auto type_obj = writer.CreateObject();
-		field_obj.Add("type", type_obj);
-		AddUnnamedField(writer, type_obj, column);
-		//! Add default as empty object: '{}'
-		if (column.initial_default && !column.initial_default->IsNull()) {
-			field_obj.Add("initial-default", writer.CreateObject());
-		}
-		if (column.write_default && !column.write_default->IsNull()) {
-			field_obj.Add("write-default", writer.CreateObject());
-		}
-		return;
-	}
-
-	//! Write of non-struct type
-	field_obj.AddString("type", IcebergTypeHelper::LogicalTypeToIcebergType(column.type));
-	if (column.initial_default && !column.initial_default->IsNull()) {
-		auto primitive_type_value = IcebergTypeHelper::PrimitiveTypeFromValue(*column.initial_default);
-		field_obj.Add("initial-default", IcebergTypeHelper::PrimitiveTypeValueToJSON(writer, primitive_type_value));
-	}
-	if (column.write_default && !column.write_default->IsNull()) {
-		auto primitive_type_value = IcebergTypeHelper::PrimitiveTypeFromValue(*column.write_default);
-		field_obj.Add("write-default", IcebergTypeHelper::PrimitiveTypeValueToJSON(writer, primitive_type_value));
-	}
-}
-
-static void AddUnnamedField(JSONWriter &writer, JSONMutableValue field_obj, const IcebergColumnDefinition &column) {
-	D_ASSERT(column.type.IsNested());
-	switch (column.type.id()) {
-	case LogicalTypeId::STRUCT: {
-		field_obj.AddString("type", "struct");
-		auto nested_fields_arr = writer.CreateArray();
-		field_obj.Add("fields", nested_fields_arr);
-		for (idx_t i = 0; i < column.GetChildCount(); i++) {
-			auto field = column.GetChild(i);
-			auto nested_field_obj = writer.CreateObject();
-			nested_fields_arr.Append(nested_field_obj);
-			AddNamedField(writer, nested_field_obj, *field);
-		}
-		break;
-	}
-	case LogicalTypeId::LIST: {
-		field_obj.AddString("type", "list");
-		D_ASSERT(column.GetChildCount() == 1);
-		auto list_type = column.GetChild("element");
-		field_obj.Add("element-id", writer.CreateUnsignedInteger(list_type->id));
-		if (list_type->IsIcebergPrimitiveType()) {
-			field_obj.AddString("element", IcebergTypeHelper::LogicalTypeToIcebergType(list_type->type));
-		} else {
-			auto list_type_obj = writer.CreateObject();
-			field_obj.Add("element", list_type_obj);
-			AddUnnamedField(writer, list_type_obj, *list_type);
-		}
-		field_obj.Add("element-required", writer.CreateBoolean(list_type->required));
-		return;
-	}
-	case LogicalTypeId::MAP: {
-		field_obj.AddString("type", "map");
-		D_ASSERT(column.GetChildCount() == 2);
-		auto key_child = column.GetChild("key");
-		if (key_child->IsIcebergPrimitiveType()) {
-			field_obj.AddString("key", IcebergTypeHelper::LogicalTypeToIcebergType(key_child->type));
-		} else {
-			auto key_obj = writer.CreateObject();
-			field_obj.Add("key", key_obj);
-			AddUnnamedField(writer, key_obj, *key_child);
-		}
-		field_obj.Add("key-id", writer.CreateUnsignedInteger(key_child->id));
-		auto val_child = column.GetChild("value");
-		if (val_child->IsIcebergPrimitiveType()) {
-			field_obj.AddString("value", IcebergTypeHelper::LogicalTypeToIcebergType(val_child->type));
-		} else {
-			auto val_obj = writer.CreateObject();
-			field_obj.Add("value", val_obj);
-			AddUnnamedField(writer, val_obj, *val_child);
-		}
-		field_obj.Add("value-id", writer.CreateUnsignedInteger(val_child->id));
-		field_obj.Add("value-required", writer.CreateBoolean(val_child->required));
-		break;
-	}
-	default:
-		throw NotImplementedException("Unrecognized nested type %s", LogicalTypeIdToString(column.type.id()));
-	}
 }
 
 unique_ptr<IcebergColumnDefinition>
@@ -148,7 +54,7 @@ IcebergCreateTableRequest::CreateIcebergColumn(const ColumnDefinition &column_de
 		}
 	}
 
-	auto rest_type = IcebergTypeHelper::CreateIcebergRestType(name.GetIdentifierName(), logical_type, required, "",
+	auto rest_type = IcebergSchemaJSON::CreateIcebergRestType(name.GetIdentifierName(), logical_type, required, "",
 	                                                          default_value, next_field_id, iceberg_version);
 	auto iceberg_column_def = IcebergColumnDefinition::ParseStructField(rest_type);
 	return iceberg_column_def;
@@ -246,29 +152,6 @@ int32_t IcebergCreateTableRequest::AssignReplacementFieldIds(IcebergTableSchema 
 	return last_id;
 }
 
-void IcebergCreateTableRequest::PopulateSchema(JSONWriter &writer, JSONMutableValue schema_json,
-                                               const IcebergTableSchema &schema) {
-	schema_json.AddString("type", "struct");
-	auto fields_arr = writer.CreateArray();
-	schema_json.Add("fields", fields_arr);
-
-	for (auto &field : schema.columns) {
-		auto field_obj = writer.CreateObject();
-		fields_arr.Append(field_obj);
-		// top level fields are always named
-		AddNamedField(writer, field_obj, *field);
-	}
-
-	schema_json.Add("schema-id", writer.CreateUnsignedInteger(schema.schema_id));
-	if (!schema.identifier_field_ids.empty()) {
-		auto identifier_field_ids = writer.CreateArray();
-		schema_json.Add("identifier-field-ids", identifier_field_ids);
-		for (const auto field_id : schema.identifier_field_ids) {
-			identifier_field_ids.Append(writer.CreateSignedInteger(field_id));
-		}
-	}
-}
-
 string IcebergCreateTableRequest::CreateTableToJSON(bool stage_create) const {
 	JSONWriter writer;
 	auto root_object = writer.CreateObject();
@@ -283,7 +166,7 @@ string IcebergCreateTableRequest::CreateTableToJSON(bool stage_create) const {
 	if (!schema) {
 		throw InternalException("Attempted to create a CreateTableRequest without a schema payload");
 	}
-	PopulateSchema(writer, schema_json, *schema);
+	IcebergSchemaJSON::PopulateSchema(writer, schema_json, *schema);
 
 	auto partition_spec_json = writer.CreateObject();
 	root_object.Add("partition-spec", partition_spec_json);

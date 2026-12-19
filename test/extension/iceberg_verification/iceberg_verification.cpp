@@ -4,7 +4,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "core/expression/iceberg_transform.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 

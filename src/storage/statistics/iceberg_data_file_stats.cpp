@@ -1,9 +1,10 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "storage/statistics/iceberg_data_file_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 
 #include "storage/statistics/iceberg_metrics.hpp"
 #include "common/iceberg_value.hpp"
@@ -151,7 +152,7 @@ void IcebergDataFileStats::PopulateFromReturnStats(ClientContext &context, Icebe
 
 		if (write_bounds && stats.min) {
 			auto serialized_value =
-			    IcebergValue::SerializeFileBound(*stats.min, column_info.type, SerializeBound::LOWER_BOUND, metrics);
+			    IcebergBounds::SerializeFileBound(*stats.min, column_info.type, SerializeBound::LOWER_BOUND, metrics);
 			if (serialized_value.HasError()) {
 				throw InvalidConfigurationException(serialized_value.GetError());
 			} else if (serialized_value.HasValue()) {
@@ -160,7 +161,7 @@ void IcebergDataFileStats::PopulateFromReturnStats(ClientContext &context, Icebe
 		}
 		if (write_bounds && stats.max) {
 			auto serialized_value =
-			    IcebergValue::SerializeFileBound(*stats.max, column_info.type, SerializeBound::UPPER_BOUND, metrics);
+			    IcebergBounds::SerializeFileBound(*stats.max, column_info.type, SerializeBound::UPPER_BOUND, metrics);
 			if (serialized_value.HasError()) {
 				throw InvalidConfigurationException(serialized_value.GetError());
 			} else if (serialized_value.HasValue()) {

@@ -6,7 +6,6 @@ add_library(
   iceberg_create_table_request.cpp
   iceberg_expression.cpp
   iceberg_scan_planning.cpp
-  iceberg_type.cpp
   url_utils.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:iceberg_catalog_rest_api>

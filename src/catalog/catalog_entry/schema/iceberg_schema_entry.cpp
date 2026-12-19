@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_schema_json.hpp"
 #include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "common/iceberg_decimal.hpp"
 
@@ -26,7 +27,7 @@
 #include "catalog/catalog_entry/view/iceberg_view_entry.hpp"
 #include "catalog/transaction/iceberg_transaction.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "catalog/transaction/iceberg_transaction_update.hpp"
 #include "common/iceberg_default.hpp"
 #include "core/metadata/schema/iceberg_field_mapping.hpp"
@@ -921,7 +922,7 @@ void IcebergSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) 
 				}
 				return field_id++;
 			};
-			auto rest_field = IcebergTypeHelper::CreateIcebergRestType(
+			auto rest_field = IcebergSchemaJSON::CreateIcebergRestType(
 			    column.name, change_type_info.target_type, column.required, "", Value(), next_field_id,
 			    updated_table.GetMetadataMutable().iceberg_version);
 			auto new_column = IcebergColumnDefinition::ParseStructField(rest_field);

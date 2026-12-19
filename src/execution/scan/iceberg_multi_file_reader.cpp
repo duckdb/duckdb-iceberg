@@ -1,3 +1,4 @@
+#include "execution/scan/iceberg_scan_schema.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -152,7 +153,7 @@ bool IcebergMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &file
 	auto &schema = iceberg_multi_file_list.GetScanPlanner().GetSchema().columns;
 	auto &columns = bind_data.schema;
 	for (auto &item : schema) {
-		columns.push_back(item->GetMultiFileColumnDefinition());
+		columns.push_back(GetMultiFileColumnDefinition(*item));
 	}
 
 	bind_data.mapping = MultiFileColumnMappingMode::BY_FIELD_ID;

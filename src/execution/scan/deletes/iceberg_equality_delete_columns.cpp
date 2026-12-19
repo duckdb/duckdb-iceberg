@@ -1,3 +1,4 @@
+#include "execution/scan/iceberg_scan_schema.hpp"
 #include "execution/scan/deletes/iceberg_equality_delete_columns.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -63,7 +64,7 @@ void IcebergEqualityDeleteColumns::AddField(vector<MultiFileColumnDefinition> &c
 			}
 		}
 		if (!column) {
-			auto new_column = depth + 1 == path.size() ? field.GetMultiFileColumnDefinition()
+			auto new_column = depth + 1 == path.size() ? GetMultiFileColumnDefinition(field)
 			                                           : MultiFileColumnDefinition(field.name, field.type);
 			//! The names of fields dropped and added again can repeat, the field ids can't
 			new_column.name = Identifier(StringUtil::Format("r%d", field.id));

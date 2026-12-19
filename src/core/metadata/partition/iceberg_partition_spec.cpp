@@ -6,31 +6,6 @@
 
 namespace duckdb {
 
-IcebergPartitionSpecField IcebergPartitionSpecField::ParseFromJson(const rest_api_objects::PartitionField &field,
-                                                                   optional_idx assigned_field_id) {
-	IcebergPartitionSpecField result;
-
-	result.name = field.name;
-	result.transform = field.transform.value;
-	if (field.source_id <= 0) {
-		throw InvalidConfigurationException("Invalid source id %d for partition field '%s'", field.source_id,
-		                                    field.name);
-	}
-	result.source_id = field.source_id;
-	if (assigned_field_id.IsValid()) {
-		result.partition_field_id = assigned_field_id.GetIndex();
-	} else {
-		if (!field.field_id) {
-			throw InvalidConfigurationException("Partition field '%s' is missing 'field-id'", field.name);
-		}
-		if (*field.field_id <= 0) {
-			throw InvalidConfigurationException("Invalid partition field id %d for '%s'", *field.field_id, field.name);
-		}
-		result.partition_field_id = *field.field_id;
-	}
-	return result;
-}
-
 bool IcebergPartitionSpecField::Equals(const IcebergPartitionSpecField &other) const {
 	return source_id == other.source_id && transform.RawType() == other.transform.RawType();
 }
@@ -49,47 +24,6 @@ bool IcebergPartitionSpec::Equals(const IcebergPartitionSpec &other, bool compar
 		}
 	}
 	return true;
-}
-
-IcebergPartitionSpec IcebergPartitionSpec::ParseFromJson(const rest_api_objects::PartitionSpec &partition_spec,
-                                                         int32_t iceberg_version) {
-	if (!partition_spec.spec_id || *partition_spec.spec_id < 0) {
-		throw InvalidConfigurationException("Iceberg partition spec must have a non-negative 'spec-id'");
-	}
-	return FromFields(partition_spec.fields, *partition_spec.spec_id, iceberg_version);
-}
-
-IcebergPartitionSpec IcebergPartitionSpec::FromFields(const vector<rest_api_objects::PartitionField> &fields,
-                                                      int32_t spec_id, int32_t iceberg_version) {
-	IcebergPartitionSpec result(spec_id);
-	idx_t missing_field_ids = 0;
-	for (auto &field : fields) {
-		if (!field.field_id) {
-			missing_field_ids++;
-		}
-	}
-	//! v1 partition field ids are optional and default to 1000 + position in the spec
-	bool assign_field_ids = iceberg_version == 1 && missing_field_ids > 0;
-	if (assign_field_ids && missing_field_ids != fields.size()) {
-		// ids assigned by position could collide with the ones that are set
-		throw InvalidConfigurationException(
-		    "Cannot parse partition spec %d with missing field IDs: %d missing of %d fields", result.spec_id,
-		    missing_field_ids, fields.size());
-	}
-	unordered_set<idx_t> field_ids;
-	for (idx_t i = 0; i < fields.size(); i++) {
-		optional_idx assigned_field_id;
-		if (assign_field_ids) {
-			assigned_field_id = 1000 + i;
-		}
-		auto field = IcebergPartitionSpecField::ParseFromJson(fields[i], assigned_field_id);
-		if (!field_ids.insert(field.partition_field_id).second) {
-			throw InvalidConfigurationException("Duplicate partition field id %d in spec %d", field.partition_field_id,
-			                                    spec_id);
-		}
-		result.fields.push_back(std::move(field));
-	}
-	return result;
 }
 
 bool IcebergPartitionSpec::IsPartitioned() const {
@@ -207,32 +141,6 @@ const IcebergPartitionSpecField &IcebergPartitionSpec::GetFieldBySourceId(idx_t 
 		                                    source_id, spec_id);
 	}
 	return *res;
-}
-
-JSONMutableValue IcebergPartitionSpec::FieldsToJSON(JSONWriter &writer) const {
-	auto fields_array = writer.CreateArray();
-	for (auto &field : fields) {
-		auto field_obj = writer.CreateObject();
-		fields_array.Append(field_obj);
-		field_obj.AddString("name", field.GetPartitionSpecFieldName());
-		field_obj.AddString("transform", field.transform.RawType());
-		field_obj.Add("source-id", writer.CreateUnsignedInteger(field.source_id));
-		field_obj.Add("field-id", writer.CreateUnsignedInteger(field.partition_field_id));
-	}
-	return fields_array;
-}
-
-string IcebergPartitionSpec::FieldsToJSONString() const {
-	JSONWriter writer;
-	writer.SetRoot(FieldsToJSON(writer));
-	return writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN);
-}
-
-JSONMutableValue IcebergPartitionSpec::ToJSON(JSONWriter &writer) const {
-	auto partition_obj = writer.CreateObject();
-	partition_obj.Add("spec-id", writer.CreateSignedInteger(spec_id));
-	partition_obj.Add("fields", FieldsToJSON(writer));
-	return partition_obj;
 }
 
 } // namespace duckdb

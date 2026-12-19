@@ -63,4 +63,8 @@ IcebergSnapshotScanInfo ResolveIcebergSnapshot(const IcebergTableMetadata &metad
 	}
 }
 
+bool IcebergSnapshotScanInfo::HasRootManifest() const {
+	return snapshot && snapshot->root_manifest.has_value();
+}
+
 } // namespace duckdb

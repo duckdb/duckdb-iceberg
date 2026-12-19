@@ -1,6 +1,6 @@
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/iceberg_catalog.hpp"
 #include "duckdb/common/error_data.hpp"

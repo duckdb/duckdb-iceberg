@@ -1,6 +1,6 @@
 #pragma once
 
-#include "planning/pruning/iceberg_predicate_stats.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -17,7 +17,7 @@ public:
 	DuckLakeColumnStats(DuckLakeColumn &column);
 
 public:
-	void AddStats(IcebergPredicateStats &stats);
+	void AddStats(const IcebergDecodedBounds &stats, bool has_null, bool has_nan);
 
 public:
 	DuckLakeColumn &column;

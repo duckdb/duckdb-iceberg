@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_schema_json.hpp"
 #include "catalog/rest/iceberg_rest_commit.hpp"
 
 #include "duckdb/common/json_document.hpp"
@@ -5,7 +6,7 @@
 #include "duckdb/logging/logger.hpp"
 
 #include "catalog/rest/api/catalog_api.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 #include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/iceberg_table_metadata_cache.hpp"
@@ -228,7 +229,7 @@ static string CreateViewRequestJSON(const IcebergNewView &view) {
 	schema_obj.Add("fields", fields_arr);
 	idx_t next_field_id = 1;
 	for (idx_t i = 0; i < view.column_types.size(); i++) {
-		auto field = IcebergTypeHelper::CreateIcebergRestType(
+		auto field = IcebergSchemaJSON::CreateIcebergRestType(
 		    view.column_names[i], view.column_types[i], false, "", Value(),
 		    [&next_field_id]() { return next_field_id++; }, 2);
 		fields_arr.Append(field.ToJSON(writer));

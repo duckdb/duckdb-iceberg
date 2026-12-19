@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "common/iceberg_location.hpp"
@@ -82,8 +83,8 @@ static Value GetPartitionSummaries(ClientContext &context, const IcebergTableMet
 		if (source_it != source_to_column_id.end()) {
 			auto &column = IcebergTableSchema::GetFromColumnIndex(schema.columns, source_it->second, 0);
 			auto result_type = field.transform.GetSerializedType(column.type);
-			auto stats = IcebergPredicateStats::DeserializeBounds(context, field_summary.lower_bound,
-			                                                      field_summary.upper_bound, column.name, result_type);
+			auto stats = IcebergBounds::DeserializeBounds(context, field_summary.lower_bound, field_summary.upper_bound,
+			                                              column.name, result_type);
 			lower_bound = BoundToString(field.transform, stats.lower_bound);
 			upper_bound = BoundToString(field.transform, stats.upper_bound);
 		}

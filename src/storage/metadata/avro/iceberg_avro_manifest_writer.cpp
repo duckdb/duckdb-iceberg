@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_schema_json.hpp"
 #include "storage/metadata/avro/iceberg_avro_manifest_writer.hpp"
 
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
@@ -313,7 +314,7 @@ static Value ManifestHeader(const IcebergManifestMetadata &metadata, const Icebe
 	JSONWriter writer;
 	auto schema_object = writer.CreateObject();
 	writer.SetRoot(schema_object);
-	IcebergCreateTableRequest::PopulateSchema(writer, schema_object, schema);
+	IcebergSchemaJSON::PopulateSchema(writer, schema_object, schema);
 	return Value::STRUCT(
 	    {{"schema", Value(writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN))},
 	     {"schema-id", Value(std::to_string(schema.schema_id))},

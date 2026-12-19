@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -227,8 +228,8 @@ static void IcebergColumnStatsFunction(ClientContext &context, TableFunctionInpu
 						upper_bound_str = Value().ToString();
 					}
 				} else {
-					auto stats = IcebergPredicateStats::DeserializeBounds(context, lower_bound, upper_bound,
-					                                                      column.name, column.type);
+					auto stats =
+					    IcebergBounds::DeserializeBounds(context, lower_bound, upper_bound, column.name, column.type);
 					//! GEOMETRY and GEOGRAPHY bounds are a bounding box (no scalar min/max), so lower_bound /
 					//! upper_bound carry the box serialized as a JSON object instead of a scalar.
 					if (stats.geometry_stats) {

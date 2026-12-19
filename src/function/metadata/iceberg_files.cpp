@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/common/string.hpp"
@@ -241,7 +242,7 @@ static Value ReadableMetricsValue(ClientContext &context, const vector<IcebergFi
 		//! Bounds that can't be decoded, such as geometry bounding boxes, are left NULL
 		auto lower = BoundValue(data_file.lower_bounds, column.id);
 		auto upper = BoundValue(data_file.upper_bounds, column.id);
-		auto stats = IcebergPredicateStats::DeserializeBounds(context, lower, upper, field.name, type);
+		auto stats = IcebergBounds::DeserializeBounds(context, lower, upper, field.name, type);
 		auto lower_bound = stats.lower_bound ? stats.lower_bound->DefaultCastAs(type) : Value(type);
 		auto upper_bound = stats.upper_bound ? stats.upper_bound->DefaultCastAs(type) : Value(type);
 

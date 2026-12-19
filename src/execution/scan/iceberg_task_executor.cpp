@@ -1,3 +1,4 @@
+#include "execution/scan/iceberg_scan_schema.hpp"
 #include "execution/scan/iceberg_task_executor.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -158,7 +159,7 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		for (auto &column : info.execution->schema.columns) {
 			types.push_back(column->type);
 			names.emplace_back(column->name);
-			bind.schema.push_back(column->GetMultiFileColumnDefinition());
+			bind.schema.push_back(GetMultiFileColumnDefinition(*column));
 		}
 		QueryResult::DeduplicateColumns(names);
 		for (idx_t i = 0; i < names.size(); i++) {

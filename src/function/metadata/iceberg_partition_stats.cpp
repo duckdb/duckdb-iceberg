@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -173,8 +174,8 @@ static void IcebergPartitionStatsFunction(ClientContext &context, TableFunctionI
 			//! partition_field_transform
 			AddString(output.data[col++], out, string_t(field.transform.RawType()));
 
-			auto stats = IcebergPredicateStats::DeserializeBounds(context, field_summary.lower_bound,
-			                                                      field_summary.upper_bound, column.name, result_type);
+			auto stats = IcebergBounds::DeserializeBounds(context, field_summary.lower_bound, field_summary.upper_bound,
+			                                              column.name, result_type);
 			//! partition_field_type
 			AddString(output.data[col++], out, string_t(result_type.ToString()));
 

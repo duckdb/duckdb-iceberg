@@ -1,3 +1,4 @@
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "common/iceberg_location.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
@@ -37,8 +38,8 @@ void IcebergTrackedFileFields::BindContentStats(const IcebergTableSchema &schema
 			if (value.IsNull() || value.type() != column->type) {
 				return;
 			}
-			auto encoded = IcebergValue::SerializeValue(value, column->type, bound,
-			                                            {IcebergMetricsMode::FULL, DConstants::INVALID_INDEX});
+			auto encoded = IcebergBounds::SerializeValue(value, column->type, bound,
+			                                             {IcebergMetricsMode::FULL, DConstants::INVALID_INDEX});
 			if (encoded.HasValue()) {
 				bounds.emplace(id, encoded.GetValue());
 			}

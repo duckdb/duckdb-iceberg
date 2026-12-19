@@ -32,7 +32,6 @@ public:
 	                    optional_ptr<const vector<unique_ptr<Constraint>>> constraints, int32_t &last_column_id);
 	static int32_t AssignReplacementFieldIds(IcebergTableSchema &schema, const IcebergTableMetadata &metadata);
 	string CreateTableToJSON(bool stage_create) const;
-	static void PopulateSchema(JSONWriter &writer, JSONMutableValue schema_json, const IcebergTableSchema &schema);
 
 private:
 	string name;
