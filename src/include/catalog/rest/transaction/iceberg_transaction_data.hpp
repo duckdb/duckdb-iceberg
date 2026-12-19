@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "duckdb/common/optional.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -10,7 +12,7 @@
 #include "rest_catalog/objects/add_snapshot_update.hpp"
 #include "catalog/rest/api/iceberg_table_update.hpp"
 #include "catalog/rest/api/iceberg_table_requirement.hpp"
-#include "catalog/rest/api/iceberg_add_snapshot.hpp"
+#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
@@ -38,7 +40,6 @@ public:
 	IcebergTransactionData(IcebergTransaction &transaction, const IcebergTable &table_info);
 
 public:
-	int64_t GetCommitRetryCount() const;
 	bool SupportsAppendRetry() const;
 	bool RetryStateMatches(const IcebergTable &table_info) const;
 	//! Whether an update of this type is part of the transaction
@@ -99,12 +100,11 @@ public:
 	void TableReplaceContents(IcebergTableMetadata &metadata);
 
 private:
-	//! 'manifest_list': the manifest list of the table's snapshot, when the caller has read it
-	void CacheExistingManifestList(ClientContext &context, lock_guard<mutex> &guard,
-	                               const IcebergTableMetadata &metadata,
-	                               optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
-	//! Retains one pending delete manifest per partition spec present in 'delete_files'.
-	void AddPendingDeleteManifests(IcebergAddSnapshot &add_snapshot, partitioned_manifest_entry_map_t &&delete_files);
+	//! Capture the base manifest list once and register the prepared snapshot under the table-data lock.
+	void StageSnapshot(ClientContext &context, IcebergSnapshotOperationType operation,
+	                   IcebergManifestDeletes &&altered_manifests, bool merge_action,
+	                   const std::function<void(IcebergAddSnapshot &, const IcebergTableMetadata &)> &prepare,
+	                   optional_ptr<const vector<IcebergManifestListEntry>> manifest_list = nullptr);
 	//! Called with lock held, since MERGE action pipelines may finalize concurrently.
 	void AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
 	                       IcebergManifestDeletes &&altered_manifests, bool merge_action);
@@ -121,7 +121,7 @@ private:
 	bool has_pending_v3_snapshot = false;
 	//! File identities tagged with the alter that first invalidated them.
 	IcebergManifestDeletes manifest_deletes;
-	//! Query IDs distinguish MERGE executions within the same transaction.
+	//! The last MERGE to stage a snapshot. Even an insert-only MERGE depends on the snapshot it read.
 	optional<transaction_t> merge_query_id;
 	//! Index in alters shared by the current MERGE's manifests and file invalidations.
 	idx_t merge_alter_index = 0;
@@ -161,8 +161,6 @@ public:
 	bool rolls_back = false;
 	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
 	bool has_maintenance_rewrite = false;
-	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.
-	bool contains_merge = false;
 	//! An INSERT OVERWRITE chose the files it replaces against the snapshot it read: its commit can't be re-applied.
 	bool contains_overwrite = false;
 	mutable mutex lock;
