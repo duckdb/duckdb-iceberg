@@ -1,4 +1,5 @@
 #define CATCH_CONFIG_RUNNER
+#include "planning/pruning/iceberg_table_filter.hpp"
 #include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/main/context.hpp"
 #include "catch.hpp"
@@ -24,7 +25,7 @@
 #include "core/expression/iceberg_value.hpp"
 #include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
-#include "function/scan_planning/iceberg_row_filter.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
 #include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
 #include "execution/scan/iceberg_multi_file_list.hpp"
@@ -123,7 +124,7 @@ IcebergTableFilters Filters(ClientContext &context, const LogicalType &schema, c
 		columns.emplace_back(i);
 	}
 	bool always_false = false;
-	auto filters = IcebergRowFilter::TableFilters(context, *expression, columns, always_false);
+	auto filters = IcebergTableFilters::FromExpression(context, *expression, columns, always_false);
 	REQUIRE_FALSE(always_false);
 	IcebergTableFilters result;
 	for (auto &entry : filters.ColumnFilters()) {

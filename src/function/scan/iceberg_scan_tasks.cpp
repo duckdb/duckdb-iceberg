@@ -6,9 +6,9 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
-#include "function/scan_planning/iceberg_scan_task_codec.hpp"
+#include "function/scan/iceberg_scan_task_codec.hpp"
 #include "execution/scan/iceberg_task_executor.hpp"
-#include "function/scan_planning/iceberg_row_filter.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {

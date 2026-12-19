@@ -1,4 +1,4 @@
-#include "function/scan_planning/iceberg_scan_task_codec.hpp"
+#include "function/scan/iceberg_scan_task_codec.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "core/metadata/partition/iceberg_partition_constants.hpp"
 #include "core/expression/iceberg_value.hpp"

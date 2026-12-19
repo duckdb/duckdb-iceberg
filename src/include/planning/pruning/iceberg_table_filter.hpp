@@ -10,6 +10,8 @@ class FilterCombiner;
 class TableFilterSet;
 
 struct IcebergTableFilters {
+	static TableFilterSet FromExpression(ClientContext &context, const Expression &expression,
+	                                     const vector<ColumnIndex> &columns, bool &always_false);
 	using filter_set_t = column_index_map<unique_ptr<ExpressionFilter>>;
 	using iterator = filter_set_t::iterator;
 	using const_iterator = filter_set_t::const_iterator;

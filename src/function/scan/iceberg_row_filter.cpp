@@ -1,4 +1,4 @@
-#include "function/scan_planning/iceberg_row_filter.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
 
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -47,18 +47,6 @@ unique_ptr<Expression> IcebergRowFilter::Bind(ClientContext &context, const stri
 		throw BinderException("Iceberg row_filter must be deterministic");
 	}
 	return result;
-}
-
-TableFilterSet IcebergRowFilter::TableFilters(ClientContext &context, const Expression &expression,
-                                              const vector<ColumnIndex> &columns, bool &always_false) {
-	FilterCombiner combiner(context);
-	always_false = combiner.AddConjuncts(expression.Copy()) == FilterResult::UNSATISFIABLE;
-	if (always_false) {
-		return {};
-	}
-	auto filters = IcebergTableFilters::GenerateTableScanFilters(combiner, columns);
-	always_false = filters.Finalize() == FilterResult::UNSATISFIABLE;
-	return filters;
 }
 
 } // namespace duckdb

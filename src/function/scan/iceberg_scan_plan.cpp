@@ -1,3 +1,4 @@
+#include "planning/pruning/iceberg_table_filter.hpp"
 #include "function/iceberg_functions.hpp"
 
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
@@ -7,8 +8,8 @@
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "planning/scan_plan/iceberg_scan_planner.hpp"
-#include "function/scan_planning/iceberg_scan_task_codec.hpp"
-#include "function/scan_planning/iceberg_row_filter.hpp"
+#include "function/scan/iceberg_scan_task_codec.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
 #include "catalog/iceberg_file_credentials.hpp"
 
 namespace duckdb {
@@ -55,7 +56,7 @@ struct IcebergScanPlanGlobalState : public GlobalTableFunctionState {
 			for (idx_t i = 0; i < bind.scan_info->schema.columns.size(); i++) {
 				columns.emplace_back(i);
 			}
-			auto filters = IcebergRowFilter::TableFilters(context, *bind.filter_expression, columns, done);
+			auto filters = IcebergTableFilters::FromExpression(context, *bind.filter_expression, columns, done);
 			IcebergTableFilters planning_filters;
 			for (auto &entry : filters.ColumnFilters()) {
 				planning_filters.PushFilter(
