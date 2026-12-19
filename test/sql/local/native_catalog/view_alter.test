@@ -1,0 +1,75 @@
+# name: test/sql/local/native_catalog/view_alter.test
+# description: ALTER and column comments resolve both loaded and transaction-local Iceberg views
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET VARIABLE catalog_config = (SELECT body::JSON FROM iceberg_test_catalog_request('GET', '/v1/config', NULL));
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'GET', 'path', '/v1/config', 'status', 200, 'body',
+		json_merge_patch(getvariable('catalog_config'), json_object('endpoints', list_concat(
+			(getvariable('catalog_config')->'endpoints')::VARCHAR[],
+			['GET /v1/{prefix}/namespaces/{namespace}/views/{view}', 'POST /v1/{prefix}/namespaces/{namespace}/views']))))::VARCHAR);
+----
+204
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', '{
+	"method":"GET","path":"/v1/namespaces/default/views/loaded_view","status":200,
+	"body":{"metadata-location":"view.metadata.json","metadata":{
+		"view-uuid":"6309cc64-16ad-4937-a9f1-783a03cc8433","format-version":1,"location":"warehouse/view",
+		"current-version-id":1,"versions":[{"version-id":1,"timestamp-ms":1,"schema-id":0,"summary":{},
+			"representations":[{"type":"sql","dialect":"duckdb","sql":"SELECT 7 AS id"}],"default-namespace":["default"]}],
+		"version-log":[{"timestamp-ms":1,"version-id":1}],
+		"schemas":[{"schema-id":0,"type":"struct","fields":[{"id":1,"name":"id","type":"int","required":true}]}]}}}');
+----
+204
+
+statement ok
+ATTACH OR REPLACE '' AS my_datalake (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none');
+
+statement error
+ALTER VIEW my_datalake.default.loaded_view RENAME TO renamed_view;
+----
+ALTER VIEW is not supported in Iceberg catalogs
+
+# COMMENT ON COLUMN can target a table or a view.
+statement error
+COMMENT ON COLUMN my_datalake.default.loaded_view.id IS 'view column';
+----
+ALTER VIEW is not supported in Iceberg catalogs
+
+query I
+SELECT id FROM my_datalake.default.loaded_view;
+----
+7
+
+# The view exists only in the transaction until commit.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', '{
+	"method":"GET","path":"/v1/namespaces/default/views/pending_view","status":404,
+	"body":{"error":{"code":404,"type":"NoSuchViewException","message":"View does not exist"}}}');
+----
+204
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE VIEW my_datalake.default.pending_view AS SELECT 8 AS id;
+
+statement error
+COMMENT ON COLUMN my_datalake.default.pending_view.id IS 'pending column';
+----
+ALTER VIEW is not supported in Iceberg catalogs
+
+statement ok
+ROLLBACK;

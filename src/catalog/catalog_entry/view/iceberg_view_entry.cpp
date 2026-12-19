@@ -211,6 +211,10 @@ unique_ptr<CatalogEntry> IcebergViewEntry::Copy(ClientContext &context) const {
 	return make_uniq<IcebergViewEntry>(catalog, schema, info->Cast<CreateViewInfo>());
 }
 
+void IcebergViewEntry::RejectAlter() {
+	throw NotImplementedException("ALTER VIEW is not supported in Iceberg catalogs");
+}
+
 void IcebergViewEntry::CheckCreate(CreateViewInfo &info) {
 	if (!info.query) {
 		return;

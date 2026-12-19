@@ -43,11 +43,6 @@ public:
 	                                                CreatePragmaFunctionInfo &info) override;
 	optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info) override;
 	void Alter(CatalogTransaction transaction, AlterInfo &info) override;
-	//! Move a column or struct field of 'table' among its siblings (iceberg_move_column). Returns the schema id that
-	//! was current before the move and the one that is current after it
-	pair<int32_t, int32_t> MoveColumn(ClientContext &context, IcebergTableSchemaVersion &table,
-	                                  const vector<Identifier> &column_path, IcebergColumnMove move,
-	                                  const vector<Identifier> &reference_path);
 	void Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
 	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
 	void DropEntry(ClientContext &context, DropInfo &info) override;
@@ -81,10 +76,5 @@ private:
 public:
 	IcebergTableSet tables;
 };
-
-//! 'is_alter' is false when the schema is that of a replacement of the table (CREATE OR REPLACE): an ALTER is verified
-//! against the table's partition spec, sort order and identifier fields, and moves the schema-dependent properties
-void IntroduceNewSchema(ClientContext &context, IcebergTable &updated_table, IcebergTransactionData &transaction_data,
-                        shared_ptr<IcebergTableSchema> new_schema, bool is_alter = true);
 
 } // namespace duckdb

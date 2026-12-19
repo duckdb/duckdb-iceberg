@@ -560,7 +560,7 @@ void IcebergTableSet::ReplaceDefinition(ClientContext &context, IcebergTable &ta
 	last_column_id = IcebergCreateTableRequest::AssignReplacementFieldIds(*new_schema, metadata);
 	transaction_data.assert_last_assigned_field_id = true;
 	metadata.last_column_id = NumericCast<idx_t>(last_column_id);
-	IntroduceNewSchema(context, table_info, transaction_data, std::move(new_schema), false);
+	table_info.IntroduceNewSchema(context, transaction_data, std::move(new_schema), false);
 	auto &current_schema = metadata.GetLatestSchema();
 
 	// Partitioning and sort order do not carry over from the replaced definition.

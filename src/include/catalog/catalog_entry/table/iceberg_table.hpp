@@ -44,6 +44,13 @@ public:
 	idx_t GetIcebergVersion() const;
 	optional_ptr<CatalogEntry> GetSchemaVersion(optional_ptr<BoundAtClause> at);
 	optional_ptr<CatalogEntry> CreateSchemaVersion(const IcebergTableSchema &table_schema);
+	void Alter(ClientContext &context, IcebergTransaction &transaction, AlterInfo &info);
+	//! Move a column or struct field among its siblings. Returns the previous and resulting schema IDs.
+	pair<int32_t, int32_t> MoveColumn(ClientContext &context, const vector<Identifier> &column_path,
+	                                  IcebergColumnMove move, const vector<Identifier> &reference_path);
+	//! Install a schema on this transaction-local table. ALTER also validates references and updates column properties.
+	void IntroduceNewSchema(ClientContext &context, IcebergTransactionData &transaction_data,
+	                        shared_ptr<IcebergTableSchema> new_schema, bool is_alter = true);
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
 	idx_t GetNextPartitionFieldId() const;

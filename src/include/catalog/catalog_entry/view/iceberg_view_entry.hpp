@@ -27,6 +27,7 @@ public:
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
 	//! Throws when every read of the view being created would be refused
 	static void CheckCreate(CreateViewInfo &info);
+	[[noreturn]] static void RejectAlter();
 
 private:
 	//! Whether the view's columns come from *

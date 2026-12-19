@@ -5,7 +5,7 @@
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/planner/binder.hpp"
 
-#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -108,11 +108,8 @@ static void IcebergMoveColumnFunction(ClientContext &context, TableFunctionInput
 		return;
 	}
 
-	auto iceberg_table = bind_data.iceberg_table;
-	auto &table = *iceberg_table;
-	auto &schema = table.ParentSchema().Cast<IcebergSchemaEntry>();
-	auto schema_ids =
-	    schema.MoveColumn(context, table, bind_data.column_path, bind_data.move, bind_data.reference_path);
+	auto schema_ids = bind_data.iceberg_table->table_info.MoveColumn(context, bind_data.column_path, bind_data.move,
+	                                                                 bind_data.reference_path);
 
 	FlatVector::GetDataMutable<int32_t>(output.data[0])[0] = schema_ids.first;
 	FlatVector::GetDataMutable<int32_t>(output.data[1])[0] = schema_ids.second;
