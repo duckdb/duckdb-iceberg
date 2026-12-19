@@ -166,24 +166,16 @@ InsertionOrderPreservingMap<string> IcebergDelete::ParamsToString() const {
 
 PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,
                                              LogicalDelete &op) {
-	auto &irc_transaction = IcebergTransaction::Get(context, *this);
-	//! A MERGE plans its delete action through PlanDeleteOperation, which applies write.merge.mode instead
-	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
+	if (!op.return_chunk) {
+		auto &transaction = IcebergTransaction::Get(context, *this);
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_DELETE_VERSION);
-		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where a DELETE is refused. For v2/v3, merge-on-read can drop whole files.
-		if (table_metadata.iceberg_version >= 2 &&
-		    (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
-		     (table_metadata.iceberg_version < 4 && table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
-		      IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
-			if (table_metadata.iceberg_version == 4) {
-				throw NotImplementedException("Copy-on-write DELETE is not supported for Iceberg format-version 4");
-			}
+		auto &updated_table = transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
+		                                                                          MAX_ICEBERG_DELETE_VERSION);
+		if (IcebergCopyOnWrite::ShouldRewrite(updated_table, WRITE_DELETE_MODE, "DELETE", *op.children[0])) {
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
-			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
+			auto &updated_table_entry =
+			    *updated_table.schema_versions[updated_table.GetMetadata().GetLatestSchema().schema_id];
 			return IcebergCopyOnWrite::PlanDelete(context, planner, op, updated_table_entry);
 		}
 	}
@@ -192,11 +184,6 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 
 PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
                                              PhysicalOperator &plan) {
-	return PlanDeleteOperation(context, planner, op, plan);
-}
-
-PhysicalOperator &IcebergCatalog::PlanDeleteOperation(ClientContext &context, PhysicalPlanGenerator &planner,
-                                                      LogicalDelete &op, PhysicalOperator &plan) {
 	if (op.return_chunk) {
 		throw BinderException("RETURNING clause not yet supported for deletion from Iceberg table");
 	}
@@ -222,10 +209,6 @@ PhysicalOperator &IcebergCatalog::PlanDeleteOperation(ClientContext &context, Ph
 	for (idx_t i = 0; i < 2; i++) {
 		auto &bound_ref = op.expressions[i]->Cast<BoundReferenceExpression>();
 		row_id_indexes.push_back(bound_ref.Index());
-	}
-
-	if (!irc_transaction.planning_merge_into) {
-		VerifyMergeOnRead(metadata, updated_table_entry.name.GetIdentifierName(), WRITE_DELETE_MODE);
 	}
 
 	return planner.Make<IcebergDelete>(IcebergDeleteAction(context, updated_table_entry, plan), plan,

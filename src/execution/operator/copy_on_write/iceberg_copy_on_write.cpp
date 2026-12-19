@@ -40,6 +40,7 @@
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/transaction/iceberg_transaction_data.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
@@ -424,8 +425,22 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 
 } // namespace
 
-bool IcebergCopyOnWrite::RewritesWholeFiles(LogicalOperator &match_plan) {
-	return UnfilteredTargetFiles(match_plan) != nullptr;
+bool IcebergCopyOnWrite::ShouldRewrite(const IcebergTable &table, const string &mode_property, const char *statement,
+                                       optional_ptr<LogicalOperator> match_plan) {
+	auto &metadata = table.GetMetadata();
+	if (metadata.iceberg_version < 2) {
+		// The row writer reports the unsupported table version.
+		return false;
+	}
+	if (metadata.UsesCopyOnWrite(mode_property)) {
+		if (metadata.iceberg_version >= 4) {
+			throw NotImplementedException("Copy-on-write %s is not supported for Iceberg format-version %d", statement,
+			                              metadata.iceberg_version);
+		}
+		return true;
+	}
+	IcebergCatalog::VerifyMergeOnRead(metadata, table.name, mode_property);
+	return metadata.iceberg_version < 4 && match_plan && UnfilteredTargetFiles(*match_plan);
 }
 
 PhysicalOperator &IcebergCopyOnWrite::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,

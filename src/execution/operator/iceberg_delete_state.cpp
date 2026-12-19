@@ -80,16 +80,15 @@ IcebergPendingDeletes IcebergDeleteState::TakePendingDeletes() {
 namespace {
 
 idx_t DeleteTargetFileSize(const IcebergTableMetadata &metadata) {
-	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
 	auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find(PROPERTY);
+	auto entry = properties.find(WRITE_DELETE_TARGET_FILE_SIZE_BYTES);
 	if (entry == properties.end()) {
 		return 64ULL * 1024 * 1024;
 	}
 	int64_t size;
 	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
-		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
-		                            entry->second);
+		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'",
+		                            WRITE_DELETE_TARGET_FILE_SIZE_BYTES, entry->second);
 	}
 	return static_cast<idx_t>(size);
 }

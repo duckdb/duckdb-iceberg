@@ -14,6 +14,7 @@
 namespace duckdb {
 
 struct IcebergDeleteAction;
+struct IcebergTable;
 class IcebergTableSchemaVersion;
 class LogicalDelete;
 class LogicalMergeInto;
@@ -50,7 +51,7 @@ class PhysicalPlanGenerator;
 //! UPDATE ... FROM matched a row more than once, which the rewrite detects as more rows written than touched.
 //!
 //! A copy-on-write MERGE is planned as merge-on-read, except that its UPDATE and DELETE actions
-//! collects the rows they take instead of writing delete files (IcebergCopyOnWriteMergeRows): a file number and the
+//! collect the rows they take instead of writing delete files (IcebergCopyOnWriteMergeRows): a file number and the
 //! file_row_number per row, and the filename once per file. Those are deletee and dict directly, so there is no raw:
 //!
 //!   WITH merged AS MATERIALIZED (<the MERGE>)            -- its one-row output, the count
@@ -62,11 +63,10 @@ class PhysicalPlanGenerator;
 //! The cross products with `merged` make the MERGE run, and stage its own files, before the collections are read.
 //! The rewrite writes only the kept rows; more positions than touched - kept means a row was matched more than once.
 struct IcebergCopyOnWrite {
-	//! Whether the plan of a DELETE or UPDATE is the scan of its table alone: no filter and no join. Every file with a
-	//! live row is then replaced whole, without reading the table again: a DELETE drops the files, an UPDATE writes
-	//! the new version of every row from its own scan. That is cheaper than merge-on-read too, which would write a
-	//! delete file covering every row, so a merge-on-read table plans such a statement here as well.
-	static bool RewritesWholeFiles(LogicalOperator &match_plan);
+	//! Select the row-write strategy using the transaction's current table properties. Standalone DELETE and UPDATE
+	//! supply their match plan so a V2/V3 merge-on-read table can rewrite whole files for an unfiltered scan.
+	static bool ShouldRewrite(const IcebergTable &table, const string &mode_property, const char *statement,
+	                          optional_ptr<LogicalOperator> match_plan = nullptr);
 	static PhysicalOperator &PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
 	                                    IcebergTableSchemaVersion &table);
 	static PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,

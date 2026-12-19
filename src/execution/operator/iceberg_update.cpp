@@ -226,24 +226,16 @@ InsertionOrderPreservingMap<string> IcebergUpdate::ParamsToString() const {
 
 PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner,
                                              LogicalUpdate &op) {
-	auto &irc_transaction = IcebergTransaction::Get(context, *this);
-	//! A MERGE plans its update action below, which applies write.merge.mode instead
-	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
+	if (!op.return_chunk) {
+		auto &transaction = IcebergTransaction::Get(context, *this);
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_UPDATE_VERSION);
-		auto &table_metadata = updated_table.GetMetadata();
-		//! V2/V3 can rewrite whole files for a merge-on-read UPDATE without a predicate.
-		if (table_metadata.iceberg_version >= 2 &&
-		    (table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE) ||
-		     (table_metadata.iceberg_version < 4 && table_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE) &&
-		      IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
-			if (table_metadata.iceberg_version == 4) {
-				throw NotImplementedException("Copy-on-write UPDATE is not supported for Iceberg format-version 4");
-			}
+		auto &updated_table = transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
+		                                                                          MAX_ICEBERG_UPDATE_VERSION);
+		if (IcebergCopyOnWrite::ShouldRewrite(updated_table, WRITE_UPDATE_MODE, "UPDATE", *op.children[0])) {
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
-			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
+			auto &updated_table_entry =
+			    *updated_table.schema_versions[updated_table.GetMetadata().GetLatestSchema().schema_id];
 			return IcebergCopyOnWrite::PlanUpdate(context, planner, op, updated_table_entry);
 		}
 	}
@@ -269,9 +261,6 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];
-	if (!irc_transaction.planning_merge_into) {
-		VerifyMergeOnRead(table_metadata, updated_table_entry.name.GetIdentifierName(), WRITE_UPDATE_MODE);
-	}
 
 	// Plan the copy operator with update_op as child.
 	// IcebergCopyToFile::Plan adds a partition projection on top if needed.
