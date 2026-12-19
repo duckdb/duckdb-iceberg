@@ -1,9 +1,10 @@
-#include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "storage/iceberg_deletion_vector_codec.hpp"
+#include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/deletes/iceberg_deletion_vector.hpp"
-#include "core/deletes/iceberg_positional_delete.hpp"
+#include "execution/scan/deletes/iceberg_deletion_vector.hpp"
+#include "execution/scan/deletes/iceberg_positional_delete.hpp"
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -18,8 +19,8 @@
 #include "function/iceberg_functions.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
-#include "planning/deletes/iceberg_equality_delete_columns.hpp"
-#include "planning/metadata_io/deletes/iceberg_deletes_file_reader.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete_columns.hpp"
+#include "execution/scan/deletes/iceberg_deletes_file_reader.hpp"
 
 #include "duckdb/parallel/task_executor.hpp"
 
@@ -107,8 +108,9 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 		throw InvalidConfigurationException(
 		    "Table is corrupt, two or more deletion vectors exist for the same referenced_data_file");
 	}
-	auto dv = IcebergDeletionVectorData::FromBlob({data_file.file_path, data_file.content_offset}, local_buffer.get(),
-	                                              length);
+	auto dv =
+	    make_shared_ptr<IcebergDeletionVectorData>(IcebergFileIdentity(data_file.file_path, data_file.content_offset));
+	dv->bitmaps = IcebergDeletionVectorCodec::FromBlob(local_buffer.get(), length);
 	if (data_file.manifest_location) {
 		dv->source_manifests.push_back(*data_file.manifest_location);
 	}

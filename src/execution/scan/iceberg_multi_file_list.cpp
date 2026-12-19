@@ -1,5 +1,5 @@
-#include "planning/iceberg_multi_file_list.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"

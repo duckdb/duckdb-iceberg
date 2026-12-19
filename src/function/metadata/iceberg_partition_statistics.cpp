@@ -14,7 +14,7 @@
 #include "core/metadata/partition/iceberg_partition_struct.hpp"
 #include "function/iceberg_functions.hpp"
 #include "iceberg_options.hpp"
-#include "planning/iceberg_file_secret.hpp"
+#include "storage/iceberg_file_secret.hpp"
 
 namespace duckdb {
 

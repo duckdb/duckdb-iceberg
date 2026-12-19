@@ -1,4 +1,4 @@
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -18,8 +18,8 @@
 
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
-#include "planning/deletes/iceberg_equality_delete_columns.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete_columns.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
 #include "core/expression/iceberg_predicate_stats.hpp"
 #include "core/expression/iceberg_value.hpp"

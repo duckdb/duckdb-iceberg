@@ -1,6 +1,6 @@
 #pragma once
 
-#include "planning/iceberg_file_secret.hpp"
+#include "storage/iceberg_file_secret.hpp"
 
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/file_system.hpp"

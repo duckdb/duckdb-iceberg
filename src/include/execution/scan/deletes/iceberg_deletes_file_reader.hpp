@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// planning/metadata_io/deletes/iceberg_deletes_file_reader.hpp
+// execution/scan/deletes/iceberg_deletes_file_reader.hpp
 //
 //
 //===----------------------------------------------------------------------===//

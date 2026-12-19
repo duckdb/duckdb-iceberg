@@ -1,4 +1,4 @@
-#include "core/deletes/iceberg_positional_delete.hpp"
+#include "execution/scan/deletes/iceberg_positional_delete.hpp"
 
 namespace duckdb {
 

@@ -1,5 +1,4 @@
 add_subdirectory(avro)
-add_subdirectory(deletes)
 add_subdirectory(manifest)
 add_subdirectory(manifest_list)
 add_subdirectory(parquet)

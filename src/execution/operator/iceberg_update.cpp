@@ -16,7 +16,7 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/transaction/iceberg_transaction_update.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 
 namespace duckdb {
 

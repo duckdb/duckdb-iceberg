@@ -1,4 +1,4 @@
-#include "planning/deletes/iceberg_equality_delete_columns.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete_columns.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"

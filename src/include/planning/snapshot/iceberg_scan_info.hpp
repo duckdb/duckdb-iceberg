@@ -4,7 +4,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "planning/iceberg_file_secret.hpp"
+#include "storage/iceberg_file_secret.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"

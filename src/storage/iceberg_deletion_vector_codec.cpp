@@ -1,11 +1,7 @@
-#include "core/deletes/iceberg_deletion_vector.hpp"
-
-#include "duckdb/common/allocator.hpp"
+#include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/bswap.hpp"
-#include "duckdb/common/file_system.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 
 namespace duckdb {
 
@@ -64,8 +60,8 @@ private:
 
 } // namespace
 
-shared_ptr<IcebergDeletionVectorData> IcebergDeletionVectorData::FromBlob(const IcebergFileIdentity &file,
-                                                                          data_ptr_t blob_start, idx_t blob_length) {
+unordered_map<int32_t, roaring::Roaring> IcebergDeletionVectorCodec::FromBlob(data_ptr_t blob_start,
+                                                                              idx_t blob_length) {
 	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
 	//! The blob is a 4-byte length field, the magic bytes, the bitmaps and a 4-byte checksum. It comes from a file,
 	//! so every read is checked against the blob length before it happens.
@@ -112,9 +108,8 @@ shared_ptr<IcebergDeletionVectorData> IcebergDeletionVectorData::FromBlob(const 
 		                            amount_of_bitmaps, blob_length);
 	}
 
-	auto result_p = make_shared_ptr<IcebergDeletionVectorData>(file);
-	auto &result = *result_p;
-	result.bitmaps.reserve(amount_of_bitmaps);
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+	bitmaps.reserve(amount_of_bitmaps);
 	for (int64_t i = 0; i < amount_of_bitmaps; i++) {
 		if (NumericCast<idx_t>(vector_end - blob_start) < sizeof(int32_t)) {
 			throw InvalidInputException("Deletion vector is truncated, the DeletionVector is corrupted");
@@ -136,7 +131,7 @@ shared_ptr<IcebergDeletionVectorData> IcebergDeletionVectorData::FromBlob(const 
 		}
 		roaring::Roaring bitmap(bitmap_p);
 		blob_start += bitmap_size;
-		result.bitmaps.emplace(key, std::move(bitmap));
+		bitmaps.emplace(key, std::move(bitmap));
 	}
 	//! The bitmaps must fill the blob up to the checksum
 	if (blob_start != vector_end) {
@@ -156,85 +151,10 @@ shared_ptr<IcebergDeletionVectorData> IcebergDeletionVectorData::FromBlob(const 
 		    "Stored checksum (%d) does not match computed checksum (%d), the DeletionVector is corrupted",
 		    stored_checksum, checksum);
 	}
-	return result_p;
+	return bitmaps;
 }
 
-idx_t IcebergDeletionVector::Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) {
-	if (count == 0) {
-		return 0;
-	}
-	result_sel.Initialize(count);
-	idx_t selection_idx = 0;
-	//! The next row, relative to start_row_index, that is not yet known to be kept or deleted
-	idx_t offset = 0;
-
-	//! Visit only the deleted positions in the range, like Iceberg Java's RoaringPositionBitmap.forEachInRange.
-	//! Filters can be called out of order and concurrently for one data file, so all state is local and the shared
-	//! bitmaps are only read.
-	const auto start = static_cast<uint64_t>(start_row_index);
-	const auto end = start + count;
-	const auto first_key = start >> 32;
-	const auto last_key = (end - 1) >> 32;
-	constexpr idx_t BATCH_SIZE = 256;
-	uint32_t positions[BATCH_SIZE];
-	for (auto key = first_key; key <= last_key; key++) {
-		auto entry = data->bitmaps.find(static_cast<int32_t>(key));
-		if (entry == data->bitmaps.end()) {
-			continue;
-		}
-		const auto key_start = key << 32;
-		const auto low_end = MinValue<uint64_t>(end - key_start, uint64_t(1) << 32);
-		roaring::api::roaring_uint32_iterator_t deleted;
-		roaring::api::roaring_iterator_init(&entry->second.roaring, &deleted);
-		roaring::api::roaring_uint32_iterator_move_equalorlarger(
-		    &deleted, key == first_key ? static_cast<uint32_t>(start - key_start) : 0);
-		while (deleted.has_value && deleted.current_value < low_end) {
-			const auto read = roaring::api::roaring_uint32_iterator_read(&deleted, positions, BATCH_SIZE);
-			for (idx_t i = 0; i < read && positions[i] < low_end; i++) {
-				const auto deleted_offset = key_start + positions[i] - start;
-				while (offset < deleted_offset) {
-					result_sel.set_index(selection_idx++, offset++);
-				}
-				offset = deleted_offset + 1;
-			}
-		}
-	}
-	while (offset < count) {
-		result_sel.set_index(selection_idx++, offset++);
-	}
-	return selection_idx;
-}
-
-unique_ptr<DeleteFilter> IcebergDeletionVectorData::ToFilter() const {
-	return make_uniq<IcebergDeletionVector>(shared_from_this());
-}
-
-namespace {
-
-struct RoaringIterateContext {
-	set<idx_t> *out;
-	idx_t high;
-};
-
-} // namespace
-
-void IcebergDeletionVectorData::ToSet(set<idx_t> &out) const {
-	for (auto &entry : bitmaps) {
-		RoaringIterateContext ctx {&out, static_cast<idx_t>(entry.first)};
-		auto &bitmap = entry.second;
-
-		bitmap.iterate(
-		    [](uint32_t value, void *ptr) -> bool {
-			    auto *ctx = static_cast<RoaringIterateContext *>(ptr);
-			    idx_t full_value = (ctx->high << 32) | static_cast<idx_t>(value);
-			    ctx->out->insert(full_value);
-			    return true;
-		    },
-		    &ctx);
-	}
-}
-
-vector<data_t> IcebergDeletionVectorData::ToBlob(const unordered_map<int32_t, roaring::Roaring> &bitmaps) {
+vector<data_t> IcebergDeletionVectorCodec::ToBlob(const unordered_map<int32_t, roaring::Roaring> &bitmaps) {
 	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
 
 	// Calculate total size needed

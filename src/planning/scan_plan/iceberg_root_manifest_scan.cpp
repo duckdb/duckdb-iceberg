@@ -1,7 +1,7 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 
 #include "common/iceberg_utils.hpp"
-#include "core/deletes/iceberg_delete_file.hpp"
+#include "planning/scan_plan/iceberg_delete_file.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "core/metadata/manifest/parquet_manifest_reader.hpp"

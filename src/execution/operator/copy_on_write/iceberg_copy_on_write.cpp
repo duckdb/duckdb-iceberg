@@ -45,9 +45,9 @@
 #include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
-#include "core/deletes/iceberg_delete_data.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/deletes/iceberg_delete_data.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {
 

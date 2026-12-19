@@ -8,8 +8,8 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
-#include "core/deletes/iceberg_delete_data.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/deletes/iceberg_delete_data.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 
 namespace duckdb {
 

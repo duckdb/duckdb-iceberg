@@ -1,4 +1,5 @@
 #define CATCH_CONFIG_RUNNER
+#include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/main/context.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
@@ -19,14 +20,14 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
-#include "core/deletes/iceberg_deletion_vector.hpp"
+#include "execution/scan/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
-#include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
@@ -748,9 +749,8 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	unordered_map<int32_t, roaring::Roaring> bitmaps;
 	bitmaps.emplace(0, roaring::Roaring {1, 5, 9});
 	bitmaps.emplace(1, roaring::Roaring {7});
-	auto blob = IcebergDeletionVectorData::ToBlob(bitmaps);
-	IcebergFileIdentity file("data.parquet");
-	REQUIRE(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()));
+	auto blob = IcebergDeletionVectorCodec::ToBlob(bitmaps);
+	REQUIRE(IcebergDeletionVectorCodec::FromBlob(blob.data(), blob.size()) == bitmaps);
 
 	//! Refused with a query error, not one that invalidates the database
 	auto refused = [&](vector<data_t> cut, bool fix_length) {
@@ -758,7 +758,7 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 			Store<uint32_t>(BSwap(static_cast<uint32_t>(cut.size() - 2 * sizeof(uint32_t))), cut.data());
 		}
 		try {
-			IcebergDeletionVectorData::FromBlob(file, cut.data(), cut.size());
+			IcebergDeletionVectorCodec::FromBlob(cut.data(), cut.size());
 		} catch (InvalidInputException &) {
 			return true;
 		}
@@ -775,7 +775,7 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	//! Bytes between the bitmaps and the checksum
 	blob.insert(blob.end() - sizeof(uint32_t), 4, data_t(0));
 	Store<uint32_t>(BSwap(static_cast<uint32_t>(blob.size() - 2 * sizeof(uint32_t))), blob.data());
-	REQUIRE_THROWS_WITH(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()),
+	REQUIRE_THROWS_WITH(IcebergDeletionVectorCodec::FromBlob(blob.data(), blob.size()),
 	                    Catch::Matchers::Contains("4 bytes after its bitmaps"));
 }
 

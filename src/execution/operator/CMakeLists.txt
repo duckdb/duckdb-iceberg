@@ -4,6 +4,7 @@ add_subdirectory(copy_on_write)
 add_library(
   iceberg_execution_operator OBJECT
   iceberg_delete.cpp
+  iceberg_equality_delete_writer.cpp
   iceberg_file_rewrite.cpp
   iceberg_insert.cpp
   iceberg_insert_overwrite.cpp

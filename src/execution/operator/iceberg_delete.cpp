@@ -1,3 +1,4 @@
+#include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_insert.hpp"
@@ -24,12 +25,12 @@
 #include "catalog/transaction/iceberg_transaction.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 
-#include "core/deletes/iceberg_deletion_vector.hpp"
+#include "execution/scan/deletes/iceberg_deletion_vector.hpp"
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
 #include "catalog/transaction/iceberg_transaction_update.hpp"
 #include "iceberg_logging.hpp"
@@ -217,7 +218,7 @@ vector<data_t> IcebergDelete::SerializeDeletionVector(const set<idx_t> &sorted_d
 		bitmap.add(low_bits);
 	}
 
-	return IcebergDeletionVectorData::ToBlob(bitmaps);
+	return IcebergDeletionVectorCodec::ToBlob(bitmaps);
 }
 
 IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &context, const string &filename,

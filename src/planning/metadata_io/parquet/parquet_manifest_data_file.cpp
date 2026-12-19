@@ -2,7 +2,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/expression/iceberg_value.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 
 namespace duckdb {

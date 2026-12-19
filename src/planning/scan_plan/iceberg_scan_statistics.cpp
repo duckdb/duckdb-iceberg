@@ -1,7 +1,7 @@
 #include "planning/scan_plan/iceberg_scan_statistics.hpp"
 
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {
 

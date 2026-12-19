@@ -6,7 +6,7 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "planning/iceberg_file_secret.hpp"
+#include "storage/iceberg_file_secret.hpp"
 
-#include "core/deletes/iceberg_delete_data.hpp"
-#include "core/deletes/iceberg_equality_delete.hpp"
-#include "core/deletes/iceberg_delete_file.hpp"
+#include "execution/scan/deletes/iceberg_delete_data.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete.hpp"
+#include "planning/scan_plan/iceberg_delete_file.hpp"
 
 #include <condition_variable>
 

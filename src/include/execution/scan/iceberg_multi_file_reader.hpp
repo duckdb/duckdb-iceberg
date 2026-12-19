@@ -19,8 +19,8 @@
 #include "duckdb/planner/filter/null_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
-#include "planning/iceberg_multi_file_list.hpp"
-#include "planning/deletes/iceberg_equality_delete_fast_filter.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete_fast_filter.hpp"
 #include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 

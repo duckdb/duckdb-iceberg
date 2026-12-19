@@ -34,7 +34,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "iceberg_options.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/iceberg_optimizer.hpp"
 #include "function/iceberg_functions.hpp"
 #include "catalog/iceberg_catalog.hpp"

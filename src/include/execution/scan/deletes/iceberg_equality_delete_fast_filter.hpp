@@ -1,13 +1,13 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB - iceberg
 //
-// planning/deletes/iceberg_equality_delete_fast_filter.hpp
+// execution/scan/deletes/iceberg_equality_delete_fast_filter.hpp
 //
 //===----------------------------------------------------------------------===//
 
 #pragma once
 
-#include "core/deletes/iceberg_equality_delete.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"

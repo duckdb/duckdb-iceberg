@@ -2,7 +2,7 @@
 
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
-#include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/scan_plan/iceberg_scan_task.hpp"
 
 namespace duckdb {

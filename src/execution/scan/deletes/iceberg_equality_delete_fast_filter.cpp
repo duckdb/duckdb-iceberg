@@ -1,4 +1,4 @@
-#include "planning/deletes/iceberg_equality_delete_fast_filter.hpp"
+#include "execution/scan/deletes/iceberg_equality_delete_fast_filter.hpp"
 
 #include "core/expression/iceberg_value.hpp"
 #include "duckdb/common/map.hpp"

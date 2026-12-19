@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// planning/deletes/iceberg_equality_delete_columns.hpp
+// execution/scan/deletes/iceberg_equality_delete_columns.hpp
 //
 //
 //===----------------------------------------------------------------------===//

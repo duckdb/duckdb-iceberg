@@ -1,5 +1,5 @@
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
-#include "core/deletes/iceberg_delete_file.hpp"
+#include "planning/scan_plan/iceberg_delete_file.hpp"
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
