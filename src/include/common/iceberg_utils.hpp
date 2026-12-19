@@ -47,6 +47,7 @@ public:
 	//! were moved without their paths updated
 	static string GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs);
 	//! V4 locations with a URI scheme are absolute. Other locations are joined to the table base with '/'.
+	//! A relative location with a '..' path component is rejected.
 	static string ResolveTableRelativeLocation(const string &table_location, const string &location);
 	//! Persist paths under the table base as relative references in V4 snapshots.
 	static string RelativizeLocation(const string &table_location, const string &path);
