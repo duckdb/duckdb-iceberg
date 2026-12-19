@@ -1,15 +1,14 @@
 #include "execution/operator/iceberg_update.hpp"
 
+#include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
-#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 
-#include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
 #include "execution/operator/copy/iceberg_copy_to_file.hpp"
+#include "execution/operator/copy/iceberg_copy_result.hpp"
+#include "execution/operator/iceberg_written_files.hpp"
 #include "execution/operator/iceberg_insert.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -20,10 +19,10 @@
 
 namespace duckdb {
 
-IcebergUpdate::IcebergUpdate(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table, PhysicalOperator &child,
-                             PhysicalOperator &delete_op_p, vector<unique_ptr<Expression>> expressions_p,
+IcebergUpdate::IcebergUpdate(PhysicalPlan &physical_plan, PhysicalOperator &child, IcebergDeleteAction deletes_p,
+                             vector<unique_ptr<Expression>> expressions_p,
                              vector<unique_ptr<Expression>> bound_defaults)
-    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {}, 1), table(table), delete_op(delete_op_p),
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {}, 1), deletes(std::move(deletes_p)),
       expressions(std::move(expressions_p)) {
 	children.push_back(child);
 
@@ -47,9 +46,6 @@ IcebergUpdate &IcebergUpdate::PlanUpdateOperator(ClientContext &context, Physica
 		throw NotImplementedException("Update Iceberg V%d tables", table_metadata.iceberg_version);
 	}
 
-	vector<idx_t> row_id_indexes = {0, 1};
-	auto &delete_op = IcebergDelete::PlanDelete(context, planner, table, child_plan, std::move(row_id_indexes));
-
 	// build update expressions (physical columns only, no partition cols, no casts)
 	vector<unique_ptr<Expression>> expressions;
 	unordered_map<idx_t, idx_t> expression_map;
@@ -61,9 +57,10 @@ IcebergUpdate &IcebergUpdate::PlanUpdateOperator(ClientContext &context, Physica
 	}
 
 	// Create the IcebergUpdate intermediate operator
-	auto &update_op =
-	    planner.Make<IcebergUpdate>(table, child_plan, delete_op, std::move(expressions), std::move(op.bound_defaults))
-	        .Cast<IcebergUpdate>();
+	auto &update_op = planner
+	                      .Make<IcebergUpdate>(child_plan, IcebergDeleteAction(context, table, child_plan),
+	                                           std::move(expressions), std::move(op.bound_defaults))
+	                      .Cast<IcebergUpdate>();
 
 	// V3 and later preserve the target row ID after the physical columns.
 	vector<LogicalType> update_output_types;
@@ -80,24 +77,27 @@ IcebergUpdate &IcebergUpdate::PlanUpdateOperator(ClientContext &context, Physica
 //===--------------------------------------------------------------------===//
 // States
 //===--------------------------------------------------------------------===//
+struct IcebergUpdateGlobalState : public GlobalOperatorState {
+	IcebergUpdateGlobalState(ClientContext &context, const IcebergDeleteAction &action) : deletes(context, action) {
+	}
+	IcebergDeleteState deletes;
+};
+
 class IcebergUpdateLocalState : public OperatorState {
 public:
-	unique_ptr<LocalSinkState> delete_local_state;
+	IcebergDeleteLocalState deletes;
 	unique_ptr<ExpressionExecutor> expression_executor;
 	//! Chunk where the updated expressions are executed.
 	DataChunk update_expression_chunk;
 	DataChunk insert_chunk;
-	DataChunk delete_chunk;
 };
 
 unique_ptr<GlobalOperatorState> IcebergUpdate::GetGlobalOperatorState(ClientContext &context) const {
-	delete_op.sink_state = delete_op.GetGlobalSinkState(context);
-	return PhysicalOperator::GetGlobalOperatorState(context);
+	return make_uniq<IcebergUpdateGlobalState>(context, deletes);
 }
 
 unique_ptr<OperatorState> IcebergUpdate::GetOperatorState(ExecutionContext &context) const {
 	auto result = make_uniq<IcebergUpdateLocalState>();
-	result->delete_local_state = delete_op.GetLocalSinkState(context);
 
 	vector<LogicalType> expression_types;
 	result->expression_executor = make_uniq<ExpressionExecutor>(context.client, expressions);
@@ -108,10 +108,6 @@ unique_ptr<OperatorState> IcebergUpdate::GetOperatorState(ExecutionContext &cont
 	result->update_expression_chunk.Initialize(context.client, expression_types);
 	result->insert_chunk.Initialize(context.client, types);
 
-	vector<LogicalType> delete_types;
-	delete_types.emplace_back(LogicalType::VARCHAR);
-	delete_types.emplace_back(LogicalType::BIGINT);
-	result->delete_chunk.Initialize(context.client, delete_types);
 	return std::move(result);
 }
 
@@ -125,11 +121,9 @@ OperatorResultType IcebergUpdate::Execute(ExecutionContext &context, DataChunk &
 	// evaluate update expressions
 	auto &update_expression_chunk = lstate.update_expression_chunk;
 	auto &insert_chunk = lstate.insert_chunk;
-	auto &delete_chunk = lstate.delete_chunk;
 
 	update_expression_chunk.Reset();
 	insert_chunk.Reset();
-	delete_chunk.Reset();
 	lstate.expression_executor->Execute(input, update_expression_chunk);
 
 	// build output, physical columns + row_id
@@ -147,14 +141,10 @@ OperatorResultType IcebergUpdate::Execute(ExecutionContext &context, DataChunk &
 
 	// Physical delete identity precedes the optional lineage column.
 	idx_t delete_idx_start = input.ColumnCount() - (has_row_id ? 3 : 2);
-	for (idx_t i = 0; i < 2; i++) {
-		delete_chunk.data[i].Reference(input.data[delete_idx_start + i]);
+	if (deletes.equality_predicates.empty()) {
+		gstate_p.Cast<IcebergUpdateGlobalState>().deletes.Append(context.client, lstate.deletes, input,
+		                                                         delete_idx_start, delete_idx_start + 1);
 	}
-	delete_chunk.SetChildCardinality(input.size());
-
-	InterruptState interrupt_state;
-	OperatorSinkInput delete_input {*delete_op.sink_state, *lstate.delete_local_state, interrupt_state};
-	delete_op.Sink(context, delete_chunk, delete_input);
 
 	return OperatorResultType::NEED_MORE_INPUT;
 }
@@ -166,13 +156,59 @@ OperatorFinalizeResultType IcebergUpdate::FinalExecute(ExecutionContext &context
                                                        GlobalOperatorState &gstate_p, OperatorState &state_p) const {
 	auto &lstate = state_p.Cast<IcebergUpdateLocalState>();
 
-	InterruptState interrupt_state;
-	OperatorSinkCombineInput del_combine_input {*delete_op.sink_state, *lstate.delete_local_state, interrupt_state};
-	auto result = delete_op.Combine(context, del_combine_input);
-	if (result != SinkCombineResultType::FINISHED) {
-		throw InternalException("IcebergUpdate::FinalExecute does not support async child operators");
-	}
+	gstate_p.Cast<IcebergUpdateGlobalState>().deletes.Combine(lstate.deletes);
 	return OperatorFinalizeResultType::FINISHED;
+}
+
+static void StageUpdate(ClientContext &context, IcebergTableSchemaVersion &table, IcebergCopyResultState &replacements,
+                        IcebergDeleteWriteResult deletes, bool merge_action) {
+	auto written_files = replacements.TakeEntries();
+	if (written_files.empty()) {
+		return;
+	}
+	auto files = IcebergWrittenFiles::Collect(written_files);
+	auto &table_info = table.table_info;
+	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
+	ApplyTableUpdate(
+	    context, table_info, transaction,
+	    [&](IcebergTable &tbl) {
+		    auto &data = tbl.GetOrCreateTransactionData(transaction);
+		    data.AddUpdateSnapshot(context, std::move(deletes.entries), std::move(written_files),
+		                           std::move(deletes.altered_manifests), merge_action,
+		                           std::move(deletes.updated_leaves));
+	    },
+	    MAX_ICEBERG_UPDATE_VERSION);
+	replacements.MarkStaged();
+	IcebergWrittenFiles::Record(
+	    context, table_info, merge_action ? IcebergWriteOperation::MERGE_UPDATE : IcebergWriteOperation::UPDATE, files);
+}
+
+class IcebergStageUpdateEvent : public IcebergDeleteCompletionEvent {
+public:
+	IcebergStageUpdateEvent(Pipeline &pipeline, IcebergTableSchemaVersion &table, IcebergCopyResultState &replacements)
+	    : IcebergDeleteCompletionEvent(pipeline), table(table), replacements(replacements) {
+	}
+	void Schedule() override {
+		StageUpdate(GetClientContext(), table, replacements, std::move(result), false);
+	}
+
+private:
+	IcebergTableSchemaVersion &table;
+	IcebergCopyResultState &replacements;
+};
+
+void IcebergUpdate::Finish(Pipeline &pipeline, Event &event, IcebergCopyResultState &replacements,
+                           bool merge_action) const {
+	auto &state = op_state->Cast<IcebergUpdateGlobalState>().deletes;
+	if (merge_action) {
+		// Each MERGE action stages its replacements and contributes positions, including when it matched no rows.
+		StageUpdate(event.GetClientContext(), deletes.table, replacements, {}, true);
+		state.FinishDelete(pipeline, event);
+	} else if (replacements.RowCount() != 0) {
+		// COPY has returned every path. Its state owns cleanup until the combined overwrite is staged.
+		state.Materialize(pipeline, event,
+		                  make_shared_ptr<IcebergStageUpdateEvent>(pipeline, deletes.table, replacements));
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -184,30 +220,22 @@ string IcebergUpdate::GetName() const {
 
 InsertionOrderPreservingMap<string> IcebergUpdate::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
-	result["Table Name"] = table.name.GetIdentifierName();
+	result["Table Name"] = deletes.table.name.GetIdentifierName();
 	return result;
 }
 
 PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner,
                                              LogicalUpdate &op) {
-	auto &irc_transaction = IcebergTransaction::Get(context, *this);
-	//! A MERGE plans its update action below, which applies write.merge.mode instead
-	if (!op.return_chunk && !irc_transaction.planning_merge_into) {
+	if (!op.return_chunk) {
+		auto &transaction = IcebergTransaction::Get(context, *this);
 		auto &table_entry = op.table.Cast<IcebergTableSchemaVersion>();
-		auto &alter = irc_transaction.GetOrCreateAlter();
-		auto &updated_table = alter.GetOrInitializeTable(context, table_entry.table_info, MAX_ICEBERG_UPDATE_VERSION);
-		auto &table_metadata = updated_table.GetMetadata();
-		//! V2/V3 can rewrite whole files for a merge-on-read UPDATE without a predicate.
-		if (table_metadata.iceberg_version >= 2 &&
-		    (table_metadata.UsesCopyOnWrite(WRITE_UPDATE_MODE) ||
-		     (table_metadata.iceberg_version < 4 && table_metadata.AllowsMergeOnRead(WRITE_UPDATE_MODE) &&
-		      IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
-			if (table_metadata.iceberg_version == 4) {
-				throw NotImplementedException("Copy-on-write UPDATE is not supported for Iceberg format-version 4");
-			}
+		auto &updated_table = transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
+		                                                                          MAX_ICEBERG_UPDATE_VERSION);
+		if (IcebergCopyOnWrite::ShouldRewrite(updated_table, WRITE_UPDATE_MODE, "UPDATE", *op.children[0])) {
 			table_entry.table_info.VerifyWriteSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
-			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
+			auto &updated_table_entry =
+			    *updated_table.schema_versions[updated_table.GetMetadata().GetLatestSchema().schema_id];
 			return IcebergCopyOnWrite::PlanUpdate(context, planner, op, updated_table_entry);
 		}
 	}
@@ -233,9 +261,6 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	auto &table_metadata = updated_table.GetMetadata();
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &updated_table_entry = *updated_table.schema_versions[schema.schema_id];
-	if (!irc_transaction.planning_merge_into) {
-		VerifyMergeOnRead(table_metadata, updated_table_entry.name.GetIdentifierName(), WRITE_UPDATE_MODE);
-	}
 
 	// Plan the copy operator with update_op as child.
 	// IcebergCopyToFile::Plan adds a partition projection on top if needed.
@@ -250,7 +275,7 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 
 	// Plan the insert sink and wire it up
 	auto &insert_op = IcebergInsert::PlanInsert(context, planner, updated_table_entry).Cast<IcebergInsert>();
-	insert_op.update_delete_op = update_op.delete_op;
+	insert_op.update = update_op;
 	insert_op.children.push_back(copy_op);
 	return insert_op;
 }

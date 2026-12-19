@@ -7,6 +7,7 @@
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_insert.hpp"
+#include "execution/operator/iceberg_update.hpp"
 
 namespace duckdb {
 
@@ -24,7 +25,7 @@ idx_t IcebergCatalog::CountUpdateDeleteActions(const LogicalMergeInto &op) {
 }
 
 //! A MERGE's actions are planned as DuckDB plans them, by the Iceberg DELETE, UPDATE and INSERT planners. Its UPDATE
-//! and DELETE actions each end in an IcebergDelete. In merge-on-read, those share an IcebergMergeDeleteCollector, and
+//! and DELETE actions share an IcebergMergeDeleteCollector in merge-on-read mode, and
 //! the last one to finish writes the delete files of all of them. In copy-on-write, IcebergCopyOnWrite::PlanMerge has
 //! them collect their rows instead, and adds the rewrite of the matched data files.
 PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -38,16 +39,9 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	if (update_delete_count > 0) {
 		auto &updated_table = irc_transaction.GetOrCreateAlter().GetOrInitializeTable(context, table_entry.table_info,
 		                                                                              MAX_ICEBERG_MERGE_VERSION);
-		auto &table_metadata = updated_table.GetMetadata();
-		//! On V3 the update action writes each updated row's _row_id, as a merge-on-read MERGE does, and the
-		//! rewrite carries the lineage of the rows it keeps (see IcebergCopyOnWrite)
-		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_MERGE_MODE)) {
-			if (table_metadata.iceberg_version == 4) {
-				throw NotImplementedException("Copy-on-write MERGE INTO is not supported for Iceberg format-version 4");
-			}
-			copy_on_write_table = updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id].get();
-		} else {
-			VerifyMergeOnRead(table_metadata, table_entry.name.GetIdentifierName(), WRITE_MERGE_MODE);
+		if (IcebergCopyOnWrite::ShouldRewrite(updated_table, WRITE_MERGE_MODE, "MERGE INTO")) {
+			copy_on_write_table =
+			    updated_table.schema_versions[updated_table.GetMetadata().GetLatestSchema().schema_id].get();
 		}
 	}
 
@@ -63,21 +57,21 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	}
 
 	//! Retain MERGE membership on the sinks: the planning flag is no longer set when they finalize
-	vector<reference<IcebergDelete>> delete_actions;
+	vector<reference<IcebergDeleteAction>> delete_actions;
 	for (auto &action : merge->Cast<PhysicalMergeInto>().actions) {
 		switch (action->action_type) {
 		case MergeActionType::MERGE_INSERT:
 			action->op->Cast<IcebergInsert>().merge_action = true;
 			break;
 		case MergeActionType::MERGE_UPDATE: {
-			//! An UPDATE action writes the new rows itself, and removes the old ones with its IcebergDelete
+			//! An UPDATE action writes the new rows itself, and removes the old ones through its delete action
 			auto &insert = action->op->Cast<IcebergInsert>();
 			insert.merge_action = true;
-			delete_actions.push_back(insert.update_delete_op->Cast<IcebergDelete>());
+			delete_actions.push_back(insert.update->deletes);
 			break;
 		}
 		case MergeActionType::MERGE_DELETE:
-			delete_actions.push_back(action->op->Cast<IcebergDelete>());
+			delete_actions.push_back(action->op->Cast<IcebergDelete>().deletes);
 			break;
 		default:
 			break;
@@ -90,10 +84,9 @@ PhysicalOperator &IcebergCatalog::PlanMergeInto(ClientContext &context, Physical
 	}
 	//! Every delete-producing action takes part in the shared collector, including actions that select no rows
 	for (idx_t i = 0; i < delete_actions.size(); i++) {
-		auto &delete_op = delete_actions[i].get();
-		delete_op.merge_action = true;
-		delete_op.merge_delete_action_index = i;
-		delete_op.merge_delete_action_count = update_delete_count;
+		auto &action = delete_actions[i].get();
+		action.merge_delete_action_index = i;
+		action.merge_delete_action_count = update_delete_count;
 	}
 	return *merge;
 }
