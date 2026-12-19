@@ -31,7 +31,7 @@ struct IcebergCopyOnWriteMergeRowsLocalState {
 //! thread appends its positions to its own collection and combines it here at the end.
 //!
 //! This is the copy-on-write counterpart of IcebergMergeDeleteCollector, which gathers the same rows for the delete
-//! files of a merge-on-read MERGE. The IcebergDelete of each action fills it.
+//! files of a merge-on-read MERGE. Each delete-producing action fills it.
 class IcebergCopyOnWriteMergeRows {
 public:
 	IcebergCopyOnWriteMergeRows(ClientContext &context, const LogicalType &file_type, const LogicalType &position_type);

@@ -1,0 +1,69 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_equality_delete_update.test
+# description: UPDATE stages one equality delete with all replacements, preserving same-sequence rows
+# group: [equality_deletes]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+foreach version 2 3
+
+statement ok
+DROP TABLE IF EXISTS equality_update;
+
+statement ok
+CREATE TABLE equality_update (k INTEGER, v INTEGER)
+WITH ('format-version' = '{version}', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO equality_update SELECT i % 2, 0 FROM range(8192) r(i);
+
+# Multiple input chunks share the same equality predicate. Replacements retain the key it matches.
+query I
+UPDATE equality_update SET v = v + 1 WHERE k = 1;
+----
+4096
+
+query I
+UPDATE equality_update SET v = 2 WHERE k = 2;
+----
+0
+
+query IT
+SELECT sequence_number, operation FROM iceberg_snapshots(my_datalake.default.equality_update) ORDER BY sequence_number;
+----
+1	append
+2	overwrite
+
+query II
+SELECT count(*), sum(record_count) FROM iceberg_metadata(my_datalake.default.equality_update)
+WHERE content = 'EQUALITY_DELETES';
+----
+1	1
+
+# The join can duplicate a target even when its scan has an eligible equality predicate.
+statement error
+UPDATE equality_update SET v = v + 1 FROM (VALUES (1), (1)) s(k) WHERE equality_update.k = 1 AND s.k = equality_update.k;
+----
+The same row was updated multiple times
+
+query III
+SELECT k, v, count(*) FROM equality_update GROUP BY k, v ORDER BY k, v;
+----
+0	0	4096
+1	1	4096
+
+statement ok
+DROP TABLE equality_update;
+
+endloop
