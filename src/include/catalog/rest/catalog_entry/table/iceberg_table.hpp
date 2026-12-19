@@ -116,6 +116,9 @@ public:
 	unique_ptr<IcebergTransactionData> transaction_data;
 	//! Owns the validated generation used for identity-based eviction (not a historical metadata identity).
 	shared_ptr<const IcebergLoadTableResponse> initialization_source;
+	//! Set on the shared entry when a transaction commits changes to this table. A lookup always reloads, but a
+	//! scan serves the entry as resolved, so it reloads a stale one first. Guarded by the owning table set's lock.
+	bool stale = false;
 
 private:
 	void ApplyRefreshResult(ClientContext &context, IcebergLoadTableResult result,
