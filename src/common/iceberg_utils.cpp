@@ -24,6 +24,7 @@
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "maintenance/orphan_scanner.hpp"
 
 namespace duckdb {
 
@@ -419,6 +420,11 @@ string IcebergUtils::ResolveTableRelativeLocation(const string &table_location, 
 		if (end != string::npos && location[end] == ':') {
 			return location;
 		}
+	}
+	// Iceberg does not support '..' in relative paths.
+	if (HasParentDirectoryReference(location)) {
+		throw InvalidConfigurationException("Iceberg V4 relative location '%s' contains a '..' path component",
+		                                    location);
 	}
 	// Iceberg specifies a literal URI separator, including when either side already contains one.
 	return table_location + "/" + location;

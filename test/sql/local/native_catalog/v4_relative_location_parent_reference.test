@@ -1,0 +1,51 @@
+# name: test/sql/local/native_catalog/v4_relative_location_parent_reference.test
+# description: V4 relative locations with a '..' path component are rejected
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET iceberg_default_format_version = 4;
+
+statement ok
+CREATE TABLE my_datalake.default.v4_parent_reference AS SELECT 1 AS id;
+
+# Tables of one namespace share a parent directory, so '..' from a table location names a directory next to it.
+statement ok
+SET VARIABLE sibling_directory = parse_dirpath((
+	SELECT json_extract_string(body, '$.metadata.location')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/v4_parent_reference', NULL)
+)) || '/v4_parent_reference_sibling';
+
+# V4 write paths are relative to the table location.
+foreach property write.metadata.path write.data.path
+
+statement error
+CREATE TABLE my_datalake.default.v4_parent_reference_write WITH ('{property}'='../v4_parent_reference_sibling') AS SELECT 2 AS id;
+----
+contains a '..' path component
+
+endloop
+
+query I
+SELECT count(*) FROM glob(getvariable('sibling_directory') || '/**');
+----
+0
+
+# Relative write paths without '..' still resolve below the table location.
+statement ok
+CREATE TABLE my_datalake.default.v4_relative_paths WITH ('write.data.path'='payload', 'write.metadata.path'='tree') AS SELECT 3 AS id;
+
+query I
+SELECT id FROM my_datalake.default.v4_relative_paths;
+----
+3
+
+query I
+SELECT id FROM my_datalake.default.v4_parent_reference;
+----
+1
