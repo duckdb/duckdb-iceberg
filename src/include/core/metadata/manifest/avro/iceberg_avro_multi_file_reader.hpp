@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// planning/metadata_io/iceberg_avro_multi_file_reader.hpp
+// core/metadata/manifest/avro/iceberg_avro_multi_file_reader.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -30,9 +30,6 @@ public:
 	                                      const vector<ColumnIndex> &global_column_ids,
 	                                      optional_ptr<TableFilterSet> table_filters, ClientContext &context,
 	                                      MultiFileGlobalState &gstate) override;
-	void FinalizeChunk(ClientContext &context, const MultiFileBindData &bind_data, BaseFileReader &reader,
-	                   const MultiFileReaderData &reader_data, DataChunk &input_chunk, DataChunk &output_chunk,
-	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> global_state) override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        const OpenFileInfo &file, idx_t file_idx,
 	                                        const MultiFileBindData &bind_data) override;

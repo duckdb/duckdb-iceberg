@@ -7,12 +7,10 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/map.hpp"
-#include "duckdb/common/set.hpp"
 
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "iceberg_options.hpp"
-#include "planning/iceberg_manifest_read_state.hpp"
 #include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 namespace duckdb {
@@ -24,11 +22,6 @@ public:
 	IcebergAvroScanInfo(AvroScanInfoType type, const IcebergTableMetadata &metadata,
 	                    const IcebergSnapshotScanInfo &snapshot_info);
 	virtual ~IcebergAvroScanInfo();
-
-public:
-	idx_t IcebergVersion() const {
-		return metadata.iceberg_version;
-	}
 
 public:
 	AvroScanInfoType type;
@@ -54,19 +47,6 @@ public:
 	}
 };
 
-class IcebergManifestListScanInfo : public IcebergAvroScanInfo {
-public:
-	static constexpr const AvroScanInfoType TYPE = AvroScanInfoType::MANIFEST_LIST;
-
-public:
-	IcebergManifestListScanInfo(const IcebergTableMetadata &metadata, const IcebergSnapshotScanInfo &snapshot_info,
-	                            vector<IcebergManifestListEntry> &result);
-	virtual ~IcebergManifestListScanInfo();
-
-public:
-	vector<IcebergManifestListEntry> &result;
-};
-
 class IcebergManifestFileScanInfo : public IcebergAvroScanInfo {
 public:
 	static constexpr const AvroScanInfoType TYPE = AvroScanInfoType::MANIFEST_FILE;
@@ -75,8 +55,7 @@ public:
 	IcebergManifestFileScanInfo(ClientContext &context, const IcebergTableMetadata &metadata,
 	                            const IcebergSnapshotScanInfo &snapshot_info,
 	                            vector<IcebergManifestListEntry> &manifest_files, const IcebergOptions &options,
-	                            FileSystem &fs, const string &iceberg_pat,
-	                            optional_ptr<ManifestEntryReadState> read_state, vector<idx_t> manifest_indexes,
+	                            FileSystem &fs, const string &iceberg_path, vector<idx_t> manifest_indexes,
 	                            bool project_file_paths = false);
 	virtual ~IcebergManifestFileScanInfo();
 
@@ -84,15 +63,6 @@ public:
 	string GetManifestPath(idx_t manifest_index) const;
 	mutex &GetManifestLock(idx_t manifest_index);
 	void SetManifestMetadata(idx_t manifest_index, IcebergManifestMetadata header);
-
-	//! Adds entries in Avro block order, as files without a first_row_id inherit row ids in that order
-	void AddEntries(idx_t batch_index, idx_t manifest_index, vector<IcebergManifestEntry> entries);
-	void FinishBatch(idx_t batch_index);
-	//! Call once every reader is done
-	void FlushBatches();
-
-private:
-	void PublishEntries(idx_t manifest_index, vector<IcebergManifestEntry> &entries);
 
 public:
 	vector<IcebergManifestListEntry> &manifest_files;
@@ -110,20 +80,9 @@ public:
 	map<idx_t, LogicalType> partition_field_id_to_type;
 	//! Resolve a mixed-type field ID against the spec of the manifest that supplied its value.
 	map<int32_t, map<idx_t, LogicalType>> partition_types_by_spec;
-	optional_ptr<ManifestEntryReadState> read_state;
 	//! One increment per initialized manifest / converted chunk, never per entry.
 	atomic<idx_t> manifest_parses {0};
 	atomic<idx_t> manifest_entries_converted {0};
-
-private:
-	struct PendingBatch {
-		idx_t manifest_index = 0;
-		vector<IcebergManifestEntry> entries;
-	};
-	mutex batch_lock;
-	idx_t next_batch_index = 0;
-	map<idx_t, PendingBatch> pending_batches;
-	set<idx_t> finished_batches;
 };
 
 class IcebergAvroMultiFileList : public SimpleMultiFileList {

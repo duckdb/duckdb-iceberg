@@ -11,8 +11,7 @@
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 namespace duckdb {
@@ -39,8 +38,7 @@ static void LoadMissingManifestCounts(ClientContext &context, const IcebergTable
 	if (counts && counts->Complete()) {
 		return;
 	}
-	manifest_list_entry =
-	    manifest_file::ManifestReader::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
+	manifest_list_entry = manifest_file::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
 	manifest_list_entry.GetManifest().SetCountsFromEntries(manifest_list_entry.GetManifestEntries());
 }
 

@@ -6,8 +6,6 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
-#include "planning/metadata_io/avro/avro_scan.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 
 #include <algorithm>
 

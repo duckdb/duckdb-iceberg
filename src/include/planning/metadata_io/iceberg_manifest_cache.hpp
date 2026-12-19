@@ -91,8 +91,8 @@ public:
 		auto deletes = std::get_if<shared_ptr<const IcebergAvroDeleteManifest>>(&contents);
 		return deletes ? (*deletes)->delete_index : nullptr;
 	}
-	IcebergManifestMetadata Validate(const IcebergManifestFileScanInfo &scan,
-	                                 const IcebergManifestListEntry &manifest) const;
+	IcebergManifestMetadata Validate(const IcebergManifestFileScanInfo &scan, const IcebergManifestListEntry &manifest,
+	                                 bool streaming) const;
 
 private:
 	std::variant<shared_ptr<const IcebergAvroDataManifest>, shared_ptr<const IcebergAvroDeleteManifest>> contents;

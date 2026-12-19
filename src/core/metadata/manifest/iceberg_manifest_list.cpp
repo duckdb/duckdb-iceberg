@@ -12,8 +12,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
+#include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "rest_catalog/objects/json_utils.hpp"
 
@@ -632,11 +631,7 @@ void IcebergManifestList::LoadManifestFiles(const IcebergSnapshotScanInfo &snaps
 	auto path = moved_table_location ? IcebergUtils::GetFullPath(*moved_table_location, snapshot.manifest_list,
 	                                                             FileSystem::GetFileSystem(context))
 	                                 : snapshot.manifest_list;
-	auto scan = AvroScan::ScanManifestList(snapshot_info, metadata, context, path, result, file_secret);
-	auto manifest_list_reader = make_uniq<manifest_list::ManifestListReader>(*scan);
-	while (!manifest_list_reader->Finished()) {
-		manifest_list_reader->Read();
-	}
+	manifest_list::ReadManifestList(snapshot_info, metadata, context, path, result, std::move(file_secret));
 }
 
 unique_ptr<IcebergManifestList> IcebergManifestList::Load(const string &iceberg_path,

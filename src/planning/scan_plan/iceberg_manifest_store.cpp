@@ -9,7 +9,7 @@
 #include "iceberg_logging.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
+#include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include <condition_variable>
@@ -96,13 +96,8 @@ void IcebergManifestStore::LoadManifestList() {
 				auto manifest_list_full_path = context.options.allow_moved_paths
 				                                   ? IcebergUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
 				                                   : snapshot.manifest_list;
-				auto scan =
-				    AvroScan::ScanManifestList(snapshot_info, metadata, context.context, manifest_list_full_path,
-				                               manifest_list_entries, context.file_secret);
-				auto manifest_list_reader = make_uniq<manifest_list::ManifestListReader>(*scan);
-				while (!manifest_list_reader->Finished()) {
-					manifest_list_reader->Read();
-				}
+				manifest_list::ReadManifestList(snapshot_info, metadata, context.context, manifest_list_full_path,
+				                                manifest_list_entries, context.file_secret);
 			}
 		}
 
