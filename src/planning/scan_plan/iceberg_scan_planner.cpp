@@ -5,7 +5,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
-#include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 #include "planning/scan_plan/iceberg_scan_statistics.hpp"

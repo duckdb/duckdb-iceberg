@@ -10,7 +10,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "http/httpfs_client.hpp"
-#include "core/metadata/manifest/parquet_manifest_reader.hpp"
+#include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 
 #include <type_traits>
 

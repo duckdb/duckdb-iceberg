@@ -31,7 +31,7 @@
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 
 #include "execution/scan/deletes/iceberg_deletion_vector.hpp"
-#include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
+#include "storage/metadata/iceberg_puffin_io.hpp"
 #include "catalog/transaction/iceberg_transaction_update.hpp"
 #include "iceberg_logging.hpp"
 

@@ -5,8 +5,8 @@
 #include "duckdb/common/string_util.hpp"
 #include "catalog/rest/api/iceberg_type.hpp"
 
-#include "core/expression/iceberg_metrics.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "storage/statistics/iceberg_metrics.hpp"
+#include "common/iceberg_value.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "storage/statistics/iceberg_statistics.hpp"
 #include "storage/statistics/iceberg_variant_statistics.hpp"

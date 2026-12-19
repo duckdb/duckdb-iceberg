@@ -11,7 +11,7 @@
 #include "catalog/iceberg_table_set.hpp"
 #include "catalog/transaction/table_update.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 namespace duckdb {

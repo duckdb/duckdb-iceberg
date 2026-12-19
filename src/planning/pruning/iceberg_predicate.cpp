@@ -1,7 +1,7 @@
 #include "planning/pruning/iceberg_predicate.hpp"
 
 #include "common/iceberg_math.hpp"
-#include "core/expression/iceberg_hash.hpp"
+#include "common/iceberg_hash.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"

@@ -5,7 +5,7 @@
 #include "common/iceberg_utils.hpp"
 #include "execution/scan/deletes/iceberg_deletion_vector.hpp"
 #include "execution/scan/deletes/iceberg_positional_delete.hpp"
-#include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
+#include "storage/metadata/iceberg_puffin_io.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/union_vector.hpp"

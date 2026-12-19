@@ -10,7 +10,7 @@
 #include "catalog/transaction/iceberg_table_update.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "core/metadata/manifest/iceberg_pending_manifest.hpp"
+#include "storage/metadata/iceberg_pending_manifest.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "catalog/transaction/iceberg_transaction_metadata.hpp"
 

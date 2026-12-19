@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/metadata/manifest/iceberg_avro_manifest.hpp"
-#include "core/metadata/manifest/mumbling_bitmap.hpp"
+#include "storage/metadata/mumbling_bitmap.hpp"
 #include "core/metadata/partition/iceberg_partition.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/shared_ptr.hpp"

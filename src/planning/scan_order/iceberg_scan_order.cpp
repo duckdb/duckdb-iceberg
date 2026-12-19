@@ -1,6 +1,6 @@
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/logging/logger.hpp"

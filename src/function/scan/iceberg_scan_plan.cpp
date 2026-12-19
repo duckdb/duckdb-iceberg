@@ -4,7 +4,7 @@
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "planning/scan_plan/iceberg_scan_planner.hpp"

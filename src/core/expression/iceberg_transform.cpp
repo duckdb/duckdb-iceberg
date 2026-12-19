@@ -10,7 +10,7 @@
 #include "utf8proc_wrapper.hpp"
 #include "catalog/rest/api/iceberg_type.hpp"
 #include "common/iceberg_fixed_type.hpp"
-#include "core/expression/iceberg_hash.hpp"
+#include "common/iceberg_hash.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
 

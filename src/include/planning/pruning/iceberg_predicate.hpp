@@ -3,7 +3,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 
 #include "core/expression/iceberg_transform.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 
 namespace duckdb {
 

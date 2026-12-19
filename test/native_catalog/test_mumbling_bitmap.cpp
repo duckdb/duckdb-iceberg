@@ -1,5 +1,5 @@
 #include "catch.hpp"
-#include "core/metadata/manifest/mumbling_bitmap.hpp"
+#include "storage/metadata/mumbling_bitmap.hpp"
 #include "duckdb/common/exception.hpp"
 
 using namespace duckdb;

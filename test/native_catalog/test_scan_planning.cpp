@@ -22,8 +22,8 @@
 #include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "execution/scan/deletes/iceberg_deletion_vector.hpp"
-#include "core/expression/iceberg_value.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "common/iceberg_value.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "function/scan/iceberg_row_filter.hpp"
 #include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
@@ -33,7 +33,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
-#include "core/metadata/manifest/parquet_manifest_reader.hpp"
+#include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>

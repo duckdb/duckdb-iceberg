@@ -1,7 +1,7 @@
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
-#include "core/metadata/manifest/avro/iceberg_avro_multi_file_list.hpp"
-#include "core/metadata/manifest/avro/avro_manifest_cache.hpp"
+#include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "iceberg_logging.hpp"

@@ -1,7 +1,7 @@
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "common/iceberg_value.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 

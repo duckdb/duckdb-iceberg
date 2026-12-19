@@ -1,6 +1,6 @@
 #include "execution/scan/deletes/iceberg_equality_delete_fast_filter.hpp"
 
-#include "core/expression/iceberg_value.hpp"
+#include "common/iceberg_value.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"

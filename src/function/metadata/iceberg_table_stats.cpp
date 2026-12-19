@@ -6,7 +6,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
+#include "storage/metadata/iceberg_puffin_io.hpp"
 #include "function/iceberg_functions.hpp"
 #include "iceberg_options.hpp"
 

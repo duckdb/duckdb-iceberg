@@ -6,8 +6,8 @@
 #include "execution/operator/copy/iceberg_copy_result.hpp"
 #include "execution/operator/copy/iceberg_copy_to_file.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_value.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "common/iceberg_value.hpp"
+#include "storage/metadata/iceberg_snapshot_writer.hpp"
 
 namespace duckdb {
 

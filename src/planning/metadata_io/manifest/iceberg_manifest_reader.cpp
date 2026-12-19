@@ -1,7 +1,7 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 
-#include "core/metadata/manifest/avro/avro_file_scan.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "storage/metadata/avro/avro_file_scan.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 

@@ -9,7 +9,7 @@
 #include "iceberg_logging.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include <condition_variable>

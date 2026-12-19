@@ -30,7 +30,7 @@
 #include "iceberg_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/orphan_scanner.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 #include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 #include <algorithm>

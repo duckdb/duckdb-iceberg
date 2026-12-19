@@ -1,3 +1,4 @@
+add_subdirectory(metadata)
 add_subdirectory(statistics)
 
 add_library(iceberg_storage OBJECT iceberg_deletion_vector_codec.cpp)

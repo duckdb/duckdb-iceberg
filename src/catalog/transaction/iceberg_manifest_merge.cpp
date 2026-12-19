@@ -9,8 +9,8 @@
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "storage/metadata/iceberg_snapshot_writer.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 
 #include <algorithm>
 #include <string>

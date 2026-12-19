@@ -1,5 +1,5 @@
 #include "function/iceberg_functions.hpp"
-#include "core/metadata/partition/iceberg_partition_struct.hpp"
+#include "function/metadata/iceberg_partition_struct.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"

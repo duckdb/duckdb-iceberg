@@ -1,7 +1,7 @@
 #include "function/scan/iceberg_scan_task_codec.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "core/metadata/partition/iceberg_partition_constants.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "planning/scan_plan/iceberg_partition_constants.hpp"
+#include "common/iceberg_value.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include <charconv>

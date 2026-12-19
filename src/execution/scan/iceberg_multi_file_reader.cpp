@@ -21,8 +21,8 @@
 #include "execution/scan/deletes/iceberg_equality_delete_columns.hpp"
 #include "execution/scan/iceberg_multi_file_list.hpp"
 #include "planning/pruning/iceberg_predicate.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
+#include "common/iceberg_value.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 

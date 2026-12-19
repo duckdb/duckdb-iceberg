@@ -24,7 +24,7 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "common/iceberg_value.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_options.hpp"
 

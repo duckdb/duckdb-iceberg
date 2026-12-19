@@ -1,6 +1,5 @@
 add_subdirectory(manifest)
 add_subdirectory(partition)
-add_subdirectory(puffin)
 add_subdirectory(schema)
 add_subdirectory(snapshot)
 add_subdirectory(sort)

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/iceberg_math.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
 

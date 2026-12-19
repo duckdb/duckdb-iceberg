@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/metadata/manifest/avro/iceberg_avro_multi_file_list.hpp"
-#include "core/metadata/manifest/avro/avro_manifest_cache.hpp"
+#include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
 #include "duckdb/common/set.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
 

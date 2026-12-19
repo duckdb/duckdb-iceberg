@@ -1,9 +1,9 @@
 #include "duckdb/common/string.hpp"
 
 #include "function/iceberg_functions.hpp"
-#include "core/metadata/partition/iceberg_partition_struct.hpp"
+#include "function/metadata/iceberg_partition_struct.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"

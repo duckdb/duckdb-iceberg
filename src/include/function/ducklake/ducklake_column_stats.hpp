@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/types/value.hpp"

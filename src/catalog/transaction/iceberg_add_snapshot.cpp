@@ -2,7 +2,7 @@
 
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "storage/metadata/iceberg_snapshot_writer.hpp"
 
 namespace duckdb {
 

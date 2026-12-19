@@ -1,7 +1,7 @@
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 
 namespace duckdb {

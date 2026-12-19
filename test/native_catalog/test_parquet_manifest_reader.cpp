@@ -2,7 +2,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types/uuid.hpp"
-#include "core/metadata/manifest/parquet_manifest_reader.hpp"
+#include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 
 using namespace duckdb;
 

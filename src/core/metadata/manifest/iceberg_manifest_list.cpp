@@ -1,5 +1,5 @@
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "core/metadata/manifest/iceberg_pending_manifest.hpp"
+#include "storage/metadata/iceberg_pending_manifest.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -7,12 +7,12 @@
 #include "duckdb/common/operator/add.hpp"
 
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "common/iceberg_value.hpp"
 #include "core/expression/iceberg_transform.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "common/iceberg_utils.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "core/metadata/manifest/avro/iceberg_manifest_list_reader.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "rest_catalog/objects/json_utils.hpp"
 

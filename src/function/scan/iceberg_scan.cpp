@@ -48,8 +48,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
+#include "common/iceberg_value.hpp"
 
 namespace duckdb {
 

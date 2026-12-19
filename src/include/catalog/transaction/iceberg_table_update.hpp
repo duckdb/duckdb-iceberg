@@ -4,7 +4,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "catalog/iceberg_catalog_types.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "core/metadata/snapshot/iceberg_row_id_allocator.hpp"
+#include "storage/metadata/iceberg_row_id_allocator.hpp"
 
 namespace duckdb {
 

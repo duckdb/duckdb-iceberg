@@ -8,6 +8,7 @@ add_library(
   iceberg_partition_specs.cpp
   iceberg_partition_statistics.cpp
   iceberg_partition_stats.cpp
+  iceberg_partition_struct.cpp
   iceberg_partitions.cpp
   iceberg_refs.cpp
   iceberg_schemas.cpp

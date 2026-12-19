@@ -5,7 +5,7 @@
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "storage/metadata/iceberg_snapshot_writer.hpp"
 
 #include <algorithm>
 
