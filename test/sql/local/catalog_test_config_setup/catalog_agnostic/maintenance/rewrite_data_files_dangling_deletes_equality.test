@@ -1,0 +1,280 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_dangling_deletes_equality.test
+# description: remove_dangling_deletes removes an equality delete file once it applies to no data file the rewrite keeps
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env EQUALITY_DELETE_WRITES_ENABLED 1
+
+include test/sql/init_requires
+
+require json
+
+# The equality delete file an earlier rewrite left behind
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_equality;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_equality (id INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_equality VALUES (1), (2), (3);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_equality WHERE id = 1;
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+# This rewrite leaves the delete file in place.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality', rewrite_all => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	0
+
+# The rewritten data file has the sequence number of the delete file. An equality delete applies to data files
+# with a lower sequence number, so this one applies to none.
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_equality')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	2	2
+EQUALITY_DELETES	1	2
+
+# Without the option it stays.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality');
+----
+0	0	0	0	0
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+statement ok
+CREATE MACRO delete_candidate_checks() AS (
+	SELECT sum(try_cast(regexp_extract(message, 'delete_candidate_checks=(\d+)', 1) AS BIGINT))
+	FROM duckdb_logs() WHERE message LIKE '%delete_candidate_checks=%'
+);
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality', remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+# The delete file is not newer than the data file the call keeps, so planning does not compare the two.
+query I
+SELECT delete_candidate_checks();
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_equality')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	2	2
+
+# The fourth snapshot counts the removed delete file with its 1 record.
+query TIIIIII
+SELECT summary->>'operation',
+	coalesce((summary->>'added-data-files')::BIGINT, 0),
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-equality-delete-files')::BIGINT,
+	(summary->>'removed-equality-deletes')::BIGINT,
+	(summary->>'total-delete-files')::BIGINT,
+	(summary->>'total-equality-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary, (snapshot->>'sequence-number')::BIGINT AS sequence_number
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_dangling_equality)
+	)
+)
+WHERE sequence_number = 4;
+----
+replace	0	1	1	1	0	0
+
+# The deleted row stays deleted.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.rewrite_dangling_equality;
+----
+[2, 3]
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_equality;
+
+# The call rewrites the only data file the equality delete applies to: the value range of the other data file
+# rules the deleted key out, so the delete file goes in the snapshot of the rewrite.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_equality_range;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_equality_range (id INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_equality_range VALUES (1), (2), (3);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_equality_range VALUES (10), (11);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_equality_range WHERE id = 1;
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+# delete_file_threshold => 1 selects the one data file that has a delete.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality_range', min_file_size_bytes => 0,
+	delete_file_threshold => 1, remove_dangling_deletes => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	1
+
+# The selection checks the delete file against both data files, the removal against the one the call keeps.
+query I
+SELECT delete_candidate_checks();
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_equality_range')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	2	2
+DATA	2	3
+
+# One snapshot for both: 1 added and 1 deleted data file of 2, and the 1 delete file with its 1 record
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_equality_range);
+----
+4
+
+query TIIIIIIII
+SELECT summary->>'operation',
+	(summary->>'added-data-files')::BIGINT,
+	(summary->>'deleted-data-files')::BIGINT,
+	(summary->>'total-data-files')::BIGINT,
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-equality-delete-files')::BIGINT,
+	(summary->>'removed-equality-deletes')::BIGINT,
+	(summary->>'total-delete-files')::BIGINT,
+	(summary->>'total-equality-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary, (snapshot->>'sequence-number')::BIGINT AS sequence_number
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_dangling_equality_range)
+	)
+)
+WHERE sequence_number = 4;
+----
+replace	1	1	2	1	1	1	0	0
+
+# The deleted row stays deleted.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.rewrite_dangling_equality_range;
+----
+[2, 3, 10, 11]
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_equality_range;
+
+# Both data files hold the deleted key. The call that rewrites one of them keeps the delete file for the other,
+# the call that rewrites the other removes it.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_equality_shared;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_equality_shared (id INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_equality_shared VALUES (1), (2), (3);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_equality_shared VALUES (1), (4);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_equality_shared WHERE id = 1;
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+# Nothing qualifies with the default thresholds, and the delete file applies to both data files: nothing changes.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality_shared',
+	remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+# Once the delete file is known to apply to one data file the call keeps, it is not checked against the other.
+query I
+SELECT delete_candidate_checks();
+----
+1
+
+statement ok
+CALL disable_logging();
+
+# max_files_to_rewrite => 1: one of the two data files per call
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality_shared', min_file_size_bytes => 0,
+	delete_file_threshold => 1, max_files_to_rewrite => 1, remove_dangling_deletes => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	0
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_equality_shared')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	2	2
+DATA	2	3
+EQUALITY_DELETES	1	3
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality_shared', min_file_size_bytes => 0,
+	delete_file_threshold => 1, max_files_to_rewrite => 1, remove_dangling_deletes => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	1
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_equality_shared')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	4
+DATA	2	3
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.rewrite_dangling_equality_shared;
+----
+[2, 3, 4]
+
+# Nothing is left to rewrite or to remove.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_equality_shared', min_file_size_bytes => 0,
+	delete_file_threshold => 1, max_files_to_rewrite => 1, remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_equality_shared;

@@ -1,0 +1,215 @@
+# name: test/sql/local/native_catalog/rewrite_dangling_deletes_snapshot_changed.test
+# description: remove_dangling_deletes removes nothing when the branch moves between planning and commit
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+CREATE TABLE my_datalake.default.dangling_snapshot_changed (id INTEGER, p INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_snapshot_changed VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.dangling_snapshot_changed WHERE id = 1;
+
+statement ok
+SET VARIABLE delete_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_changed)
+	WHERE sequence_number = 2
+);
+
+# INSERT OVERWRITE replaces the data file and leaves its position delete file, which then applies to no data file.
+statement ok
+ALTER TABLE my_datalake.default.dangling_snapshot_changed SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.dangling_snapshot_changed PARTITION (p = 1) VALUES (10);
+
+statement ok
+SET VARIABLE overwrite_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_changed)
+	WHERE sequence_number = 3
+);
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.dangling_snapshot_changed')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+POSITION_DELETES	1	2
+
+# Another writer moves the branch back to the DELETE snapshot after the call staged the removal and before the
+# statement commits: the second branch of a UNION ALL runs after the first. On that snapshot the position delete
+# file applies to the data file of ids 1, 2 and 3. The catalog refuses the commit.
+statement error
+SELECT removed_delete_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.dangling_snapshot_changed', remove_dangling_deletes => true)
+UNION ALL
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_snapshot_changed',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch',
+			'snapshot-id', getvariable('delete_snapshot')))));
+----
+Requirement failed: assert-ref-snapshot-id
+
+# The delete file is live and applied: id 1 stays deleted. No snapshot was added to the three.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_snapshot_changed;
+----
+[2, 3]
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.dangling_snapshot_changed')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	3	1
+POSITION_DELETES	1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_changed);
+----
+3
+
+# With the branch back on the INSERT OVERWRITE snapshot the same call removes the delete file.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_snapshot_changed',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch',
+			'snapshot-id', getvariable('overwrite_snapshot')))));
+----
+200
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_snapshot_changed', remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_snapshot_changed;
+----
+[10]
+
+statement ok
+DROP TABLE my_datalake.default.dangling_snapshot_changed;
+
+# The same for a call that also rewrites data files: the partition has two.
+
+statement ok
+CREATE TABLE my_datalake.default.dangling_snapshot_rewrite (id INTEGER, p INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_snapshot_rewrite VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.dangling_snapshot_rewrite WHERE id = 1;
+
+statement ok
+SET VARIABLE delete_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_rewrite)
+	WHERE sequence_number = 2
+);
+
+statement ok
+ALTER TABLE my_datalake.default.dangling_snapshot_rewrite SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.dangling_snapshot_rewrite PARTITION (p = 1) VALUES (10);
+
+statement ok
+SET VARIABLE overwrite_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_rewrite)
+	WHERE sequence_number = 3
+);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_snapshot_rewrite VALUES (11, 1);
+
+statement ok
+SET VARIABLE insert_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_rewrite)
+	WHERE sequence_number = 4
+);
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.dangling_snapshot_rewrite')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+DATA	1	4
+POSITION_DELETES	1	2
+
+statement error
+SELECT removed_delete_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.dangling_snapshot_rewrite', min_input_files => 2,
+	remove_dangling_deletes => true)
+UNION ALL
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_snapshot_rewrite',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch',
+			'snapshot-id', getvariable('delete_snapshot')))));
+----
+Requirement failed: assert-ref-snapshot-id
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_snapshot_rewrite;
+----
+[2, 3]
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.dangling_snapshot_rewrite')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	3	1
+POSITION_DELETES	1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_rewrite);
+----
+4
+
+# With the branch back on the last INSERT the call rewrites the two data files and removes the delete file.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_snapshot_rewrite',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch',
+			'snapshot-id', getvariable('insert_snapshot')))));
+----
+200
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_snapshot_rewrite', min_input_files => 2,
+	remove_dangling_deletes => true);
+----
+2	1	<REGEX>:[1-9][0-9]*	0	1
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.dangling_snapshot_rewrite')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	2	4
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_snapshot_rewrite;
+----
+[10, 11]
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.dangling_snapshot_rewrite);
+----
+5
+
+statement ok
+DROP TABLE my_datalake.default.dangling_snapshot_rewrite;

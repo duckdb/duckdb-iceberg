@@ -70,6 +70,17 @@ SELECT * FROM iceberg_rewrite_data_files('a.b.c', output_spec_id => NULL);
 'output_spec_id' cannot be NULL
 
 statement error
+SELECT * FROM iceberg_rewrite_data_files('a.b.c', remove_dangling_deletes => NULL);
+----
+iceberg_rewrite_data_files: 'remove_dangling_deletes' cannot be NULL
+
+# The parameter is typed: a value that does not cast to BOOLEAN is refused before the function sees it.
+statement error
+SELECT * FROM iceberg_rewrite_data_files('a.b.c', remove_dangling_deletes => 'maybe');
+----
+Could not cast value 'maybe' to named parameter "remove_dangling_deletes" of type BOOLEAN
+
+statement error
 SELECT * FROM iceberg_rewrite_data_files('a.b.c', delete_file_threshold => -1);
 ----
 'delete_file_threshold' must be >= 0, got -1

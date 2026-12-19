@@ -1,0 +1,364 @@
+# name: test/sql/local/native_catalog/rewrite_dangling_deletes_v3.test
+# description: remove_dangling_deletes on V3: deletion vectors of data files that are gone, position delete files that vectors supersede
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Model other writers: DuckDB removes the position delete files of a data file when it writes that file's deletion
+# vector, and lists a vector under its data file's partition and sequence number, so the states below need a
+# hand-written manifest list and hand-written delete manifests.
+statement ok
+CREATE TABLE my_datalake.default.dangling_deletes_v3 (id INTEGER, p VARCHAR)
+PARTITIONED BY (p) WITH ('format-version' = 3);
+
+# Data files a to e, one per INSERT, with the sequence numbers 1 to 5: a, b and c in partition x, d and e in y
+statement ok
+INSERT INTO my_datalake.default.dangling_deletes_v3 SELECT range, 'x' FROM range(10);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_deletes_v3 SELECT range, 'x' FROM range(10, 21);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_deletes_v3 SELECT range, 'x' FROM range(30, 35);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_deletes_v3 SELECT range, 'y' FROM range(40, 49);
+
+statement ok
+INSERT INTO my_datalake.default.dangling_deletes_v3 SELECT range, 'y' FROM range(50, 56);
+
+# Deletion vectors: of a (2 positions) and b (1) in one Puffin file, of d (4), of e (3)
+statement ok
+DELETE FROM my_datalake.default.dangling_deletes_v3 WHERE id IN (1, 2, 13);
+
+statement ok
+DELETE FROM my_datalake.default.dangling_deletes_v3 WHERE id BETWEEN 41 AND 44;
+
+statement ok
+DELETE FROM my_datalake.default.dangling_deletes_v3 WHERE id BETWEEN 51 AND 53;
+
+# Keep the catalog lookup and direct metadata reads in the same transaction.
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE dangling_v3_data AS
+SELECT CASE record_count WHEN 10 THEN 'a' WHEN 11 THEN 'b' WHEN 5 THEN 'c' WHEN 9 THEN 'd' WHEN 6 THEN 'e' END AS name,
+	file_path, manifest_path
+FROM iceberg_metadata(my_datalake.default.dangling_deletes_v3) WHERE content = 'DATA';
+
+statement ok
+CREATE TABLE dangling_v3_vectors AS
+SELECT CASE record_count WHEN 2 THEN 'a' WHEN 1 THEN 'b' WHEN 4 THEN 'd' WHEN 3 THEN 'e' END AS name,
+	file_path, manifest_path
+FROM iceberg_metadata(my_datalake.default.dangling_deletes_v3) WHERE content = 'POSITION_DELETES';
+
+statement ok
+SET VARIABLE dangling_v3_list = (
+	SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.dangling_deletes_v3) WHERE sequence_number = 8
+);
+
+statement ok
+SET VARIABLE dangling_v3_next_row_id = (
+	SELECT (metadata::JSON->>'next-row-id')::BIGINT
+	FROM iceberg_load_table_response(my_datalake.default.dangling_deletes_v3)
+);
+
+statement ok
+SET VARIABLE dangling_v3_vector_d_manifest = (SELECT manifest_path FROM dangling_v3_vectors WHERE name = 'd');
+
+statement ok
+SET VARIABLE dangling_v3_vector_e_manifest = (SELECT manifest_path FROM dangling_v3_vectors WHERE name = 'e');
+
+# Position delete files: name, data file, position. Those of b hold other positions than its vector (3).
+statement ok
+CREATE TABLE dangling_v3_positions AS
+SELECT * FROM (VALUES
+	('scoped_b', 'b', 5), ('bounds_b', 'b', 6), ('partition_old', 'b', 7),
+	('partition_new', 'b', 8), ('partition_new', 'c', 0), ('scoped_c', 'c', 1),
+	('misplaced_b', 'b', 9), ('scoped_d', 'd', 5)
+) t(name, file, pos);
+
+foreach name scoped_b bounds_b partition_old partition_new scoped_c misplaced_b scoped_d
+
+statement ok
+COPY (
+	SELECT data.file_path, pos::BIGINT AS pos
+	FROM dangling_v3_positions positions JOIN dangling_v3_data data ON data.name = positions.file
+	WHERE positions.name = '{name}' ORDER BY data.file_path, pos
+) TO '{TEST_DIR}/dangling_v3_{name}.parquet' (
+	FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545}
+);
+
+endloop
+
+# Position delete files: name, partition, sequence number, the data file named by referenced_data_file, the data
+# file named by equal file_path bounds. The partition_ files name none.
+statement ok
+CREATE TABLE dangling_v3_position_files AS
+SELECT * FROM (VALUES
+	('scoped_b', 'x', 3, 'b', NULL),
+	('bounds_b', 'x', 3, NULL, 'b'),
+	('partition_old', 'x', 2, NULL, NULL),
+	('partition_new', 'x', 6, NULL, NULL),
+	('scoped_c', 'x', 4, 'c', NULL),
+	('misplaced_b', 'y', 3, 'b', NULL),
+	('scoped_d', 'y', 6, 'd', NULL)
+) t(name, p, seq, referenced, bounds);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 9::BIGINT AS snapshot_id, files.seq::BIGINT AS sequence_number,
+		files.seq::BIGINT AS file_sequence_number,
+		{
+			content: 1::INTEGER,
+			file_path: '{TEST_DIR}/dangling_v3_' || files.name || '.parquet',
+			file_format: 'PARQUET',
+			partition: {p: files.p},
+			record_count: (SELECT count(*) FROM dangling_v3_positions positions WHERE positions.name = files.name),
+			file_size_in_bytes: 1000::BIGINT,
+			referenced_data_file: named.file_path,
+			lower_bounds: CASE WHEN bounded.file_path IS NOT NULL THEN MAP {2147483546: encode(bounded.file_path)} END,
+			upper_bounds: CASE WHEN bounded.file_path IS NOT NULL THEN MAP {2147483546: encode(bounded.file_path)} END
+		} AS data_file
+	FROM dangling_v3_position_files files
+	LEFT JOIN dangling_v3_data named ON named.name = files.referenced
+	LEFT JOIN dangling_v3_data bounded ON bounded.name = files.bounds
+) TO '{TEST_DIR}/dangling_v3_positions.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104,
+			referenced_data_file: 143,
+			lower_bounds: {__duckdb_field_id: 125, key: 126, value: 127},
+			upper_bounds: {__duckdb_field_id: 128, key: 129, value: 130}}
+	}
+);
+
+# The vectors of d and e as another writer could list them: name of the data file, partition, sequence number.
+# d's is listed under partition x, e's with a lower sequence number than e's (5).
+statement ok
+CREATE TABLE dangling_v3_vector_entries AS
+SELECT * FROM (VALUES ('d', 'x', 7), ('e', 'y', 4)) t(name, p, seq);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 9::BIGINT AS snapshot_id, entries.seq::BIGINT AS sequence_number,
+		entries.seq::BIGINT AS file_sequence_number,
+		{
+			content: 1::INTEGER,
+			file_path: written.data_file.file_path,
+			file_format: written.data_file.file_format,
+			partition: {p: entries.p},
+			record_count: written.data_file.record_count,
+			file_size_in_bytes: written.data_file.file_size_in_bytes,
+			referenced_data_file: written.data_file.referenced_data_file,
+			content_offset: written.data_file.content_offset,
+			content_size_in_bytes: written.data_file.content_size_in_bytes
+		} AS data_file
+	FROM dangling_v3_vector_entries entries
+	JOIN dangling_v3_data data ON data.name = entries.name
+	JOIN (
+		SELECT data_file FROM read_avro(getvariable('dangling_v3_vector_d_manifest'))
+		UNION ALL
+		SELECT data_file FROM read_avro(getvariable('dangling_v3_vector_e_manifest'))
+	) written ON written.data_file.referenced_data_file = data.file_path
+) TO '{TEST_DIR}/dangling_v3_vectors.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '3', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104,
+			referenced_data_file: 143, content_offset: 144, content_size_in_bytes: 145}
+	}
+);
+
+# The manifests DuckDB wrote, without the data manifest of a and the delete manifests of the vectors of d and e,
+# and the two hand-written delete manifests: kind, lowest sequence number, files, records
+statement ok
+COPY (
+	SELECT * FROM read_avro(getvariable('dangling_v3_list'))
+	WHERE manifest_path NOT IN (
+		SELECT manifest_path FROM dangling_v3_data WHERE name = 'a'
+		UNION ALL
+		SELECT manifest_path FROM dangling_v3_vectors WHERE name IN ('d', 'e')
+	)
+	UNION ALL BY NAME
+	SELECT '{TEST_DIR}/dangling_v3_' || kind || '.avro' AS manifest_path, 1000::BIGINT AS manifest_length,
+		0::INTEGER AS partition_spec_id, 1::INTEGER AS content, 9::BIGINT AS sequence_number,
+		min_seq::BIGINT AS min_sequence_number, 9::BIGINT AS added_snapshot_id,
+		files::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count,
+		0::INTEGER AS deleted_files_count,
+		records::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count
+	FROM (VALUES ('vectors', 4, 2, 7), ('positions', 2, 7, 8)) t(kind, min_seq, files, records)
+) TO '{TEST_DIR}/dangling_v3_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503, first_row_id: 520,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514,
+		partitions: {__duckdb_field_id: 507, list: {__duckdb_field_id: 508,
+			contains_null: 509, contains_nan: 518, lower_bound: 510, upper_bound: 511}}
+	}
+);
+
+statement ok
+COMMIT;
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/dangling_deletes_v3',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 9, 'sequence-number', 9, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/dangling_v3_list.avro',
+			'first-row-id', getvariable('dangling_v3_next_row_id'), 'added-rows', 0,
+			'summary', json_object('operation', 'overwrite'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 9))));
+----
+200
+
+# The rule the expected values follow: a deletion vector stays when it names a data file the call keeps that is
+# not newer than it. A position delete file stays when it applies to a kept data file that has no deletion vector
+# of its own: a reader ignores the position delete files of a data file that has one.
+
+# The vectors of a and b are in one Puffin file.
+query II
+SELECT count(DISTINCT file_path), count(*) FROM dangling_v3_vectors WHERE name IN ('a', 'b');
+----
+1	2
+
+# The scan applies the vector of b (id 13), partition_new to c (30), scoped_c (31) and scoped_d (45). It skips the
+# vector of d, listed under partition x, and the vector of e, older than e: ids 41 to 44 and 51 to 53 are returned.
+# So are ids 15 to 19, the positions of b in its position delete files: the vector of b supersedes those files.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_deletes_v3;
+----
+[10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 32, 33, 34, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55]
+
+# No data file is rewritten. Removed: the vector of a, whose data file is not live, and the vector of e, older than
+# e; scoped_b, bounds_b and misplaced_b name b, and partition_old applies to b alone, which has its vector.
+# Kept: the vector of b; the vector of d, which a reader that matches by path alone applies; partition_new and
+# scoped_c apply to c, which has no vector; scoped_d applies to d, whose only vector the scan skips.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_deletes_v3', min_input_files => 99,
+	remove_dangling_deletes => true);
+----
+0	0	0	0	6
+
+query T
+SELECT CASE WHEN lower(file_format) = 'puffin'
+	THEN 'vector_' || CASE record_count WHEN 2 THEN 'a' WHEN 1 THEN 'b' WHEN 4 THEN 'd' WHEN 3 THEN 'e' END
+	ELSE regexp_extract(file_path, 'dangling_v3_(\w+)\.parquet', 1) END
+FROM iceberg_metadata('my_datalake.default.dangling_deletes_v3')
+WHERE content <> 'DATA' AND status <> 'DELETED' ORDER BY ALL;
+----
+partition_new
+scoped_c
+scoped_d
+vector_b
+vector_d
+
+# Of the two vectors in the Puffin file of a and b only a's (2 positions) is removed.
+query TI
+SELECT status, record_count FROM iceberg_metadata('my_datalake.default.dangling_deletes_v3')
+WHERE file_path = (SELECT DISTINCT file_path FROM dangling_v3_vectors WHERE name = 'a') ORDER BY ALL;
+----
+DELETED	2
+EXISTING	1
+
+# The snapshot counts the removed files by kind: 2 deletion vectors with 5 positions and 4 position delete files
+# with 1 position each.
+query TIIIII
+SELECT summary->>'operation',
+	coalesce((summary->>'deleted-data-files')::BIGINT, 0),
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-dvs')::BIGINT,
+	(summary->>'removed-position-delete-files')::BIGINT,
+	(summary->>'removed-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot,
+			metadata::JSON->>'current-snapshot-id' AS current_snapshot_id
+		FROM iceberg_load_table_response(my_datalake.default.dangling_deletes_v3)
+	)
+	WHERE snapshot->>'snapshot-id' = current_snapshot_id
+);
+----
+replace	0	6	2	4	9
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_deletes_v3;
+----
+[10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 32, 33, 34, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55]
+
+# The snapshot before the call returns the same rows: it still applies the delete files the call removed.
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_deletes_v3 AT (VERSION => 9);
+----
+[10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 32, 33, 34, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55]
+
+# Nothing is dangling any more
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_deletes_v3', min_input_files => 99,
+	remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+statement ok
+CALL iceberg_rollback_to_snapshot('my_datalake.default.dangling_deletes_v3', 9);
+
+# c, with its two position delete files, is rewritten. scoped_c goes with it, and partition_new then applies to b
+# alone, which has its vector.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.dangling_deletes_v3', min_input_files => 99,
+	min_file_size_bytes => 0, delete_file_threshold => 2, remove_dangling_deletes => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	8
+
+query T
+SELECT CASE WHEN lower(file_format) = 'puffin'
+	THEN 'vector_' || CASE record_count WHEN 2 THEN 'a' WHEN 1 THEN 'b' WHEN 4 THEN 'd' WHEN 3 THEN 'e' END
+	ELSE regexp_extract(file_path, 'dangling_v3_(\w+)\.parquet', 1) END
+FROM iceberg_metadata('my_datalake.default.dangling_deletes_v3')
+WHERE content <> 'DATA' AND status <> 'DELETED' ORDER BY ALL;
+----
+scoped_d
+vector_b
+vector_d
+
+# 2 deletion vectors with 5 positions and 6 position delete files with 7 positions
+query TIIIII
+SELECT summary->>'operation',
+	(summary->>'deleted-data-files')::BIGINT,
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-dvs')::BIGINT,
+	(summary->>'removed-position-delete-files')::BIGINT,
+	(summary->>'removed-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot,
+			metadata::JSON->>'current-snapshot-id' AS current_snapshot_id
+		FROM iceberg_load_table_response(my_datalake.default.dangling_deletes_v3)
+	)
+	WHERE snapshot->>'snapshot-id' = current_snapshot_id
+);
+----
+replace	1	8	2	6	12
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.dangling_deletes_v3;
+----
+[10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 32, 33, 34, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55]
+
+statement ok
+DROP TABLE my_datalake.default.dangling_deletes_v3;

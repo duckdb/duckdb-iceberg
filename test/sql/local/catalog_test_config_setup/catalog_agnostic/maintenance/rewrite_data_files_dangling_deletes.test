@@ -1,0 +1,525 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_dangling_deletes.test
+# description: remove_dangling_deletes removes the delete files that apply to no live data file
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env TIMETRAVEL_SUPPORT
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_deletes;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_deletes (id INTEGER, p INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_deletes WHERE id = 1;
+
+statement ok
+SET VARIABLE delete_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes)
+	WHERE sequence_number = 2
+);
+
+# INSERT OVERWRITE replaces the data file of the unpartitioned spec by its column bounds, and leaves its position
+# delete file: a delete file is replaced by its partition values only.
+statement ok
+ALTER TABLE my_datalake.default.rewrite_dangling_deletes SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.rewrite_dangling_deletes PARTITION (p = 1) VALUES (10);
+
+# The position delete file (sequence number 2) is older than the only live data file (3), so it applies to no data
+# file: a position delete applies to data files whose sequence number is less than or equal to its own.
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+POSITION_DELETES	1	2
+
+statement ok
+SET VARIABLE data_file = (
+	SELECT file_path FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes')
+	WHERE content = 'DATA' AND status <> 'DELETED'
+);
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes ORDER BY id;
+----
+10
+
+# INSERT, DELETE and INSERT OVERWRITE: three snapshots
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes);
+----
+3
+
+statement ok
+CALL enable_logging('Iceberg', storage='memory');
+
+statement ok
+CREATE MACRO delete_candidate_checks() AS (
+	SELECT sum(try_cast(regexp_extract(message, 'delete_candidate_checks=(\d+)', 1) AS BIGINT))
+	FROM duckdb_logs() WHERE message LIKE '%delete_candidate_checks=%'
+);
+
+# One data file does not qualify for a rewrite, so the call only removes the delete file.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes', remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+# The delete file names a data file that is not live any more, so planning checks it against no data file.
+query I
+SELECT delete_candidate_checks();
+----
+0
+
+# The data file is the one from before the call.
+query TIII
+SELECT content, record_count, data_sequence_number, file_path = getvariable('data_file')
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3	true
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes ORDER BY id;
+----
+10
+
+# One new snapshot, a `replace` that adds no file. The totals are those of the snapshot before, 1 delete file with
+# 1 position, minus the removed delete file.
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes);
+----
+4
+
+query TIIIIII
+SELECT summary->>'operation',
+	coalesce((summary->>'added-data-files')::BIGINT, 0),
+	coalesce((summary->>'added-delete-files')::BIGINT, 0),
+	coalesce((summary->>'deleted-data-files')::BIGINT, 0),
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'total-delete-files')::BIGINT,
+	(summary->>'total-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary, (snapshot->>'sequence-number')::BIGINT AS sequence_number
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_dangling_deletes)
+	)
+)
+WHERE sequence_number = 4;
+----
+replace	0	0	0	1	0	0
+
+# The delete file is still in storage, and the snapshot that added it still applies it.
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes AT (VERSION => getvariable('delete_snapshot'))
+ORDER BY id;
+----
+2
+3
+
+# Nothing is dangling any more: no snapshot is committed.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes', remove_dangling_deletes => true);
+----
+0	0	0	0	0
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes);
+----
+4
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_deletes;
+
+# rewrite_all selects the data file without looking at its deletes. With the option the call removes the delete
+# file all the same, in the snapshot of the rewrite.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_deletes_rewrite_all;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_deletes_rewrite_all (id INTEGER, p INTEGER)
+WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_rewrite_all VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_deletes_rewrite_all WHERE id = 1;
+
+statement ok
+ALTER TABLE my_datalake.default.rewrite_dangling_deletes_rewrite_all SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.rewrite_dangling_deletes_rewrite_all PARTITION (p = 1) VALUES (10);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_rewrite_all', rewrite_all => true,
+	remove_dangling_deletes => true);
+----
+1	1	<REGEX>:[1-9][0-9]*	0	1
+
+# Planning logs its checks for this call as well: it keeps no data file, so it checks no delete file against one.
+query I
+SELECT delete_candidate_checks();
+----
+0
+
+statement ok
+CALL disable_logging();
+
+# The new data file has the sequence number of the snapshot the rewrite read, 3.
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes_rewrite_all')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+
+# The fourth snapshot, after INSERT, DELETE and INSERT OVERWRITE: 1 added and 1 deleted data file, and the removed
+# delete file with its 1 position.
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_rewrite_all);
+----
+4
+
+query TIIIIIIII
+SELECT summary->>'operation',
+	(summary->>'added-data-files')::BIGINT,
+	(summary->>'deleted-data-files')::BIGINT,
+	(summary->>'total-data-files')::BIGINT,
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-position-delete-files')::BIGINT,
+	(summary->>'removed-position-deletes')::BIGINT,
+	(summary->>'total-delete-files')::BIGINT,
+	(summary->>'total-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary, (snapshot->>'sequence-number')::BIGINT AS sequence_number
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_dangling_deletes_rewrite_all)
+	)
+)
+WHERE sequence_number = 4;
+----
+replace	1	1	1	1	1	1	0	0
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_rewrite_all ORDER BY id;
+----
+10
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_deletes_rewrite_all;
+
+# Without the option, omitted or false, the dangling delete file stays, also when the call rewrites data files.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_deletes_default;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_deletes_default (id INTEGER, p INTEGER)
+WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_default VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_deletes_default WHERE id = 1;
+
+statement ok
+ALTER TABLE my_datalake.default.rewrite_dangling_deletes_default SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.rewrite_dangling_deletes_default PARTITION (p = 1) VALUES (10);
+
+# One data file does not qualify for a rewrite: the calls change nothing and add no snapshot.
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_default');
+----
+0	0	0	0	0
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_default',
+	remove_dangling_deletes => false);
+----
+0	0	0	0	0
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_default);
+----
+3
+
+# A second data file in the partition: the two qualify with min_input_files => 2.
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_default VALUES (11, 1);
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_default', min_input_files => 2,
+	remove_dangling_deletes => false);
+----
+2	1	<REGEX>:[1-9][0-9]*	0	0
+
+query TI
+SELECT content, count(*) FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes_default')
+WHERE status <> 'DELETED' GROUP BY content ORDER BY content;
+----
+DATA	1
+POSITION_DELETES	1
+
+# With the option, one call rewrites the data files and removes the delete file, in one snapshot.
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_default VALUES (12, 1);
+
+# The rewrite above added the fifth snapshot, this INSERT the sixth.
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_default);
+----
+6
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_default', min_input_files => 2,
+	remove_dangling_deletes => true);
+----
+2	1	<REGEX>:[1-9][0-9]*	0	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_default);
+----
+7
+
+query TI
+SELECT content, count(*) FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes_default')
+WHERE status <> 'DELETED' GROUP BY content ORDER BY content;
+----
+DATA	1
+
+# The summary of that snapshot counts the rewrite, 1 added and 2 deleted data files, and the removed delete file
+# with its 1 position.
+query TIIIIIIII
+SELECT summary->>'operation',
+	(summary->>'added-data-files')::BIGINT,
+	(summary->>'deleted-data-files')::BIGINT,
+	(summary->>'total-data-files')::BIGINT,
+	(summary->>'removed-delete-files')::BIGINT,
+	(summary->>'removed-position-delete-files')::BIGINT,
+	(summary->>'removed-position-deletes')::BIGINT,
+	(summary->>'total-delete-files')::BIGINT,
+	(summary->>'total-position-deletes')::BIGINT
+FROM (
+	SELECT snapshot->'summary' AS summary, (snapshot->>'sequence-number')::BIGINT AS sequence_number
+	FROM (
+		SELECT unnest(metadata::JSON->'snapshots'->'$[*]') AS snapshot
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_dangling_deletes_default)
+	)
+)
+WHERE sequence_number = 7;
+----
+replace	1	2	1	1	1	1	0	0
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_default ORDER BY id;
+----
+10
+11
+12
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_deletes_default;
+
+# In a transaction the call follows the rules of a rewrite, also when it only removes delete files.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_dangling_deletes_transaction;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_dangling_deletes_transaction (id INTEGER, p INTEGER)
+WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_transaction VALUES (1, 1), (2, 1), (3, 1);
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_dangling_deletes_transaction WHERE id = 1;
+
+statement ok
+ALTER TABLE my_datalake.default.rewrite_dangling_deletes_transaction SET PARTITIONED BY (p);
+
+statement ok
+INSERT OVERWRITE my_datalake.default.rewrite_dangling_deletes_transaction PARTITION (p = 1) VALUES (10);
+
+# Refused after an uncommitted change to the table.
+# The error is the one of rewrite_data_files_after_pending_changes.test.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_transaction VALUES (20, 1);
+
+statement error
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+----
+has uncommitted changes in this transaction
+
+statement ok
+ROLLBACK;
+
+# After the call, row changes of the table are refused.
+# The error is the one of rewrite_data_files_non_composable.test.
+statement ok
+BEGIN;
+
+statement ok
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_transaction ORDER BY id;
+----
+10
+
+statement error
+INSERT INTO my_datalake.default.rewrite_dangling_deletes_transaction VALUES (20, 1);
+----
+after rewriting its data files in the same transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+
+statement error
+DELETE FROM my_datalake.default.rewrite_dangling_deletes_transaction WHERE id = 10;
+----
+after rewriting its data files in the same transaction
+
+statement ok
+ROLLBACK;
+
+# So is a second call, with or without data files to rewrite.
+statement ok
+BEGIN;
+
+statement ok
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+
+statement error
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+----
+has uncommitted changes in this transaction
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+
+statement error
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction', rewrite_all => true);
+----
+has uncommitted changes in this transaction
+
+statement ok
+ROLLBACK;
+
+# A rollback discards the removal.
+statement ok
+BEGIN;
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+statement ok
+ROLLBACK;
+
+# None of the transactions above removed the delete file or added a snapshot.
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes_transaction')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+POSITION_DELETES	1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_transaction);
+----
+3
+
+# Committed, the transaction removes the delete file in one new snapshot. The call also runs after a read of the
+# table in the same transaction, and a read after it returns the same row.
+statement ok
+BEGIN;
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_transaction ORDER BY id;
+----
+10
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_dangling_deletes_transaction',
+	remove_dangling_deletes => true);
+----
+0	0	0	0	1
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_transaction ORDER BY id;
+----
+10
+
+statement ok
+COMMIT;
+
+query TII
+SELECT content, record_count, data_sequence_number
+FROM iceberg_metadata('my_datalake.default.rewrite_dangling_deletes_transaction')
+WHERE status <> 'DELETED' ORDER BY ALL;
+----
+DATA	1	3
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rewrite_dangling_deletes_transaction);
+----
+4
+
+query I
+SELECT id FROM my_datalake.default.rewrite_dangling_deletes_transaction ORDER BY id;
+----
+10
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_dangling_deletes_transaction;

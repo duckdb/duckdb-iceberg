@@ -2,6 +2,8 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/execution/operator/scan/physical_empty_result.hpp"
+#include "duckdb/function/copy_function.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
@@ -63,6 +65,12 @@ PhysicalOperator &LogicalRewriteDataFiles::CreatePlan(ClientContext &context, Ph
 	auto &rewrite =
 	    planner.Make<PhysicalRewriteDataFiles>(std::move(plan), estimated_cardinality).Cast<PhysicalRewriteDataFiles>();
 	if (children.empty()) {
+		if (!rewrite.plan.delete_files_to_remove.empty()) {
+			//! Nothing is written, but delete files are removed: as a sink of no rows the operator stages a snapshot
+			//! that only removes them, with the checks of a rewrite that writes.
+			auto copy_types = GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);
+			rewrite.children.push_back(planner.Make<PhysicalEmptyResult>(std::move(copy_types), idx_t(0)));
+		}
 		return rewrite;
 	}
 
