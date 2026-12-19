@@ -1,3 +1,4 @@
+#include "common/iceberg_location.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -113,7 +114,7 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 		auto &file = entry.data_file;
 		auto referenced_data_file = file.SingleReferencedDataFile();
 		if (referenced_data_file) {
-			by_referenced_path[IcebergUtils::DeletePathKey(*referenced_data_file)].push_back(entry_idx);
+			by_referenced_path[IcebergLocation::DeletePathKey(*referenced_data_file)].push_back(entry_idx);
 			continue;
 		}
 		unreferenced.push_back(entry_idx);
@@ -188,7 +189,7 @@ IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t da
                                     const partition_value_map_t &partition_values) const {
 	vector<reference<const vector<idx_t>>> result;
 	if (!by_referenced_path.empty()) {
-		auto referenced = by_referenced_path.find(IcebergUtils::DeletePathKey(original_data_path));
+		auto referenced = by_referenced_path.find(IcebergLocation::DeletePathKey(original_data_path));
 		if (referenced != by_referenced_path.end()) {
 			result.push_back(referenced->second);
 		}

@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "common/iceberg_location.hpp"
 #include "storage/metadata/iceberg_snapshot_writer.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -20,14 +22,15 @@ static IcebergSnapshot CreateSnapshot(ClientContext &context, const IcebergTable
 	snapshot.timestamp_ms = Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp());
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto uuid = UUID::ToString(UUID::GenerateRandomUUID());
-	auto base = fs.JoinPath(metadata.GetMetadataPath(fs), "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid);
+	auto base = fs.JoinPath(IcebergTableMetadataIO::GetMetadataPath(metadata, fs),
+	                        "snap-" + std::to_string(snapshot.snapshot_id) + "-" + uuid);
 	if (metadata.iceberg_version >= 4) {
 		if (operation != IcebergSnapshotOperationType::APPEND && operation != IcebergSnapshotOperationType::DELETE &&
 		    operation != IcebergSnapshotOperationType::OVERWRITE) {
 			throw NotImplementedException("Unsupported snapshot operation for Iceberg V4");
 		}
 		snapshot.root_manifest = IcebergRootManifestRef {
-		    IcebergUtils::RelativizeLocation(metadata.location, base + ".parquet"), nullopt, nullopt};
+		    IcebergLocation::RelativizeLocation(metadata.location, base + ".parquet"), nullopt, nullopt};
 	} else {
 		snapshot.manifest_list = base + ".avro";
 	}
@@ -77,8 +80,8 @@ IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergM
 	auto manifest = IcebergManifest::CreateFromEntries(context, *snapshot.sequence_number, table_metadata, metadata,
 	                                                   entries, first_row_id);
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto path =
-	    fs.JoinPath(table_metadata.GetMetadataPath(fs), UUID::ToString(UUID::GenerateRandomUUID()) + "-m0.avro");
+	auto path = fs.JoinPath(IcebergTableMetadataIO::GetMetadataPath(table_metadata, fs),
+	                        UUID::ToString(UUID::GenerateRandomUUID()) + "-m0.avro");
 	if (!manifest.min_sequence_number || *manifest.min_sequence_number > manifest.sequence_number) {
 		manifest.min_sequence_number = manifest.sequence_number;
 	}
@@ -137,7 +140,7 @@ IcebergWrittenSnapshot IcebergSnapshotWriter::Finish() && {
 	}
 	if (snapshot.root_manifest) {
 		auto &ref = *snapshot.root_manifest;
-		auto path = IcebergUtils::ResolveTableRelativeLocation(table_metadata.location, ref.location);
+		auto path = IcebergLocation::ResolveTableRelativeLocation(table_metadata.location, ref.location);
 		ref.size_in_bytes = WriteIcebergRootManifest(context, metadata_copy, path, table_metadata, snapshot,
 		                                             parent_snapshot, manifest_list.GetManifestFilesConst(),
 		                                             direct_files, row_delta, created_metadata_files);

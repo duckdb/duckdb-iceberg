@@ -1,4 +1,6 @@
 #define CATCH_CONFIG_RUNNER
+#include "common/iceberg_location.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -489,7 +491,7 @@ TEST_CASE("Authoritative metadata fallback does not poison a parsed generation",
 	auto fallback = response->GetMetadata(*test.connection.context, table);
 	auto authoritative = fallback->Copy();
 	authoritative.table_properties["owner-test"] = "file";
-	authoritative.WriteMetadata(*test.connection.context, path);
+	IcebergTableMetadataIO::WriteMetadata(authoritative, *test.connection.context, path);
 	auto from_file = response->GetMetadata(*test.connection.context, table);
 	REQUIRE(from_file != fallback);
 	REQUIRE(from_file->GetTableProperty("owner-test") == "file");
@@ -600,7 +602,7 @@ TEST_CASE("Historical transaction metadata has its own owner outside the head ca
 	auto historical = head->Copy();
 	historical.table_properties["owner-test"] = "historical";
 	const auto path = test.root + "/historical.metadata.json";
-	historical.WriteMetadata(*test.connection.context, path);
+	IcebergTableMetadataIO::WriteMetadata(historical, *test.connection.context, path);
 
 	auto future_table = table.Copy();
 	auto &future = future_table.GetMetadataMutable();
@@ -624,7 +626,8 @@ TEST_CASE("A V4 metadata-log location is resolved against the table location", "
 	auto historical = table.GetMetadataOwner()->Copy();
 	historical.table_properties["owner-test"] = "historical";
 	const string relative = "metadata/historical.metadata.json";
-	historical.WriteMetadata(*test.connection.context, table.GetMetadata().GetLocation() + "/" + relative);
+	IcebergTableMetadataIO::WriteMetadata(historical, *test.connection.context,
+	                                      table.GetMetadata().GetLocation() + "/" + relative);
 
 	auto future_table = table.Copy();
 	auto &future = future_table.GetMetadataMutable();
@@ -821,13 +824,13 @@ TEST_CASE("Orphan cleanup compares scan boundaries using literal paths", "[icebe
 	CHECK_FALSE(HasOrphanPathPrefix("gs://bucket/table/data/a.parquet", s3));
 	CHECK_FALSE(HasOrphanPathPrefix("s3://bucket/table-other/data/a.parquet", s3));
 	CHECK(HasOrphanPathPrefix("/tmp/table/data/a.parquet", "/"));
-	CHECK(HasParentDirectoryReference("/tmp/table/../other"));
-	CHECK(HasParentDirectoryReference("s3://bucket/table/.."));
-	CHECK(HasParentDirectoryReference("../table"));
-	CHECK_FALSE(HasParentDirectoryReference("s3://bucket/table/.../file..parquet"));
+	CHECK(IcebergLocation::HasParentDirectoryReference("/tmp/table/../other"));
+	CHECK(IcebergLocation::HasParentDirectoryReference("s3://bucket/table/.."));
+	CHECK(IcebergLocation::HasParentDirectoryReference("../table"));
+	CHECK_FALSE(IcebergLocation::HasParentDirectoryReference("s3://bucket/table/.../file..parquet"));
 #ifndef _WIN32
 	CHECK_FALSE(HasOrphanPathPrefix("/tmp/table/back/slash/data", "/tmp/table/back\\slash"));
-	CHECK(HasParentDirectoryReference("/tmp/table://../outside"));
+	CHECK(IcebergLocation::HasParentDirectoryReference("/tmp/table://../outside"));
 #endif
 }
 

@@ -1,3 +1,4 @@
+#include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_options.hpp"
 
 namespace duckdb {
@@ -34,6 +35,31 @@ IcebergSnapshotLookup IcebergSnapshotLookup::FromAtClause(optional_ptr<BoundAtCl
 		throw InvalidInputException(
 		    "Unit '%s' for time travel is not valid, supported options are 'version' and 'timestamp'",
 		    unit.GetIdentifierName());
+	}
+}
+
+IcebergSnapshotScanInfo ResolveIcebergSnapshot(const IcebergTableMetadata &metadata,
+                                               const IcebergSnapshotLookup &lookup) {
+	IcebergSnapshotScanInfo snapshot_info;
+	switch (lookup.GetSource()) {
+	case SnapshotSource::LATEST:
+		snapshot_info.snapshot = metadata.GetLatestSnapshot();
+		snapshot_info.schema_id = metadata.GetCurrentSchemaId();
+		return snapshot_info;
+	case SnapshotSource::FROM_ID:
+		snapshot_info.snapshot = metadata.GetSnapshotById(lookup.GetSnapshotId());
+		snapshot_info.schema_id = snapshot_info.snapshot->GetSchemaId();
+		return snapshot_info;
+	case SnapshotSource::FROM_TIMESTAMP:
+		snapshot_info.snapshot = metadata.GetSnapshotByTimestampMS(lookup.GetSnapshotTimestamp());
+		if (!snapshot_info.snapshot) {
+			throw InvalidConfigurationException("Could not find snapshot at or before timestamp '%s'",
+			                                    Value::TIMESTAMPMS(lookup.GetSnapshotTimestamp()).ToString());
+		}
+		snapshot_info.schema_id = snapshot_info.snapshot->GetSchemaId();
+		return snapshot_info;
+	default:
+		throw InternalException("SnapshotSource type not implemented");
 	}
 }
 

@@ -1,3 +1,4 @@
+#include "common/iceberg_location.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -28,7 +29,7 @@ IcebergResolvedDataFile ResolveDataFile(const IcebergScanPlanContext &context,
 			throw NotImplementedException("Scanning encrypted V4 deletion vector '%s' is not supported", ref.location);
 		}
 		auto dv = make_shared_ptr<IcebergDeleteFile>();
-		dv->file_path = IcebergUtils::ResolveTableRelativeLocation(context.path, ref.location);
+		dv->file_path = IcebergLocation::ResolveTableRelativeLocation(context.path, ref.location);
 		dv->file_format = "puffin";
 		dv->referenced_data_file = result.file.file_path;
 		dv->content_offset = ref.offset;

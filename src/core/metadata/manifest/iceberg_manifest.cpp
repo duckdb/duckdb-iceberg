@@ -1,7 +1,6 @@
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 
 namespace duckdb {
@@ -35,7 +34,7 @@ string IcebergManifestEntryStatusTypeToString(IcebergManifestEntryStatusType typ
 static optional<LogicalType> GetPartitionSourceType(ClientContext &context, const IcebergPartitionSpecField &field,
                                                     const IcebergTableSchema &schema,
                                                     const IcebergTableMetadata &metadata) {
-	auto source_type = IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+	auto source_type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 	if (source_type) {
 		return *source_type;
 	}
@@ -46,11 +45,10 @@ static optional<LogicalType> GetPartitionSourceType(ClientContext &context, cons
 	return std::nullopt;
 }
 
-map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &context,
-                                                                 const IcebergSnapshotScanInfo &snapshot_info,
+map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &context, int32_t schema_id,
                                                                  const IcebergTableMetadata &metadata,
                                                                  const IcebergPartitionSpec &spec) {
-	auto &schema = metadata.GetSchemaFromId(snapshot_info.schema_id);
+	auto &schema = metadata.GetSchemaFromId(schema_id);
 
 	map<idx_t, LogicalType> partition_field_id_to_type;
 	for (auto &field : spec.GetFields()) {

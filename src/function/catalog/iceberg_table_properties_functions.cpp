@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
@@ -76,7 +77,7 @@ static unique_ptr<FunctionData> SetIcebergTablePropertiesBind(ClientContext &con
 
 	auto input_string = input.inputs[0].ToString();
 	VerifyInputIsNotAFile(context, input_string, "set_iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
+	auto iceberg_table = IcebergCatalogLookup::GetTableEntry(context, input_string);
 	if (!CheckTableIsIcebergTable(iceberg_table)) {
 		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
 	}
@@ -111,7 +112,7 @@ static unique_ptr<FunctionData> RemoveIcebergTablePropertiesBind(ClientContext &
 	auto ret = make_uniq<SetIcebergTablePropertiesBindData>();
 	auto input_string = input.inputs[0].ToString();
 	VerifyInputIsNotAFile(context, input_string, "remove_iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
+	auto iceberg_table = IcebergCatalogLookup::GetTableEntry(context, input_string);
 	if (!CheckTableIsIcebergTable(iceberg_table)) {
 		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
 	}
@@ -144,7 +145,7 @@ static unique_ptr<FunctionData> GetIcebergTablePropertiesBind(ClientContext &con
 	auto ret = make_uniq<SetIcebergTablePropertiesBindData>();
 	auto input_string = input.inputs[0].ToString();
 	VerifyInputIsNotAFile(context, input_string, "iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
+	auto iceberg_table = IcebergCatalogLookup::GetTableEntry(context, input_string);
 	if (!CheckTableIsIcebergTable(iceberg_table)) {
 		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
 	}

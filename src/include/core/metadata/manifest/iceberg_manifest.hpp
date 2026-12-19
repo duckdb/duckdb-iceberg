@@ -67,8 +67,7 @@ struct IcebergFileMetrics {
 
 struct IcebergDataFile : public IcebergFileMetrics {
 public:
-	static map<idx_t, LogicalType> GetFieldIdToTypeMapping(ClientContext &context,
-	                                                       const IcebergSnapshotScanInfo &snapshot_info,
+	static map<idx_t, LogicalType> GetFieldIdToTypeMapping(ClientContext &context, int32_t schema_id,
 	                                                       const IcebergTableMetadata &metadata,
 	                                                       const IcebergPartitionSpec &spec);
 	static LogicalType PartitionStructType(const map<idx_t, LogicalType> &partition_field_id_to_type);

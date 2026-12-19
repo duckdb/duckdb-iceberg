@@ -4,6 +4,7 @@ add_library(
   iceberg_default.cpp
   iceberg_fixed_type.cpp
   iceberg_hash.cpp
+  iceberg_location.cpp
   iceberg_math.cpp
   iceberg_utils.cpp
   iceberg_value.cpp)

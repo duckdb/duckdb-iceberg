@@ -1,3 +1,5 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "execution/scan/iceberg_multi_file_list.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 
@@ -69,10 +71,10 @@ void IcebergMultiFileList::Bind(vector<LogicalType> &return_types, vector<Identi
 	}
 	if (!planner->HasScanInfo()) {
 		D_ASSERT(!planner->GetPath().empty());
-		auto resolved_metadata =
-		    IcebergUtils::ResolveTableMetadata(planner->GetContext(), planner->GetPath(), planner->GetOptions());
+		auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(planner->GetContext(), planner->GetPath(),
+		                                                                    planner->GetOptions());
 		auto &metadata = *resolved_metadata.metadata;
-		auto snapshot_info = metadata.GetSnapshot(*planner->GetOptions().snapshot_lookup);
+		auto snapshot_info = ResolveIcebergSnapshot(metadata, *planner->GetOptions().snapshot_lookup);
 		auto &schema = metadata.GetSchemaFromId(snapshot_info.schema_id);
 		planner->SetScanInfo(make_shared_ptr<IcebergScanInfo>(resolved_metadata.table_location,
 		                                                      std::move(resolved_metadata.metadata), snapshot_info,

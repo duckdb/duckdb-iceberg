@@ -1,3 +1,5 @@
+#include "common/iceberg_location.hpp"
+#include "storage/iceberg_file_utils.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "storage/metadata/iceberg_pending_manifest.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
@@ -37,7 +39,7 @@ IcebergManifestFile IcebergManifestFile::FromRootReference(const string &table_l
 	                           *ref.tracking.sequence_number);
 	descriptor.first_row_id = ref.tracking.first_row_id;
 	descriptor.min_sequence_number = ref.manifest_info.min_sequence_number;
-	IcebergManifestFile child(IcebergUtils::ResolveTableRelativeLocation(table_location, ref.location),
+	IcebergManifestFile child(IcebergLocation::ResolveTableRelativeLocation(table_location, ref.location),
 	                          ref.file_size_in_bytes, *ref.tracking.snapshot_id, std::move(descriptor));
 	child.root_reference = std::move(owner);
 	return child;
@@ -628,8 +630,8 @@ void IcebergManifestList::LoadManifestFiles(const IcebergSnapshotScanInfo &snaps
 		throw InvalidConfigurationException("Snapshot must contain either 'manifest-list' or 'manifests'");
 	}
 
-	auto path = moved_table_location ? IcebergUtils::GetFullPath(*moved_table_location, snapshot.manifest_list,
-	                                                             FileSystem::GetFileSystem(context))
+	auto path = moved_table_location ? IcebergFileUtils::GetFullPath(*moved_table_location, snapshot.manifest_list,
+	                                                                 FileSystem::GetFileSystem(context))
 	                                 : snapshot.manifest_list;
 	manifest_list::ReadManifestList(snapshot_info, metadata, context, path, result, std::move(file_secret));
 }

@@ -1,3 +1,5 @@
+#include "common/iceberg_location.hpp"
+#include "storage/iceberg_file_utils.hpp"
 #include "storage/iceberg_deletion_vector_codec.hpp"
 #include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 
@@ -68,7 +70,7 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 
 	auto puffin_path = data_file.file_path;
 	if (context.allow_moved_paths) {
-		puffin_path = IcebergUtils::GetFullPath(context.table_path, puffin_path, context.fs);
+		puffin_path = IcebergFileUtils::GetFullPath(context.table_path, puffin_path, context.fs);
 	}
 
 	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ;
@@ -102,7 +104,7 @@ static void ScanPuffinFile(const IcebergDeleteExecutionContext &context, const I
 	}
 
 	auto &positional_delete_data = scan_entry.load->positional_deletes;
-	auto key = IcebergUtils::DeletePathKey(*data_file.referenced_data_file, context.qualify_delete_paths);
+	auto key = IcebergLocation::DeletePathKey(*data_file.referenced_data_file, context.qualify_delete_paths);
 	auto it = positional_delete_data.find(key);
 	if (it != positional_delete_data.end() && it->second->type == IcebergDeleteType::DELETION_VECTOR) {
 		throw InvalidConfigurationException(
@@ -123,7 +125,7 @@ static void ScanPositionalDeleteFile(const IcebergDeleteExecutionContext &contex
 	auto row_ids = FlatVector::GetData<int64_t>(result.data[1]);
 	for (idx_t i = 0; i < result.size();) {
 		auto &name = names[i];
-		auto path = IcebergUtils::DeletePathKey(name.GetString(), context.qualify_delete_paths);
+		auto path = IcebergLocation::DeletePathKey(name.GetString(), context.qualify_delete_paths);
 		auto &deletes = scan_entry.load->positional_deletes[path];
 		if (!deletes) {
 			deletes = make_shared_ptr<IcebergPositionalDeleteData>();
@@ -355,7 +357,7 @@ static void ScanParquetDeleteFiles(const IcebergDeleteExecutionContext &context,
 		D_ASSERT(data_file.content == content);
 		auto delete_file_path = data_file.file_path;
 		if (context.allow_moved_paths) {
-			delete_file_path = IcebergUtils::GetFullPath(context.table_path, delete_file_path, context.fs);
+			delete_file_path = IcebergFileUtils::GetFullPath(context.table_path, delete_file_path, context.fs);
 		}
 		delete_file_paths.emplace_back(delete_file_path);
 		delete_file_infos.emplace_back(delete_file_path);
@@ -650,7 +652,7 @@ IcebergDeletePlan IcebergDeleteExecutionState::ProcessDeletes(const IcebergDelet
 		throw;
 	} // LCOV_EXCL_STOP
 	vector<shared_ptr<IcebergDeleteData>> positions;
-	auto path_key = IcebergUtils::DeletePathKey(data_file_path, context.qualify_delete_paths);
+	auto path_key = IcebergLocation::DeletePathKey(data_file_path, context.qualify_delete_paths);
 	for (auto &load : required_loads) {
 		unique_lock<mutex> guard(load->lock);
 		// A delete file another worker claimed: run the read tasks of that claim until this file was read,

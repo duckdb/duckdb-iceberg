@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -207,8 +208,8 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	}
 	auto &table = catalog_entry->Cast<IcebergTableSchemaVersion>().table_info;
 	if ((!table_uuid.empty() && table.GetMetadata().table_uuid != table_uuid) ||
-	    (table_uuid.empty() &&
-	     table.GetMetadata().GetMetadataPath(FileSystem::GetFileSystem(context)) != metadata_path)) {
+	    (table_uuid.empty() && IcebergTableMetadataIO::GetMetadataPath(
+	                               table.GetMetadata(), FileSystem::GetFileSystem(context)) != metadata_path)) {
 		ThrowCannotCopyScan(qualified_name, "the table changed after the scan was bound");
 	}
 

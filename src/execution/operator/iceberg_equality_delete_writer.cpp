@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
@@ -389,7 +390,7 @@ void IcebergDelete::WriteEqualityDeleteFile(ClientContext &context, IcebergDelet
 	D_ASSERT(!equality_predicates.empty());
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto data_path = table.table_info.GetMetadata().GetDataPath(fs);
+	auto data_path = IcebergTableMetadataIO::GetDataPath(table.table_info.GetMetadata(), fs);
 	string delete_filename = UUID::ToString(UUID::GenerateRandomUUID()) + "-equality-deletes.parquet";
 	string delete_file_path = fs.JoinPath(data_path, delete_filename);
 

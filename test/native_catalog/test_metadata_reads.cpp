@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "storage/iceberg_file_utils.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "common/iceberg_utils.hpp"
@@ -161,7 +163,7 @@ struct MetadataReadTest {
 	string ReadText(const OpenFileInfo &file) {
 		Connection connection(database);
 		connection.BeginTransaction();
-		auto result = IcebergUtils::FileToString(file, FileSystem::GetFileSystem(*connection.context));
+		auto result = IcebergFileUtils::FileToString(file, FileSystem::GetFileSystem(*connection.context));
 		connection.Commit();
 		return result;
 	}
@@ -170,15 +172,15 @@ struct MetadataReadTest {
 		// Each read gets a new connection and HTTPFS query state. Only the database's external cache survives.
 		Connection connection(database);
 		connection.BeginTransaction();
-		auto result = IcebergTableMetadata::Parse(file, FileSystem::GetFileSystem(*connection.context), codec,
-		                                          connection.context->GetContext());
+		auto result = IcebergTableMetadataIO::Parse(file, FileSystem::GetFileSystem(*connection.context), codec,
+		                                            connection.context->GetContext());
 		connection.Commit();
 		return result;
 	}
 
 	string Fixture(const string &path) {
 		auto &fs = FileSystem::GetLocal(*database.instance);
-		return IcebergUtils::FileToString(
+		return IcebergFileUtils::FileToString(
 		    fs.JoinPath(FileSystem::GetWorkingDirectory(), "data/persistent/iceberg", path), fs);
 	}
 
@@ -286,7 +288,7 @@ TEST_CASE("Parquet manifest footer and data reads use the supplied file options"
 	           "' (FORMAT PARQUET, FIELD_IDS {kind:134, tracking:{__duckdb_field_id:147,s:0}, "
 	           "path:100, fmt:101, bytes:104, rows:103}, KV_METADATA {'schema-id':'0','format-version':'4'})");
 	auto &bytes = test.state->files["/metadata/leaf.parquet"];
-	bytes = IcebergUtils::FileToString(path, fs);
+	bytes = IcebergFileUtils::FileToString(path, fs);
 	fs.RemoveFile(path);
 	test.Query("CREATE SECRET manifest_token (TYPE HTTP, BEARER_TOKEN 'table-token', "
 	           "SCOPE 'http://iceberg-metadata.invalid')");
@@ -444,7 +446,7 @@ TEST_CASE("Version hints remain fresh across reads", "[iceberg_metadata]") {
 		test.state->files["/metadata/version-hint.text"] = version;
 		Connection connection(test.database);
 		connection.BeginTransaction();
-		auto actual = IcebergTableMetadata::GetTableVersionFromHint(
+		auto actual = IcebergTableMetadataIO::GetTableVersionFromHint(
 		    string(ORIGIN) + "/metadata", FileSystem::GetFileSystem(*connection.context), "version-hint.text");
 		connection.Commit();
 		CHECK(actual == version);

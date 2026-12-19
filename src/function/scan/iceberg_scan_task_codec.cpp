@@ -1,6 +1,5 @@
 #include "function/scan/iceberg_scan_task_codec.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "common/iceberg_value.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
@@ -43,8 +42,7 @@ LogicalType IcebergScanTaskCodec::PartitionValuesType(ClientContext &context, co
 	for (auto &spec : metadata.partition_specs) {
 		for (auto &field : spec.second.fields) {
 			//! The types the manifest reader reads a partition tuple with (IcebergDataFile::GetFieldIdToTypeMapping)
-			auto source_type =
-			    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+			auto source_type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 			if (!source_type) {
 				continue;
 			}
@@ -277,7 +275,7 @@ Value IcebergScanTaskCodec::ReadValue(const Value &input, const InputLayout &bin
 static optional<Value> ReadPartitionConstant(ClientContext &context, const Value &value, int32_t source_id,
                                              const Value &snapshot_id, const IcebergTableMetadata &metadata,
                                              const IcebergTableSchema &schema) {
-	auto type = IcebergPartitionConstants::GetType(context, source_id, schema, metadata.GetSchemas());
+	auto type = metadata.GetSchemas().GetPartitionSourceType(context, source_id, schema);
 	if (!type) {
 		return nullopt;
 	}
@@ -358,8 +356,7 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 			if (index == bind.partition_value_indexes.end()) {
 				continue;
 			}
-			auto source_type =
-			    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+			auto source_type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 			if (!source_type) {
 				continue;
 			}

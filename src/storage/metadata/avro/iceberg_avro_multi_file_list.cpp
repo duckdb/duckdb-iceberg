@@ -1,3 +1,4 @@
+#include "storage/iceberg_file_utils.hpp"
 #include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
@@ -59,7 +60,7 @@ IcebergManifestFileScanInfo::IcebergManifestFileScanInfo(ClientContext &context,
 			throw InvalidConfigurationException(
 			    "Manifest refers to partition spec %d, which is not in the table's partition-specs", spec_id);
 		}
-		auto types = IcebergDataFile::GetFieldIdToTypeMapping(context, snapshot_info, metadata, *spec);
+		auto types = IcebergDataFile::GetFieldIdToTypeMapping(context, snapshot_info.schema_id, metadata, *spec);
 		for (auto &field : types) {
 			auto entry = partition_field_id_to_type.emplace(field);
 			if (!entry.second && entry.first->second != field.second) {
@@ -76,7 +77,7 @@ IcebergManifestFileScanInfo::~IcebergManifestFileScanInfo() {
 string IcebergManifestFileScanInfo::GetManifestPath(idx_t manifest_index) const {
 	auto &file = manifest_files[manifest_index].GetFile();
 	return options.allow_moved_paths && !file.root_reference
-	           ? IcebergUtils::GetFullPath(iceberg_path, file.manifest_path, fs)
+	           ? IcebergFileUtils::GetFullPath(iceberg_path, file.manifest_path, fs)
 	           : file.manifest_path;
 }
 

@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/rest/iceberg_table_metadata_cache.hpp"
 
 #include "duckdb/logging/logger.hpp"
@@ -61,7 +62,7 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 		try {
 			auto &fs = FileSystem::GetFileSystem(context);
 			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
-			    IcebergTableMetadata::Parse(*metadata_file, fs, "none", context.GetContext()));
+			    IcebergTableMetadataIO::Parse(*metadata_file, fs, "none", context.GetContext()));
 		} catch (std::exception &ex) {
 			handle_file_error(ex);
 		}

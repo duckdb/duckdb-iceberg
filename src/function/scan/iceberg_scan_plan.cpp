@@ -1,10 +1,12 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
 #include "function/iceberg_functions.hpp"
 
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "common/iceberg_utils.hpp"
-#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "planning/scan_plan/iceberg_scan_planner.hpp"
@@ -105,7 +107,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	// resolves it (version hint, version, options).
 	IcebergTableSchemaVersion *table_entry = nullptr;
 	shared_ptr<IcebergScanInfo> scan_info;
-	auto catalog_entry = IcebergUtils::TryGetCatalogTable(context, input_string);
+	auto catalog_entry = IcebergCatalogLookup::TryGetCatalogTable(context, input_string);
 	if (catalog_entry) {
 		if (catalog_entry->type != CatalogType::TABLE_ENTRY) {
 			throw InvalidInputException("'%s' is not a table", input_string);
@@ -122,19 +124,19 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 			                            "file credentials; query the table directly",
 			                            input_string);
 		}
-		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
+		auto snapshot = ResolveIcebergSnapshot(metadata, *options.snapshot_lookup);
 		auto &schema = metadata.GetSchemaFromId(snapshot.schema_id);
 		auto &fs = FileSystem::GetFileSystem(context);
 		scan_info = make_shared_ptr<IcebergScanInfo>(
-		    metadata.GetMetadataPath(fs), table_entry->table_info.GetMetadataOwner(), snapshot, schema,
-		    IcebergFileSecret("", std::to_string(table_entry->catalog.GetOid())));
+		    IcebergTableMetadataIO::GetMetadataPath(metadata, fs), table_entry->table_info.GetMetadataOwner(), snapshot,
+		    schema, IcebergFileSecret("", std::to_string(table_entry->catalog.GetOid())));
 		if (options.snapshot_lookup->IsLatest() && table_entry->table_info.transaction_data) {
 			scan_info->transaction_data = table_entry->table_info.transaction_data.get();
 		}
 	} else {
-		auto resolved = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+		auto resolved = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 		auto &metadata = *resolved.metadata;
-		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
+		auto snapshot = ResolveIcebergSnapshot(metadata, *options.snapshot_lookup);
 		auto &schema = metadata.GetSchemaFromId(snapshot.schema_id);
 		scan_info = make_shared_ptr<IcebergScanInfo>(resolved.table_location, std::move(resolved.metadata), snapshot,
 		                                             schema, std::move(resolved.file_secret));
@@ -159,7 +161,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	map<uint64_t, LogicalType> sources;
 	for (const auto &spec : metadata.partition_specs) {
 		for (const auto &field : spec.second.fields) {
-			auto type = IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+			auto type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 			if (field.transform == IcebergTransformType::IDENTITY && type) {
 				sources.emplace(field.source_id, *type);
 			}

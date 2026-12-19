@@ -1,3 +1,5 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -172,14 +174,14 @@ static unique_ptr<FunctionData> IcebergTableStatsBind(ClientContext &context, Ta
 	auto bind_data = make_uniq<IcebergTableStatsBindData>();
 	auto input_string = input.inputs[0].ToString();
 	IcebergOptions options(input.named_parameters);
-	auto resolved = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 	auto &metadata = *resolved.metadata;
 	auto &fs = FileSystem::GetFileSystem(context);
 
 	//! Every statistics file of the table; a snapshot lookup narrows it to the file of that snapshot
 	optional<int64_t> snapshot_id;
 	if (!options.snapshot_lookup->IsLatest()) {
-		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
+		auto snapshot = ResolveIcebergSnapshot(metadata, *options.snapshot_lookup);
 		if (!snapshot.snapshot) {
 			return std::move(bind_data);
 		}

@@ -1,3 +1,5 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -79,16 +81,17 @@ TableFunction IcebergTableSchemaVersion::GetScanFunction(ClientContext &context,
 	auto snapshot_lookup = IcebergSnapshotLookup::FromAtClause(lookup.GetAtClause());
 
 	IcebergSnapshotScanInfo snapshot_info;
-	snapshot_info = metadata.GetSnapshot(snapshot_lookup);
+	snapshot_info = ResolveIcebergSnapshot(metadata, snapshot_lookup);
 	//! Override whatever schema id the lookup resulted in
 	//! The schema is preset by the IcebergCatalogEntry and we can not deviate from that
 	snapshot_info.schema_id = schema_id;
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto scan_info = make_shared_ptr<IcebergScanInfo>(
-	    metadata.GetMetadataPath(fs), table_info.GetMetadataOwner(), snapshot_info, iceberg_schema,
-	    IcebergFileSecret(IcebergFileCredentialsCallback::Get(context, table_info),
-	                      std::to_string(table_info.catalog.GetOid())));
+	auto scan_info =
+	    make_shared_ptr<IcebergScanInfo>(IcebergTableMetadataIO::GetMetadataPath(metadata, fs),
+	                                     table_info.GetMetadataOwner(), snapshot_info, iceberg_schema,
+	                                     IcebergFileSecret(IcebergFileCredentialsCallback::Get(context, table_info),
+	                                                       std::to_string(table_info.catalog.GetOid())));
 	auto &transaction = IcebergTransaction::Get(context, catalog);
 	scan_info->serialization_transaction_id = transaction.scan_serialization_id;
 	scan_info->serialization_query_id = context.transaction.GetActiveQuery();

@@ -1,3 +1,5 @@
+#include "common/iceberg_location.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "maintenance/remove_orphan_files_operator.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -114,7 +116,7 @@ private:
 			return;
 		}
 		ValidateOrphanPath(expanded);
-		if (IsLocalOrphanPath(expanded)) {
+		if (IcebergLocation::IsLocalPath(expanded)) {
 			references.AddLocalFile(fs, expanded);
 		}
 	}
@@ -277,7 +279,7 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 	ValidateOrphanPath(path);
 	OpenFileInfo file(path);
 	file_secret.Apply(file);
-	const bool local = IsLocalOrphanPath(path);
+	const bool local = IcebergLocation::IsLocalPath(path);
 	if (local && !fs.GetStatsIfExists(file)) {
 		return MISSING_METADATA_LOCATION;
 	}
@@ -286,7 +288,7 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 		context.GetContext().GetRegisteredState().Remove("http_state");
 	}
 	auto contents =
-	    IcebergTableMetadata::Parse(file, fs, StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
+	    IcebergTableMetadataIO::Parse(file, fs, StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
 	// Each LoadTable response must agree with its own metadata file.
 	if (!CatalogMatchesMetadataFile(catalog, contents)) {
 		throw TransactionException("%s: metadata file and catalog describe different table versions",
@@ -315,7 +317,7 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 
 bool DeleteListedFile(FileSystem &fs, const string &path) {
 	try {
-		if (IsLocalOrphanPath(path)) {
+		if (IcebergLocation::IsLocalPath(path)) {
 			ValidateOrphanPath(path);
 		}
 		// RemoveFile acts on the path. Concurrent writers must not replace it or adopt an old orphan.
@@ -447,7 +449,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	}
 	const auto table_location = ExpandStoredOrphanPath(caller_fs, catalog_metadata.GetLocation(), "table location");
 	const auto scan_root = input.location.empty() ? table_location : caller_fs.ExpandPath(input.location);
-	if (HasParentDirectoryReference(scan_root) || !HasOrphanPathPrefix(scan_root, table_location)) {
+	if (IcebergLocation::HasParentDirectoryReference(scan_root) || !HasOrphanPathPrefix(scan_root, table_location)) {
 		return RemoveOrphanFilesResult(PREFIX_MISMATCH);
 	}
 	RequireAbsoluteOrphanPath(scan_root, "scan location");
@@ -455,27 +457,29 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		throw InvalidConfigurationException("%s: physical deletion requires a directory below the storage root",
 		                                    REMOVE_ORPHAN_FILES_NAME);
 	}
-	if (!input.dry_run && !IsLocalOrphanPath(scan_root) && !StringUtil::StartsWith(scan_root, "s3://")) {
+	if (!input.dry_run && !IcebergLocation::IsLocalPath(scan_root) && !StringUtil::StartsWith(scan_root, "s3://")) {
 		throw NotImplementedException("%s: physical deletion is only supported for local paths and s3://",
 		                              REMOVE_ORPHAN_FILES_NAME);
 	}
 	const auto expanded_metadata_location = ExpandStoredOrphanPath(caller_fs, metadata_location, "metadata-location");
 
 	auto secret_name = IcebergFileCredentialsCallback::Get(context, table_info);
-	if (!secret_name.empty() && (!input.dry_run || !IsLocalOrphanPath(scan_root))) {
+	if (!secret_name.empty() && (!input.dry_run || !IcebergLocation::IsLocalPath(scan_root))) {
 		throw InvalidConfigurationException(
 		    "%s cannot verify the storage route for a table-level named secret because this operation resolves "
 		    "secrets by path",
 		    REMOVE_ORPHAN_FILES_NAME);
 	}
 	auto storage = OpenOrphanStorage(context, table_info, scan_root, expanded_metadata_location, !input.dry_run);
-	auto &io = IsLocalOrphanPath(scan_root) ? context : *storage.context;
+	auto &io = IcebergLocation::IsLocalPath(scan_root) ? context : *storage.context;
 	auto &fs = FileSystem::GetFileSystem(io);
 	OrphanPathNormalizer paths(io, scan_root, &context);
 	OrphanFileReferences references(paths.ReferenceKey(scan_root));
 	IcebergFileSecret file_secret(std::move(secret_name), std::to_string(table_info.catalog.GetOid()));
 	auto &metadata_io =
-	    IsLocalOrphanPath(scan_root) && IsLocalOrphanPath(expanded_metadata_location) ? context : *storage.context;
+	    IcebergLocation::IsLocalPath(scan_root) && IcebergLocation::IsLocalPath(expanded_metadata_location)
+	        ? context
+	        : *storage.context;
 	ReferencedFileCollector collector(metadata_io, &metadata_io != &context, table_location, paths, file_secret,
 	                                  references);
 	if (auto error = collector.CollectFromMetadataFile(expanded_metadata_location, response->GetSpecMetadata(),

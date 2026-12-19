@@ -1,3 +1,5 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/enums/join_type.hpp"
@@ -99,7 +101,7 @@ static unique_ptr<FunctionData> IcebergMetaDataBind(ClientContext &context, Tabl
 
 	IcebergOptions options(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 
 	auto expected_table_uuid = input.named_parameters.find("expected_table_uuid");
 	if (expected_table_uuid != input.named_parameters.end()) {
@@ -110,7 +112,7 @@ static unique_ptr<FunctionData> IcebergMetaDataBind(ClientContext &context, Tabl
 		}
 	}
 
-	auto snapshot_to_scan = resolved_metadata.metadata->GetSnapshot(*options.snapshot_lookup);
+	auto snapshot_to_scan = ResolveIcebergSnapshot(*resolved_metadata.metadata, *options.snapshot_lookup);
 
 	if (snapshot_to_scan.snapshot) {
 		ret->iceberg_table =

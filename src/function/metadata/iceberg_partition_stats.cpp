@@ -1,3 +1,5 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/enums/join_type.hpp"
@@ -60,10 +62,10 @@ static unique_ptr<FunctionData> IcebergPartitionStatsBind(ClientContext &context
 
 	auto input_string = input.inputs[0].ToString();
 	IcebergOptions options(input.named_parameters);
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 	ret->metadata = std::move(resolved_metadata.metadata);
 
-	ret->snapshot_to_scan = ret->metadata->GetSnapshot(*options.snapshot_lookup);
+	ret->snapshot_to_scan = ResolveIcebergSnapshot(*ret->metadata, *options.snapshot_lookup);
 
 	if (ret->snapshot_to_scan.snapshot) {
 		ret->iceberg_table =

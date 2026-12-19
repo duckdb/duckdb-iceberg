@@ -42,9 +42,6 @@ private:
 	optional<CatalogTransaction> caller_catalog;
 };
 
-//! Check whether an expanded path uses the local filesystem.
-bool IsLocalOrphanPath(const string &path);
-
 //! Join a known child to an expanded location, preserving literal object keys.
 string JoinOrphanPath(FileSystem &fs, const string &directory, const string &child);
 
@@ -112,8 +109,5 @@ void ValidateOrphanPath(const string &path);
 
 //! Compare expanded paths, preserving the URI scheme used for I/O.
 bool HasOrphanPathPrefix(const string &path, const string &prefix);
-
-//! Return whether path contains a parent-directory traversal component.
-bool HasParentDirectoryReference(const string &path);
 
 } // namespace duckdb

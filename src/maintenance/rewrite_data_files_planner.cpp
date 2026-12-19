@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -881,7 +882,7 @@ unique_ptr<LogicalOperator> BindCandidateCopy(Binder &binder, const RewritePlan 
 	auto &fs = FileSystem::GetFileSystem(binder.context);
 	CopyStatement copy_statement;
 	copy_statement.info->select_statement = BuildCandidateSelect(plan.table_name);
-	copy_statement.info->file_path = metadata.GetDataPath(fs);
+	copy_statement.info->file_path = IcebergTableMetadataIO::GetDataPath(metadata, fs);
 	copy_statement.info->format = "parquet";
 	copy_statement.info->is_from = false;
 	copy_statement.info->is_format_auto_detected = false;

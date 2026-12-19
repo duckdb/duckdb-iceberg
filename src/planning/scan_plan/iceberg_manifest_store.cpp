@@ -1,3 +1,5 @@
+#include "common/iceberg_location.hpp"
+#include "storage/iceberg_file_utils.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 #include "planning/scan_plan/iceberg_delete_file.hpp"
 
@@ -93,9 +95,10 @@ void IcebergManifestStore::LoadManifestList() {
 				IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context.context, manifest_list_entries,
 				                                       context.file_secret);
 			} else {
-				auto manifest_list_full_path = context.options.allow_moved_paths
-				                                   ? IcebergUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
-				                                   : snapshot.manifest_list;
+				auto manifest_list_full_path =
+				    context.options.allow_moved_paths
+				        ? IcebergFileUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
+				        : snapshot.manifest_list;
 				manifest_list::ReadManifestList(snapshot_info, metadata, context.context, manifest_list_full_path,
 				                                manifest_list_entries, context.file_secret);
 			}
@@ -182,7 +185,7 @@ void IcebergManifestStore::LoadManifestList() {
 			if (metadata.format_version >= 4 && metadata.content == IcebergManifestContentType::DELETE) {
 				for (const auto &entry : pending.manifest.GetEntries()) {
 					const auto &file = entry.data_file;
-					pending_deletion_vectors[IcebergUtils::DeletePathKey(*file.referenced_data_file)] =
+					pending_deletion_vectors[IcebergLocation::DeletePathKey(*file.referenced_data_file)] =
 					    make_shared_ptr<IcebergDeleteFile>(file);
 				}
 				continue;

@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/iceberg_root_manifest_writer.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -49,7 +51,7 @@ void WriteLegacyManifest(const ParquetManifestWriteContext &write, ParquetManife
 		throw InvalidConfigurationException("Invalid length or sequence number on manifest '%s'", file.manifest_path);
 	}
 	REF ref;
-	ref.location = IcebergUtils::RelativizeLocation(write.metadata.location, file.manifest_path);
+	ref.location = IcebergLocation::RelativizeLocation(write.metadata.location, file.manifest_path);
 	ref.file_format = "avro";
 	ref.file_size_in_bytes = file.manifest_length;
 	if (ref.file_size_in_bytes == 0) {
@@ -129,7 +131,7 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 			throw NotImplementedException("Encrypted Iceberg root manifests are not supported");
 		}
 		reader = make_uniq<ParquetManifestReader>(
-		    context, OpenFileInfo(IcebergUtils::ResolveTableRelativeLocation(metadata.location, ref.location)),
+		    context, OpenFileInfo(IcebergLocation::ResolveTableRelativeLocation(metadata.location, ref.location)),
 		    &parent_columns);
 		metadata.GetSchemaFromId(reader->header.schema_id);
 	}
@@ -141,7 +143,7 @@ int64_t WriteIcebergRootManifest(ClientContext &context, CopyFunction &copy, con
 	ParquetManifestWriteSchema schema(context, metadata, snapshot.GetSchemaId(), parent_columns, options);
 	auto &fs = FileSystem::GetFileSystem(context);
 	if (!fs.IsRemoteFile(path)) {
-		fs.CreateDirectoriesRecursive(metadata.GetMetadataPath(fs));
+		fs.CreateDirectoriesRecursive(IcebergTableMetadataIO::GetMetadataPath(metadata, fs));
 	}
 	ParquetManifestWriteContext write {context, copy, metadata, snapshot, schema, created_metadata_files, delta};
 	ParquetManifestWriter root(write, path, ParquetManifestKind::ROOT);

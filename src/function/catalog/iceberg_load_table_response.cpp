@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/http_util.hpp"
 #include "duckdb/common/string.hpp"
@@ -100,8 +101,8 @@ static unique_ptr<FunctionData> IcebergLoadTableResponseBind(ClientContext &cont
                                                              vector<LogicalType> &return_types,
                                                              vector<Identifier> &names) {
 	auto input_string = input.inputs[0].ToString();
-	auto catalog_entry = IcebergUtils::GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input_string,
-	                                                   OnEntryNotFound::THROW_EXCEPTION);
+	auto catalog_entry = IcebergCatalogLookup::GetCatalogEntry(context, CatalogType::TABLE_ENTRY, input_string,
+	                                                           OnEntryNotFound::THROW_EXCEPTION);
 
 	if (catalog_entry->type != CatalogType::TABLE_ENTRY) {
 		throw InvalidInputException("'%s' is not a table", input_string);

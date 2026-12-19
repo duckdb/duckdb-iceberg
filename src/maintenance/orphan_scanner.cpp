@@ -1,3 +1,4 @@
+#include "common/iceberg_location.hpp"
 #include "maintenance/orphan_scanner.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -35,20 +36,6 @@ namespace duckdb {
 
 namespace {
 
-bool HasUriScheme(const string &path) {
-	auto colon = path.find("://");
-	if (colon == string::npos || colon == 0 || !StringUtil::CharacterIsAlpha(path[0])) {
-		return false;
-	}
-	for (idx_t i = 1; i < colon; ++i) {
-		auto c = path[i];
-		if (!StringUtil::CharacterIsAlpha(c) && !StringUtil::CharacterIsDigit(c) && c != '+' && c != '-' && c != '.') {
-			return false;
-		}
-	}
-	return true;
-}
-
 const char *CanonicalS3Scheme(const string &scheme, const unordered_set<string> &aliases) {
 	if (scheme == "s3" || scheme == "s3a" || scheme == "s3n" || aliases.count(scheme)) {
 		return "s3";
@@ -59,15 +46,8 @@ const char *CanonicalS3Scheme(const string &scheme, const unordered_set<string> 
 	return scheme == "r2" ? "r2" : nullptr;
 }
 
-idx_t PathStart(const string &path) {
-	if (IsLocalOrphanPath(path)) {
-		return 0;
-	}
-	return MinValue(path.find('/', path.find("://") + 3), path.size());
-}
-
 bool HasAmbiguousPathComponents(const string &path, bool require_file_key) {
-	const auto path_start = PathStart(path);
+	const auto path_start = IcebergLocation::PathStart(path);
 	// Hadoop Path collapses components that other clients may interpret literally.
 	return path.find("//", path_start) != string::npos || path.find("/./", path_start) != string::npos ||
 	       (path.size() - path_start >= 2 && StringUtil::EndsWith(path, "/.")) ||
@@ -98,7 +78,7 @@ string DirectoryPrefix(const string &path) {
 
 string S3Bucket(const string &path) {
 	const auto start = path.find("://") + 3;
-	return path.substr(start, PathStart(path) - start);
+	return path.substr(start, IcebergLocation::PathStart(path) - start);
 }
 
 const char *S3_SECRET_TYPES[] = {"s3", "r2", "gcs", "aws"};
@@ -207,7 +187,7 @@ string NormalizeLocalOrphanPath(const string &path) {
 }
 
 string NormalizeOrphanPath(const string &path) {
-	return IsLocalOrphanPath(path) ? NormalizeLocalOrphanPath(path) : path;
+	return IcebergLocation::IsLocalPath(path) ? NormalizeLocalOrphanPath(path) : path;
 }
 
 bool HasNormalizedPathPrefix(const string &path, const string &prefix) {
@@ -243,7 +223,7 @@ protected:
 		storage.InterruptCheck();
 		flags.SetCachingMode(CachingMode::NO_CACHING);
 		auto &fs = FileSystem::GetFileSystem(storage);
-		if (!private_storage || IsLocalOrphanPath(file.path)) {
+		if (!private_storage || IcebergLocation::IsLocalPath(file.path)) {
 			return fs.OpenFile(file, flags);
 		}
 		auto &state = storage.GetContext().GetRegisteredState();
@@ -259,15 +239,6 @@ private:
 };
 
 } // namespace
-
-bool IsLocalOrphanPath(const string &path) {
-#ifdef _WIN32
-	if (path.size() >= 2 && StringUtil::CharacterIsAlpha(path[0]) && path[1] == ':') {
-		return true;
-	}
-#endif
-	return !HasUriScheme(path);
-}
 
 Connection OpenOrphanManifestReader(ClientContext &storage, bool private_storage) {
 	DBConfig config;
@@ -290,7 +261,7 @@ Connection OpenOrphanManifestReader(ClientContext &storage, bool private_storage
 
 Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, const string &root,
                              const string &metadata_location, bool for_deletion) {
-	if (!IsLocalOrphanPath(root) && !OrphanPathNormalizer(caller).GetS3Scheme(root)) {
+	if (!IcebergLocation::IsLocalPath(root) && !OrphanPathNormalizer(caller).GetS3Scheme(root)) {
 		throw InvalidInputException("iceberg_remove_orphan_files: unsupported remote scan location %s", root);
 	}
 	// The caller owns the catalog transaction and its credential callback. File I/O has a private
@@ -301,7 +272,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 	io_settings = ClientConfig::GetConfig(caller).user_settings;
 	io.GetContext().SetLogger(caller.GetContext().GetLoggerPtr());
 	auto &original_fs = FileSystem::GetFileSystem(caller);
-	if (IsLocalOrphanPath(root) && IsLocalOrphanPath(metadata_location)) {
+	if (IcebergLocation::IsLocalPath(root) && IcebergLocation::IsLocalPath(metadata_location)) {
 		table.LoadCredentials(caller);
 		return connection;
 	}
@@ -319,7 +290,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 	}
 
 	for (const auto &path : {root, metadata_location}) {
-		if (!IsLocalOrphanPath(path)) {
+		if (!IcebergLocation::IsLocalPath(path)) {
 			ExtensionHelper::AutoLoadExtensionForPath(*caller.db, path);
 		}
 	}
@@ -357,7 +328,7 @@ Connection OpenOrphanStorage(ClientContext &caller, const IcebergTable &table, c
 	set("home_directory", Value(original_fs.GetHomeDirectory()));
 	set("httpfs_enable_credential_refresh", Value(false));
 	set("enable_http_metadata_cache", Value(false));
-	if (for_deletion && !IsLocalOrphanPath(root)) {
+	if (for_deletion && !IcebergLocation::IsLocalPath(root)) {
 		set("http_retries", Value::UBIGINT(0));
 	}
 	return connection;
@@ -459,7 +430,7 @@ void OrphanPathNormalizer::ValidateS3Routes(const string &scan_root) {
 }
 
 string OrphanPathNormalizer::ReferenceKey(const string &path, bool validate_file_reference) const {
-	if (IsLocalOrphanPath(path)) {
+	if (IcebergLocation::IsLocalPath(path)) {
 		return NormalizeLocalOrphanPath(path);
 	}
 	auto scheme_end = path.find("://");
@@ -490,12 +461,14 @@ void OrphanPathNormalizer::ValidateReferenceRoute(const string &path, const char
 }
 
 const char *OrphanPathNormalizer::GetS3Scheme(const string &path) const {
-	return IsLocalOrphanPath(path) ? nullptr
-	                               : CanonicalS3Scheme(StringUtil::Lower(path.substr(0, path.find("://"))), s3_aliases);
+	return IcebergLocation::IsLocalPath(path)
+	           ? nullptr
+	           : CanonicalS3Scheme(StringUtil::Lower(path.substr(0, path.find("://"))), s3_aliases);
 }
 
 OrphanFileReferences::OrphanFileReferences(const string &scan_key)
-    : scan_scheme_prefix(IsLocalOrphanPath(scan_key) ? string() : scan_key.substr(0, scan_key.find("://") + 3)) {
+    : scan_scheme_prefix(IcebergLocation::IsLocalPath(scan_key) ? string()
+                                                                : scan_key.substr(0, scan_key.find("://") + 3)) {
 }
 
 string OrphanFileReferences::ReferenceAlias(const string &key) const {
@@ -521,8 +494,8 @@ void OrphanFileReferences::AddMetadataDirectory(string key) {
 }
 
 bool OrphanFileReferences::Add(const string &path, string key, bool count) {
-	const bool comparable =
-	    scan_scheme_prefix.empty() ? IsLocalOrphanPath(key) : StringUtil::StartsWith(key, scan_scheme_prefix);
+	const bool comparable = scan_scheme_prefix.empty() ? IcebergLocation::IsLocalPath(key)
+	                                                   : StringUtil::StartsWith(key, scan_scheme_prefix);
 	if (!comparable) {
 		throw InvalidInputException("iceberg_remove_orphan_files cannot compare reference '%s' with the scan location",
 		                            path);
@@ -579,7 +552,7 @@ bool OrphanFileReferences::ContainsLocalFile(const pair<idx_t, idx_t> &identity)
 
 string JoinOrphanPath(FileSystem &fs, const string &directory, const string &child) {
 #ifdef _WIN32
-	if (IsLocalOrphanPath(directory)) {
+	if (IcebergLocation::IsLocalPath(directory)) {
 		return fs.JoinPath(directory, child);
 	}
 #endif
@@ -588,7 +561,7 @@ string JoinOrphanPath(FileSystem &fs, const string &directory, const string &chi
 }
 
 void RequireAbsoluteOrphanPath(const string &path, const char *kind) {
-	if (!IsLocalOrphanPath(path)) {
+	if (!IcebergLocation::IsLocalPath(path)) {
 		return;
 	}
 #ifdef _WIN32
@@ -602,11 +575,11 @@ void RequireAbsoluteOrphanPath(const string &path, const char *kind) {
 }
 
 void ValidateOrphanPath(const string &path) {
-	if (HasParentDirectoryReference(path)) {
+	if (IcebergLocation::HasParentDirectoryReference(path)) {
 		throw InvalidConfigurationException("iceberg_remove_orphan_files: paths containing '..' are not supported: %s",
 		                                    path);
 	}
-	if (!IsLocalOrphanPath(path)) {
+	if (!IcebergLocation::IsLocalPath(path)) {
 		return;
 	}
 #ifdef _WIN32
@@ -627,23 +600,8 @@ void ValidateOrphanPath(const string &path) {
 	}
 }
 
-bool HasParentDirectoryReference(const string &path) {
-#ifdef _WIN32
-	auto key = IsLocalOrphanPath(path) ? StringUtil::Replace(path, "\\", "/") : path;
-#else
-	const auto &key = path;
-#endif
-	const auto path_start = PathStart(key);
-	for (auto pos = key.find("..", path_start); pos != string::npos; pos = key.find("..", pos + 2)) {
-		if ((pos == path_start || key[pos - 1] == '/') && (pos + 2 == key.size() || key[pos + 2] == '/')) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool HasOrphanPathPrefix(const string &path, const string &prefix) {
-	if (!IsLocalOrphanPath(prefix)) {
+	if (!IcebergLocation::IsLocalPath(prefix)) {
 		// Compare the actual LIST prefixes. A single trailing delimiter is optional.
 		return StringUtil::StartsWith(DirectoryPrefix(path), DirectoryPrefix(prefix));
 	}
@@ -669,7 +627,7 @@ public:
 	OrphanScanResult Scan() {
 		input.context.InterruptCheck();
 		D_ASSERT(!input.scan_root.empty());
-		if (IsLocalOrphanPath(input.scan_root)) {
+		if (IcebergLocation::IsLocalPath(input.scan_root)) {
 			ScanDirectoryTree(input.scan_root);
 		} else {
 			ScanS3Prefix(input.scan_root);
@@ -713,7 +671,7 @@ private:
 			}
 			result.scanned_count++;
 			// Skip listed keys that other clients could interpret as a different path.
-			if (HasS3UriSuffix(info.path) || HasParentDirectoryReference(info.path) ||
+			if (HasS3UriSuffix(info.path) || IcebergLocation::HasParentDirectoryReference(info.path) ||
 			    HasAmbiguousPathComponents(info.path, true)) {
 				continue;
 			}

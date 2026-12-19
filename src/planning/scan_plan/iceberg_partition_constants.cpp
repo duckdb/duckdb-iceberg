@@ -3,35 +3,6 @@
 
 namespace duckdb {
 
-optional_ptr<const LogicalType> IcebergPartitionConstants::GetType(ClientContext &context, int32_t field_id,
-                                                                   const IcebergTableSchema &schema,
-                                                                   const IcebergTableMetadataSchemas &schemas) {
-	auto column = schema.TryGetColumnByFieldId(field_id);
-	if (column) {
-		return column->type;
-	}
-	// A dropped source can have several historical types. Iceberg promotions widen types, so use
-	// the widest historical version to read partitions from all schemas without narrowing values.
-	optional_ptr<const LogicalType> source_type;
-	schemas.ForEachSchema([&](const IcebergTableSchema &historical_schema) {
-		auto historical_column = historical_schema.TryGetColumnByFieldId(field_id);
-		if (!historical_column) {
-			return;
-		}
-		auto &historical_type = historical_column->type;
-		if (!source_type) {
-			source_type = historical_type;
-			return;
-		}
-		LogicalType widest_type;
-		if (LogicalType::TryGetMaxLogicalTypeUnchecked(context, *source_type, historical_type, widest_type) &&
-		    widest_type == historical_type) {
-			source_type = historical_type;
-		}
-	});
-	return source_type;
-}
-
 unordered_map<int32_t, Value> IcebergPartitionConstants::Resolve(ClientContext &context, int32_t spec_id,
                                                                  const vector<IcebergPartitionInfo> &partition_values,
                                                                  const IcebergTableMetadata &metadata,
@@ -46,7 +17,7 @@ unordered_map<int32_t, Value> IcebergPartitionConstants::Resolve(ClientContext &
 		if (field.transform != IcebergTransformType::IDENTITY || constants.count(field.source_id)) {
 			continue;
 		}
-		auto type = GetType(context, field.source_id, schema, metadata.GetSchemas());
+		auto type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 		if (!type) {
 			continue;
 		}

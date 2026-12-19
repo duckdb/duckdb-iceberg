@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "execution/operator/copy/iceberg_copy.hpp"
 
 #include "duckdb/common/set.hpp"
@@ -44,7 +45,7 @@ static void ThrowTableExists(const CopyIcebergBindData &bind_data) {
 //! location, and committing would silently replace it.
 static void CheckNoExistingTable(FileSystem &fs, const CopyIcebergBindData &bind_data) {
 	set<string> existing_files;
-	ListFilesRecursive(fs, bind_data.table_metadata->GetMetadataPath(fs), existing_files);
+	ListFilesRecursive(fs, IcebergTableMetadataIO::GetMetadataPath(*bind_data.table_metadata, fs), existing_files);
 	if (!existing_files.empty()) {
 		ThrowTableExists(bind_data);
 	}
@@ -115,7 +116,7 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 	table_metadata.last_updated_ms = last_updated_ms;
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto metadata_path = table_metadata.GetMetadataPath(fs);
+	auto metadata_path = IcebergTableMetadataIO::GetMetadataPath(table_metadata, fs);
 
 	// Everything this COPY writes, so it can be removed again if another COPY commits a table here first
 	vector<string> files_written;
@@ -165,12 +166,12 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 	// Write metadata.json
 	auto metadata_file_path = fs.JoinPath(metadata_path, version_hint + ".metadata.json");
 	files_written.push_back(metadata_file_path);
-	table_metadata.WriteMetadata(context, metadata_file_path);
+	IcebergTableMetadataIO::WriteMetadata(table_metadata, context, metadata_file_path);
 
 	// Write version-hint.text pointing to the latest metadata. This commits the table: the hint must not exist yet,
 	// so if another COPY to this location committed in the meantime, this one fails.
 	auto version_hint_path = fs.JoinPath(metadata_path, "version-hint.text");
-	if (!table_metadata.WriteVersionHint(context, version_hint_path, version_hint)) {
+	if (!IcebergTableMetadataIO::WriteVersionHint(context, version_hint_path, version_hint)) {
 		RemoveFilesBestEffort(fs, files_written);
 		ThrowTableExists(bind_data);
 	}

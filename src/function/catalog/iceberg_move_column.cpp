@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -77,7 +78,7 @@ static unique_ptr<FunctionData> IcebergMoveColumnBind(ClientContext &context, Ta
 	}
 
 	auto table_name = input.inputs[0].ToString();
-	auto table_entry = IcebergUtils::GetTableEntry(context, table_name);
+	auto table_entry = IcebergCatalogLookup::GetTableEntry(context, table_name);
 	if (!IcebergUtils::IsIcebergCatalog(table_entry->ParentCatalog()) ||
 	    table_entry->type != CatalogType::TABLE_ENTRY) {
 		throw InvalidInputException("Cannot call iceberg_move_column on non-iceberg table");

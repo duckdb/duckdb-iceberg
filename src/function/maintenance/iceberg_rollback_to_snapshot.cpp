@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -64,7 +65,7 @@ static unique_ptr<FunctionData> IcebergRollbackToSnapshotBind(ClientContext &con
 
 	auto input_string = input.inputs[0].ToString();
 	VerifyInputIsNotAFile(context, input_string);
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
+	auto iceberg_table = IcebergCatalogLookup::GetTableEntry(context, input_string);
 	if (!CheckTableIsIcebergTable(iceberg_table)) {
 		throw InvalidInputException("Cannot call iceberg_rollback_to_snapshot on non-iceberg table");
 	}

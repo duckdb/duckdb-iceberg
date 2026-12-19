@@ -1,7 +1,7 @@
+#include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/iceberg_parquet_manifest_writer.hpp"
 
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "common/iceberg_utils.hpp"
 #include "storage/metadata/parquet/iceberg_root_manifest_writer.hpp"
 
@@ -61,8 +61,7 @@ LogicalType PartitionFieldResultType(ClientContext &context, const IcebergTableM
 			    field.transform.Type() == IcebergTransformType::VOID_TRANSFORM) {
 				continue;
 			}
-			auto source_type =
-			    IcebergPartitionConstants::GetType(context, field.source_id, schema, metadata.GetSchemas());
+			auto source_type = metadata.GetSchemas().GetPartitionSourceType(context, field.source_id, schema);
 			if (!source_type) {
 				continue;
 			}
@@ -191,7 +190,7 @@ IcebergTrackedDataFile TrackAddedDataFile(const string &table_location, const Ic
 		throw InternalException("V4 appends require added data files");
 	}
 	IcebergTrackedDataFile tracked;
-	tracked.location = IcebergUtils::RelativizeLocation(table_location, file.file_path);
+	tracked.location = IcebergLocation::RelativizeLocation(table_location, file.file_path);
 	tracked.file_format = file.file_format;
 	tracked.file_size_in_bytes = file.file_size_in_bytes;
 	tracked.record_count = file.record_count;
@@ -213,9 +212,10 @@ void IcebergRowDelta::AddDeletionVectors(const string &table_location, const vec
 		if (entry.status != IcebergManifestEntryStatusType::ADDED || !file.IsDeletionVector()) {
 			throw InternalException("V4 row deletes require a deletion vector");
 		}
-		IcebergDeletionVectorRef dv {IcebergUtils::RelativizeLocation(table_location, file.file_path),
+		IcebergDeletionVectorRef dv {IcebergLocation::RelativizeLocation(table_location, file.file_path),
 		                             *file.content_offset, *file.content_size_in_bytes, file.record_count, nullopt};
-		if (!deletion_vectors.emplace(IcebergUtils::DeletePathKey(*file.referenced_data_file), std::move(dv)).second) {
+		if (!deletion_vectors.emplace(IcebergLocation::DeletePathKey(*file.referenced_data_file), std::move(dv))
+		         .second) {
 			throw InternalException("Multiple new deletion vectors for '%s'", *file.referenced_data_file);
 		}
 	}
@@ -226,8 +226,8 @@ ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &fi
 	if (delta.deletion_vectors.empty()) {
 		return nullopt;
 	}
-	auto path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.location);
-	auto it = delta.deletion_vectors.find(IcebergUtils::DeletePathKey(path));
+	auto path = IcebergLocation::ResolveTableRelativeLocation(metadata.location, file.location);
+	auto it = delta.deletion_vectors.find(IcebergLocation::DeletePathKey(path));
 	if (it == delta.deletion_vectors.end()) {
 		return nullopt;
 	}
@@ -237,8 +237,9 @@ ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &fi
 		throw InvalidConfigurationException("Invalid replacement deletion vector cardinality for '%s'", path);
 	}
 	if (file.deletion_vector) {
-		auto old_path = IcebergUtils::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
-		if (!delta.superseded_files.erase({IcebergUtils::DeletePathKey(old_path), file.deletion_vector->offset})) {
+		auto old_path =
+		    IcebergLocation::ResolveTableRelativeLocation(metadata.location, file.deletion_vector->location);
+		if (!delta.superseded_files.erase({IcebergLocation::DeletePathKey(old_path), file.deletion_vector->offset})) {
 			throw InvalidConfigurationException("The previous deletion vector for '%s' was not read", path);
 		}
 		snapshot.metrics.RemoveDeletionVector(file.deletion_vector->size_in_bytes, file.deletion_vector->cardinality);
@@ -285,7 +286,7 @@ ParquetManifestWriteSchema::ParquetManifestWriteSchema(ClientContext &context, c
 
 	const auto &table_schema = metadata.GetSchemaFromId(schema_id);
 	const auto &spec = options.legacy_data_spec ? *options.legacy_data_spec : metadata.GetLatestPartitionSpec();
-	auto fields = IcebergDataFile::GetFieldIdToTypeMapping(context, {nullptr, schema_id}, metadata, spec);
+	auto fields = IcebergDataFile::GetFieldIdToTypeMapping(context, schema_id, metadata, spec);
 	for (const auto &field : spec.fields) {
 		if (field.transform.Type() == IcebergTransformType::DAY) {
 			fields[field.partition_field_id] = LogicalType::DATE;

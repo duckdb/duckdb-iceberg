@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/iceberg_leaf_manifest_writer.hpp"
 
 #include "common/iceberg_utils.hpp"
@@ -16,7 +18,7 @@ IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContex
 		throw InternalException("Iceberg leaf manifest must contain between 1 and %d entries", MUMBLING_MAX_POSITIONS);
 	}
 	auto &fs = FileSystem::GetFileSystem(write.context);
-	auto path = fs.JoinPath(write.metadata.GetMetadataPath(fs),
+	auto path = fs.JoinPath(IcebergTableMetadataIO::GetMetadataPath(write.metadata, fs),
 	                        "leaf-" + UUID::ToString(UUID::GenerateRandomUUID()) + ".parquet");
 	ParquetManifestWriter leaf(write, path, ParquetManifestKind::LEAF);
 	IcebergDataManifestRef ref;
@@ -43,7 +45,7 @@ IcebergDataManifestRef WriteIcebergLeafManifest(const ParquetManifestWriteContex
 	}
 	ref.file_size_in_bytes = leaf.Finish();
 	ref.file_format = "parquet";
-	ref.location = IcebergUtils::RelativizeLocation(write.metadata.location, path);
+	ref.location = IcebergLocation::RelativizeLocation(write.metadata.location, path);
 	ref.record_count = NumericCast<int64_t>(files.size());
 	ref.tracking.status = IcebergTrackingStatus::ADDED;
 	ref.tracking.snapshot_id = write.snapshot.snapshot_id;
@@ -159,7 +161,7 @@ optional<IcebergDataManifestRef> UpdateAvroDataManifest(const ParquetManifestWri
 			throw InvalidConfigurationException("Avro data manifest '%s' contains a delete file", ref.location);
 		}
 		IcebergTrackedDataFile file;
-		file.location = IcebergUtils::RelativizeLocation(write.metadata.location, data.file_path);
+		file.location = IcebergLocation::RelativizeLocation(write.metadata.location, data.file_path);
 		file.record_count = data.record_count;
 		if (spec.IsPartitioned()) {
 			file.spec_id = spec.spec_id;
@@ -211,7 +213,8 @@ bool UpdateIcebergDeleteManifest(const ParquetManifestWriteContext &write, Icebe
 		}
 		const auto &file = entry.data_file;
 		if (file.content != IcebergManifestEntryContentType::POSITION_DELETES ||
-		    !write.delta.superseded_files.erase({IcebergUtils::DeletePathKey(file.file_path), file.content_offset})) {
+		    !write.delta.superseded_files.erase(
+		        {IcebergLocation::DeletePathKey(file.file_path), file.content_offset})) {
 			min_sequence = MinValue(min_sequence, entry.GetSequenceNumber(manifest.GetManifest()));
 			continue;
 		}
@@ -236,7 +239,7 @@ optional<IcebergDataManifestRef> UpdateIcebergLeafManifest(const ParquetManifest
 	if (!std::holds_alternative<IcebergLeafManifestRef>(ref.target)) {
 		return UpdateAvroDataManifest(write, ref);
 	}
-	auto path = IcebergUtils::ResolveTableRelativeLocation(write.metadata.location, ref.location);
+	auto path = IcebergLocation::ResolveTableRelativeLocation(write.metadata.location, ref.location);
 	vector<MultiFileColumnDefinition> columns;
 	ParquetManifestReader reader(write.context, OpenFileInfo(path), &columns);
 	ParquetManifestWriteOptions options;

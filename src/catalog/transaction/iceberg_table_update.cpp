@@ -1,3 +1,4 @@
+#include "common/iceberg_location.hpp"
 #include "catalog/transaction/iceberg_table_update.hpp"
 #include "catalog/transaction/iceberg_manifest_merge.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
@@ -169,7 +170,8 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
 	if (metadata.iceberg_version >= 4 && manifest_deletes) {
 		// The Parquet writer replaces colocated vectors and verifies every invalidation before publication.
 		manifest_deletes->ForEachInvalidatedFile([&](const IcebergFileIdentity &file) {
-			writer.row_delta.superseded_files.emplace(IcebergUtils::DeletePathKey(file.file_path), file.content_offset);
+			writer.row_delta.superseded_files.emplace(IcebergLocation::DeletePathKey(file.file_path),
+			                                          file.content_offset);
 		});
 		manifest_deletes = nullptr;
 	}

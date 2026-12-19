@@ -8,9 +8,6 @@ namespace duckdb {
 struct IcebergPartitionConstants {
 	//! Use the selected schema's type when present, otherwise the widest historical
 	//! source type so dropped columns' partition values are not narrowed after promotion.
-	static optional_ptr<const LogicalType> GetType(ClientContext &context, int32_t field_id,
-	                                               const IcebergTableSchema &schema,
-	                                               const IcebergTableMetadataSchemas &schemas);
 
 	//! The last spec field for a source wins, including non-identity transforms.
 	//! Missing, NULL, and untyped values are omitted. SQL encoding supplies typed

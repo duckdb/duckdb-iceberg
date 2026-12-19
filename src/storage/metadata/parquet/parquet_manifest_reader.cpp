@@ -1,3 +1,4 @@
+#include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 #include "tracked_file_decoder.hpp"
 #include "common/iceberg_utils.hpp"
@@ -155,7 +156,7 @@ struct ParquetManifestScan {
 
 OpenFileInfo ParquetManifestReader::ResolveFile(const string &table_location, const string &location,
                                                 optional<int64_t> size, const IcebergFileSecret &file_secret) {
-	OpenFileInfo file(IcebergUtils::ResolveTableRelativeLocation(table_location, location));
+	OpenFileInfo file(IcebergLocation::ResolveTableRelativeLocation(table_location, location));
 	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 	file_secret.Apply(file);
 	if (size) {

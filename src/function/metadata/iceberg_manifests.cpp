@@ -1,3 +1,6 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "common/iceberg_location.hpp"
 #include "duckdb/common/string.hpp"
 
 #include "function/iceberg_functions.hpp"
@@ -132,7 +135,7 @@ static void AppendReference(vector<ManifestRow> &rows, const string &table_locat
 		return;
 	}
 	auto &row = rows.emplace_back();
-	row.path = IcebergUtils::ResolveTableRelativeLocation(table_location, ref.location);
+	row.path = IcebergLocation::ResolveTableRelativeLocation(table_location, ref.location);
 	row.file_format = StringUtil::Upper(ref.file_format);
 	row.length = ref.file_size_in_bytes;
 	row.content = content;
@@ -180,9 +183,9 @@ static unique_ptr<FunctionData> IcebergManifestsBind(ClientContext &context, Tab
 
 	IcebergOptions options(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 
-	auto snapshot = resolved_metadata.metadata->GetSnapshot(*options.snapshot_lookup);
+	auto snapshot = ResolveIcebergSnapshot(*resolved_metadata.metadata, *options.snapshot_lookup);
 	if (snapshot.HasRootManifest()) {
 		ReadRootDescriptors(context, resolved_metadata, *snapshot.snapshot->root_manifest, bind_data->rows);
 	} else if (snapshot.snapshot) {

@@ -1,3 +1,6 @@
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "common/iceberg_location.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -728,7 +731,7 @@ optional_ptr<CatalogEntry> IcebergTable::GetSchemaVersion(optional_ptr<BoundAtCl
 
 	D_ASSERT(!schema_versions.empty());
 	auto snapshot_lookup = IcebergSnapshotLookup::FromAtClause(at);
-	auto snapshot_info = GetMetadata().GetSnapshot(snapshot_lookup);
+	auto snapshot_info = ResolveIcebergSnapshot(GetMetadata(), snapshot_lookup);
 
 	int32_t schema_id;
 	if (!snapshot_lookup.IsLatest() && snapshot_info.snapshot) {
@@ -793,7 +796,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 	}
 	// Get Credentials from IRC API
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto metadata_path = GetMetadata().GetMetadataPath(fs);
+	auto metadata_path = IcebergTableMetadataIO::GetMetadataPath(GetMetadata(), fs);
 
 	auto http_secret_entry = vending->GetHTTPSecret(context);
 
@@ -814,7 +817,7 @@ void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredential
 	const char *scope_source;
 	auto data_path = GetMetadata().table_properties.find("write.data.path");
 	if (data_path != GetMetadata().table_properties.end()) {
-		storage_scope = GetMetadata().GetDataPath(fs);
+		storage_scope = IcebergTableMetadataIO::GetDataPath(GetMetadata(), fs);
 		scope_source = "write.data.path";
 	} else {
 		storage_scope = GetMetadata().GetLocation();
@@ -938,10 +941,10 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 	auto metadata_path = log[log_item_index.GetIndex()].metadata_file;
 	if (GetMetadata().iceberg_version >= 4) {
 		// V4 metadata can track a location relative to the table.
-		metadata_path = IcebergUtils::ResolveTableRelativeLocation(GetMetadata().GetLocation(), metadata_path);
+		metadata_path = IcebergLocation::ResolveTableRelativeLocation(GetMetadata().GetLocation(), metadata_path);
 	}
 	auto metadata_file = IcebergFileCredentialsCallback::GetFileInfo(context, *this, metadata_path);
-	auto parsed_metadata = IcebergTableMetadata::Parse(metadata_file, fs, "", context.GetContext());
+	auto parsed_metadata = IcebergTableMetadataIO::Parse(metadata_file, fs, "", context.GetContext());
 
 	return IcebergTableMetadata::FromTableMetadata(parsed_metadata, GetMetadata().GetLocation());
 }

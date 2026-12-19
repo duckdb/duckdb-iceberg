@@ -1,3 +1,5 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "common/iceberg_location.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/file_system.hpp"
 
@@ -60,7 +62,7 @@ static unique_ptr<FunctionData> IcebergSnapshotsBind(ClientContext &context, Tab
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto bind_data = make_uniq<IcebergSnapshotsBindData>();
 	IcebergOptions options(input.named_parameters);
-	auto resolved = IcebergUtils::ResolveTableMetadata(context, input.inputs[0].ToString(), options);
+	auto resolved = IcebergCatalogLookup::ResolveTableMetadata(context, input.inputs[0].ToString(), options);
 	bind_data->metadata = std::move(resolved.metadata);
 	bind_data->table_location = std::move(resolved.table_location);
 
@@ -141,7 +143,7 @@ static void IcebergSnapshotsFunction(ClientContext &context, TableFunctionInput 
 		auto &root = snapshot.root_manifest;
 		output.SetValue(
 		    7, i,
-		    root ? Value(IcebergUtils::ResolveTableRelativeLocation(bind_data.table_location, root->location))
+		    root ? Value(IcebergLocation::ResolveTableRelativeLocation(bind_data.table_location, root->location))
 		         : Value());
 		output.SetValue(8, i, root && root->size_in_bytes ? Value::BIGINT(*root->size_in_bytes) : Value());
 		output.SetValue(9, i, snapshot.HasSchemaId() ? Value::INTEGER(snapshot.GetSchemaId()) : Value());
