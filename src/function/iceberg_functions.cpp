@@ -40,6 +40,9 @@ vector<TableFunctionSet> IcebergFunctions::GetTableFunctions(ExtensionLoader &lo
 	functions.push_back(GetIcebergRewriteDataFilesFunction());
 	functions.push_back(GetIcebergRewritePositionDeleteFilesFunction());
 	functions.push_back(GetIcebergRollbackToSnapshotFunction());
+	for (auto &function_set : GetIcebergBranchTagFunctions()) {
+		functions.push_back(std::move(function_set));
+	}
 	functions.push_back(GetIcebergMoveColumnFunction());
 	functions.push_back(GetIcebergViewMetadataFunction());
 

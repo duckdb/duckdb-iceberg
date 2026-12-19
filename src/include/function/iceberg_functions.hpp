@@ -55,6 +55,7 @@ private:
 	static TableFunctionSet GetIcebergRewriteDataFilesFunction();
 	static TableFunctionSet GetIcebergRewritePositionDeleteFilesFunction();
 	static TableFunctionSet GetIcebergRollbackToSnapshotFunction();
+	static vector<TableFunctionSet> GetIcebergBranchTagFunctions();
 	static TableFunctionSet GetIcebergMoveColumnFunction();
 };
 
