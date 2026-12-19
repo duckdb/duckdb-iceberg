@@ -196,3 +196,111 @@ def test_types_spark_does_not_cover_follow_the_spec(spark_con, rest_catalog, duc
     finally:
         if rest_catalog.table_exists(SPEC_TABLE):
             rest_catalog.drop_table(SPEC_TABLE)
+
+
+READ_TABLE = "default.compute_table_stats_read_by_spark"
+
+
+def _spark_distinct_counts(spark, table_name):
+    """{column: distinct count} in the statistics Spark's optimizer has for a scan of the table."""
+    statistics = spark.table(table_name)._jdf.queryExecution().optimizedPlan().stats()
+    counts = {}
+    entries = statistics.attributeStats().iterator()
+    while entries.hasNext():
+        entry = entries.next()
+        distinct_count = entry._2().distinctCount()
+        counts[entry._1().name()] = int(str(distinct_count.get())) if distinct_count.isDefined() else None
+    return counts
+
+
+def _java_read_sketches(spark, table_name, snapshot_id):
+    """
+    The statistics file of a snapshot as Iceberg's Java Puffin reader and Java DataSketches read it:
+    {field id: (ndv property, estimate, retained hashes, whether the sketch estimates)}.
+    """
+    jvm = spark._jvm
+    datasketches = jvm.org.apache.iceberg.shaded.org.apache.datasketches
+    table = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, table_name)
+    (statistics_file,) = [file for file in table.statisticsFiles() if file.snapshotId() == snapshot_id]
+    # The reader finds the footer with the sizes the table metadata records for the file
+    reader = (
+        jvm.org.apache.iceberg.puffin.Puffin.read(table.io().newInputFile(statistics_file.path()))
+        .withFileSize(statistics_file.fileSizeInBytes())
+        .withFooterSize(statistics_file.fileFooterSizeInBytes())
+        .build()
+    )
+    try:
+        sketches = {}
+        blobs = reader.readAll(reader.fileMetadata().blobs()).iterator()
+        while blobs.hasNext():
+            blob = blobs.next()
+            metadata = blob.first()
+            assert metadata.type() == THETA_SKETCH_BLOB_TYPE
+            assert metadata.snapshotId() == snapshot_id
+            assert metadata.compressionCodec() is None
+            (field_id,) = metadata.inputFields()
+            content = jvm.org.apache.iceberg.util.ByteBuffers.toByteArray(blob.second())
+            sketch = datasketches.theta.Sketches.wrapSketch(datasketches.memory.Memory.wrap(bytearray(content)))
+            sketches[field_id] = (
+                metadata.properties()["ndv"],
+                sketch.getEstimate(),
+                sketch.getRetainedEntries(),
+                sketch.isEstimationMode(),
+            )
+        return sketches
+    finally:
+        reader.close()
+
+
+@JAVA_FIXTURE_ONLY
+def test_spark_reads_the_statistics_duckdb_wrote(spark_con, rest_catalog, duckdb_runner):
+    """
+    Spark's optimizer gets the distinct counts DuckDB registered, and Iceberg's Java reader gets the sketches out of
+    the statistics file: one that estimates, one that holds every value, one with a single value and an empty one.
+    """
+    table_name = f"my_datalake.{READ_TABLE}"
+    if rest_catalog.table_exists(READ_TABLE):
+        rest_catalog.drop_table(READ_TABLE)
+    try:
+        with duckdb_runner() as test:
+            test.statement_ok(
+                f"CREATE TABLE {table_name} (id BIGINT, category VARCHAR, single INTEGER, nothing DOUBLE)"
+            )
+            # 'id' has more values than the 4096 a sketch keeps
+            test.statement_ok(
+                f"INSERT INTO {table_name} SELECT range, 'category-' || (range % 100), 7, NULL FROM range(20000)"
+            )
+            test.statement_ok(f"SELECT * FROM iceberg_compute_table_stats('{table_name}')")
+
+        table = rest_catalog.load_table(READ_TABLE)
+        snapshot_id = table.current_snapshot().snapshot_id
+        (statistics_file,) = table.metadata.statistics
+        registered = {
+            table.schema().find_field(blob.fields[0]).name: int(blob.properties["ndv"])
+            for blob in statistics_file.blob_metadata
+        }
+        estimate = registered["id"]
+        # About three standard errors of a sketch with 4096 entries
+        assert abs(estimate - 20000) < 1000 and estimate != 20000
+        assert registered == {"id": estimate, "category": 100, "single": 1, "nothing": 0}
+
+        # Spark reports column statistics to its optimizer only with the cost-based optimizer on
+        spark_con.conf.set("spark.sql.cbo.enabled", "true")
+        try:
+            assert _spark_distinct_counts(spark_con, READ_TABLE) == registered
+        finally:
+            spark_con.conf.unset("spark.sql.cbo.enabled")
+
+        sketches = _by_name(table, _java_read_sketches(spark_con, READ_TABLE, snapshot_id))
+        assert {name: (ndv, int(java_estimate)) for name, (ndv, java_estimate, _, _) in sketches.items()} == {
+            name: (str(ndv), ndv) for name, ndv in registered.items()
+        }
+        assert {name: (retained, estimates) for name, (_, _, retained, estimates) in sketches.items()} == {
+            "id": (4096, True),
+            "category": (100, False),
+            "single": (1, False),
+            "nothing": (0, False),
+        }
+    finally:
+        if rest_catalog.table_exists(READ_TABLE):
+            rest_catalog.drop_table(READ_TABLE)
