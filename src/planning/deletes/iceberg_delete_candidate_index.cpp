@@ -1,3 +1,4 @@
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
 #include "common/iceberg_location.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 
@@ -214,6 +215,42 @@ IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t da
 		}
 	}
 	return result;
+}
+
+namespace {
+class CachedDeleteIndex : public ObjectCacheEntry {
+public:
+	CachedDeleteIndex(ClientContext &context, const shared_ptr<const vector<IcebergManifestEntry>> &entries,
+	                  const IcebergPartitionSpec &spec, idx_t key_size)
+	    : index(make_shared_ptr<IcebergDeleteCandidateIndex>(context, entries, spec)),
+	      memory(sizeof(*this) + 2 * key_size + EstimateManifestEntries(*entries) + index->EstimatedIndexMemory()) {
+	}
+	string GetObjectType() override {
+		return "iceberg_delete_candidate_index";
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return memory;
+	}
+	shared_ptr<const IcebergDeleteCandidateIndex> index;
+	idx_t memory;
+};
+} // namespace
+
+shared_ptr<const IcebergDeleteCandidateIndex>
+IcebergDeleteCandidateIndex::GetCached(ClientContext &context,
+                                       const shared_ptr<const vector<IcebergManifestEntry>> &entries,
+                                       const IcebergPartitionSpec &spec, idx_t &builds) {
+	// The index pins its entries. Their address cannot be recycled while the cache holds this key.
+	// The scope, decoding schema and file identity were validated before sharing the Avro payload.
+	auto key = StringUtil::Format("iceberg_delete_candidate_index:%llu:%d:", reinterpret_cast<uintptr_t>(entries.get()),
+	                              spec.spec_id) +
+	           spec.FieldsToJSONString();
+	auto cached = ObjectCache::GetObjectCache(context).GetOrCreateObject(key, [&]() {
+		auto result = make_shared_ptr<CachedDeleteIndex>(context, entries, spec, key.size());
+		builds++;
+		return result;
+	});
+	return shared_ptr_cast<ObjectCacheEntry, CachedDeleteIndex>(cached)->index;
 }
 
 } // namespace duckdb

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/iceberg_constants.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
 
@@ -9,10 +10,8 @@
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "core/metadata/sort/iceberg_sort_order.hpp"
-#include "iceberg_options.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "rest_catalog/objects/snapshot_references.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 namespace duckdb {
 
@@ -82,6 +81,8 @@ public:
 	optional_ptr<const IcebergTableSchema> FindSchemaWithFieldId(int32_t field_id) const;
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
+	//! Use the selected schema's type when present, otherwise the widest historical
+	//! source type so dropped columns' partition values are not narrowed after promotion.
 	optional_ptr<const LogicalType> GetPartitionSourceType(ClientContext &context, int32_t field_id,
 	                                                       const IcebergTableSchema &schema) const;
 	//! Visit schemas in ascending schema-id order.
@@ -122,7 +123,6 @@ public:
 	optional_ptr<const IcebergSnapshot> GetSnapshotById(int64_t snapshot_id) const;
 	optional_ptr<const IcebergSnapshot> GetSnapshotByTimestampMS(timestamp_ms_t timestamp) const;
 
-	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;

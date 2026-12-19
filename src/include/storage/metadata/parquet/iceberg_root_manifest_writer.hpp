@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/function/copy_function.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/iceberg_file_identity.hpp"

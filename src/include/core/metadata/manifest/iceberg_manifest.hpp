@@ -4,16 +4,11 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/function/copy_function.hpp"
-#include "duckdb/execution/execution_context.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
-#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 
 #include "core/metadata/partition/iceberg_partition.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 namespace duckdb {
 
@@ -70,8 +65,6 @@ public:
 	static map<idx_t, LogicalType> GetFieldIdToTypeMapping(ClientContext &context, int32_t schema_id,
 	                                                       const IcebergTableMetadata &metadata,
 	                                                       const IcebergPartitionSpec &spec);
-	static LogicalType PartitionStructType(const map<idx_t, LogicalType> &partition_field_id_to_type);
-	static LogicalType GetType(const IcebergTableMetadata &metadata, const LogicalType &partition_type);
 	// Get extended partition info. A data_file struct stores partition info as
 	// struct {partition_name: val} (with partition field id for the struct key.
 	// extended partition info returns extra information about these partitions

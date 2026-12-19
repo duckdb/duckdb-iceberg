@@ -1,5 +1,8 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/enums/join_type.hpp"
@@ -77,7 +80,7 @@ static vector<string> IcebergManifestNames() {
 }
 
 struct IcebergMetaDataBindData : public TableFunctionData {
-	unique_ptr<IcebergManifestList> iceberg_table;
+	unique_ptr<IcebergLoadedManifestList> iceberg_table;
 };
 
 struct IcebergMetaDataGlobalTableFunctionState : public GlobalTableFunctionState {
@@ -116,8 +119,8 @@ static unique_ptr<FunctionData> IcebergMetaDataBind(ClientContext &context, Tabl
 
 	if (snapshot_to_scan.snapshot) {
 		ret->iceberg_table =
-		    IcebergManifestList::Load(resolved_metadata.table_location, *resolved_metadata.metadata, snapshot_to_scan,
-		                              context, options, resolved_metadata.file_secret);
+		    IcebergManifestListScan::Load(resolved_metadata.table_location, *resolved_metadata.metadata,
+		                                  snapshot_to_scan, context, options, resolved_metadata.file_secret);
 	}
 
 	auto manifest_types = IcebergManifestTypes();

@@ -49,8 +49,6 @@ public:
 
 private:
 	static LogicalType ParseGeographyType(const string &type_str);
-	//! The write defaults of a STRUCT: `struct_default` is used when the STRUCT is missing, `field_defaults` when a
-	//! supplied STRUCT is missing some of its fields. Internal only, never written to Iceberg metadata.
 
 public:
 	int32_t id;

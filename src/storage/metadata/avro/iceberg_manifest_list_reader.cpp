@@ -1,3 +1,7 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/iceberg_file_utils.hpp"
+#include "common/iceberg_utils.hpp"
 #include "storage/metadata/avro/avro_file_scan.hpp"
 #include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
 #include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
@@ -39,7 +43,7 @@ static optional<idx_t> ReadOptionalCount(const char *name, const typename Vector
 	return NumericCast<idx_t>(value);
 }
 
-static void ReadChunk(DataChunk &chunk, idx_t table_format_version, vector<IcebergManifestListEntry> &result) {
+static void ReadChunk(DataChunk &chunk, idx_t table_format_version, IcebergManifestList &result) {
 	auto count = chunk.size();
 
 	//! Setup logic
@@ -191,22 +195,54 @@ static void ReadChunk(DataChunk &chunk, idx_t table_format_version, vector<Icebe
 			auto &bytes = key.GetValueUnsafe();
 			file.key_metadata = Value::BLOB(const_data_ptr_cast(bytes.GetData()), bytes.GetSize());
 		}
-		result.emplace_back(std::move(file));
+		result.files.emplace_back(std::move(file));
 	}
 }
 
-void ReadManifestList(const IcebergSnapshotScanInfo &snapshot_info, const IcebergTableMetadata &metadata,
-                      ClientContext &context, const string &path, vector<IcebergManifestListEntry> &result,
-                      IcebergFileSecret file_secret) {
+IcebergManifestList ReadManifestList(const IcebergSnapshotScanInfo &snapshot_info, const IcebergTableMetadata &metadata,
+                                     ClientContext &context, const string &path, IcebergFileSecret file_secret) {
 	auto info = make_shared_ptr<IcebergAvroScanInfo>(AvroScanInfoType::MANIFEST_LIST, metadata, snapshot_info);
 	info->file_secret = std::move(file_secret);
 	AvroFileScan scan(context, path, std::move(info));
 	AvroFileReader reader(scan);
+	IcebergManifestList result;
 	while (auto chunk = reader.Read()) {
 		ReadChunk(*chunk, metadata.iceberg_version, result);
 	}
+	return result;
 }
 
 } // namespace manifest_list
+
+void manifest_list::LoadManifestFiles(const IcebergSnapshotScanInfo &snapshot_info,
+                                      const IcebergTableMetadata &metadata, ClientContext &context,
+                                      vector<IcebergManifestListEntry> &result, IcebergFileSecret file_secret,
+                                      optional_ptr<const string> moved_table_location) {
+	auto &snapshot = *snapshot_info.snapshot;
+	if (snapshot.root_manifest) {
+		throw NotImplementedException("Avro manifest-list inspection is not supported for a Parquet root manifest");
+	}
+	if (!snapshot.manifests.empty()) {
+		result.reserve(result.size() + snapshot.manifests.size());
+		for (auto &manifest_path : snapshot.manifests) {
+			IcebergManifest manifest_file(metadata.default_spec_id, IcebergManifestContentType::DATA, 0);
+			manifest_file.min_sequence_number = 0;
+			result.emplace_back(IcebergManifestFile(manifest_path, 0, snapshot.snapshot_id, std::move(manifest_file)));
+		}
+		return;
+	}
+	if (snapshot.manifest_list.empty()) {
+		throw InvalidConfigurationException("Snapshot must contain either 'manifest-list' or 'manifests'");
+	}
+
+	auto path = moved_table_location ? IcebergFileUtils::GetFullPath(*moved_table_location, snapshot.manifest_list,
+	                                                                 FileSystem::GetFileSystem(context))
+	                                 : snapshot.manifest_list;
+	auto list = manifest_list::ReadManifestList(snapshot_info, metadata, context, path, std::move(file_secret));
+	result.reserve(result.size() + list.files.size());
+	for (auto &file : list.files) {
+		result.emplace_back(std::move(file));
+	}
+}
 
 } // namespace duckdb

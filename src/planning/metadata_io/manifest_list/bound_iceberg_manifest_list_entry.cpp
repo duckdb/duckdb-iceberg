@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/operator/add.hpp"

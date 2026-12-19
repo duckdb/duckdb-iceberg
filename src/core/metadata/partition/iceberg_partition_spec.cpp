@@ -1,5 +1,4 @@
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/string_util.hpp"

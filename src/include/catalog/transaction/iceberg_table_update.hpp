@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "catalog/iceberg_catalog_types.hpp"

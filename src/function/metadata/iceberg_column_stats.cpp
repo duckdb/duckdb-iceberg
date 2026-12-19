@@ -1,6 +1,10 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -17,7 +21,7 @@
 namespace duckdb {
 
 struct IcebergColumnStatsBindData : public TableFunctionData {
-	unique_ptr<IcebergManifestList> iceberg_table;
+	unique_ptr<IcebergLoadedManifestList> iceberg_table;
 	IcebergSnapshotScanInfo snapshot_to_scan;
 	shared_ptr<const IcebergTableMetadata> metadata;
 	optional_ptr<const IcebergTableSchema> schema;
@@ -72,8 +76,8 @@ static unique_ptr<FunctionData> IcebergColumnStatsBind(ClientContext &context, T
 
 	if (ret->snapshot_to_scan.snapshot) {
 		ret->iceberg_table =
-		    IcebergManifestList::Load(resolved_metadata.table_location, *ret->metadata, ret->snapshot_to_scan, context,
-		                              options, resolved_metadata.file_secret);
+		    IcebergManifestListScan::Load(resolved_metadata.table_location, *ret->metadata, ret->snapshot_to_scan,
+		                                  context, options, resolved_metadata.file_secret);
 		ret->schema = ret->metadata->GetSchemaFromId(ret->snapshot_to_scan.schema_id);
 
 		ret->source_to_column_id = ret->schema->GetSourceIdMap();

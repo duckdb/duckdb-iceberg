@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "catalog/transaction/iceberg_manifest_merge.hpp"
 
 #include "duckdb/common/types/uuid.hpp"

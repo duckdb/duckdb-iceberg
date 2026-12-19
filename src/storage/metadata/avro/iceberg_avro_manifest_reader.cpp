@@ -1,3 +1,7 @@
+#include "duckdb/common/types/data_chunk.hpp"
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 
 #include "common/iceberg_value.hpp"

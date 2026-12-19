@@ -1,7 +1,12 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/statistics/iceberg_bounds.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "common/iceberg_location.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/common/string.hpp"
 
 #include "function/iceberg_functions.hpp"
@@ -106,12 +111,12 @@ static void ReadAvroDescriptors(ClientContext &context, const IcebergResolvedMet
 	vector<IcebergManifestListEntry> manifests;
 	if (!snapshot.snapshot->manifests.empty()) {
 		// V1 inline paths have no descriptors. The manifest header supplies the partition spec.
-		manifests = IcebergManifestList::Load(table.table_location, *table.metadata, snapshot, context, options,
-		                                      table.file_secret)
+		manifests = IcebergManifestListScan::Load(table.table_location, *table.metadata, snapshot, context, options,
+		                                          table.file_secret)
 		                ->TakeManifestListEntries();
 	} else {
-		IcebergManifestList::LoadManifestFiles(snapshot, *table.metadata, context, manifests, table.file_secret,
-		                                       options.allow_moved_paths ? &table.table_location : nullptr);
+		manifest_list::LoadManifestFiles(snapshot, *table.metadata, context, manifests, table.file_secret,
+		                                 options.allow_moved_paths ? &table.table_location : nullptr);
 	}
 	auto &schema = table.metadata->GetSchemaFromId(snapshot.schema_id);
 	for (auto &entry : manifests) {

@@ -9,7 +9,7 @@
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "storage/statistics/iceberg_bounds.hpp"
-#include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "common/iceberg_utils.hpp"
 #include "function/ducklake/ducklake_column_stats.hpp"
 #include "function/ducklake/ducklake_column.hpp"
@@ -157,7 +157,7 @@ public:
 			last_schema = current_schema;
 
 			auto iceberg_manifest_list =
-			    IcebergManifestList::Load(metadata.location, metadata, snapshot_info, context, options);
+			    IcebergManifestListScan::Load(metadata.location, metadata, snapshot_info, context, options);
 
 			vector<DuckLakeDataFile> new_data_files;
 			vector<string> deleted_data_files;

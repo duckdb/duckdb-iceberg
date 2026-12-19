@@ -1,3 +1,6 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
 #include "common/iceberg_utils.hpp"

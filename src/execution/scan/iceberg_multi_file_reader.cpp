@@ -1,3 +1,4 @@
+#include "iceberg_options.hpp"
 #include "execution/scan/iceberg_scan_schema.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 

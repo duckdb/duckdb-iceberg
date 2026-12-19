@@ -13,12 +13,8 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/api/catalog_api.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
-#include "catalog/rest/api/api_utils.hpp"
-#include "rest_catalog/objects/catalog_config.hpp"
 
 namespace duckdb {
 

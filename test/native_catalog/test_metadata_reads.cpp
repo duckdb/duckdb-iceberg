@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "catch.hpp"

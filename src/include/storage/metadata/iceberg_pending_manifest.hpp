@@ -18,11 +18,6 @@ public:
 		return entries;
 	}
 
-	//! Adapt to the scanner's manifest representation without allocating a file path.
-	//! Sequence numbers order deletes within the scan. Row IDs are assigned only at commit.
-	IcebergManifestListEntry CreateScanEntry(ClientContext &context, const IcebergTableMetadata &table_metadata,
-	                                         sequence_number_t sequence_number) const;
-
 private:
 	IcebergManifestMetadata metadata;
 	vector<IcebergManifestEntry> entries;

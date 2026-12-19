@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
@@ -53,6 +54,7 @@ public:
 	annotated_mutex &lock;
 
 private:
+	void AddCommittedManifest(IcebergManifestListEntry entry) DUCKDB_REQUIRES(lock);
 	void LoadRootManifest(const IcebergRootManifestRef &root) DUCKDB_REQUIRES(lock);
 	void ScheduleDataManifests(const vector<bool> &to_read) DUCKDB_REQUIRES(lock);
 	void ScheduleLeafManifests(TaskExecutor &executor, vector<idx_t> selected) DUCKDB_REQUIRES(lock);

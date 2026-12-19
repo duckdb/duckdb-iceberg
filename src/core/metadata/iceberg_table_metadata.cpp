@@ -1,18 +1,9 @@
-#include "storage/metadata/iceberg_schema_json.hpp"
-#include "common/iceberg_location.hpp"
-#include "storage/iceberg_file_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
-#include "common/iceberg_utils.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
-#include "rest_catalog/objects/list.hpp"
-#include "catalog/rest/api/iceberg_create_table_request.hpp"
-#include "iceberg_options.hpp"
 
 namespace duckdb {
 
@@ -283,8 +274,6 @@ int32_t IcebergTableMetadata::GetLastPartitionFieldId() const {
 	}
 	return static_cast<int32_t>(last_partition_field_id.GetIndex());
 }
-
-//! ----------- Parse the Metadata JSON -----------
 
 IcebergTableMetadata::IcebergTableMetadata(IcebergTableMetadataSchemas schemas) : schemas(std::move(schemas)) {
 }

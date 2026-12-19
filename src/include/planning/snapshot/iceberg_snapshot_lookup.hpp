@@ -1,6 +1,6 @@
 #pragma once
 
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
@@ -65,7 +65,6 @@ private:
 };
 
 struct IcebergTableMetadata;
-struct IcebergSnapshotScanInfo;
 IcebergSnapshotScanInfo ResolveIcebergSnapshot(const IcebergTableMetadata &metadata,
                                                const IcebergSnapshotLookup &lookup);
 

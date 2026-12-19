@@ -1,3 +1,5 @@
+#include "duckdb/function/copy_function.hpp"
+#include "storage/metadata/mumbling_bitmap.hpp"
 #include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/iceberg_parquet_manifest_writer.hpp"
 

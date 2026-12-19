@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/iceberg_constants.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/named_parameter_map.hpp"
@@ -13,14 +14,6 @@ static constexpr const char *ENABLE_MANIFEST_CACHE_CONFIG_VARIABLE = "iceberg_en
 // The Iceberg format version used when creating a new table without an explicit
 // 'format-version' property.
 static constexpr const char *DEFAULT_FORMAT_VERSION_CONFIG_VARIABLE = "iceberg_default_format_version";
-static constexpr uint64_t DEFAULT_ICEBERG_FORMAT_VERSION = 2;
-static constexpr int32_t MAX_ICEBERG_READ_VERSION = 4;
-static constexpr int32_t MAX_ICEBERG_WRITE_VERSION = 3;
-static constexpr int32_t MAX_ICEBERG_APPEND_VERSION = 4;
-static constexpr int32_t MAX_ICEBERG_DELETE_VERSION = 4;
-static constexpr int32_t MAX_ICEBERG_UPDATE_VERSION = 4;
-static constexpr int32_t MAX_ICEBERG_MERGE_VERSION = 4;
-
 static constexpr const char *ROOT_MANIFEST_MAX_INLINED_DATA_FILES = "iceberg_root_manifest_max_inlined_data_files";
 static constexpr uint64_t DEFAULT_ROOT_MANIFEST_MAX_INLINED_DATA_FILES = 1000;
 

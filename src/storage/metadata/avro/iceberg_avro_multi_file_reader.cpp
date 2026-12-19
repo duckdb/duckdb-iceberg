@@ -1,3 +1,4 @@
+#include "storage/metadata/avro/iceberg_avro_manifest_schema.hpp"
 #include "storage/metadata/avro/iceberg_avro_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -28,7 +29,7 @@ unique_ptr<MultiFileReader> IcebergAvroMultiFileReader::CreateInstance(const Bou
 namespace manifest_list {
 
 static MultiFileColumnDefinition CreateManifestFilePartitionsColumn() {
-	MultiFileColumnDefinition partitions("partitions", IcebergManifestList::FieldSummaryType());
+	MultiFileColumnDefinition partitions("partitions", IcebergAvroManifestSchema::FieldSummaryType());
 	partitions.identifier = Value::INTEGER(PARTITIONS);
 	partitions.default_expression = ConstantExpression::FromValue(Value(partitions.type));
 
@@ -210,10 +211,10 @@ BuildManifestSchema(const IcebergTableMetadata &metadata, const map<idx_t, Logic
 
 	//! Map all the referenced partition spec ids to the partition fields that *could* be referenced,
 	//! any missing fields will be NULL
-	auto partition_type = IcebergDataFile::PartitionStructType(partition_field_id_to_type);
+	auto partition_type = IcebergAvroManifestSchema::PartitionStructType(partition_field_id_to_type);
 
 	// data_file
-	MultiFileColumnDefinition data_file("data_file", IcebergDataFile::GetType(metadata, partition_type));
+	MultiFileColumnDefinition data_file("data_file", IcebergAvroManifestSchema::GetType(metadata, partition_type));
 	data_file.identifier = Value::INTEGER(DATA_FILE);
 
 	// Add children with their field IDs

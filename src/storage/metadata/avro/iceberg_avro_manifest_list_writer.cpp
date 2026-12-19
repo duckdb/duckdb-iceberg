@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_schema.hpp"
 #include "storage/metadata/avro/iceberg_avro_manifest_writer.hpp"
 
 #include "storage/metadata/avro/iceberg_avro_codec.hpp"
@@ -186,7 +188,7 @@ static Value FieldSummaryFieldIds() {
 
 } // namespace
 
-void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManifestList &manifest_list,
+void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergLoadedManifestList &manifest_list,
                  CopyFunction &copy, DatabaseInstance &db, ClientContext &context) {
 	auto &allocator = db.GetBufferManager().GetBufferAllocator();
 
@@ -228,7 +230,7 @@ void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManife
 
 	// partitions: list<508: field_summary> - 507
 	metadata.names.push_back("partitions");
-	metadata.types.push_back(IcebergManifestList::FieldSummaryType());
+	metadata.types.push_back(IcebergAvroManifestSchema::FieldSummaryType());
 	metadata.field_ids.emplace_back("partitions", FieldSummaryFieldIds());
 
 	if (table_metadata.iceberg_version >= 2) {

@@ -1,10 +1,14 @@
 #pragma once
 
+#include "storage/iceberg_file_secret.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 #include <functional>
 
 namespace duckdb {
+class DataChunk;
 
 class IcebergManifestFileScanInfo;
 

@@ -1,3 +1,4 @@
+#include "duckdb/execution/execution_context.hpp"
 #include "storage/metadata/avro/avro_file_scan.hpp"
 
 #include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"

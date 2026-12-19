@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "iceberg_logging.hpp"

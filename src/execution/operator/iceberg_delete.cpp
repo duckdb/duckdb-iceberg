@@ -1,3 +1,4 @@
+#include "duckdb/parallel/thread_context.hpp"
 #include "storage/iceberg_deletion_vector_codec.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"

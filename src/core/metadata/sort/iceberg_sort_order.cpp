@@ -1,5 +1,4 @@
 #include "core/metadata/sort/iceberg_sort_order.hpp"
-#include "catalog/rest/api/catalog_utils.hpp"
 
 namespace duckdb {
 

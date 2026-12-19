@@ -1,5 +1,6 @@
 #pragma once
 
+#include "iceberg_options.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 
 namespace duckdb {
@@ -16,10 +17,10 @@ struct IcebergTableMetadataIO {
 	static rest_api_objects::TableMetadata Parse(const OpenFileInfo &file, FileSystem &fs,
 	                                             const string &metadata_compression_codec,
 	                                             optional_ptr<Context> remote_cache_context = nullptr);
-	static const string GetDataPath(const IcebergTableMetadata &metadata, FileSystem &fs);
-	static const string GetMetadataPath(const IcebergTableMetadata &metadata, FileSystem &fs);
+	static string GetDataPath(const IcebergTableMetadata &metadata, FileSystem &fs);
+	static string GetMetadataPath(const IcebergTableMetadata &metadata, FileSystem &fs);
 	static void WriteMetadata(const IcebergTableMetadata &metadata, ClientContext &context, const string &path);
-	static bool WriteVersionHint(ClientContext &context, const string &path, const string &metadata_json_path);
+	static bool WriteVersionHint(ClientContext &context, const string &path, const string &version_hint);
 };
 
 } // namespace duckdb

@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "maintenance/expire_snapshots_cleanup.hpp"
 
 #include "duckdb/common/helper.hpp"
@@ -8,7 +10,7 @@
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "iceberg_options.hpp"
 
 #include <algorithm>
@@ -27,7 +29,7 @@ IcebergSnapshotScanInfo ScanInfoFor(const IcebergTableMetadata &metadata, const 
 
 void ReadManifestList(ClientContext &context, const IcebergTableMetadata &metadata, const IcebergSnapshot &snapshot,
                       vector<IcebergManifestListEntry> &result) {
-	IcebergManifestList::LoadManifestFiles(ScanInfoFor(metadata, snapshot), metadata, context, result);
+	manifest_list::LoadManifestFiles(ScanInfoFor(metadata, snapshot), metadata, context, result);
 }
 
 //! The file paths of the manifest's live entries (ADDED and EXISTING). DELETED entries are tombstones of

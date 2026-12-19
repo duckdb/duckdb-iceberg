@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/function/copy_function.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 namespace duckdb {
@@ -21,7 +23,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 
 namespace manifest_list {
 
-void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManifestList &manifest_list,
+void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergLoadedManifestList &manifest_list,
                  CopyFunction &copy_function, DatabaseInstance &db, ClientContext &context);
 
 } // namespace manifest_list

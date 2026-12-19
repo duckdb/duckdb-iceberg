@@ -1,5 +1,7 @@
 #pragma once
 
+#include "storage/iceberg_file_secret.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "planning/snapshot/iceberg_scan_info.hpp"
 #include "iceberg_options.hpp"
 

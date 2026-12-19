@@ -1,3 +1,4 @@
+#include "iceberg_options.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "execution/scan/iceberg_multi_file_list.hpp"

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/function/copy_function.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_pending_manifest.hpp"
 #include "storage/metadata/parquet/iceberg_root_manifest_writer.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
@@ -51,7 +53,7 @@ private:
 	//! Register paths before writing; the caller decides cleanup based on the publication outcome.
 	vector<string> &created_metadata_files;
 	IcebergSnapshot snapshot;
-	IcebergManifestList manifest_list;
+	IcebergLoadedManifestList manifest_list;
 	optional_ptr<const IcebergSnapshot> parent_snapshot;
 	vector<IcebergTrackedDataFile> direct_files;
 	IcebergRowIdAllocator &row_ids;

@@ -1,3 +1,5 @@
+#include "duckdb/function/copy_function.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "common/iceberg_location.hpp"
 #include "storage/metadata/iceberg_snapshot_writer.hpp"

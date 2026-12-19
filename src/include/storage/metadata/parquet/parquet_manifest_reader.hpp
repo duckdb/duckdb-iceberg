@@ -1,10 +1,12 @@
 #pragma once
 
+#include "storage/iceberg_file_secret.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 
 namespace duckdb {
+class DataChunk;
 
 struct ParquetManifestScan;
 struct IcebergFileSecret;

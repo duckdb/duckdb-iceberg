@@ -3,6 +3,8 @@ add_subdirectory(parquet)
 
 add_library(
   iceberg_storage_metadata OBJECT
+  iceberg_loaded_manifest.cpp
+  iceberg_manifest_cache_utils.cpp
   iceberg_puffin_io.cpp
   iceberg_row_id_allocator.cpp
   iceberg_schema_json.cpp

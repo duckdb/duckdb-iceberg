@@ -1,3 +1,5 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/scan_plan/iceberg_resolved_data_file.hpp"
 

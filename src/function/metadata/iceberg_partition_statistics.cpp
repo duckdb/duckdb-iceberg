@@ -1,3 +1,4 @@
+#include "duckdb/parallel/thread_context.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog.hpp"

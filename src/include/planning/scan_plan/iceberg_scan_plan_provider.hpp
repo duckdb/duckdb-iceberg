@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "planning/deletes/iceberg_delete_planner.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"

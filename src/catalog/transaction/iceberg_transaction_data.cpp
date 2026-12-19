@@ -1,3 +1,6 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
 
 #include "catalog/transaction/iceberg_transaction.hpp"
@@ -63,7 +66,7 @@ static optional<int64_t> LoadExistingManifestList(ClientContext &context, const 
 	if (manifest_list) {
 		existing_manifest_list = *manifest_list;
 	} else {
-		IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, existing_manifest_list);
+		manifest_list::LoadManifestFiles(snapshot_info, metadata, context, existing_manifest_list);
 	}
 	for (auto &manifest_list_entry : existing_manifest_list) {
 		LoadMissingManifestCounts(context, metadata, snapshot_info, manifest_list_entry);

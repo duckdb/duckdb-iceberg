@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "planning/scan_plan/iceberg_scan_planner.hpp"
 

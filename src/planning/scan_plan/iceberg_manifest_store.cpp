@@ -1,3 +1,6 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "common/iceberg_location.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
@@ -73,6 +76,15 @@ IcebergManifestStore::IcebergManifestStore(annotated_mutex &lock_p, IcebergScanP
     : lock(lock_p), context(std::move(context_p)) {
 }
 
+void IcebergManifestStore::AddCommittedManifest(IcebergManifestListEntry entry) {
+	if (entry.GetFile().content == IcebergManifestContentType::DATA) {
+		committed_data_manifests.push_back(std::move(entry));
+	} else {
+		D_ASSERT(entry.GetFile().content == IcebergManifestContentType::DELETE);
+		committed_delete_manifests.push_back(std::move(entry));
+	}
+}
+
 void IcebergManifestStore::LoadManifestList() {
 	if (manifest_list_loaded) {
 		return;
@@ -87,30 +99,24 @@ void IcebergManifestStore::LoadManifestList() {
 		auto &metadata = context.metadata;
 		auto &fs = context.fs;
 
-		vector<IcebergManifestListEntry> manifest_list_entries;
 		if (context.transaction_data && context.transaction_data->HasPendingSnapshots()) {
-			manifest_list_entries = context.transaction_data->GetExistingManifestList();
-		} else {
-			if (!snapshot.manifests.empty()) {
-				IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context.context, manifest_list_entries,
-				                                       context.file_secret);
-			} else {
-				auto manifest_list_full_path =
-				    context.options.allow_moved_paths
-				        ? IcebergFileUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
-				        : snapshot.manifest_list;
-				manifest_list::ReadManifestList(snapshot_info, metadata, context.context, manifest_list_full_path,
-				                                manifest_list_entries, context.file_secret);
+			for (const auto &entry : context.transaction_data->GetExistingManifestList()) {
+				AddCommittedManifest(entry);
 			}
-		}
-
-		for (auto &manifest_list_entry : manifest_list_entries) {
-			auto content = manifest_list_entry.GetFile().content;
-			if (content == IcebergManifestContentType::DATA) {
-				committed_data_manifests.push_back(std::move(manifest_list_entry));
-			} else {
-				D_ASSERT(content == IcebergManifestContentType::DELETE);
-				committed_delete_manifests.push_back(std::move(manifest_list_entry));
+		} else if (!snapshot.manifests.empty()) {
+			vector<IcebergManifestListEntry> entries;
+			manifest_list::LoadManifestFiles(snapshot_info, metadata, context.context, entries, context.file_secret);
+			for (auto &entry : entries) {
+				AddCommittedManifest(std::move(entry));
+			}
+		} else {
+			auto path = context.options.allow_moved_paths
+			                ? IcebergFileUtils::GetFullPath(iceberg_path, snapshot.manifest_list, fs)
+			                : snapshot.manifest_list;
+			auto list =
+			    manifest_list::ReadManifestList(snapshot_info, metadata, context.context, path, context.file_secret);
+			for (auto &file : list.files) {
+				AddCommittedManifest(std::move(file));
 			}
 		}
 	}
@@ -190,8 +196,9 @@ void IcebergManifestStore::LoadManifestList() {
 				}
 				continue;
 			}
-			auto manifest_list_entry =
-			    pending.manifest.CreateScanEntry(context.context, context.metadata, pending.GetScanSequenceNumber());
+			auto manifest_list_entry = IcebergManifestListEntry::CreateForScan(
+			    context.context, pending.GetScanSequenceNumber(), context.metadata, pending.manifest.GetMetadata(),
+			    pending.manifest.GetEntries());
 			switch (metadata.content) {
 			case IcebergManifestContentType::DATA:
 				transaction_data_manifests.push_back(std::move(manifest_list_entry));
@@ -414,12 +421,13 @@ void IcebergManifestStore::ReadDeleteManifests(const vector<idx_t> &manifest_ind
 			vector<shared_ptr<const IcebergDeleteCandidateIndex>> indexes;
 			idx_t index_builds = 0;
 			for (auto &manifest : new_load->manifests) {
-				if (manifest.parsed_manifest && manifest.parsed_manifest->DeleteIndex()) {
-					indexes.push_back(manifest.parsed_manifest->DeleteIndex());
+				auto spec_id = manifest.GetRootReference() ? manifest.manifest_metadata->partition_spec_id
+				                                           : manifest.GetManifest().partition_spec_id;
+				auto &spec = context.metadata.partition_specs.at(spec_id);
+				if (manifest.parsed_manifest) {
+					indexes.push_back(IcebergDeleteCandidateIndex::GetCached(
+					    context.context, manifest.parsed_manifest->SharedEntries(), spec, index_builds));
 				} else {
-					auto spec_id = manifest.GetRootReference() ? manifest.manifest_metadata->partition_spec_id
-					                                           : manifest.GetManifest().partition_spec_id;
-					auto &spec = context.metadata.partition_specs.at(spec_id);
 					indexes.push_back(make_shared_ptr<IcebergDeleteCandidateIndex>(
 					    context.context, manifest.TakeManifestEntries(), spec));
 					index_builds++;

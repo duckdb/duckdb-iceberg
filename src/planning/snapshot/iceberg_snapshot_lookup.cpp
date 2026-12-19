@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_options.hpp"
 
@@ -61,10 +62,6 @@ IcebergSnapshotScanInfo ResolveIcebergSnapshot(const IcebergTableMetadata &metad
 	default:
 		throw InternalException("SnapshotSource type not implemented");
 	}
-}
-
-bool IcebergSnapshotScanInfo::HasRootManifest() const {
-	return snapshot && snapshot->root_manifest.has_value();
 }
 
 } // namespace duckdb

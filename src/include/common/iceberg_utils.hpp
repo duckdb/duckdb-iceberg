@@ -8,15 +8,8 @@
 
 #pragma once
 
-#include "duckdb/common/printer.hpp"
-#include "duckdb/common/file_system.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
-#include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/planner/expression.hpp"
-
-#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "core/metadata/iceberg_table_metadata.hpp"
-#include "storage/iceberg_file_secret.hpp"
 
 namespace duckdb {
 

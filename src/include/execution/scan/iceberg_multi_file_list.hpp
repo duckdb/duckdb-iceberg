@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "iceberg_options.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/table_filter.hpp"

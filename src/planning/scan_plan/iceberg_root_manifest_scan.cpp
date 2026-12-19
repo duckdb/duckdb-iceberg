@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "common/iceberg_location.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 

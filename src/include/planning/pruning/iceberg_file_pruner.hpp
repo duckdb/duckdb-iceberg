@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"

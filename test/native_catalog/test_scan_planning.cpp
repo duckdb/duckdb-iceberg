@@ -1,7 +1,10 @@
 #define CATCH_CONFIG_RUNNER
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/statistics/iceberg_bounds.hpp"
-#include "planning/pruning/iceberg_table_filter.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "storage/iceberg_deletion_vector_codec.hpp"
+#include "planning/pruning/iceberg_table_filter.hpp"
 #include "duckdb/main/context.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
@@ -1889,7 +1892,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	auto &context = *test.connection.context;
 	auto &fs = FileSystem::GetFileSystem(context);
 	vector<IcebergManifestListEntry> descriptors;
-	IcebergManifestList::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
+	manifest_list::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
 	REQUIRE(descriptors.size() == 2);
 	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
 	// Orphan cleanup projects just the paths. It reports the reads and leaves both decoded manifests cold.
@@ -2101,6 +2104,8 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	DuckDB database(nullptr);
 	shared_ptr<IcebergParsedManifest> payload;
 	IcebergDeleteManifestRef carried;
+	shared_ptr<const IcebergDeleteCandidateIndex> retained_index;
+	idx_t builds = 0;
 	auto spec = PartitionSpec();
 	auto data = DeleteEntry(0, Value(string(100, 'x'))).data_file;
 	{
@@ -2112,9 +2117,11 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 		    IcebergManifestMetadata(0, 17, 2, IcebergManifestContentType::DELETE),
 		    {DeleteEntry(0, Value(string(100, 'x'))), DeleteEntry(1, Value()),
 		     DeleteEntry(2, Value(string(100, 'x')))});
-		payload = make_shared_ptr<IcebergParsedManifest>(*creator.context, manifest, metadata, 32);
+		payload = make_shared_ptr<IcebergParsedManifest>(manifest, metadata, 32);
 		carried.target = payload->DeleteManifest();
-		REQUIRE(carried.target->delete_index.get() == payload->DeleteIndex().get());
+		retained_index =
+		    IcebergDeleteCandidateIndex::GetCached(*creator.context, carried.target->entries, spec, builds);
+		REQUIRE(builds == 1);
 		REQUIRE(carried.target->entries.get() == &manifest.GetManifestEntries());
 		auto &cache = ObjectCache::GetObjectCache(*creator.context);
 		cache.PutWithTypePrefix<IcebergParsedManifest>("lifetime", payload);
@@ -2122,10 +2129,14 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	Connection reader(database);
 	auto &cache = ObjectCache::GetObjectCache(*reader.context);
 	REQUIRE(cache.GetWithTypePrefix<IcebergParsedManifest>("lifetime").get() == payload.get());
-	REQUIRE(Candidates(*payload->DeleteIndex(), data, 17) == vector<idx_t> {0, 2});
+	REQUIRE(IcebergDeleteCandidateIndex::GetCached(*reader.context, carried.target->entries, spec, builds).get() ==
+	        retained_index.get());
+	REQUIRE(builds == 1);
+	REQUIRE(Candidates(*retained_index, data, 17) == vector<idx_t> {0, 2});
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>("lifetime");
 	payload.reset();
-	const auto &index = *carried.target->delete_index;
+	cache.EvictToReduceMemory(cache.GetCurrentMemory());
+	const auto &index = *retained_index;
 	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {0, 2});
 	REQUIRE(&index.Entries() == carried.target->entries.get());
 }

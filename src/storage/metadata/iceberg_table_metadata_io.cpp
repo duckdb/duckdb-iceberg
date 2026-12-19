@@ -1,3 +1,5 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "storage/iceberg_file_utils.hpp"
 #include "common/iceberg_location.hpp"
@@ -188,7 +190,7 @@ rest_api_objects::TableMetadata IcebergTableMetadataIO::Parse(const OpenFileInfo
 	return rest_api_objects::TableMetadata::FromJSON(doc->GetRoot());
 }
 
-const string IcebergTableMetadataIO::GetDataPath(const IcebergTableMetadata &metadata, FileSystem &fs) {
+string IcebergTableMetadataIO::GetDataPath(const IcebergTableMetadata &metadata, FileSystem &fs) {
 	auto write_path = metadata.table_properties.find("write.data.path");
 	// If write.data.path property is set, use it; otherwise use default location + "/data"
 	if (write_path != metadata.table_properties.end()) {
@@ -199,7 +201,7 @@ const string IcebergTableMetadataIO::GetDataPath(const IcebergTableMetadata &met
 	return fs.JoinPath(metadata.location, "data");
 }
 
-const string IcebergTableMetadataIO::GetMetadataPath(const IcebergTableMetadata &metadata, FileSystem &fs) {
+string IcebergTableMetadataIO::GetMetadataPath(const IcebergTableMetadata &metadata, FileSystem &fs) {
 	// If write.metadata.path property is set, use it; otherwise use default location + "/metadata"
 	auto metadata_path = metadata.table_properties.find("write.metadata.path");
 	// If write.data.path property is set, use it; otherwise use default location + "/metadata"
@@ -250,6 +252,10 @@ bool IcebergTableMetadataIO::WriteVersionHint(ClientContext &context, const stri
 	file->Write((void *)version_hint.c_str(), version_hint.size());
 	file->Close();
 	return true;
+}
+
+bool IcebergSnapshotScanInfo::HasRootManifest() const {
+	return snapshot && snapshot->root_manifest.has_value();
 }
 
 } // namespace duckdb

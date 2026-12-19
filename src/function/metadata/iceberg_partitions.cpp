@@ -1,5 +1,8 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "function/iceberg_functions.hpp"
 #include "function/metadata/iceberg_partition_struct.hpp"
 #include "common/iceberg_utils.hpp"
@@ -83,8 +86,9 @@ struct IcebergPartitionsGlobalState : public GlobalTableFunctionState {
 			return std::move(global_state);
 		}
 		auto &metadata = *bind_data.metadata;
-		auto manifest_list = IcebergManifestList::Load(bind_data.table_location, metadata, bind_data.snapshot_to_scan,
-		                                               context, bind_data.options, bind_data.file_secret);
+		auto manifest_list =
+		    IcebergManifestListScan::Load(bind_data.table_location, metadata, bind_data.snapshot_to_scan, context,
+		                                  bind_data.options, bind_data.file_secret);
 
 		unordered_map<int32_t, idx_t> projected_fields;
 		for (auto &spec : metadata.partition_specs) {

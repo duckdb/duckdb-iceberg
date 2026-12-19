@@ -60,18 +60,6 @@ map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &
 	return partition_field_id_to_type;
 }
 
-LogicalType IcebergDataFile::PartitionStructType(const map<idx_t, LogicalType> &partition_field_id_to_type) {
-	child_list_t<LogicalType> children;
-	if (partition_field_id_to_type.empty()) {
-		return LogicalType::SQLNULL;
-	} else {
-		for (auto &it : partition_field_id_to_type) {
-			children.emplace_back(StringUtil::Format("r%d", it.first), it.second);
-		}
-	}
-	return LogicalType::STRUCT(children);
-}
-
 const vector<IcebergExtendedPartitionInfo>
 IcebergDataFile::GetExtendedPartitionInfo(ClientContext &context, const IcebergTableMetadata &metadata,
                                           const IcebergTableSchema &target_schema,
@@ -167,74 +155,6 @@ int64_t IcebergDataFile::GetContentSizeInBytes() const {
 		return *content_size_in_bytes;
 	}
 	return file_size_in_bytes;
-}
-
-LogicalType IcebergDataFile::GetType(const IcebergTableMetadata &metadata, const LogicalType &partition_type) {
-	auto &iceberg_version = metadata.iceberg_version;
-
-	// lower/upper bounds
-	child_list_t<LogicalType> bounds_fields;
-	bounds_fields.emplace_back("key", LogicalType::INTEGER);
-	bounds_fields.emplace_back("value", LogicalType::BLOB);
-
-	// null_value_counts
-	child_list_t<LogicalType> null_value_counts_fields;
-	null_value_counts_fields.emplace_back("key", LogicalType::INTEGER);
-	null_value_counts_fields.emplace_back("value", LogicalType::BIGINT);
-
-	child_list_t<LogicalType> children;
-
-	// file_path: string
-	children.emplace_back("file_path", LogicalType::VARCHAR);
-	// file_format: string
-	children.emplace_back("file_format", LogicalType::VARCHAR);
-	// partition: struct(...)
-	children.emplace_back("partition", partition_type);
-	// record_count: long
-	children.emplace_back("record_count", LogicalType::BIGINT);
-	// file_size_in_bytes: long
-	children.emplace_back("file_size_in_bytes", LogicalType::BIGINT);
-	// column_sizes: map<int, binary>
-	children.emplace_back("column_sizes", LogicalType::MAP(LogicalType::STRUCT(null_value_counts_fields)));
-	// value_counts: map<int, binary>
-	children.emplace_back("value_counts", LogicalType::MAP(LogicalType::STRUCT(null_value_counts_fields)));
-	// null_value_counts: map<int, binary>
-	children.emplace_back("null_value_counts", LogicalType::MAP(LogicalType::STRUCT(null_value_counts_fields)));
-	// nan_value_counts: map<int, binary>
-	children.emplace_back("nan_value_counts", LogicalType::MAP(LogicalType::STRUCT(null_value_counts_fields)));
-	// lower bounds: map<int, binary>
-	children.emplace_back("lower_bounds", LogicalType::MAP(LogicalType::STRUCT(bounds_fields)));
-	// upper bounds: map<int, binary>
-	children.emplace_back("upper_bounds", LogicalType::MAP(LogicalType::STRUCT(bounds_fields)));
-	// split_offsets: list<long>
-	children.emplace_back("split_offsets", LogicalType::LIST(LogicalType::BIGINT));
-	// equality_ids: list<int>
-	children.emplace_back("equality_ids", LogicalType::LIST(LogicalType::INTEGER));
-	// sort_id: int
-	children.emplace_back("sort_order_id", LogicalType::INTEGER);
-
-	// v2-only suffix
-	if (iceberg_version >= 2) {
-		// content: int
-		children.emplace_back("content", LogicalType::INTEGER);
-		// referenced_data_file: string
-		children.emplace_back("referenced_data_file", LogicalType::VARCHAR);
-	}
-
-	// v3-only suffix
-	if (iceberg_version >= 3) {
-		// first_row_id: long
-		children.emplace_back("first_row_id", LogicalType::BIGINT);
-		// content_offset: long
-		children.emplace_back("content_offset", LogicalType::BIGINT);
-		// content_size_in_bytes: long
-		children.emplace_back("content_size_in_bytes", LogicalType::BIGINT);
-	}
-	if (iceberg_version >= 4) {
-		children.emplace_back("key_metadata", LogicalType::BLOB);
-	}
-
-	return LogicalType::STRUCT(std::move(children));
 }
 
 void IcebergManifestEntry::SetSequenceNumber(optional<sequence_number_t> value) {

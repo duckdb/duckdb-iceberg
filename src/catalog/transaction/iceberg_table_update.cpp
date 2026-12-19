@@ -1,4 +1,7 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "common/iceberg_location.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "catalog/transaction/iceberg_table_update.hpp"
 #include "catalog/transaction/iceberg_manifest_merge.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
@@ -225,7 +228,7 @@ void IcebergCommitState::LoadExistingManifests(DatabaseInstance &db,
 		snapshot_info.snapshot = current_snapshot;
 		snapshot_info.schema_id = metadata.GetCurrentSchemaId();
 
-		IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, manifests);
+		manifest_list::LoadManifestFiles(snapshot_info, metadata, context, manifests);
 	}
 
 	//! In V1 the added/deleted/existing file counts were optional

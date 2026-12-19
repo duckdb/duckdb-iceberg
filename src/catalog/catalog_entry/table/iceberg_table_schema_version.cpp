@@ -1,3 +1,5 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"

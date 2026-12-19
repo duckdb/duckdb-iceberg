@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 

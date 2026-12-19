@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/function/table_function.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/iceberg_file_secret.hpp"
 
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -11,7 +13,7 @@
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "iceberg_options.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 
 namespace duckdb {
 
@@ -27,7 +29,7 @@ public:
 	AvroScanInfoType type;
 	const IcebergTableMetadata &metadata;
 	IcebergFileSecret file_secret;
-	const IcebergSnapshotScanInfo &snapshot_info;
+	const IcebergSnapshotScanInfo snapshot_info;
 
 public:
 	template <class TARGET>

@@ -15,7 +15,6 @@ public:
 	}
 
 public:
-public:
 	unique_ptr<DeleteFilter> ToFilter() const override;
 	void ToSet(set<idx_t> &out) const override;
 

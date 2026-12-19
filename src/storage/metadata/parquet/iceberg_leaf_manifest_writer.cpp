@@ -1,3 +1,6 @@
+#include "duckdb/main/client_context.hpp"
+#include "storage/metadata/mumbling_bitmap.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "common/iceberg_location.hpp"
 #include "storage/metadata/parquet/iceberg_leaf_manifest_writer.hpp"

@@ -1,6 +1,5 @@
 #include "storage/metadata/iceberg_puffin_io.hpp"
 
-#include "catalog/rest/api/catalog_utils.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"

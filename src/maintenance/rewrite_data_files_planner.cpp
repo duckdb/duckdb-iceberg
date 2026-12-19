@@ -1,4 +1,7 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -763,7 +766,7 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 
 	IcebergOptions options;
 	auto manifest_list =
-	    IcebergManifestList::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options);
+	    IcebergManifestListScan::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options);
 
 	const auto &manifest_files = manifest_list->GetManifestFilesConst();
 	if (manifest_files.empty()) {

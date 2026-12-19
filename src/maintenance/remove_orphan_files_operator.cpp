@@ -1,5 +1,7 @@
 #include "common/iceberg_location.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "maintenance/remove_orphan_files_operator.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -33,7 +35,7 @@
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/orphan_scanner.hpp"
 #include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 
 #include <algorithm>
 
@@ -152,8 +154,8 @@ private:
 			}
 			const auto &snapshot = *metadata.GetSnapshotById(entry.snapshot_id);
 			vector<IcebergManifestListEntry> manifest_files;
-			IcebergManifestList::LoadManifestFiles({snapshot, metadata.GetCurrentSchemaId()}, metadata,
-			                                       *decoder.context, manifest_files, file_secret);
+			manifest_list::LoadManifestFiles({snapshot, metadata.GetCurrentSchemaId()}, metadata, *decoder.context,
+			                                 manifest_files, file_secret);
 			auto end = std::remove_if(manifest_files.begin(), manifest_files.end(), already_collected);
 			manifest_files.erase(end, manifest_files.end());
 			if (!manifest_files.empty()) {
