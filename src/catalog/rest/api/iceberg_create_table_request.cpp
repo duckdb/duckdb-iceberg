@@ -15,7 +15,6 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
-#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "common/iceberg_type.hpp"
 #include "common/iceberg_default.hpp"

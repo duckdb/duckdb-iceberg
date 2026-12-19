@@ -3,9 +3,9 @@ add_library(
   iceberg_add_snapshot.cpp
   iceberg_client_commit.cpp
   iceberg_commit_plan.cpp
+  iceberg_commit_state.cpp
   iceberg_manifest_merge.cpp
   iceberg_retry.cpp
-  iceberg_table_update.cpp
   iceberg_transaction.cpp
   iceberg_transaction_data.cpp
   iceberg_transaction_manager.cpp

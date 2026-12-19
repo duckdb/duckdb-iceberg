@@ -3,7 +3,6 @@
 #include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
-#include "catalog/transaction/iceberg_add_snapshot.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"

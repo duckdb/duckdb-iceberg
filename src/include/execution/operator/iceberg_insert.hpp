@@ -18,6 +18,7 @@
 namespace duckdb {
 
 class IcebergCopyToFile;
+class IcebergUpdate;
 
 class IcebergInsert : public PhysicalOperator {
 public:
@@ -34,9 +35,8 @@ public:
 	optional_ptr<TableCatalogEntry> table;
 	//! column_index_map
 	physical_index_vector_t<idx_t> column_index_map;
-	//! When set, this insert is part of an UPDATE: points to the delete operator so Finalize
-	//! can call AddUpdateSnapshot instead of AddSnapshot.
-	optional_ptr<PhysicalOperator> update_delete_op;
+	//! UPDATE collects the physical positions corresponding to these replacement rows.
+	optional_ptr<IcebergUpdate> update;
 	//! Contribute this action's files to the active MERGE's snapshot.
 	bool merge_action = false;
 	//! Set for INSERT OVERWRITE: the written files replace data files of the table
@@ -67,9 +67,6 @@ public:
 
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    IcebergTableSchemaVersion &table);
-	//! Stage the replacement rows together with the materialized deletes and transfer file ownership to the
-	//! transaction.
-	void StageUpdate(ClientContext &context) const;
 
 	//! Resolve the catalog entry this insert is targeting. For INSERT INTO this
 	//! is just `this->table`; for CTAS the table is created lazily by the

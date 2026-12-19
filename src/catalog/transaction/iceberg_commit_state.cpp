@@ -1,13 +1,11 @@
-#include "storage/metadata/iceberg_snapshot_selection.hpp"
-#include "storage/metadata/iceberg_loaded_manifest.hpp"
-#include "common/iceberg_location.hpp"
-#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
-#include "catalog/transaction/iceberg_table_update.hpp"
+#include "catalog/transaction/iceberg_commit_state.hpp"
 #include "catalog/transaction/iceberg_manifest_merge.hpp"
 #include "catalog/transaction/iceberg_transaction_data.hpp"
 #include "catalog/transaction/iceberg_transaction_metadata.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "common/iceberg_location.hpp"
 #include "common/iceberg_utils.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "storage/metadata/iceberg_snapshot_writer.hpp"
 
@@ -37,23 +35,17 @@ static void AssignManifestFirstRowIds(const IcebergTableMetadata &metadata,
 }
 
 static unique_ptr<IcebergTableMetadata> CreateFormatMetadata(const IcebergTable &table_info) {
-	if (table_info.transaction_data) {
-		auto &transaction_data = *table_info.transaction_data;
-		for (auto &update : transaction_data.updates) {
-			if (update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION) {
-				continue;
-			}
-			// Replay local format changes where they occurred, rather than serializing
-			// earlier snapshots with the final version already stored on table_info.
-			auto format_metadata = make_uniq<IcebergTableMetadata>(table_info.GetMetadata().Copy());
-			format_metadata->iceberg_version = transaction_data.initial_format_version;
-			if (format_metadata->iceberg_version < 3) {
-				format_metadata->next_row_id.reset();
-			}
-			return format_metadata;
-		}
+	if (!table_info.transaction_data ||
+	    !table_info.transaction_data->HasUpdate(IcebergTableUpdateType::UPGRADE_FORMAT_VERSION)) {
+		return nullptr;
 	}
-	return nullptr;
+	//! Each format change takes effect at its position in the update list.
+	auto format_metadata = make_uniq<IcebergTableMetadata>(table_info.GetMetadata().Copy());
+	format_metadata->iceberg_version = table_info.transaction_data->initial_format_version;
+	if (format_metadata->iceberg_version < 3) {
+		format_metadata->next_row_id.reset();
+	}
+	return format_metadata;
 }
 
 IcebergCommitState::IcebergCommitState(const IcebergTable &table_info, ClientContext &context,
@@ -243,9 +235,6 @@ void IcebergCommitState::LoadExistingManifests(DatabaseInstance &db,
 	}
 
 	AssignManifestFirstRowIds(metadata, current_snapshot, manifests, row_ids);
-}
-
-IcebergTableUpdate::IcebergTableUpdate(IcebergTableUpdateType type) : type(type) {
 }
 
 } // namespace duckdb

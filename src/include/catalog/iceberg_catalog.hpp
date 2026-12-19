@@ -92,10 +92,6 @@ public:
 	PhysicalOperator &PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op) override;
 	PhysicalOperator &PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
 	                             PhysicalOperator &plan) override;
-	//! Shared delete-planning body both PlanDelete and MERGE build on; only PlanDelete additionally opts the
-	//! standalone DELETE into metadata-only deletes, so MERGE must plan its delete action through here directly.
-	PhysicalOperator &PlanDeleteOperation(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
-	                                      PhysicalOperator &plan);
 	//! Plans a copy-on-write UPDATE itself; any other UPDATE plans its child and continues below
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op) override;
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
@@ -112,7 +108,7 @@ public:
 	//! Allow ATTACH OR REPLACE to actually re-attach when iceberg-specific options change
 	bool HasConflictingAttachOptions(const string &path, const AttachOptions &options) override;
 	void SetAttachOptions(const unordered_map<string, Value> &options);
-	//! Throws if the write mode property doesn't allow merge-on-read delete files, which is all DuckDB-Iceberg writes
+	//! Throws if the write mode property doesn't allow merge-on-read delete files
 	static void VerifyMergeOnRead(const IcebergTableMetadata &metadata, const string &table_name,
 	                              const string &write_mode_property);
 

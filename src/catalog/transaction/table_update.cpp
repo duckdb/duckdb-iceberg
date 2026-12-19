@@ -1,6 +1,7 @@
 #include "catalog/transaction/table_update.hpp"
 #include "duckdb/common/exception.hpp"
 #include "catalog/iceberg_table_set.hpp"
+#include "catalog/transaction/iceberg_commit_state.hpp"
 
 #include <algorithm>
 

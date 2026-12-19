@@ -10,7 +10,7 @@
 #include <random>
 #include <thread>
 
-#include "catalog/transaction/iceberg_add_snapshot.hpp"
+#include "catalog/transaction/iceberg_commit_state.hpp"
 #include "catalog/transaction/iceberg_table_requirement.hpp"
 #include "catalog/transaction/table_update.hpp"
 #include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"

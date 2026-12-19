@@ -6,7 +6,7 @@
 #include "duckdb/common/map.hpp"
 #include "duckdb/logging/logger.hpp"
 
-#include "catalog/transaction/iceberg_table_update.hpp"
+#include "catalog/transaction/iceberg_commit_state.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"

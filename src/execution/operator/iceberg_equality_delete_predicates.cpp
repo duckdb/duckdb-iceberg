@@ -1,19 +1,11 @@
-#include "storage/statistics/iceberg_bounds.hpp"
-#include "storage/metadata/iceberg_table_metadata_io.hpp"
-#include "execution/operator/iceberg_delete.hpp"
+#include "execution/operator/iceberg_delete_state.hpp"
 
-#include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/common/types/uuid.hpp"
-#include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_operator.hpp"
-#include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
-#include "duckdb/parallel/thread_context.hpp"
-#include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -26,7 +18,6 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "common/iceberg_utils.hpp"
-#include "common/iceberg_value.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_options.hpp"
 
@@ -77,7 +68,10 @@ static bool ExpressionIsEqualityDeleteForm(const Expression &expr) {
 	return false;
 }
 
-static bool PlanContainsPhysicalFilter(PhysicalOperator &plan) {
+static bool HasUnsupportedEqualityDeleteInput(PhysicalOperator &plan) {
+	if (plan.children.size() > 1) {
+		return true;
+	}
 	if (plan.type == PhysicalOperatorType::FILTER) {
 		auto &filter = plan.Cast<PhysicalFilter>();
 		//! The DELETE predicate can leave a physical filter behind even when it is a pure equality form
@@ -88,7 +82,7 @@ static bool PlanContainsPhysicalFilter(PhysicalOperator &plan) {
 		}
 	}
 	for (auto &child : plan.children) {
-		if (PlanContainsPhysicalFilter(child.get())) {
+		if (HasUnsupportedEqualityDeleteInput(child.get())) {
 			return true;
 		}
 	}
@@ -250,42 +244,38 @@ static bool TryGetEqualityDeleteValuesFromExpression(const Expression &expr,
 
 } // namespace
 
-bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, IcebergTableSchemaVersion &table,
-                                                   PhysicalOperator &child_plan,
-                                                   vector<IcebergEqualityDeletePredicate> &equality_predicates) {
+vector<IcebergEqualityDeletePredicate>
+IcebergDeleteAction::GetEqualityDeletePredicates(ClientContext &context, IcebergTableSchemaVersion &table,
+                                                 PhysicalOperator &child_plan, PhysicalTableScan &scan) {
 	//! Gated behind an explicit testing-only setting.
 	Value setting_value;
 	if (!context.TryGetCurrentSetting(ENABLE_EQUALITY_DELETES_CONFIG_VARIABLE, setting_value) ||
 	    setting_value.IsNull() || !setting_value.GetValue<bool>()) {
-		return false;
+		return {};
 	}
 
 	//! Equality-delete writing is only supported for v2 & v3, unpartitioned tables.
 	//! v1 has no delete files, and v4 forbids writing new equality deletes.
 	auto &table_metadata = table.table_info.GetMetadata();
 	if (table_metadata.iceberg_version != 2 && table_metadata.iceberg_version != 3) {
-		return false;
+		return {};
 	}
 	if (table_metadata.HasPartitionSpec() && table_metadata.GetLatestPartitionSpec().IsPartitioned()) {
-		return false;
+		return {};
 	}
 
-	//! Any filter means this cannot be an equality delete.
-	if (PlanContainsPhysicalFilter(child_plan)) {
-		return false;
+	//! A join or an unsupported residual filter can narrow the rows beyond the target predicates.
+	if (HasUnsupportedEqualityDeleteInput(child_plan)) {
+		return {};
 	}
 
-	auto table_scan = FindIcebergScan(child_plan);
-	if (!table_scan) {
-		return false;
-	}
-	auto &scan = *table_scan;
 	if (!scan.table_filters || scan.table_filters->HasMultiColumnFilters()) {
-		return false;
+		return {};
 	}
 
 	auto &schema = table_metadata.GetLatestSchema();
 	auto &columns = schema.columns;
+	vector<IcebergEqualityDeletePredicate> equality_predicates;
 	for (auto &filter_entry : scan.table_filters->ColumnFilters()) {
 		auto column_key = filter_entry.GetIndex().GetIndex();
 		auto &table_filter = filter_entry.Filter().Cast<ExpressionFilter>();
@@ -295,39 +285,39 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
 		optional_ptr<const Expression> column_expression;
 		vector<Value> raw_values;
 		if (!TryGetEqualityDeleteValuesFromExpression(expr, column_expression, raw_values)) {
-			return false;
+			return {};
 		}
 		if (!column_expression || raw_values.empty()) {
 			//! e.g. `col IN (NULL)` - nothing to delete via equality; fall back to positional.
-			return false;
+			return {};
 		}
 		vector<Identifier> column_path;
 		if (!TryGetColumnPath(*column_expression, column_path)) {
-			return false;
+			return {};
 		}
 
 		if (column_key >= scan.column_ids.size()) {
-			return false;
+			return {};
 		}
 		auto &column_index = scan.column_ids[column_key];
 		if (column_index.IsVirtualColumn()) {
-			return false;
+			return {};
 		}
 		auto primary_index = column_index.GetPrimaryIndex();
 		if (primary_index >= columns.size()) {
-			return false;
+			return {};
 		}
 		optional_ptr<const IcebergColumnDefinition> column_definition = columns[primary_index].get();
 		for (auto &child_name : column_path) {
 			column_definition = column_definition->GetChild(child_name.GetIdentifierName());
 			if (!column_definition) {
-				return false;
+				return {};
 			}
 		}
 		//! The same column referenced more than once is not a clean equality delete.
 		for (auto &existing : equality_predicates) {
 			if (existing.field_id == column_definition->id) {
-				return false;
+				return {};
 			}
 		}
 		IcebergEqualityDeletePredicate predicate;
@@ -342,16 +332,13 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
 			string error_message;
 			auto delete_value = raw_value.DefaultTryCastAs(column_definition->type, &error_message, true);
 			if (!delete_value) {
-				return false;
+				return {};
 			}
 			predicate.values.push_back(std::move(*delete_value));
 		}
 		equality_predicates.push_back(std::move(predicate));
 	}
 
-	if (equality_predicates.empty()) {
-		return false;
-	}
 	//! The equality-delete file materializes the cross product of every column's value set. Cap it so a
 	//! very large delete falls back to positional deletes instead of writing a huge equality-delete file.
 	static constexpr idx_t MAX_EQUALITY_DELETE_ROWS = 4096;
@@ -359,184 +346,10 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
 	for (auto &predicate : equality_predicates) {
 		total_rows *= predicate.values.size();
 		if (total_rows > MAX_EQUALITY_DELETE_ROWS) {
-			return false;
+			return {};
 		}
 	}
-	return true;
-}
-
-//! This writer gives an equality delete no partition values, so only an unpartitioned spec makes it apply at
-//! all; a partitioned one would scope it to a partition it never names. Lowest id, to keep the choice stable.
-static int32_t GlobalEqualityDeleteSpecId(const IcebergTableMetadata &metadata) {
-	int32_t result = 0;
-	bool found = false;
-	for (auto &entry : metadata.GetPartitionSpecs()) {
-		if (!entry.second.IsUnpartitioned()) {
-			continue;
-		}
-		if (!found || entry.first < result) {
-			result = entry.first;
-			found = true;
-		}
-	}
-	if (!found) {
-		throw NotImplementedException(
-		    "Cannot write an equality delete for this table: none of its partition specs are unpartitioned, and "
-		    "writing partition-scoped equality deletes is not supported");
-	}
-	return result;
-}
-
-void IcebergDelete::WriteEqualityDeleteFile(ClientContext &context, IcebergDeleteGlobalState &global_state) const {
-	D_ASSERT(!equality_predicates.empty());
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto data_path = IcebergTableMetadataIO::GetDataPath(table.table_info.GetMetadata(), fs);
-	string delete_filename = UUID::ToString(UUID::GenerateRandomUUID()) + "-equality-deletes.parquet";
-	string delete_file_path = fs.JoinPath(data_path, delete_filename);
-
-	auto info = make_uniq<CopyInfo>();
-	info->file_path = delete_file_path;
-	info->format = "parquet";
-	info->is_from = false;
-
-	// Generate the field ids for the parquet writer: every column carries, as PARQUET:field_id
-	// metadata, the iceberg field-id that the equality delete applies to.
-	child_list_t<Value> field_id_values;
-	vector<string> names_to_write;
-	vector<LogicalType> types_to_write;
-	vector<int32_t> equality_ids;
-	for (auto &predicate : equality_predicates) {
-		field_id_values.emplace_back(predicate.column_name, Value::INTEGER(predicate.field_id));
-		names_to_write.push_back(predicate.column_name);
-		types_to_write.push_back(predicate.type);
-		equality_ids.push_back(predicate.field_id);
-	}
-	vector<Value> field_input;
-	field_input.push_back(Value::STRUCT(std::move(field_id_values)));
-	info->options["field_ids"] = std::move(field_input);
-
-	auto codec = table.table_info.GetMetadata().GetDeleteCompressionCodec();
-	if (!codec.empty()) {
-		info->options["codec"].emplace_back(codec);
-	}
-
-	auto &copy_fun = IcebergUtils::GetCopyFunction(context, "parquet");
-	CopyFunctionBindInput bind_input(*info);
-
-	auto function_data =
-	    copy_fun.function.copy_to_bind(context, bind_input, StringsToIdentifiers(names_to_write), types_to_write);
-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
-
-	ThreadContext thread_context(context);
-	ExecutionContext execution_context(context, thread_context, nullptr);
-	auto copy_local_state = copy_fun.function.copy_to_initialize_local(execution_context, *function_data);
-
-	CopyFunctionFileStatistics stats;
-	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
-
-	// Materialize the equality-delete rows: the cross product of every column's value set. Within a row
-	// the columns are AND-ed and rows are OR-ed, encoding `(col0 IN vals0) AND (col1 IN vals1) AND ...`.
-	vector<vector<Value>> rows;
-	rows.emplace_back();
-	for (auto &predicate : equality_predicates) {
-		vector<vector<Value>> expanded;
-		for (auto &existing_row : rows) {
-			for (auto &value : predicate.values) {
-				auto new_row = existing_row;
-				new_row.push_back(value);
-				expanded.push_back(std::move(new_row));
-			}
-		}
-		rows = std::move(expanded);
-	}
-
-	// Write the delete tuples (one per row), chunking at STANDARD_VECTOR_SIZE.
-	idx_t rows_written = 0;
-	while (rows_written < rows.size()) {
-		idx_t chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, rows.size() - rows_written);
-		DataChunk write_chunk;
-		write_chunk.Initialize(context, types_to_write);
-		for (idx_t row_idx = 0; row_idx < chunk_count; row_idx++) {
-			auto &row = rows[rows_written + row_idx];
-			for (idx_t col_idx = 0; col_idx < row.size(); col_idx++) {
-				write_chunk.data[col_idx].SetValue(row_idx, row[col_idx]);
-			}
-		}
-		write_chunk.SetChildCardinality(chunk_count);
-		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
-		                               write_chunk);
-		rows_written += chunk_count;
-	}
-
-	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
-	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
-
-	IcebergDeleteFileInfo delete_file;
-	delete_file.file_name = delete_file_path;
-	delete_file.file_format = "parquet";
-	delete_file.delete_count = rows.size();
-	delete_file.file_size_bytes = stats.file_size_bytes;
-	delete_file.equality_ids = std::move(equality_ids);
-	//! An equality delete targets no single data file, so it is not tied to any one partition.
-	delete_file.partition_info.partition_spec_id = GlobalEqualityDeleteSpecId(table.table_info.GetMetadata());
-
-	// Record per-field metrics for the equality-delete values so scans can prune this delete file when its
-	// equality-field range is disjoint from the scan predicate / a data file's bounds. Bounds span the min/max
-	// of the non-null, non-NaN values because Iceberg bounds exclude nulls and NaNs.
-	for (auto &predicate : equality_predicates) {
-		optional<Value> min_value;
-		optional<Value> max_value;
-		bool has_null = false;
-		bool has_nan = false;
-		for (auto &value : predicate.values) {
-			if (value.IsNull()) {
-				has_null = true;
-				continue;
-			}
-			bool is_nan = false;
-			if (predicate.type.id() == LogicalTypeId::FLOAT) {
-				is_nan = Value::IsNan(value.GetValue<float>());
-			} else if (predicate.type.id() == LogicalTypeId::DOUBLE) {
-				is_nan = Value::IsNan(value.GetValue<double>());
-			}
-			if (is_nan) {
-				has_nan = true;
-				continue;
-			}
-			if (!min_value || value < *min_value) {
-				min_value = value;
-			}
-			if (!max_value || value > *max_value) {
-				max_value = value;
-			}
-		}
-		if (!has_null) {
-			delete_file.null_value_counts[predicate.field_id] = 0;
-		}
-		if (predicate.type.id() == LogicalTypeId::FLOAT || predicate.type.id() == LogicalTypeId::DOUBLE) {
-			if (!has_nan) {
-				delete_file.nan_value_counts[predicate.field_id] = 0;
-			}
-		}
-		if (!min_value || !max_value) {
-			continue;
-		}
-		auto lower = IcebergBounds::SerializeFileBound(*min_value, predicate.type, SerializeBound::LOWER_BOUND);
-		if (lower.HasError()) {
-			throw InvalidConfigurationException(lower.GetError());
-		} else if (lower.HasValue()) {
-			delete_file.lower_bounds[predicate.field_id] = lower.GetValue();
-		}
-		auto upper = IcebergBounds::SerializeFileBound(*max_value, predicate.type, SerializeBound::UPPER_BOUND);
-		if (upper.HasError()) {
-			throw InvalidConfigurationException(upper.GetError());
-		} else if (upper.HasValue()) {
-			delete_file.upper_bounds[predicate.field_id] = upper.GetValue();
-		}
-	}
-
-	global_state.write_result.written_files.emplace(delete_file_path, std::move(delete_file));
+	return equality_predicates;
 }
 
 } // namespace duckdb

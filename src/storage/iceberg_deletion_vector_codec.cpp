@@ -154,6 +154,23 @@ unordered_map<int32_t, roaring::Roaring> IcebergDeletionVectorCodec::FromBlob(da
 	return bitmaps;
 }
 
+vector<data_t> IcebergDeletionVectorCodec::ToBlob(const set<idx_t> &sorted_deletes) {
+	// Build deletion vector data
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+
+	// Group row indices by high 32 bits
+	for (auto row_idx : sorted_deletes) {
+		int64_t row_id = static_cast<int64_t>(row_idx);
+		int32_t high_bits = static_cast<int32_t>(row_id >> 32);
+		uint32_t low_bits = static_cast<uint32_t>(row_id & 0xFFFFFFFF);
+
+		auto &bitmap = bitmaps[high_bits];
+		bitmap.add(low_bits);
+	}
+
+	return IcebergDeletionVectorCodec::ToBlob(bitmaps);
+}
+
 vector<data_t> IcebergDeletionVectorCodec::ToBlob(const unordered_map<int32_t, roaring::Roaring> &bitmaps) {
 	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
 
