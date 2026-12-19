@@ -6,7 +6,7 @@ Guidance for coding agents working in this repository.
 
 This file applies to the repository root. `duckdb/` is an upstream submodule with its own `duckdb/AGENTS.md`; follow that file for work inside the submodule.
 
-- `src/`: Iceberg extension C++ implementation and public headers.
+- [src/STRUCTURE.md](src/STRUCTURE.md) maps the C++ implementation and public headers. Before adding or moving code, follow its links to the guide for the owning directory. Update the relevant guides and parent links when a responsibility or directory changes.
 - `test/sql/`: sqllogictests. REST-catalog coverage is under `test/sql/local/catalog_test_config_setup/`.
 - `test/python/`: PySpark, PyIceberg, and stdin-driven DuckDB integration tests.
 - `test/configs/`: unittest initialization and compatibility configs for the supported REST catalogs.
