@@ -23,6 +23,18 @@ class IcebergMergeDeleteCollector;
 
 struct IcebergTransactionData {
 public:
+	struct PendingManifest {
+		PendingManifest(const IcebergPendingManifest &manifest, uint64_t scan_sequence_number)
+		    : manifest(manifest), scan_sequence_number(scan_sequence_number) {
+		}
+		sequence_number_t GetScanSequenceNumber() const;
+		const IcebergPendingManifest &manifest;
+
+	private:
+		//! Rollback can visit every produced file even when the provisional sequences exceed BIGINT.
+		uint64_t scan_sequence_number;
+	};
+
 	IcebergTransactionData(IcebergTransaction &transaction, const IcebergTable &table_info);
 
 public:
@@ -31,6 +43,15 @@ public:
 	bool RetryStateMatches(const IcebergTable &table_info) const;
 	//! Whether an update of this type is part of the transaction
 	bool HasUpdate(IcebergTableUpdateType type) const;
+	bool HasPendingSnapshots() const;
+	bool HasPendingV3Snapshot() const;
+	optional<int64_t> GetBaseSnapshotId() const {
+		return base_snapshot_id;
+	}
+	//! Capture groups in statement order. Their contents stay valid for the lifetime of this transaction.
+	vector<PendingManifest> GetPendingManifests() const;
+	const vector<IcebergManifestListEntry> &GetExistingManifestList() const;
+	vector<IcebergManifestListEntry> TakeExistingManifestList();
 	//! Whether this transaction stages a DELETE snapshot; gates the commit-retry safety check.
 	bool ContainsDelete() const;
 	void VerifySnapshotExpirationAllowed() const;
@@ -88,6 +109,18 @@ private:
 	void AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
 	                       IcebergManifestDeletes &&altered_manifests, bool merge_action);
 
+	//! Cached manifest list from the source snapshot, transferred to the first commit attempt.
+	vector<IcebergManifestListEntry> existing_manifest_list;
+	//! Tip when the base manifest list was captured, used to validate DELETE retries.
+	optional<int64_t> base_snapshot_id;
+	//! First provisional sequence, captured with the base manifest list.
+	sequence_number_t scan_sequence_number = 0;
+	//! Index of the snapshot updates in statement order. All actions of a MERGE share one alter.
+	vector<reference<IcebergAddSnapshot>> alters;
+	//! A pending V3 snapshot assigns lineage at commit, including to retained files from before an upgrade.
+	bool has_pending_v3_snapshot = false;
+	//! File identities tagged with the alter that first invalidated them.
+	IcebergManifestDeletes manifest_deletes;
 	//! Query IDs distinguish MERGE executions within the same transaction.
 	optional<transaction_t> merge_query_id;
 	//! Index in alters shared by the current MERGE's manifests and file invalidations.
@@ -109,27 +142,12 @@ public:
 
 	IcebergTransaction &transaction;
 	const IcebergTable &table_info;
-	//! Transaction-wide invalidated file paths, tagged with the alter that first invalidated them
-	IcebergManifestDeletes manifest_deletes;
 	//! schema updates etc.
 	vector<unique_ptr<IcebergTableUpdate>> updates;
 	vector<unique_ptr<IcebergTableRequirement>> requirements;
 	//! Snapshots iceberg_expire_snapshots removes, for the file cleanup after the commit
 	vector<IcebergSnapshot> expired_snapshots;
 	bool clean_expired_files = true;
-	//! Cached manifest list from the source snapshot
-	vector<IcebergManifestListEntry> existing_manifest_list;
-
-	//! Each data-changing statement creates an alter; the actions of one MERGE share an alter.
-	vector<reference<IcebergAddSnapshot>> alters;
-	//! A pending V3 snapshot assigns lineage at commit, including to retained files from before an upgrade.
-	bool has_pending_v3_snapshot = false;
-	//! Snapshot this transaction is based on (the tip when the manifest list was first cached).
-	//! Drives the delete commit-retry safety check.
-	optional<int64_t> base_snapshot_id;
-	//! Starting sequence for transaction-local delete applicability, captured with the base manifest list.
-	//! This is not an assigned row lineage value.
-	sequence_number_t scan_sequence_number = 0;
 
 	//! If we perform an update that relies on the current schema id staying unchanged
 	bool assert_schema_id = false;

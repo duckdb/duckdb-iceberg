@@ -97,6 +97,12 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Lakekeeper lets a concurrent DROP SCHEMA remove the namespace together with the table this transaction already created there, so the commit fails with NoSuchTableException instead of a missing-namespace error, and the namespace-level checks after it don't apply.",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_create_table_in_concurrently_dropped_namespace.test"
+			]
+		},
+		{
 			"reason": "Lakekeeper rejects two void partition fields with the same source ID when a V1 partition field is retired a second time.",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test"

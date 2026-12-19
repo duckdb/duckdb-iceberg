@@ -1,0 +1,241 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/attach.test
+# description: ATTACH options of the Iceberg SQL catalog, and catalogs persisting across attaches
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS no_uri (TYPE ICEBERG, CATALOG_TYPE 'sql');
+----
+Missing 'uri' option for an Iceberg SQL catalog
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS bad_type (TYPE ICEBERG, CATALOG_TYPE 'filesystem');
+----
+Unrecognized 'catalog_type' (filesystem), accepted options are: rest, sql, jdbc
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS bad_uri (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'mysql://localhost/db');
+----
+Unsupported database 'mysql'
+
+# Only DuckDB database files can hold the catalog for now
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS sqlite_uri (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'sqlite:///{TEST_DIR}/catalog.db');
+----
+only DuckDB database files ('duckdb:<path>') are supported
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS no_scheme (TYPE ICEBERG, CATALOG_TYPE 'sql', URI '{TEST_DIR}/catalog.duckdb');
+----
+expected 'duckdb:<path>'
+
+# MAX_TABLE_STALENESS is a REST catalog option: a SQL catalog always revalidates its tables
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS staleness (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', MAX_TABLE_STALENESS '1 minute');
+----
+'max_table_staleness' is not supported for an Iceberg SQL catalog
+
+# REST options don't apply to a SQL catalog
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS rest_option (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', CLIENT_ID 'admin');
+----
+Unsupported option 'client_id' for an Iceberg SQL catalog
+
+# Releasing the resources of a failed attach is logged
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Without INIT_CATALOG_TABLES the catalog tables have to exist already
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS no_init (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_empty.duckdb', INIT_CATALOG_TABLES false);
+----
+has no catalog tables
+
+# The failed attach detached the catalog database it attached, so the database file is not locked and the alias can
+# be attached again
+query I
+SELECT count(*) FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS no_init (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb');
+
+query II
+SELECT database_name, path LIKE '%attach_retry.duckdb' FROM duckdb_databases()
+WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+__iceberg_sql_no_init	true
+
+statement ok
+DETACH no_init;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_empty.duckdb' AS empty_file;
+
+statement ok
+DETACH empty_file;
+
+# So does an attach that fails after the catalog database was attached
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS missing_default (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb', DEFAULT_SCHEMA 'does_not_exist');
+----
+default_schema 'does_not_exist' does not exist
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+0
+
+# A failed attach keeps a catalog database that another catalog attached
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS sharing (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb');
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS missing_default (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_retry.duckdb', DEFAULT_SCHEMA 'does_not_exist');
+----
+default_schema 'does_not_exist' does not exist
+
+statement ok
+CREATE SCHEMA sharing.ns;
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE starts_with(database_name, '__iceberg_sql_') AND database_name != '__iceberg_sql_my_datalake';
+----
+__iceberg_sql_sharing
+
+statement ok
+DETACH sharing;
+
+query IIIII
+SELECT
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''no_init'' could not be initialized in ''%attach_empty.duckdb'': %has no catalog tables%'),
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''no_init'' detaches database ''__iceberg_sql_no_init'' (%attach_empty.duckdb): its initialization failed'),
+	count(*) FILTER (message LIKE 'Iceberg SQL Catalog ''missing_default'' could not be attached, releasing its resources: default_schema ''does_not_exist'' does not exist%'),
+	count(*) FILTER (message LIKE 'Iceberg SQL catalog ''missing_default'' detaches database ''__iceberg_sql_missing_default'' (%): the catalog is detached'),
+	count(*) FILTER (message = 'Iceberg SQL catalog ''missing_default'' keeps database ''__iceberg_sql_sharing'' attached: Iceberg catalog ''sharing'' still uses it')
+FROM duckdb_logs()
+WHERE type = 'Iceberg';
+----
+1	1	2	1	1
+
+statement ok
+CALL disable_logging();
+
+# The JDBC URI spelling is accepted too, and 'jdbc' is an alias of the 'sql' catalog type
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'jdbc',
+	URI 'jdbc:duckdb:{TEST_DIR}/attach_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+CREATE TABLE cat.ns.t AS SELECT range AS i FROM range(3);
+
+statement error
+ATTACH '{TEST_DIR}/attach_wh' AS missing_default (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', DEFAULT_SCHEMA 'does_not_exist');
+----
+default_schema 'does_not_exist' does not exist
+
+statement ok
+DETACH cat;
+
+# The catalog database is detached together with the Iceberg catalog
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = '__iceberg_sql_cat';
+----
+0
+
+# Tables persist in the catalog database
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', DEFAULT_SCHEMA 'ns');
+
+query I
+SELECT sum(i) FROM cat.t;
+----
+3
+
+statement ok
+DETACH cat;
+
+# Several catalogs can share one database, the 'catalog_name' column keeps them apart. They share one attachment
+# of the database, named after the catalog that attached it first
+statement ok
+ATTACH '{TEST_DIR}/attach_wh_other' AS other (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', CATALOG_NAME 'other');
+
+query I
+SELECT count(*) FROM (SHOW ALL TABLES) WHERE database = 'other';
+----
+0
+
+statement ok
+CREATE SCHEMA other.ns;
+
+statement ok
+CREATE TABLE other.ns.t AS SELECT 42 AS i;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb');
+
+query II
+SELECT (SELECT sum(i) FROM cat.ns.t), (SELECT sum(i) FROM other.ns.t);
+----
+3	42
+
+query II
+SELECT catalog_name, table_name FROM __iceberg_sql_other.iceberg_tables ORDER BY ALL;
+----
+cat	t
+other	t
+
+statement ok
+DETACH other;
+
+statement ok
+DETACH cat;
+
+# CATALOG_NAME defaults to the ATTACH alias, so the same catalog attached under another alias has to name it
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS other_alias (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb');
+
+query I
+SELECT count(*) FROM (SHOW ALL TABLES) WHERE database = 'other_alias';
+----
+0
+
+statement ok
+DETACH other_alias;
+
+# A read-only attach can read but not write
+statement ok
+ATTACH '{TEST_DIR}/attach_wh' AS ro (TYPE ICEBERG, CATALOG_TYPE 'sql',
+	URI 'duckdb:{TEST_DIR}/attach_catalog.duckdb', CATALOG_NAME 'cat', READ_ONLY);
+
+query I
+SELECT sum(i) FROM ro.ns.t;
+----
+3
+
+statement error
+INSERT INTO ro.ns.t VALUES (4);
+----
+read-only

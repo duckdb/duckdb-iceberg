@@ -4,7 +4,7 @@
 #include "core/deletes/iceberg_delete_file.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/parallel/task_executor.hpp"
-#include "planning/metadata_io/parquet/parquet_manifest_reader.hpp"
+#include "core/metadata/manifest/parquet_manifest_reader.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "duckdb/logging/logger.hpp"

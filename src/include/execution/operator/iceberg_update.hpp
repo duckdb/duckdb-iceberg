@@ -12,7 +12,7 @@
 
 namespace duckdb {
 
-class IcebergInsertGlobalState;
+class IcebergCopyResultState;
 class LogicalUpdate;
 class PhysicalPlanGenerator;
 
@@ -38,7 +38,7 @@ public:
 	OperatorFinalizeResultType FinalExecute(ExecutionContext &context, DataChunk &chunk, GlobalOperatorState &gstate,
 	                                        OperatorState &state) const override;
 
-	void Finish(Pipeline &pipeline, Event &event, IcebergInsertGlobalState &replacements, bool merge_action) const;
+	void Finish(Pipeline &pipeline, Event &event, IcebergCopyResultState &replacements, bool merge_action) const;
 
 	bool ParallelOperator() const override {
 		return true;

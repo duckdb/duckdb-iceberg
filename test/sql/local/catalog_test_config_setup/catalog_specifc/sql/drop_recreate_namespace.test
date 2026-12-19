@@ -1,0 +1,245 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/drop_recreate_namespace.test
+# description: A namespace dropped and created again in one transaction exists, empty, after the commit
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+statement ok
+ATTACH '{TEST_DIR}/recreate_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/recreate_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+# DROP then CREATE SCHEMA IF NOT EXISTS
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS cat.ns;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties WHERE namespace = 'ns';
+----
+1
+
+statement ok
+CREATE TABLE cat.ns.t AS SELECT 1 AS i;
+
+statement ok
+DROP TABLE cat.ns.t;
+
+# DROP then a plain CREATE SCHEMA: the namespace this transaction dropped doesn't conflict with the create
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE cat.ns.t AS SELECT 2 AS i;
+
+query I
+SELECT i FROM cat.ns.t;
+----
+2
+
+statement ok
+DROP TABLE cat.ns.t;
+
+# A second CREATE in the same transaction conflicts with the recreated namespace
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement error
+CREATE SCHEMA cat.ns;
+----
+already exists
+
+statement ok
+ROLLBACK;
+
+# The recreated namespace is visible, and empty, in the transaction, and a table can be created in it
+statement ok
+FROM set_iceberg_schema_properties(cat.ns, {'old': 'x'});
+
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+query I
+SELECT count(*) FROM iceberg_schema_properties(cat.ns) WHERE key = 'old';
+----
+0
+
+statement ok
+CREATE TABLE cat.ns.created AS SELECT 3 AS i;
+
+statement ok
+COMMIT;
+
+query I
+SELECT i FROM cat.ns.created;
+----
+3
+
+# The recreated namespace has none of the properties of the dropped one
+query I
+SELECT count(*) FROM iceberg_schema_properties(cat.ns) WHERE key = 'old';
+----
+0
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties WHERE namespace = 'ns' AND property_key = 'old';
+----
+0
+
+# Recreating a namespace that holds a table fails like dropping it, and changes nothing
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement error
+COMMIT;
+----
+Namespace ns is not empty
+
+query I
+SELECT i FROM cat.ns.created;
+----
+3
+
+statement ok
+DROP TABLE cat.ns.created;
+
+# Dropping the table, then recreating its namespace, in one transaction
+statement ok
+CREATE TABLE cat.ns.t AS SELECT 4 AS i;
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE cat.ns.t;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_tables;
+----
+0
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties WHERE namespace = 'ns';
+----
+1
+
+# DROP, CREATE and DROP again leaves the namespace dropped
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties WHERE namespace = 'ns';
+----
+0
+
+statement error
+CREATE TABLE cat.ns.t AS SELECT 1 AS i;
+----
+does not exist
+
+# CREATE then DROP of a new namespace leaves no namespace
+statement ok
+BEGIN;
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM __iceberg_sql_cat.iceberg_namespace_properties WHERE namespace = 'ns';
+----
+0
+
+# The recreate survives a new connection to the catalog
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA cat.ns;
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS cat.ns;
+
+statement ok
+COMMIT;
+
+statement ok
+DETACH cat;
+
+statement ok
+ATTACH '{TEST_DIR}/recreate_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/recreate_catalog.duckdb');
+
+statement ok
+CREATE TABLE cat.ns.t AS SELECT 5 AS i;
+
+query I
+SELECT i FROM cat.ns.t;
+----
+5

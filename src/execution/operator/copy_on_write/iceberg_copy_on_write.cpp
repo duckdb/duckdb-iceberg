@@ -404,8 +404,8 @@ PhysicalOperator &PlanWholeFileRewrite(ClientContext &context, PhysicalPlanGener
 	written.children.push_back(counted);
 	auto &metadata = table.table_info.GetMetadata();
 	rewrite.PlanCopy(context, planner, metadata, written, optional_idx(),
-	                 metadata.iceberg_version >= 3 ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
-	                                               : IcebergInsertVirtualColumns::NONE);
+	                 metadata.iceberg_version >= 3 ? IcebergCopyVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
+	                                               : IcebergCopyVirtualColumns::NONE);
 	return rewrite;
 }
 
@@ -690,7 +690,7 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 	//! An earlier V3 snapshot in this transaction will assign any lineage that still reads NULL. Only the kept rows
 	//! must have theirs: an updated row's sequence number is NULL on purpose.
 	auto &transaction_data = table.table_info.transaction_data;
-	if (with_row_lineage && transaction_data && transaction_data->has_pending_v3_snapshot) {
+	if (with_row_lineage && transaction_data && transaction_data->HasPendingV3Snapshot()) {
 		rows = make_uniq<LogicalCopyOnWriteLineageCheck>(std::move(rows), statement);
 	}
 
@@ -749,8 +749,8 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 	                                         merge ? merge->merge_rows : nullptr, target_files, std::move(plan))
 	        .Cast<IcebergCopyOnWriteRewrite>();
 	rewrite.PlanCopy(context, planner, metadata, rows_plan, optional_idx(),
-	                 with_row_lineage ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
-	                                  : IcebergInsertVirtualColumns::NONE);
+	                 with_row_lineage ? IcebergCopyVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
+	                                  : IcebergCopyVirtualColumns::NONE);
 	return rewrite;
 }
 

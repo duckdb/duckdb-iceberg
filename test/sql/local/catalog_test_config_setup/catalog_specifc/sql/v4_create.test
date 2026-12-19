@@ -1,0 +1,81 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_specifc/sql/v4_create.test
+# description: The Iceberg SQL catalog creates, appends to and upgrades format version 4 tables like the REST catalogs
+# group: [sql]
+
+require-env CATALOG_TEST_CONFIG_SETUP sql
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/v4_wh' AS cat (TYPE ICEBERG, CATALOG_TYPE 'sql', URI 'duckdb:{TEST_DIR}/v4_catalog.duckdb');
+
+statement ok
+CREATE SCHEMA cat.ns;
+
+statement ok
+CREATE TABLE cat.ns.t (id INT) WITH ('format-version' = 4);
+
+statement ok
+INSERT INTO cat.ns.t VALUES (10), (20);
+
+statement ok
+INSERT INTO cat.ns.t VALUES (30);
+
+query III
+SELECT id, _row_id, _last_updated_sequence_number FROM cat.ns.t ORDER BY id;
+----
+10	0	1
+20	1	1
+30	2	2
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables WHERE table_name = 't');
+
+query II
+SELECT m->>'format-version', (m->>'next-row-id')::BIGINT
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+4	3
+
+statement ok
+CREATE TABLE cat.ns.ctas WITH ('format-version' = 4) AS SELECT range::INT AS id FROM range(3);
+
+query I
+SELECT sum(id) FROM cat.ns.ctas;
+----
+3
+
+# An existing table can be upgraded to format version 4
+statement ok
+CREATE TABLE cat.ns.upgraded (id INT) WITH ('format-version' = 3);
+
+statement ok
+INSERT INTO cat.ns.upgraded VALUES (1);
+
+statement ok
+ALTER TABLE cat.ns.upgraded SET ('format-version' = 4);
+
+statement ok
+INSERT INTO cat.ns.upgraded VALUES (2);
+
+query I
+SELECT list(id ORDER BY id) FROM cat.ns.upgraded;
+----
+[1, 2]
+
+statement ok
+SET VARIABLE metadata_location = (SELECT metadata_location FROM __iceberg_sql_cat.iceberg_tables WHERE table_name = 'upgraded');
+
+query I
+SELECT m->>'format-version'
+FROM (SELECT content::JSON AS m FROM read_text(getvariable('metadata_location')));
+----
+4
+
+# Versions beyond 4 are still rejected
+statement error
+CREATE TABLE cat.ns.v5 (id INT) WITH ('format-version' = 5);
+----
+highest supported iceberg version is 4

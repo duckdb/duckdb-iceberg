@@ -47,6 +47,10 @@ public:
 	// Namespaces
 	//===--------------------------------------------------------------------===//
 	vector<IcebergNamespace> CreatedNamespaces() const;
+	//! Throws if the namespace at 'index' of CreatedNamespaces existing already conflicts with its CREATE SCHEMA (no
+	//! IF NOT EXISTS). A backend that can check before it publishes anything calls this first, so the commit fails as a
+	//! whole.
+	void CheckNamespaceCreate(idx_t index, bool already_exists) const;
 	//! The namespace at 'index' of CreatedNamespaces was created, or existed already
 	void OnNamespaceCreated(idx_t index, bool already_existed);
 	vector<IcebergNamespacePropertyUpdate> NamespacePropertyUpdates() const;

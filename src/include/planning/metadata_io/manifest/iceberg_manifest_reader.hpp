@@ -1,32 +1,32 @@
 #pragma once
 
-#include "planning/metadata_io/base_manifest_reader.hpp"
-
-#include <functional>
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 
 namespace duckdb {
 
+class AvroFileReader;
+class AvroScan;
+
 namespace manifest_file {
 
-class ManifestReader : public BaseManifestReader {
+//! Publish one physical chunk per step, in order across workers sharing an AvroScan.
+class ManifestReader {
 public:
-	ManifestReader(const AvroScan &scan);
-	~ManifestReader() override;
+	explicit ManifestReader(AvroScan &scan);
+	~ManifestReader();
 
-public:
 	void Read();
-	static IcebergManifestListEntry ReadManifest(const IcebergManifestFile &file, const IcebergTableMetadata &metadata,
-	                                             const IcebergSnapshotScanInfo &snapshot_info, ClientContext &context);
-	static void ReadPaths(vector<IcebergManifestListEntry> &manifest_files, const IcebergTableMetadata &metadata,
-	                      ClientContext &context, const IcebergFileSecret &file_secret,
-	                      const std::function<void(const string &)> &visit_path);
+	bool Finished() const {
+		return finished;
+	}
 
 private:
-	void ReadChunk(const IcebergManifestFileScanInfo &scan_info, const IcebergManifestMetadata &manifest,
-	               vector<IcebergManifestEntry> &result);
+	AvroScan &scan;
+	unique_ptr<AvroFileReader> reader;
 	optional_idx current_batch;
+	bool finished = false;
 };
 
 } // namespace manifest_file
-
 } // namespace duckdb

@@ -6,6 +6,7 @@ add_subdirectory(transaction)
 add_library(
   iceberg_catalog_rest OBJECT
   iceberg_catalog.cpp
+  iceberg_client_commit_verifier.cpp
   iceberg_load_table_cache.cpp
   iceberg_rest_attach.cpp
   iceberg_rest_backend.cpp

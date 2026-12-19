@@ -183,6 +183,44 @@ Value TrackingValue(const LogicalType &type, const IcebergTracking &tracking,
 
 } // namespace
 
+IcebergTrackedDataFile TrackAddedDataFile(const string &table_location, const IcebergPartitionSpec &spec,
+                                          const IcebergManifestEntry &entry, const IcebergSnapshot &snapshot) {
+	const auto &file = entry.data_file;
+	if (entry.status != IcebergManifestEntryStatusType::ADDED ||
+	    file.content != IcebergManifestEntryContentType::DATA) {
+		throw InternalException("V4 appends require added data files");
+	}
+	IcebergTrackedDataFile tracked;
+	tracked.location = IcebergUtils::RelativizeLocation(table_location, file.file_path);
+	tracked.file_format = file.file_format;
+	tracked.file_size_in_bytes = file.file_size_in_bytes;
+	tracked.record_count = file.record_count;
+	tracked.sort_order_id = file.sort_order_id;
+	if (spec.IsPartitioned()) {
+		tracked.spec_id = spec.spec_id;
+		tracked.partition = file.partition_info;
+	}
+	tracked.tracking.status = IcebergTrackingStatus::ADDED;
+	tracked.tracking.snapshot_id = snapshot.snapshot_id;
+	tracked.tracking.sequence_number = snapshot.sequence_number;
+	tracked.tracking.file_sequence_number = snapshot.sequence_number;
+	return tracked;
+}
+
+void IcebergRowDelta::AddDeletionVectors(const string &table_location, const vector<IcebergManifestEntry> &entries) {
+	for (const auto &entry : entries) {
+		const auto &file = entry.data_file;
+		if (entry.status != IcebergManifestEntryStatusType::ADDED || !file.IsDeletionVector()) {
+			throw InternalException("V4 row deletes require a deletion vector");
+		}
+		IcebergDeletionVectorRef dv {IcebergUtils::RelativizeLocation(table_location, file.file_path),
+		                             *file.content_offset, *file.content_size_in_bytes, file.record_count, nullopt};
+		if (!deletion_vectors.emplace(IcebergUtils::DeletePathKey(*file.referenced_data_file), std::move(dv)).second) {
+			throw InternalException("Multiple new deletion vectors for '%s'", *file.referenced_data_file);
+		}
+	}
+}
+
 optional<IcebergDeletionVectorRef>
 ParquetManifestWriteContext::TakeDeletionVector(const IcebergTrackedDataFile &file) const {
 	if (delta.deletion_vectors.empty()) {

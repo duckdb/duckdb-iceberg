@@ -23,18 +23,19 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 		return nullptr;
 	}
 
+	// Transaction-local creations take precedence over catalog entries with the same name, and over a drop of the
+	// schema earlier in the transaction: the schema was dropped and created again.
+	auto created_schema = iceberg_transaction.created_schemas.GetEntry(name);
+	if (created_schema) {
+		return created_schema.get();
+	}
+
 	// If the schema was deleted in this transaction, treat it as non-existent
 	if (iceberg_transaction.deleted_schemas.count(name)) {
 		if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 			return nullptr;
 		}
 		throw CatalogException("Schema '%s' does not exist", name);
-	}
-
-	// Transaction-local creations take precedence over catalog entries with the same name.
-	auto created_schema = iceberg_transaction.created_schemas.GetEntry(name);
-	if (created_schema) {
-		return created_schema.get();
 	}
 
 	// Maintenance needs the namespace components reported by the catalog unless this transaction already has them.

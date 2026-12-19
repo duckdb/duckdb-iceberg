@@ -6,6 +6,9 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
+#include "execution/operator/copy/iceberg_copy_to_file.hpp"
+#include "execution/operator/copy/iceberg_copy_result.hpp"
+#include "execution/operator/iceberg_written_files.hpp"
 #include "execution/operator/iceberg_insert.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -157,29 +160,51 @@ OperatorFinalizeResultType IcebergUpdate::FinalExecute(ExecutionContext &context
 	return OperatorFinalizeResultType::FINISHED;
 }
 
+static void StageUpdate(ClientContext &context, IcebergTableSchemaVersion &table, IcebergCopyResultState &replacements,
+                        IcebergDeleteWriteResult deletes, bool merge_action) {
+	auto written_files = replacements.TakeEntries();
+	if (written_files.empty()) {
+		return;
+	}
+	auto files = IcebergWrittenFiles::Collect(written_files);
+	auto &table_info = table.table_info;
+	auto &transaction = IcebergTransaction::Get(context, table_info.catalog);
+	ApplyTableUpdate(
+	    context, table_info, transaction,
+	    [&](IcebergTable &tbl) {
+		    auto &data = tbl.GetOrCreateTransactionData(transaction);
+		    data.AddUpdateSnapshot(context, std::move(deletes.entries), std::move(written_files),
+		                           std::move(deletes.altered_manifests), merge_action,
+		                           std::move(deletes.updated_leaves));
+	    },
+	    MAX_ICEBERG_UPDATE_VERSION);
+	replacements.MarkStaged();
+	IcebergWrittenFiles::Record(
+	    context, table_info, merge_action ? IcebergWriteOperation::MERGE_UPDATE : IcebergWriteOperation::UPDATE, files);
+}
+
 class IcebergStageUpdateEvent : public IcebergDeleteCompletionEvent {
 public:
-	IcebergStageUpdateEvent(Pipeline &pipeline, IcebergTableSchemaVersion &table,
-	                        IcebergInsertGlobalState &replacements)
+	IcebergStageUpdateEvent(Pipeline &pipeline, IcebergTableSchemaVersion &table, IcebergCopyResultState &replacements)
 	    : IcebergDeleteCompletionEvent(pipeline), table(table), replacements(replacements) {
 	}
 	void Schedule() override {
-		replacements.StageUpdate(table, std::move(result), false);
+		StageUpdate(GetClientContext(), table, replacements, std::move(result), false);
 	}
 
 private:
 	IcebergTableSchemaVersion &table;
-	IcebergInsertGlobalState &replacements;
+	IcebergCopyResultState &replacements;
 };
 
-void IcebergUpdate::Finish(Pipeline &pipeline, Event &event, IcebergInsertGlobalState &replacements,
+void IcebergUpdate::Finish(Pipeline &pipeline, Event &event, IcebergCopyResultState &replacements,
                            bool merge_action) const {
 	auto &state = op_state->Cast<IcebergUpdateGlobalState>().deletes;
 	if (merge_action) {
 		// Each MERGE action stages its replacements and contributes positions, including when it matched no rows.
-		replacements.StageUpdate(deletes.table, {}, true);
+		StageUpdate(event.GetClientContext(), deletes.table, replacements, {}, true);
 		state.FinishDelete(pipeline, event);
-	} else if (replacements.insert_count != 0) {
+	} else if (replacements.RowCount() != 0) {
 		// COPY has returned every path. Its state owns cleanup until the combined overwrite is staged.
 		state.Materialize(pipeline, event,
 		                  make_shared_ptr<IcebergStageUpdateEvent>(pipeline, deletes.table, replacements));
@@ -249,15 +274,15 @@ PhysicalOperator &IcebergCatalog::PlanUpdate(ClientContext &context, PhysicalPla
 	}
 
 	// Plan the copy operator with update_op as child.
-	// PlanCopyForInsert will add a partition projection on top if needed.
+	// IcebergCopyToFile::Plan adds a partition projection on top if needed.
 	IcebergCopyInput copy_input(context, table_metadata, schema);
 	if (table_metadata.iceberg_version >= 3) {
-		copy_input.virtual_columns = IcebergInsertVirtualColumns::WRITE_ROW_ID;
+		copy_input.virtual_columns = IcebergCopyVirtualColumns::WRITE_ROW_ID;
 	}
 	auto &update_op = IcebergUpdate::PlanUpdateOperator(context, planner, updated_table_entry, op, child_plan);
 
 	optional_ptr<PhysicalOperator> plan = &update_op;
-	auto &copy_op = IcebergInsert::PlanCopyForInsert(context, planner, copy_input, plan);
+	auto &copy_op = IcebergCopyToFile::Plan(context, planner, copy_input, plan);
 
 	// Plan the insert sink and wire it up
 	auto &insert_op = IcebergInsert::PlanInsert(context, planner, updated_table_entry).Cast<IcebergInsert>();

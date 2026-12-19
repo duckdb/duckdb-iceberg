@@ -6,6 +6,7 @@
 
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/iceberg_type.hpp"
+#include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/iceberg_table_metadata_cache.hpp"
 #include "common/iceberg_constants.hpp"
@@ -147,7 +148,21 @@ static rest_api_objects::CommitTableRequest ToCommitTableRequest(IcebergTableCha
 	return request;
 }
 
+//! The verifier of the 'iceberg_verify_client_commit' setting, prepared with the changes of 'staged'
+static unique_ptr<IcebergClientCommitVerifier> PrepareVerifier(ClientContext &context, IcebergRestBackend &backend,
+                                                               const IcebergStagedCommit &staged) {
+	if (!IcebergClientCommitVerifier::IsEnabled(context)) {
+		return nullptr;
+	}
+	auto verifier = make_uniq<IcebergClientCommitVerifier>(context, backend);
+	for (auto &change : staged.changes) {
+		verifier->Prepare(change);
+	}
+	return verifier;
+}
+
 optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStagedCommit &staged) {
+	auto verifier = PrepareVerifier(context, backend, staged);
 	rest_api_objects::CommitTransactionRequest request;
 	for (auto &change : staged.changes) {
 		request.table_changes.push_back(ToCommitTableRequest(std::move(change)));
@@ -156,6 +171,9 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStage
 	plan.TableUpdatePublished().reset();
 	auto result = IRCAPI::CommitMultiTableUpdate(context, backend, body);
 	if (result.Success()) {
+		if (verifier) {
+			verifier->Verify(nullptr);
+		}
 		return nullopt;
 	}
 	return CommitError(backend, result);
@@ -166,12 +184,16 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommi
 	if (staged.changes.size() != 1) {
 		throw InternalException("Single-table Iceberg commit requires exactly one staged table");
 	}
+	auto verifier = PrepareVerifier(context, backend, staged);
 	auto table_change = ToCommitTableRequest(std::move(staged.changes[0]));
 	auto &identifier = *table_change.identifier;
 	auto body = RESTObjectToJSONString(table_change);
 	plan.TableUpdatePublished().reset();
 	auto result = IRCAPI::CommitTableUpdate(context, backend, identifier._namespace.value, identifier.name, body);
 	if (result.Success()) {
+		if (verifier) {
+			verifier->Verify(&result.body);
+		}
 		return nullopt;
 	}
 	return CommitError(backend, result);

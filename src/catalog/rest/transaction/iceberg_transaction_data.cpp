@@ -11,8 +11,7 @@
 #include "catalog/rest/iceberg_table_set.hpp"
 #include "catalog/rest/api/table_update.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
-#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
+#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 namespace duckdb {
@@ -39,8 +38,7 @@ static void LoadMissingManifestCounts(ClientContext &context, const IcebergTable
 	if (counts && counts->Complete()) {
 		return;
 	}
-	manifest_list_entry =
-	    manifest_file::ManifestReader::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
+	manifest_list_entry = manifest_file::ReadManifest(manifest_list_entry.GetFile(), metadata, snapshot_info, context);
 	manifest_list_entry.GetManifest().SetCountsFromEntries(manifest_list_entry.GetManifestEntries());
 }
 
@@ -137,6 +135,45 @@ int64_t IcebergTransactionData::GetCommitRetryCount() const {
 
 bool IcebergTransactionData::HasUpdate(IcebergTableUpdateType type) const {
 	return HasTableUpdate(updates, type);
+}
+
+bool IcebergTransactionData::HasPendingSnapshots() const {
+	lock_guard<mutex> guard(lock);
+	return !alters.empty();
+}
+
+bool IcebergTransactionData::HasPendingV3Snapshot() const {
+	lock_guard<mutex> guard(lock);
+	return has_pending_v3_snapshot;
+}
+
+sequence_number_t IcebergTransactionData::PendingManifest::GetScanSequenceNumber() const {
+	if (scan_sequence_number > NumericLimits<sequence_number_t>::Maximum()) {
+		throw InvalidConfigurationException("Pending Iceberg snapshot sequence number exceeds the BIGINT range");
+	}
+	return static_cast<sequence_number_t>(scan_sequence_number);
+}
+
+vector<IcebergTransactionData::PendingManifest> IcebergTransactionData::GetPendingManifests() const {
+	lock_guard<mutex> guard(lock);
+	vector<PendingManifest> result;
+	auto sequence_number = NumericCast<uint64_t>(scan_sequence_number);
+	for (const auto &alter : alters) {
+		for (const auto &manifest : alter.get().GetPendingManifests()) {
+			result.emplace_back(manifest, sequence_number);
+		}
+		// An invalidation-only snapshot still consumes a sequence.
+		sequence_number++;
+	}
+	return result;
+}
+
+const vector<IcebergManifestListEntry> &IcebergTransactionData::GetExistingManifestList() const {
+	return existing_manifest_list;
+}
+
+vector<IcebergManifestListEntry> IcebergTransactionData::TakeExistingManifestList() {
+	return std::move(existing_manifest_list);
 }
 
 bool IcebergTransactionData::ContainsDelete() const {
@@ -332,13 +369,14 @@ void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_pt
 	if (versioned_deletes.Merge(std::move(altered_manifests))) {
 		add_snapshot->SetManifestDeletes(std::move(versioned_deletes));
 	}
+	auto &snapshot = *add_snapshot;
+	updates.push_back(std::move(add_snapshot));
+	alters.push_back(snapshot);
 	if (merge_action) {
 		// The first action that writes files establishes the snapshot, regardless of finalization order.
 		merge_query_id = query_id;
-		merge_alter_index = alters.size();
+		merge_alter_index = alters.size() - 1;
 	}
-	alters.push_back(*add_snapshot);
-	updates.push_back(std::move(add_snapshot));
 	has_pending_v3_snapshot |= table_info.GetMetadata().iceberg_version >= 3;
 }
 
