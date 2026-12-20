@@ -229,7 +229,7 @@ optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntr
 		auto loaded = member.HasManifestEntries()
 		                  ? member
 		                  : IcebergManifestMerge::ScanManifestEntries(member, commit_state, schema_id);
-		auto prepared = loaded.GetFile().PrepareEntriesForRewrite(loaded.TakeManifestEntries());
+		auto prepared = loaded.GetFile().PrepareEntriesForRewrite(loaded.TakeForRewrite(commit_state.context));
 		merged_entries.Append(prepared);
 	}
 

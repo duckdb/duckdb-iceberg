@@ -401,8 +401,17 @@ IcebergManifestListEntry IcebergManifestListEntry::CreateForScan(ClientContext &
                                                                  const IcebergTableMetadata &table_metadata,
                                                                  const IcebergManifestMetadata &manifest_metadata,
                                                                  vector<IcebergManifestEntry> entries) {
+	return CreateForScan(context, sequence_number, table_metadata, manifest_metadata,
+	                     make_shared_ptr<IcebergManifestEntries>(std::move(entries)));
+}
+
+IcebergManifestListEntry IcebergManifestListEntry::CreateForScan(ClientContext &context,
+                                                                 sequence_number_t sequence_number,
+                                                                 const IcebergTableMetadata &table_metadata,
+                                                                 const IcebergManifestMetadata &manifest_metadata,
+                                                                 shared_ptr<IcebergManifestEntries> entries) {
 	auto manifest = IcebergManifest::CreateFromEntries(context, sequence_number, table_metadata, manifest_metadata,
-	                                                   entries, nullopt);
+	                                                   entries->entries, nullopt);
 	return IcebergManifestListEntry(std::move(manifest), manifest_metadata, std::move(entries));
 }
 

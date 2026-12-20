@@ -29,6 +29,9 @@ public:
 	const shared_ptr<const vector<IcebergManifestEntry>> &SharedEntries() const {
 		return entries;
 	}
+	bool HasEntryReservation() const {
+		return payload->reservation.has_value();
+	}
 	IcebergManifestEntries CopyEntries() const {
 		return payload->Copy();
 	}

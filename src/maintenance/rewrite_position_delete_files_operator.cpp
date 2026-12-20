@@ -336,8 +336,14 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 				throw InternalException("%s: wrote %llu records to '%s', expected %llu",
 				                        REWRITE_POSITION_DELETE_FILES_NAME, stats.row_count, path, expected);
 			}
-			new_entries[group.spec_id].push_back(
-			    MakeDeleteFileEntry(path, stats, runs, group, deletes.max_data_sequence_number));
+			auto &entries = new_entries.try_emplace(group.spec_id, context).first->second;
+			entries.ReserveAdditional(1);
+			IcebergMetadataReservation budget(context);
+			budget.Grow(sizeof(IcebergManifestEntry) + path.size() + 2 * runs.front().data_file_path->size() +
+			            runs.back().data_file_path->size() +
+			            group.partition_info.size() * (sizeof(IcebergPartitionInfo) + 128));
+			entries.AppendWritten(MakeDeleteFileEntry(path, stats, runs, group, deletes.max_data_sequence_number),
+			                      std::move(budget));
 			result.added_delete_files++;
 			result.added_bytes = AddOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(
 			    result.added_bytes, NumericCast<int64_t>(stats.file_size_bytes));

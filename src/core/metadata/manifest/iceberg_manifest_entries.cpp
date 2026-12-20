@@ -29,11 +29,26 @@ void IcebergManifestEntries::ReserveValues(idx_t bytes) {
 	}
 }
 
-void IcebergManifestEntries::Append(IcebergManifestEntries &source) {
-	auto required = entries.size() + source.entries.size();
+void IcebergManifestEntries::ReserveAdditional(idx_t count) {
+	auto required = entries.size() + count;
 	if (required > entries.capacity()) {
 		Reserve(MaxValue<idx_t>(required, entries.capacity() * 2));
 	}
+}
+
+void IcebergManifestEntries::AppendWritten(IcebergManifestEntry entry, IcebergMetadataReservation budget) {
+	idx_t value_bytes = 0;
+	auto nested_bytes = FileMemory(entry.data_file, value_bytes);
+	budget.Resize(value_bytes + nested_bytes);
+	if (value_bytes) {
+		values.push_back(make_shared_ptr<IcebergMetadataReservation>(budget.Split(value_bytes)));
+	}
+	reservation->Merge(std::move(budget));
+	entries.push_back(std::move(entry));
+}
+
+void IcebergManifestEntries::Append(IcebergManifestEntries &source) {
+	ReserveAdditional(source.entries.size());
 	for (auto &charge : source.values) {
 		values.push_back(std::move(charge));
 	}
@@ -49,6 +64,20 @@ void IcebergManifestEntries::Append(IcebergManifestEntries &source) {
 		source.reservation->Resize(source.reservation->GetSize() - old_slots);
 		reservation->Merge(std::move(*source.reservation));
 	}
+}
+
+IcebergManifestEntries IcebergManifestEntries::CopyForRewrite(ClientContext &context,
+                                                              const vector<IcebergManifestEntry> &source) {
+	IcebergManifestEntries result(context);
+	result.Reserve(source.size());
+	idx_t nested_bytes = 0, value_bytes = 0;
+	for (auto &entry : source) {
+		nested_bytes += FileMemory(entry.data_file, value_bytes);
+	}
+	result.reservation->Grow(nested_bytes);
+	result.ReserveValues(value_bytes);
+	result.entries.assign(source.begin(), source.end());
+	return result;
 }
 
 IcebergManifestEntries IcebergManifestEntries::Copy() const {

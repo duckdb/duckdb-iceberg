@@ -7,14 +7,17 @@ namespace duckdb {
 //! Content retained by a transaction until a commit attempt assigns a manifest path and identity.
 class IcebergPendingManifest {
 public:
-	IcebergPendingManifest(IcebergManifestMetadata metadata, vector<IcebergManifestEntry> entries)
-	    : metadata(std::move(metadata)), entries(std::move(entries)) {
+	IcebergPendingManifest(IcebergManifestMetadata metadata, IcebergManifestEntries entries)
+	    : metadata(std::move(metadata)), entries(make_shared_ptr<IcebergManifestEntries>(std::move(entries))) {
 	}
 
 	const IcebergManifestMetadata &GetMetadata() const {
 		return metadata;
 	}
 	const vector<IcebergManifestEntry> &GetEntries() const {
+		return entries->entries;
+	}
+	const shared_ptr<IcebergManifestEntries> &SharedEntries() const {
 		return entries;
 	}
 
@@ -25,7 +28,7 @@ public:
 
 private:
 	IcebergManifestMetadata metadata;
-	vector<IcebergManifestEntry> entries;
+	shared_ptr<IcebergManifestEntries> entries;
 };
 
 } // namespace duckdb

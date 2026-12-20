@@ -166,8 +166,12 @@ public:
 	    : IcebergManifestListEntry(std::move(file), std::move(metadata), IcebergManifestEntries(std::move(entries))) {
 	}
 	IcebergManifestListEntry(IcebergManifestFile file, IcebergManifestMetadata metadata, IcebergManifestEntries entries)
-	    : manifest_metadata(std::move(metadata)),
-	      manifest_entries(make_shared_ptr<IcebergManifestEntries>(std::move(entries))), manifest(std::move(file)) {
+	    : IcebergManifestListEntry(std::move(file), std::move(metadata),
+	                               make_shared_ptr<IcebergManifestEntries>(std::move(entries))) {
+	}
+	IcebergManifestListEntry(IcebergManifestFile file, IcebergManifestMetadata metadata,
+	                         shared_ptr<IcebergManifestEntries> entries)
+	    : manifest_metadata(std::move(metadata)), manifest_entries(std::move(entries)), manifest(std::move(file)) {
 	}
 	IcebergManifestListEntry(const IcebergManifestListEntry &) = default;
 	IcebergManifestListEntry(IcebergManifestListEntry &&) = default;
@@ -208,6 +212,10 @@ public:
 	                                              const IcebergTableMetadata &table_metadata,
 	                                              const IcebergManifestMetadata &manifest_metadata,
 	                                              vector<IcebergManifestEntry> entries);
+	static IcebergManifestListEntry CreateForScan(ClientContext &context, sequence_number_t sequence_number,
+	                                              const IcebergTableMetadata &table_metadata,
+	                                              const IcebergManifestMetadata &manifest_metadata,
+	                                              shared_ptr<IcebergManifestEntries> entries);
 	bool HasManifestEntries() const {
 		return manifest_entries != nullptr || parsed_manifest != nullptr;
 	}
@@ -216,6 +224,7 @@ public:
 	IcebergManifestEntries &StartManifestEntries(ClientContext &context);
 	vector<IcebergManifestEntry> &GetOrCreateManifestEntries();
 	IcebergManifestEntries TakeManifestEntries();
+	IcebergManifestEntries TakeForRewrite(ClientContext &context);
 	//! Retain scan ownership while constructing a cache payload, including on failure.
 	shared_ptr<const vector<IcebergManifestEntry>> ShareManifestEntries();
 	void ResetManifestEntries();
@@ -244,9 +253,8 @@ public:
 
 private:
 	IcebergManifestListEntry(IcebergManifest manifest, IcebergManifestMetadata metadata,
-	                         vector<IcebergManifestEntry> entries)
-	    : manifest_metadata(std::move(metadata)),
-	      manifest_entries(make_shared_ptr<IcebergManifestEntries>(std::move(entries))), manifest(std::move(manifest)) {
+	                         shared_ptr<IcebergManifestEntries> entries)
+	    : manifest_metadata(std::move(metadata)), manifest_entries(std::move(entries)), manifest(std::move(manifest)) {
 	}
 
 	std::variant<IcebergManifest, IcebergManifestFile> manifest;
