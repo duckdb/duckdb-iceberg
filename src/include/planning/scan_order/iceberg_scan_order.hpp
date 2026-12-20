@@ -1,11 +1,14 @@
 #pragma once
 
+#include "duckdb/common/stl_allocator.hpp"
 #include "planning/metadata_io/manifest/bound_iceberg_manifest_entry.hpp"
 
 namespace duckdb {
 
 class IcebergTableSchema;
 struct RowGroupOrderOptions;
+
+using IcebergBoundFileList = vector<BoundIcebergManifestEntry, true, stl_allocator<BoundIcebergManifestEntry>>;
 
 class IcebergScanOrder {
 public:
@@ -18,7 +21,7 @@ public:
 	bool IsPending() const;
 
 	void Apply(ClientContext &context, const IcebergTableSchema &schema, bool has_matching_delete_manifests,
-	           vector<BoundIcebergManifestEntry> &manifest_entries);
+	           IcebergBoundFileList &manifest_entries);
 
 private:
 	unique_ptr<RowGroupOrderOptions> options;

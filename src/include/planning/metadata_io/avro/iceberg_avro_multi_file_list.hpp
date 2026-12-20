@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+class IcebergMetadataReservation;
+
 enum class AvroScanInfoType : uint8_t { MANIFEST_LIST, MANIFEST_FILE };
 
 class IcebergAvroScanInfo : public TableFunctionInfo {
@@ -65,6 +67,7 @@ public:
 
 public:
 	vector<IcebergManifestListEntry> &result;
+	optional_ptr<IcebergMetadataReservation> descriptor_memory;
 };
 
 class IcebergManifestFileScanInfo : public IcebergAvroScanInfo {

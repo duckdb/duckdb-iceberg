@@ -179,8 +179,10 @@ unique_ptr<AvroScan> AvroScan::ScanManifest(const IcebergSnapshotScanInfo &snaps
 unique_ptr<AvroScan> AvroScan::ScanManifestList(const IcebergSnapshotScanInfo &snapshot_info,
                                                 const IcebergTableMetadata &metadata, ClientContext &context,
                                                 const string &path, vector<IcebergManifestListEntry> &result,
-                                                IcebergFileSecret file_secret) {
+                                                IcebergFileSecret file_secret,
+                                                optional_ptr<IcebergMetadataReservation> descriptor_memory) {
 	auto avro_scan_info = make_shared_ptr<IcebergManifestListScanInfo>(metadata, snapshot_info, result);
+	avro_scan_info->descriptor_memory = descriptor_memory;
 	avro_scan_info->file_secret = std::move(file_secret);
 	return make_uniq<AvroScan>(path, context, std::move(avro_scan_info));
 }

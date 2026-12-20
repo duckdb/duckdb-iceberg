@@ -576,7 +576,7 @@ void IcebergAvroMultiFileReader::FinalizeChunk(ClientContext &context, const Mul
 		break;
 	case AvroScanInfoType::MANIFEST_LIST: {
 		auto &manifest_scan_info = scan_info->Cast<IcebergManifestListScanInfo>();
-		manifest_list::ManifestListReader::ReadChunk(output_chunk, metadata.iceberg_version, manifest_scan_info.result);
+		manifest_list::ManifestListReader::ReadChunk(output_chunk, manifest_scan_info);
 		break;
 	}
 	default:

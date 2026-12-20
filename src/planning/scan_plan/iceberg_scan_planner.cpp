@@ -20,11 +20,13 @@ namespace duckdb {
 IcebergScanPlanner::IcebergScanPlanner(ClientContext &context_p, shared_ptr<IcebergScanInfo> scan_info,
                                        const string &path, const IcebergOptions &options_p)
     : shared_state(make_shared_ptr<IcebergScanPlanState>(context_p, std::move(scan_info), path, options_p)),
-      context(shared_state->context), fs(shared_state->fs) {
+      context(shared_state->context), fs(shared_state->fs), view_memory(context),
+      data_manifest_entries(BufferAllocator::Get(context)) {
 }
 
 IcebergScanPlanner::IcebergScanPlanner(shared_ptr<IcebergScanPlanState> shared_state_p)
-    : shared_state(std::move(shared_state_p)), context(shared_state->context), fs(shared_state->fs) {
+    : shared_state(std::move(shared_state_p)), context(shared_state->context), fs(shared_state->fs),
+      view_memory(context), data_manifest_entries(BufferAllocator::Get(context)) {
 }
 
 IcebergScanPlanner::~IcebergScanPlanner() {
@@ -164,12 +166,28 @@ void IcebergScanPlanner::InitializeView(annotated_lock_guard<annotated_mutex> &g
 	}
 	GetScanPlanProvider().LoadManifestList();
 	IcebergFilePruner pruner(context, GetMetadata(), GetSchema(), table_filters);
-	auto &committed_data = GetScanPlanProvider().DataManifests();
+	auto &provider = GetScanPlanProvider();
+	auto &committed_data = provider.DataManifests();
+	auto &committed_deletes = provider.DeleteManifests();
+	auto pending_data = provider.TransactionDataManifests();
+	auto pending_deletes = provider.TransactionDeleteManifests();
+	const idx_t data_count = committed_data.size() + pending_data.size();
+	const idx_t delete_count = committed_deletes.size() + pending_deletes.size();
+	// The statistics and provider APIs consume the bound descriptor vectors and their match bitmaps.
+	auto bitmap_bytes = [](idx_t count) {
+		return ((count + 63) / 64) * sizeof(uint64_t);
+	};
+	view_memory.Resize((data_count + delete_count) * sizeof(BoundIcebergManifestListEntry) + bitmap_bytes(data_count) +
+	                   bitmap_bytes(delete_count));
+	data_manifests.reserve(data_count);
+	data_manifest_matches.reserve(data_count);
+	delete_manifests.reserve(delete_count);
+	delete_manifest_matches.reserve(delete_count);
 	for (auto &manifest : committed_data) {
 		data_manifests.emplace_back(data_manifests.size(), manifest);
 		data_manifest_matches.push_back(ManifestMayMatch(pruner, manifest));
 	}
-	for (auto &manifest : GetScanPlanProvider().TransactionDataManifests()) {
+	for (auto &manifest : pending_data) {
 		auto &metadata = manifest.get().manifest_metadata;
 		D_ASSERT(metadata);
 		auto lineage_mode =
@@ -177,7 +195,6 @@ void IcebergScanPlanner::InitializeView(annotated_lock_guard<annotated_mutex> &g
 		data_manifests.emplace_back(data_manifests.size(), manifest, lineage_mode);
 		data_manifest_matches.push_back(ManifestMayMatch(pruner, manifest.get()));
 	}
-	auto &committed_deletes = GetScanPlanProvider().DeleteManifests();
 	bool has_matching_deletes = false;
 	for (auto &manifest : committed_deletes) {
 		delete_manifests.emplace_back(delete_manifests.size(), manifest);
@@ -185,7 +202,7 @@ void IcebergScanPlanner::InitializeView(annotated_lock_guard<annotated_mutex> &g
 		delete_manifest_matches.push_back(matches);
 		has_matching_deletes |= matches;
 	}
-	for (auto &manifest : GetScanPlanProvider().TransactionDeleteManifests()) {
+	for (auto &manifest : pending_deletes) {
 		delete_manifests.emplace_back(delete_manifests.size(), manifest);
 		auto matches = ManifestMayMatch(pruner, manifest.get());
 		delete_manifest_matches.push_back(matches);
@@ -232,14 +249,6 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 		     data_view_cursor.current_batch_offset++) {
 			auto &manifest_entry = manifest_entries[data_view_cursor.current_batch_offset];
 			auto &data_file = manifest_entry.data_file;
-			IcebergPartition partition {manifest_file.partition_spec_id, data_file.partition_info};
-			if (GetOptions().allow_moved_paths) {
-				auto entry_path = IcebergUtils::GetFullPath(GetPath(), data_file.file_path, fs);
-				if (entry_path != data_file.file_path) {
-					shared_state->data_file_partitions[entry_path] = partition;
-				}
-			}
-			shared_state->data_file_partitions[data_file.file_path] = std::move(partition);
 			if (manifest_entry.status == IcebergManifestEntryStatusType::DELETED) {
 				//! Deleted files don't use up inherited row ids, like Iceberg Java
 				continue;
@@ -257,6 +266,9 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
 			}
 			if (StringUtil::CIEquals(data_file.file_format, "puffin")) {
 				continue;
+			}
+			if (IsMergeOnReadTarget()) {
+				shared_state->RegisterDeleteTarget(data_file, manifest_file.partition_spec_id);
 			}
 			data_manifest_entries.push_back(bound_entry);
 		}
@@ -416,11 +428,7 @@ void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) cons
 
 IcebergPartition IcebergScanPlanner::GetPartitionForDataFile(const string &file_path) const {
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
-	auto entry = shared_state->data_file_partitions.find(file_path);
-	if (entry != shared_state->data_file_partitions.end()) {
-		return entry->second;
-	}
-	throw InvalidConfigurationException("Could not find data file '%s' in manifest entries", file_path);
+	return shared_state->GetTargetPartition(file_path);
 }
 
 vector<IcebergDeleteFile>
