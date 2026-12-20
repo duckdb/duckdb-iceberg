@@ -524,9 +524,10 @@ TEST_CASE("Iceberg manifest-list descriptor admission includes paths, summaries 
 		vector<IcebergManifestListEntry> descriptors;
 		IcebergManifestListScanInfo scan(metadata, snapshot, descriptors);
 		scan.descriptor_memory = &memory;
-		manager.SetMemoryLimit(baseline + 8192);
+		manager.SetMemoryLimit(baseline + 128 * (896 + sizeof(FieldSummary) + 128 + 3 * sizeof(string)));
 		REQUIRE_THROWS_AS(manifest_list::ManifestListReader::ReadChunk(chunk, scan), OutOfMemoryException);
 		REQUIRE(descriptors.empty());
+		REQUIRE(memory.GetSize() == 0);
 		manager.SetMemoryLimit(limit);
 		manifest_list::ManifestListReader::ReadChunk(chunk, scan);
 		REQUIRE(descriptors.size() == chunk.size());

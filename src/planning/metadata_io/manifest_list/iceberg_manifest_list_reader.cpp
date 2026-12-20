@@ -143,14 +143,18 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, IcebergManifestListScanInfo
 				}
 			}
 		}
-		memory.Grow(bytes);
-		if (result.size() + count > result.capacity()) {
-			auto old_capacity = result.capacity();
-			auto capacity = MaxValue<idx_t>(result.size() + count, old_capacity * 2);
-			memory.Grow(capacity * sizeof(IcebergManifestListEntry));
+		// Keep the new charge private until the vector has successfully grown. A failed reservation or
+		// allocation leaves the caller's previous entries and their charge intact.
+		auto growth = memory.EmptyLike();
+		auto old_capacity = result.capacity();
+		auto capacity =
+		    result.size() + count > old_capacity ? MaxValue<idx_t>(result.size() + count, old_capacity * 2) : 0;
+		growth.Grow(bytes + capacity * sizeof(IcebergManifestListEntry));
+		if (capacity) {
 			result.reserve(capacity);
 			memory.Resize(memory.GetSize() - old_capacity * sizeof(IcebergManifestListEntry));
 		}
+		memory.Merge(std::move(growth));
 	}
 
 	//! Conversion logic
