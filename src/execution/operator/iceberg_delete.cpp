@@ -82,8 +82,23 @@ IcebergDelete::IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVers
 	children.push_back(child);
 }
 
+IcebergDeleteGlobalState::~IcebergDeleteGlobalState() {
+	if (staged || !cleanup_enabled) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &file : write_result.written_files) {
+		try {
+			fs.TryRemoveFile(file.second.file_name);
+		} catch (...) {
+			DUCKDB_LOG_DEBUG(context, "Failed to clean up unstaged delete file '%s'", file.second.file_name);
+		}
+	}
+}
+
 unique_ptr<GlobalSinkState> IcebergDelete::GetGlobalSinkState(ClientContext &context) const {
-	auto result = make_uniq<IcebergDeleteGlobalState>();
+	auto result =
+	    make_uniq<IcebergDeleteGlobalState>(context, table.table_info.catalog.attach_options.remove_files_on_delete);
 	if (merge_delete_action_index.IsValid()) {
 		auto &transaction = IcebergTransaction::Get(context, table.catalog);
 		auto &transaction_data = table.table_info.GetOrCreateTransactionData(transaction);
@@ -440,6 +455,18 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 	if (!multi_file_list) {
 		throw InternalException("IcebergDelete multi_file_list is NULL");
 	}
+	// Admit the per-file write results before scheduling tasks that can publish physical files.
+	// The result vector overlaps the hash table that receives the finished entries.
+	idx_t max_fields = 0;
+	for (auto &spec : table.table_info.GetMetadata().partition_specs) {
+		max_fields = MaxValue<idx_t>(max_fields, spec.second.fields.size());
+	}
+	idx_t bytes = 0;
+	for (auto &group : pending_deletes.rows_by_file) {
+		bytes += sizeof(IcebergDeleteFileWrite) + sizeof(IcebergDeleteFileInfo) +
+		         max_fields * sizeof(IcebergPartitionInfo) + 4 * group.first.size() + 256;
+	}
+	global_state.write_result.memory.Grow(bytes);
 	event.InsertEvent(make_shared_ptr<IcebergDeleteFileMaterializeEvent>(pipeline, *this, global_state,
 	                                                                     std::move(pending_deletes), stage_snapshot));
 }
@@ -484,16 +511,36 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 	return result;
 }
 
-partitioned_manifest_entry_map_t IcebergDelete::GenerateDeleteManifestEntries(IcebergDeleteGlobalState &global_state) {
+partitioned_manifest_entry_map_t IcebergDelete::GenerateDeleteManifestEntries(ClientContext &context,
+                                                                              IcebergDeleteGlobalState &global_state) {
 	lock_guard<mutex> guard(global_state.lock);
-	return global_state.write_result.GenerateManifestEntries();
+	return global_state.write_result.GenerateManifestEntries(context);
 }
 
-partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntries() const {
+partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntries(ClientContext &context) const {
 	partitioned_manifest_entry_map_t iceberg_delete_files;
 	for (const auto &delete_entry : written_files) {
-		auto data_file_name = delete_entry.first;
+		const auto &data_file_name = delete_entry.first;
 		auto &delete_file = delete_entry.second;
+		auto &group =
+		    iceberg_delete_files.try_emplace(delete_file.partition_info.partition_spec_id, context).first->second;
+		group.ReserveAdditional(1);
+		IcebergMetadataReservation budget(context);
+		auto bytes = sizeof(IcebergManifestEntry) + 4 * data_file_name.size() + delete_file.file_name.size() +
+		             delete_file.partition_info.fields.size() * (sizeof(IcebergPartitionInfo) + 128) +
+		             delete_file.equality_ids.size() * sizeof(int32_t);
+		for (auto &field : delete_file.partition_info.fields) {
+			if (!field.value.IsNull() && field.value.type().InternalType() == PhysicalType::VARCHAR) {
+				bytes += StringValue::Get(field.value).size();
+			}
+		}
+		for (auto bounds : {&delete_file.lower_bounds, &delete_file.upper_bounds}) {
+			for (auto &bound : *bounds) {
+				bytes += sizeof(Value) + 192 + (bound.second.IsNull() ? 0 : StringValue::Get(bound.second).size());
+			}
+		}
+		bytes += (delete_file.null_value_counts.size() + delete_file.nan_value_counts.size()) * 64;
+		budget.Grow(bytes);
 
 		IcebergManifestEntry manifest_entry;
 		manifest_entry.status = IcebergManifestEntryStatusType::ADDED;
@@ -513,7 +560,7 @@ partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntri
 			data_file.upper_bounds = delete_file.upper_bounds;
 			data_file.null_value_counts = delete_file.null_value_counts;
 			data_file.nan_value_counts = delete_file.nan_value_counts;
-			iceberg_delete_files[delete_file.partition_info.partition_spec_id].push_back(manifest_entry);
+			group.AppendWritten(std::move(manifest_entry), std::move(budget));
 			continue;
 		}
 
@@ -539,7 +586,7 @@ partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntri
 		data_file.partition_info = partition.fields;
 		//! Keyed by the data file's spec, not the table's current one: the values above are expressed in that
 		//! spec, and a reader only applies a delete whose partition (spec included) equals the data file's.
-		iceberg_delete_files[partition.partition_spec_id].push_back(manifest_entry);
+		group.AppendWritten(std::move(manifest_entry), std::move(budget));
 	}
 	return iceberg_delete_files;
 }
@@ -571,13 +618,14 @@ SinkFinalizeType IcebergDelete::Finalize(Pipeline &pipeline, Event &event, Clien
 
 void IcebergDelete::AddDeleteSnapshot(ClientContext &context, IcebergDeleteGlobalState &global_state) const {
 	auto &iceberg_transaction = IcebergTransaction::Get(context, table.catalog);
-	auto iceberg_delete_files = GenerateDeleteManifestEntries(global_state);
+	auto iceberg_delete_files = GenerateDeleteManifestEntries(context, global_state);
 	if (!global_state.write_result.written_files.empty()) {
 		ApplyTableUpdate(table.table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 			auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 			transaction_data.AddDeleteSnapshot(std::move(iceberg_delete_files),
 			                                   std::move(global_state.write_result.altered_manifests), merge_action);
 		});
+		global_state.staged = true;
 	}
 }
 

@@ -395,6 +395,17 @@ void IcebergDelete::WriteEqualityDeleteFile(ClientContext &context, IcebergDelet
 	auto data_path = table.table_info.GetMetadata().GetDataPath(fs);
 	string delete_filename = UUID::ToString(UUID::GenerateRandomUUID()) + "-equality-deletes.parquet";
 	string delete_file_path = fs.JoinPath(data_path, delete_filename);
+	idx_t bytes = sizeof(IcebergDeleteFileInfo) + 2 * delete_file_path.size();
+	for (auto &predicate : equality_predicates) {
+		idx_t max_bound_bytes = 16;
+		for (auto &value : predicate.values) {
+			if (!value.IsNull() && value.type().InternalType() == PhysicalType::VARCHAR) {
+				max_bound_bytes = MaxValue<idx_t>(max_bound_bytes, StringValue::Get(value).size());
+			}
+		}
+		bytes += 2 * max_bound_bytes + 4 * (sizeof(Value) + sizeof(string) + 8 * sizeof(void *));
+	}
+	global_state.write_result.memory.Grow(bytes);
 
 	auto info = make_uniq<CopyInfo>();
 	info->file_path = delete_file_path;

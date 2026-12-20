@@ -53,29 +53,35 @@ void KeyPart(string &key, const string &part) {
 
 } // namespace
 
-idx_t EstimateManifestEntries(const vector<IcebergManifestEntry> &entries) {
-	idx_t size = sizeof(entries) + entries.capacity() * sizeof(IcebergManifestEntry);
-	for (auto &entry : entries) {
-		auto &file = entry.data_file;
-		size += file.file_path.capacity() + file.file_format.capacity() + 2;
-		if (file.referenced_data_file) {
-			size += file.referenced_data_file->capacity() + 1;
-		}
-		size += file.partition_info.capacity() * sizeof(IcebergPartitionInfo);
-		for (auto &field : file.partition_info) {
-			size += ValueMemory(field.value);
-		}
-		size += file.equality_ids.capacity() * sizeof(int32_t) + file.split_offsets.capacity() * sizeof(int64_t);
-		size += MapMemory(file.column_sizes) + MapMemory(file.value_counts) + MapMemory(file.null_value_counts) +
-		        MapMemory(file.nan_value_counts) + MapMemory(file.lower_bounds) + MapMemory(file.upper_bounds);
-		for (auto &bound : file.lower_bounds) {
-			size += ValueMemory(bound.second);
-		}
-		for (auto &bound : file.upper_bounds) {
-			size += ValueMemory(bound.second);
-		}
+idx_t IcebergManifestEntries::FileMemory(const IcebergDataFile &file, idx_t &value_bytes) {
+	idx_t size = 0;
+	size += file.file_path.capacity() + file.file_format.capacity() + 2;
+	if (file.referenced_data_file) {
+		size += file.referenced_data_file->capacity() + 1;
+	}
+	size += file.partition_info.capacity() * sizeof(IcebergPartitionInfo);
+	for (auto &field : file.partition_info) {
+		value_bytes += ValueMemory(field.value);
+	}
+	size += file.equality_ids.capacity() * sizeof(int32_t) + file.split_offsets.capacity() * sizeof(int64_t);
+	size += MapMemory(file.column_sizes) + MapMemory(file.value_counts) + MapMemory(file.null_value_counts) +
+	        MapMemory(file.nan_value_counts) + MapMemory(file.lower_bounds) + MapMemory(file.upper_bounds);
+	for (auto &bound : file.lower_bounds) {
+		value_bytes += ValueMemory(bound.second);
+	}
+	for (auto &bound : file.upper_bounds) {
+		value_bytes += ValueMemory(bound.second);
 	}
 	return size;
+}
+
+idx_t EstimateManifestEntries(const vector<IcebergManifestEntry> &entries) {
+	idx_t size = sizeof(entries) + entries.capacity() * sizeof(IcebergManifestEntry);
+	idx_t values = 0;
+	for (auto &entry : entries) {
+		size += IcebergManifestEntries::FileMemory(entry.data_file, values);
+	}
+	return size + values;
 }
 
 string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_idx) {
@@ -126,9 +132,11 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 
 IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &manifest,
                                              const IcebergTableMetadata &metadata, idx_t key_size)
-    : entries(manifest.ShareManifestEntries()), header(manifest.manifest_header),
+    : entries(manifest.ShareManifestEntries()), payload(manifest.manifest_entries), header(manifest.manifest_header),
       estimated_memory(sizeof(*this) + 2 * key_size + 128) {
-	estimated_memory += EstimateManifestEntries(*entries);
+	if (!payload->reservation) {
+		estimated_memory += EstimateManifestEntries(*entries);
+	}
 	// The ordered map has both a vector and a hash directory, with private capacities.
 	// Conservatively allow 2x growth in both containers and two copies of each key.
 	estimated_memory += header.size() * 4 * (sizeof(pair<string, Value>) + 4 * sizeof(void *));
@@ -183,31 +191,49 @@ const vector<IcebergManifestEntry> &IcebergManifestListEntry::GetManifestEntries
 	if (parsed_manifest) {
 		return parsed_manifest->Entries();
 	}
-	if (shared_entries) {
-		return *shared_entries;
-	}
 	D_ASSERT(manifest_entries);
-	return *manifest_entries;
+	return manifest_entries->entries;
 }
 
 vector<IcebergManifestEntry> &IcebergManifestListEntry::GetOrCreateManifestEntries() {
 	if (parsed_manifest) {
-		manifest_entries = parsed_manifest->Entries();
+		manifest_entries = make_shared_ptr<IcebergManifestEntries>(parsed_manifest->CopyEntries());
 		parsed_manifest.reset();
-		shared_entries.reset();
-	} else if (shared_entries) {
-		manifest_entries = *shared_entries;
-		shared_entries.reset();
+	} else if (manifest_entries && manifest_entries.use_count() > 1) {
+		manifest_entries = make_shared_ptr<IcebergManifestEntries>(manifest_entries->Copy());
+	} else if (!manifest_entries) {
+		manifest_entries = make_shared_ptr<IcebergManifestEntries>(vector<IcebergManifestEntry> {});
 	}
-	if (!manifest_entries) {
-		manifest_entries.emplace();
-	}
+	return manifest_entries->entries;
+}
+
+IcebergManifestEntries &IcebergManifestListEntry::StartManifestEntries(ClientContext &context) {
+	D_ASSERT(!HasManifestEntries());
+	manifest_entries = make_shared_ptr<IcebergManifestEntries>(context);
 	return *manifest_entries;
 }
 
-vector<IcebergManifestEntry> IcebergManifestListEntry::TakeManifestEntries() {
-	auto result = std::move(GetOrCreateManifestEntries());
+IcebergManifestEntries IcebergManifestListEntry::TakeManifestEntries() {
+	if (parsed_manifest) {
+		auto result = parsed_manifest->CopyEntries();
+		parsed_manifest.reset();
+		manifest_entries.reset();
+		return result;
+	}
+	D_ASSERT(manifest_entries);
+	auto result = manifest_entries.use_count() == 1 ? std::move(*manifest_entries) : manifest_entries->Copy();
 	manifest_entries.reset();
+	return result;
+}
+
+IcebergManifestEntries IcebergManifestListEntry::TakeForRewrite(ClientContext &context) {
+	if ((manifest_entries && manifest_entries->reservation) ||
+	    (parsed_manifest && parsed_manifest->HasEntryReservation())) {
+		return TakeManifestEntries();
+	}
+	auto result = IcebergManifestEntries::CopyForRewrite(context, GetManifestEntries());
+	manifest_entries.reset();
+	parsed_manifest.reset();
 	return result;
 }
 
@@ -215,19 +241,14 @@ shared_ptr<const vector<IcebergManifestEntry>> IcebergManifestListEntry::ShareMa
 	if (parsed_manifest) {
 		return parsed_manifest->SharedEntries();
 	}
-	if (!shared_entries) {
-		// Allocate the owner before moving. If allocation, index construction or
-		// validation throws, this descriptor still owns every streamed entry.
-		auto &entries = GetOrCreateManifestEntries();
-		shared_entries = make_shared_ptr<const vector<IcebergManifestEntry>>(std::move(entries));
-		manifest_entries.reset();
+	if (!manifest_entries) {
+		GetOrCreateManifestEntries();
 	}
-	return shared_entries;
+	return shared_ptr<const vector<IcebergManifestEntry>>(manifest_entries, &manifest_entries->entries);
 }
 
 void IcebergManifestListEntry::ResetManifestEntries() {
 	manifest_entries.reset();
-	shared_entries.reset();
 	parsed_manifest.reset();
 	manifest_header.clear();
 	manifest_metadata.reset();

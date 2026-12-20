@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "common/iceberg_metadata_reservation.hpp"
+
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -93,20 +95,28 @@ struct IcebergDeleteFileWrite {
 
 //! Materialized deletes and the old deletion vectors they supersede.
 struct IcebergDeleteWriteResult {
+	explicit IcebergDeleteWriteResult(ClientContext &context) : memory(context) {
+	}
+	IcebergMetadataReservation memory;
 	unordered_map<string, IcebergDeleteFileInfo> written_files;
 	IcebergManifestDeletes altered_manifests;
 
-	partitioned_manifest_entry_map_t GenerateManifestEntries() const;
+	partitioned_manifest_entry_map_t GenerateManifestEntries(ClientContext &context) const;
 };
 
 class IcebergDeleteGlobalState : public GlobalSinkState {
 public:
-	explicit IcebergDeleteGlobalState() {
+	IcebergDeleteGlobalState(ClientContext &context, bool cleanup_enabled)
+	    : context(context), cleanup_enabled(cleanup_enabled), write_result(context) {
 		written_columns["file_path"] = WrittenColumnInfo(LogicalType::VARCHAR, MultiFileReader::FILENAME_FIELD_ID);
 		written_columns["pos"] = WrittenColumnInfo(LogicalType::BIGINT, MultiFileReader::ORDINAL_FIELD_ID);
 		total_deleted_count = 0;
 	}
 
+	~IcebergDeleteGlobalState() override;
+	ClientContext &context;
+	const bool cleanup_enabled;
+	bool staged = false;
 	mutex lock;
 	IcebergPendingDeletes pending_deletes;
 	IcebergDeleteWriteResult write_result;
@@ -198,7 +208,8 @@ public:
 	                          OperatorSinkFinalizeInput &input) const override;
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
-	static partitioned_manifest_entry_map_t GenerateDeleteManifestEntries(IcebergDeleteGlobalState &global_state);
+	static partitioned_manifest_entry_map_t GenerateDeleteManifestEntries(ClientContext &context,
+	                                                                      IcebergDeleteGlobalState &global_state);
 
 	bool IsSink() const override {
 		return true;

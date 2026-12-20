@@ -65,7 +65,7 @@ struct IcebergInsertOverwrite {
 	//! rows all match the static values, every file without static values. Dynamic mode: the files of the current
 	//! partition spec with the partition values of one of 'written_files'
 	static void Stage(ClientContext &context, const IcebergTable &table, IcebergTransactionData &transaction_data,
-	                  const IcebergOverwriteSpec &spec, vector<IcebergManifestEntry> &&written_files);
+	                  const IcebergOverwriteSpec &spec, IcebergManifestEntries &&written_files);
 };
 
 } // namespace duckdb

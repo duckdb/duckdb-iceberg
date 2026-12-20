@@ -17,6 +17,7 @@
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
+#include "execution/operator/iceberg_insert.hpp"
 #include "core/deletes/iceberg_deletion_vector.hpp"
 #include "core/expression/iceberg_value.hpp"
 #include "function/scan_planning/iceberg_row_filter.hpp"
@@ -161,6 +162,45 @@ struct PlanningTest {
 };
 
 } // namespace
+
+TEST_CASE("Iceberg writer drains unpublished file paths after metadata admission fails", "[iceberg_planning]") {
+	PlanningTest test;
+	auto &context = *test.connection.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto first = fs.JoinPath(test.root, "first.parquet");
+	auto second = fs.JoinPath(test.root, "second.parquet");
+	Query(test.connection, "COPY (SELECT 1) TO '" + first + "' (FORMAT parquet)");
+	Query(test.connection, "COPY (SELECT 2) TO '" + second + "' (FORMAT parquet)");
+	IcebergTableMetadata metadata {IcebergTableMetadataSchemas()};
+	metadata.partition_specs.emplace(0, IcebergPartitionSpec(0));
+	metadata.default_spec_id = 0;
+
+	// Supply a large COPY property directly so no Parquet writer or SQL operator can
+	// be the source of the OOM. Both files have already been produced by COPY.
+	auto types = GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);
+	DataChunk chunk;
+	chunk.Initialize(Allocator::Get(context), types, 1);
+	chunk.SetChildCardinality(1);
+	chunk.data[0].SetValue(0, Value(first));
+	auto property =
+	    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {Value("min")}, {Value(string(4 * 1024 * 1024, 'x'))});
+	chunk.data[4].SetValue(0, Value::MAP(LogicalType::VARCHAR, property.type(), {Value("v")}, {property}));
+	chunk.data[5].SetValue(0, Value(types[5]));
+	Query(test.connection, "SET memory_limit='8MiB'");
+	{
+		IcebergInsertGlobalState state(context);
+		state.RecordProducedPaths(chunk, true);
+		state.AddFiles(chunk, "t", metadata);
+		chunk.data[0].SetValue(0, Value(second));
+		state.RecordProducedPaths(chunk, true);
+		state.AddFiles(chunk, "t", metadata);
+		REQUIRE_THROWS_WITH(IcebergInsert::GetInsertManifestEntries(state),
+		                    Catch::Contains("failed to reserve memory"));
+	}
+	REQUIRE_FALSE(fs.FileExists(first));
+	REQUIRE_FALSE(fs.FileExists(second));
+	Query(test.connection, "SELECT 42");
+}
 
 TEST_CASE("Iceberg server scan planning propagates internal request errors", "[iceberg_planning]") {
 	struct FailingPlanRequest : IcebergAuthorization {
@@ -1640,9 +1680,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(rebound.GetFirstRowId() == 300);
 	// Rewriting resolves this descriptor's inheritance in a private copy.
 	auto rewritten = file.PrepareEntriesForRewrite(second[0].TakeManifestEntries());
-	REQUIRE(rewritten[0].GetSnapshotId() == entry.GetSnapshotId(file));
+	REQUIRE(rewritten.entries[0].GetSnapshotId() == entry.GetSnapshotId(file));
 	REQUIRE(entry.status == IcebergManifestEntryStatusType::ADDED);
-	REQUIRE(rewritten[0].status == IcebergManifestEntryStatusType::EXISTING);
+	REQUIRE(rewritten.entries[0].status == IcebergManifestEntryStatusType::EXISTING);
 	REQUIRE(&first[0].GetManifestEntries()[0] == entry_address);
 
 	IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(),
