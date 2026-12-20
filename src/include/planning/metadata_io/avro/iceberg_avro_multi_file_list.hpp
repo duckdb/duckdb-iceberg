@@ -85,13 +85,13 @@ public:
 	void SetManifestMetadata(idx_t manifest_index, IcebergManifestMetadata header);
 
 	//! Adds entries in Avro block order, as files without a first_row_id inherit row ids in that order
-	void AddEntries(idx_t batch_index, idx_t manifest_index, vector<IcebergManifestEntry> entries);
+	void AddEntries(idx_t batch_index, idx_t manifest_index, IcebergManifestEntries entries);
 	void FinishBatch(idx_t batch_index);
 	//! Call once every reader is done
 	void FlushBatches();
 
 private:
-	void PublishEntries(idx_t manifest_index, vector<IcebergManifestEntry> &entries);
+	void PublishEntries(idx_t manifest_index, IcebergManifestEntries &entries);
 
 public:
 	vector<IcebergManifestListEntry> &manifest_files;
@@ -116,8 +116,8 @@ public:
 
 private:
 	struct PendingBatch {
-		idx_t manifest_index = 0;
-		vector<IcebergManifestEntry> entries;
+		idx_t manifest_index;
+		IcebergManifestEntries entries;
 	};
 	mutex batch_lock;
 	idx_t next_batch_index = 0;

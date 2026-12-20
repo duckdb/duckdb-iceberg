@@ -190,7 +190,12 @@ const vector<IcebergManifestEntry> &IcebergManifestListEntry::GetManifestEntries
 }
 
 vector<IcebergManifestEntry> &IcebergManifestListEntry::GetOrCreateManifestEntries() {
-	if (!manifest_entries) {
+	if (parsed_manifest) {
+		manifest_entries = make_shared_ptr<IcebergManifestEntries>(parsed_manifest->CopyEntries());
+		parsed_manifest.reset();
+	} else if (manifest_entries && manifest_entries.use_count() > 1) {
+		manifest_entries = make_shared_ptr<IcebergManifestEntries>(manifest_entries->Copy());
+	} else if (!manifest_entries) {
 		manifest_entries = make_shared_ptr<IcebergManifestEntries>(vector<IcebergManifestEntry> {});
 	}
 	return manifest_entries->entries;
@@ -219,8 +224,10 @@ shared_ptr<const vector<IcebergManifestEntry>> IcebergManifestListEntry::ShareMa
 	if (parsed_manifest) {
 		return parsed_manifest->SharedEntries();
 	}
-	auto &entries = GetOrCreateManifestEntries();
-	return shared_ptr<const vector<IcebergManifestEntry>>(manifest_entries, &entries);
+	if (!manifest_entries) {
+		GetOrCreateManifestEntries();
+	}
+	return shared_ptr<const vector<IcebergManifestEntry>>(manifest_entries, &manifest_entries->entries);
 }
 
 void IcebergManifestListEntry::ResetManifestEntries() {

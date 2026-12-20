@@ -54,6 +54,17 @@ public:
 		size = new_size;
 	}
 
+	//! Give part of an existing reservation to a new owner without going through admission again.
+	IcebergMetadataReservation Split(idx_t bytes) {
+		if (bytes > size) {
+			throw InternalException("Cannot split more than the reserved Iceberg metadata memory");
+		}
+		auto result = EmptyLike();
+		result.size = bytes;
+		size -= bytes;
+		return result;
+	}
+
 	//! Transfer an existing charge alongside the storage it covers.
 	void Merge(IcebergMetadataReservation &&other) {
 		D_ASSERT(&manager == &other.manager);

@@ -12,6 +12,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/row_group_order_options.hpp"
+#include "duckdb/storage/buffer/temporary_file_information.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/api/iceberg_expression.hpp"
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
@@ -1611,6 +1612,43 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 		scan->Complete();
 		return scan->scan_info->Cast<IcebergManifestFileScanInfo>().manifest_parses.load();
 	};
+	// A cache-disabled miss must obtain admission before reserving the declared slots.
+	Query(test.connection, "SET iceberg_enable_manifest_cache=false");
+	Query(test.connection, "SET memory_limit='32MiB'");
+	auto excessive = descriptors;
+	excessive[0].GetManifest().counts->added_files_count = 500000;
+	ManifestEntryReadState streaming;
+	REQUIRE_THROWS_AS(AvroScan::ScanManifest(base.GetSnapshot(), excessive, base.GetOptions(), fs, base.GetPath(),
+	                                         base.GetMetadata(), context, &streaming, {0, 1}),
+	                  OutOfMemoryException);
+	auto charged = [&]() -> idx_t {
+		for (auto info : BufferManager::GetBufferManager(context).GetMemoryUsageInfo()) {
+			if (info.tag == MemoryTag::EXTENSION) {
+				return info.size;
+			}
+		}
+		throw InternalException("Missing extension memory tag");
+	};
+	auto baseline = charged();
+	{
+		auto uncached = descriptors;
+		REQUIRE(read(uncached, {0, 1}) == 2);
+		auto entry_charge = charged();
+		REQUIRE(entry_charge > baseline + 2 * sizeof(IcebergManifestEntry));
+		auto pin = uncached[0].ShareManifestEntries();
+		REQUIRE(charged() == entry_charge);
+		{
+			auto detached = uncached[0].TakeManifestEntries();
+			REQUIRE(&detached.entries[0] != &(*pin)[0]);
+			REQUIRE(charged() > entry_charge);
+		}
+		REQUIRE(charged() == entry_charge);
+		uncached.clear();
+		REQUIRE(charged() > baseline);
+	}
+	REQUIRE(charged() == baseline);
+	Query(test.connection, "RESET memory_limit");
+	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
 	auto first = descriptors;
 	REQUIRE(read(first, {0}) == 1);
 	REQUIRE(first[0].parsed_manifest);
