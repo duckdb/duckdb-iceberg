@@ -39,16 +39,16 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/transaction/iceberg_transaction_data.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 #include "execution/operator/iceberg_delete_state.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
-#include "core/deletes/iceberg_delete_data.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/deletes/iceberg_delete_data.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {
 

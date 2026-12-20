@@ -1,3 +1,4 @@
+#include "catalog/rest/storage/iceberg_secret_lookup.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 
 #include "duckdb/common/exception/http_exception.hpp"
@@ -9,7 +10,7 @@
 #include "catalog/rest/storage/authorization/sigv4.hpp"
 #include "catalog/rest/storage/iceberg_table_secret_provider.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "iceberg_logging.hpp"
 #include "rest_catalog/objects/catalog_config.hpp"
 #include "rest_catalog/objects/iceberg_error_response.hpp"
@@ -403,7 +404,7 @@ case_insensitive_map_t<Value> IcebergRestBackend::GetSecretDefaults(ClientContex
 	case_insensitive_map_t<Value> user_defaults;
 	if (auth_handler->type == IcebergAuthorizationType::SIGV4) {
 		auto &sigv4_auth = auth_handler->Cast<SIGV4Authorization>();
-		auto catalog_credentials = IcebergCatalog::GetStorageSecret(context, sigv4_auth.secret);
+		auto catalog_credentials = IcebergSecretLookup::GetStorageSecret(context, sigv4_auth.secret);
 		// start with the credentials needed for the catalog and overwrite information contained
 		// in the vended credentials. We do it this way to maintain the region info from the catalog credentials
 		if (catalog_credentials) {
@@ -432,7 +433,7 @@ void IcebergRestBackend::AdjustConfigSecret(ClientContext &context, CreateSecret
 	// URI-attached catalog on those hosts gets them too
 	if (StringUtil::StartsWith(base_uri, "glue")) {
 		auto &sigv4 = auth_handler->Cast<SIGV4Authorization>();
-		auto secret_entry = IcebergCatalog::GetStorageSecret(context, sigv4.secret);
+		auto secret_entry = IcebergSecretLookup::GetStorageSecret(context, sigv4.secret);
 		auto kv_secret = dynamic_cast<const KeyValueSecret &>(*secret_entry->secret);
 
 		//! Override the endpoint if 'glue' is the host of the catalog
@@ -441,7 +442,7 @@ void IcebergRestBackend::AdjustConfigSecret(ClientContext &context, CreateSecret
 		info.options["endpoint"] = endpoint;
 	} else if (StringUtil::StartsWith(base_uri, "s3tables")) {
 		auto &sigv4 = auth_handler->Cast<SIGV4Authorization>();
-		auto secret_entry = IcebergCatalog::GetStorageSecret(context, sigv4.secret);
+		auto secret_entry = IcebergSecretLookup::GetStorageSecret(context, sigv4.secret);
 		auto kv_secret = dynamic_cast<const KeyValueSecret &>(*secret_entry->secret);
 
 		//! Override all the options if 's3tables' is the host of the catalog

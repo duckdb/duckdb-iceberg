@@ -1,3 +1,4 @@
+#include "execution/scan/iceberg_scan_schema.hpp"
 #include "execution/scan/iceberg_task_executor.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -6,10 +7,10 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
-#include "function/scan_planning/iceberg_row_filter.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
 #include "iceberg_logging.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -158,7 +159,7 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		for (auto &column : info.execution->schema.columns) {
 			types.push_back(column->type);
 			names.emplace_back(column->name);
-			bind.schema.push_back(column->GetMultiFileColumnDefinition());
+			bind.schema.push_back(GetMultiFileColumnDefinition(*column));
 		}
 		QueryResult::DeduplicateColumns(names);
 		for (idx_t i = 0; i < names.size(); i++) {
@@ -251,7 +252,7 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 		}
 		bool always_false;
 		//! Extract scan filters while column bindings still index the full table schema.
-		auto schema_filters = IcebergRowFilter::TableFilters(context, *row_filter, schema_columns, always_false);
+		auto schema_filters = IcebergTableFilters::FromExpression(context, *row_filter, schema_columns, always_false);
 		//! Resolve bindings like ColumnBindingResolver: column_indexes maps scan-chunk positions to schema columns.
 		//! Append missing predicate columns, then replace schema bindings with references into
 		//! IcebergTaskLocalState::chunk. The residual ExpressionExecutor uses these positions; output_columns excludes

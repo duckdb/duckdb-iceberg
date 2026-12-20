@@ -1,12 +1,13 @@
 #include "execution/operator/iceberg_delete_state.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_update.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
+#include "catalog/transaction/iceberg_transaction_update.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/parallel/executor_task.hpp"
+#include "storage/metadata/iceberg_puffin_io.hpp"
 #include "execution/operator/iceberg_merge_delete_collector.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 
 namespace duckdb {
 

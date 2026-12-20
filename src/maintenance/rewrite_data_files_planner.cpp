@@ -1,3 +1,24 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/function/table_function.hpp"
+#include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "maintenance/rewrite_data_files_planner.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -9,15 +30,15 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "iceberg_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/rewrite_data_files_executor.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "iceberg_logging.hpp"
 
@@ -745,7 +766,7 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 
 	IcebergOptions options;
 	auto manifest_list =
-	    IcebergManifestList::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options);
+	    IcebergManifestListScan::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options);
 
 	const auto &manifest_files = manifest_list->GetManifestFilesConst();
 	if (manifest_files.empty()) {
@@ -782,6 +803,107 @@ RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input)
 	CollectFullyAppliedDeleteFiles(plan, table_metadata, manifest_files);
 	BoundRewrittenRows(context, plan, table_metadata, manifest_files);
 	return plan;
+}
+
+//! Read through the attached Iceberg table so the scan layer applies MoR position/equality deletes.
+static unique_ptr<QueryNode> BuildCandidateSelect(const QualifiedName &table_name) {
+	auto select = make_uniq<SelectNode>();
+	select->select_list.push_back(make_uniq<StarExpression>());
+
+	auto table = make_uniq<BaseTableRef>();
+	table->SetQualifiedName(table_name);
+	table->alias = "rewrite_source";
+	select->from_table = std::move(table);
+	return std::move(select);
+}
+
+//! Scope the scan under the bound COPY to the selected files with a filter on the `filename` virtual column. The
+//! column is added by its id, not its name, so a table column that is also called `filename` can't hide it.
+static void FilterCandidateFiles(LogicalOperator &copy, const vector<RewriteCandidate> &candidates) {
+	reference<LogicalOperator> parent = copy;
+	while (parent.get().children.size() == 1 && parent.get().children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		parent = *parent.get().children[0];
+	}
+	if (parent.get().children.size() != 1) {
+		throw InternalException("iceberg_rewrite_data_files: expected the COPY to read a single table scan");
+	}
+	auto &get = parent.get().children[0]->Cast<LogicalGet>();
+	auto entry = get.virtual_columns.find(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
+	if (entry == get.virtual_columns.end()) {
+		throw InternalException("iceberg_rewrite_data_files: the table scan has no filename column");
+	}
+	auto &column_ids = get.GetMutableColumnIds();
+	column_ids.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
+	ColumnBinding binding(get.table_index, ProjectionIndex(column_ids.size() - 1));
+
+	auto in = make_uniq<BoundOperatorExpression>(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN);
+	in->GetChildrenMutable().push_back(
+	    make_uniq<BoundColumnRefExpression>(entry->second.name, entry->second.type, binding));
+	for (auto &candidate : candidates) {
+		in->GetChildrenMutable().push_back(make_uniq<BoundConstantExpression>(Value(candidate.file_path)));
+	}
+	auto filter = make_uniq<LogicalFilter>(std::move(in));
+	filter->children.push_back(std::move(parent.get().children[0]));
+	parent.get().children[0] = std::move(filter);
+}
+
+//! SPEC: a rewrite of a V3 table copies each row's _row_id and _last_updated_sequence_number into the new files.
+//! Append both after the table columns, where the writer expects them; the scan fills in inherited values.
+static void ProjectRowLineage(LogicalOperator &copy) {
+	if (copy.children.size() != 1 || copy.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    copy.children[0]->children.size() != 1 ||
+	    copy.children[0]->children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		throw InternalException("iceberg_rewrite_data_files: expected the COPY to read a projection over a scan");
+	}
+	auto &projection = copy.children[0]->Cast<LogicalProjection>();
+	auto &get = projection.children[0]->Cast<LogicalGet>();
+	for (auto virtual_column :
+	     {COLUMN_IDENTIFIER_ROW_ID, IcebergMultiFileReader::COLUMN_IDENTIFIER_LAST_SEQUENCE_NUMBER}) {
+		auto entry = get.virtual_columns.find(virtual_column);
+		if (entry == get.virtual_columns.end()) {
+			throw InternalException("iceberg_rewrite_data_files: the table scan does not expose virtual column %d",
+			                        static_cast<int64_t>(virtual_column));
+		}
+		auto &column_ids = get.GetMutableColumnIds();
+		column_ids.emplace_back(virtual_column);
+		ColumnBinding binding(get.table_index, ProjectionIndex(column_ids.size() - 1));
+		projection.expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(entry->second.name, entry->second.type, binding));
+	}
+}
+
+//! Bind a LogicalCopyToFile over the candidate scan. The logical COPY is not
+//! executed as-is: CreatePlan peels it off and rebuilds a PhysicalCopyToFile via
+//! IcebergCopyToFile::Plan (partitioned IcebergCopyOptions). Binding
+//! COPY still matters because RemoveUnusedColumns treats LOGICAL_COPY_TO_FILE as
+//! "everything referenced", preserving all table columns for the later physical
+//! rewrite copy.
+unique_ptr<LogicalOperator> BindCandidateCopy(Binder &binder, const RewritePlan &plan) {
+	auto &metadata = plan.table_info->GetMetadata();
+	auto &current_schema = metadata.GetLatestSchema();
+
+	auto &fs = FileSystem::GetFileSystem(binder.context);
+	CopyStatement copy_statement;
+	copy_statement.info->select_statement = BuildCandidateSelect(plan.table_name);
+	copy_statement.info->file_path = IcebergTableMetadataIO::GetDataPath(metadata, fs);
+	copy_statement.info->format = "parquet";
+	copy_statement.info->is_from = false;
+	copy_statement.info->is_format_auto_detected = false;
+	copy_statement.info->options["field_ids"].push_back(current_schema.GetFieldIds());
+	copy_statement.info->options["filename_pattern"].push_back(Value("{uuidv7}"));
+	copy_statement.info->options["file_size_bytes"].push_back(
+	    Value::UBIGINT(static_cast<uint64_t>(plan.target_file_size_bytes)));
+	copy_statement.info->options["return_stats"].push_back(Value::BOOLEAN(true));
+	copy_statement.info->options["per_thread_output"].push_back(Value::BOOLEAN(false));
+	copy_statement.info->options["append"].push_back(Value::BOOLEAN(true));
+
+	auto copy_binder = Binder::CreateBinder(binder.context, &binder);
+	auto bound_copy = copy_binder->Bind(copy_statement);
+	if (metadata.iceberg_version >= 3) {
+		ProjectRowLineage(*bound_copy.plan);
+	}
+	FilterCandidateFiles(*bound_copy.plan, plan.selected_candidates);
+	return std::move(bound_copy.plan);
 }
 
 } // namespace duckdb

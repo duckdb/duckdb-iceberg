@@ -2,7 +2,7 @@
 
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/puffin/iceberg_puffin_metadata.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
+#include "catalog/transaction/iceberg_transaction_metadata.hpp"
 
 namespace duckdb {
 

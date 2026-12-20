@@ -14,6 +14,10 @@ public:
 	IcebergDeleteCandidateIndex(ClientContext &context, shared_ptr<const vector<IcebergManifestEntry>> entries,
 	                            const IcebergPartitionSpec &spec);
 	~IcebergDeleteCandidateIndex();
+	//! Reuse an index across scans of the same decoded entries and partition spec.
+	static shared_ptr<const IcebergDeleteCandidateIndex>
+	GetCached(ClientContext &context, const shared_ptr<const vector<IcebergManifestEntry>> &entries,
+	          const IcebergPartitionSpec &spec, idx_t &builds);
 
 	//! At most three borrowed buckets: qualified referenced path, partition and fallback. A historical snapshot
 	//! checks the stored spelling of a file-scoped reference before applying it.

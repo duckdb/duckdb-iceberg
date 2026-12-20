@@ -1,6 +1,9 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 
-#include "core/metadata/manifest/avro/avro_file_scan.hpp"
+#include "storage/metadata/avro/avro_file_scan.hpp"
 
 namespace duckdb {
 

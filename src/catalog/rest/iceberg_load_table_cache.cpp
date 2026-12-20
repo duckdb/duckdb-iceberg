@@ -1,6 +1,6 @@
 #include "catalog/rest/iceberg_load_table_cache.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
 
 namespace duckdb {
 

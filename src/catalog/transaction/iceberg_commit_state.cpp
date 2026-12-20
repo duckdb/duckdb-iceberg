@@ -1,11 +1,13 @@
 #include "catalog/transaction/iceberg_commit_state.hpp"
-#include "catalog/rest/api/iceberg_manifest_merge.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/transaction/iceberg_manifest_merge.hpp"
+#include "catalog/transaction/iceberg_transaction_data.hpp"
+#include "catalog/transaction/iceberg_transaction_metadata.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "common/iceberg_location.hpp"
 #include "common/iceberg_utils.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "storage/metadata/iceberg_snapshot_writer.hpp"
 
 #include <algorithm>
 
@@ -163,7 +165,8 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
 	if (metadata.iceberg_version >= 4 && manifest_deletes) {
 		// The Parquet writer replaces colocated vectors and verifies every invalidation before publication.
 		manifest_deletes->ForEachInvalidatedFile([&](const IcebergFileIdentity &file) {
-			writer.row_delta.superseded_files.emplace(IcebergUtils::DeletePathKey(file.file_path), file.content_offset);
+			writer.row_delta.superseded_files.emplace(IcebergLocation::DeletePathKey(file.file_path),
+			                                          file.content_offset);
 		});
 		manifest_deletes = nullptr;
 	}
@@ -217,7 +220,7 @@ void IcebergCommitState::LoadExistingManifests(DatabaseInstance &db,
 		snapshot_info.snapshot = current_snapshot;
 		snapshot_info.schema_id = metadata.GetCurrentSchemaId();
 
-		IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, manifests);
+		manifest_list::LoadManifestFiles(snapshot_info, metadata, context, manifests);
 	}
 
 	//! In V1 the added/deleted/existing file counts were optional

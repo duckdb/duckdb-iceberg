@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "duckdb/common/types.hpp"
 #include "core/metadata/iceberg_file_identity.hpp"
 #include "duckdb/common/unordered_map.hpp"

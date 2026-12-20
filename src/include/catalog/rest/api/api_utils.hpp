@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "catalog/rest/iceberg_rest_options.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/http_util.hpp"
@@ -15,7 +16,7 @@
 #include "catalog/rest/api/url_utils.hpp"
 #include "catalog/rest/storage/aws.hpp"
 #include "catalog/rest/storage/iceberg_authorization.hpp"
-#include "iceberg_attach.hpp"
+#include "catalog/iceberg_attach.hpp"
 
 namespace duckdb {
 

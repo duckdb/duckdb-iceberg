@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/deletes/iceberg_delete_file.hpp"
+#include "planning/scan_plan/iceberg_delete_file.hpp"
 #include "planning/iceberg_row_lineage.hpp"
 
 namespace duckdb {

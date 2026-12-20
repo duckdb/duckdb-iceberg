@@ -1,3 +1,6 @@
+#include "duckdb/parallel/thread_context.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -11,10 +14,10 @@
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/partition/iceberg_partition_struct.hpp"
+#include "function/metadata/iceberg_partition_struct.hpp"
 #include "function/iceberg_functions.hpp"
 #include "iceberg_options.hpp"
-#include "planning/iceberg_file_secret.hpp"
+#include "storage/iceberg_file_secret.hpp"
 
 namespace duckdb {
 
@@ -204,7 +207,7 @@ static unique_ptr<FunctionData> IcebergPartitionStatisticsBind(ClientContext &co
 	auto bind_data = make_uniq<IcebergPartitionStatisticsBindData>();
 	auto input_string = input.inputs[0].ToString();
 	IcebergOptions options(input.named_parameters);
-	auto resolved = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 	bind_data->metadata = resolved.metadata;
 	bind_data->file_secret = resolved.file_secret;
 	auto &metadata = *bind_data->metadata;
@@ -214,7 +217,7 @@ static unique_ptr<FunctionData> IcebergPartitionStatisticsBind(ClientContext &co
 	optional<int64_t> snapshot_id;
 	bool snapshot_found = true;
 	if (!options.snapshot_lookup->IsLatest()) {
-		auto snapshot = metadata.GetSnapshot(*options.snapshot_lookup);
+		auto snapshot = ResolveIcebergSnapshot(metadata, *options.snapshot_lookup);
 		snapshot_found = snapshot.snapshot != nullptr;
 		if (snapshot_found) {
 			snapshot_id = snapshot.snapshot->snapshot_id;

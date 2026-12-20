@@ -1,3 +1,5 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "common/iceberg_location.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 #include "common/iceberg_utils.hpp"
@@ -19,7 +21,7 @@ void ClientSideScanPlanProvider::GetDataFileBatch(IcebergDataFileScan &scan) {
 		return;
 	}
 	for (auto &file : scan.files) {
-		auto dv = store.pending_deletion_vectors.find(IcebergUtils::DeletePathKey(file.file.file_path));
+		auto dv = store.pending_deletion_vectors.find(IcebergLocation::DeletePathKey(file.file.file_path));
 		if (dv != store.pending_deletion_vectors.end()) {
 			file.deletion_vector = dv->second;
 		}

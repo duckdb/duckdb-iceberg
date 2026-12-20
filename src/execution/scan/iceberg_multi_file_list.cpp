@@ -1,0 +1,212 @@
+#include "iceberg_options.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
+
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/storage/table/row_group_reorderer.hpp"
+
+#include "common/iceberg_utils.hpp"
+#include "core/metadata/iceberg_table_metadata.hpp"
+
+namespace duckdb {
+
+IcebergMultiFileList::IcebergMultiFileList(ClientContext &context, shared_ptr<IcebergScanInfo> scan_info,
+                                           const string &path, const IcebergOptions &options)
+    : planner(make_uniq<IcebergScanPlanner>(context, std::move(scan_info), path, options)),
+      delete_execution(make_shared_ptr<IcebergDeleteExecutionState>()) {
+}
+
+IcebergMultiFileList::IcebergMultiFileList(unique_ptr<IcebergScanPlanner> planner_p,
+                                           shared_ptr<IcebergDeleteExecutionState> delete_execution_p)
+    : planner(std::move(planner_p)), delete_execution(std::move(delete_execution_p)) {
+}
+
+IcebergMultiFileList::~IcebergMultiFileList() {
+}
+
+IcebergScanPlanner &IcebergMultiFileList::GetScanPlanner() {
+	return *planner;
+}
+
+const IcebergScanPlanner &IcebergMultiFileList::GetScanPlanner() const {
+	return *planner;
+}
+
+bool IcebergMultiFileList::SupportsLateMaterialization() const {
+	return planner->GetMetadata().iceberg_version == 2;
+}
+
+unique_ptr<MultiFileList> IcebergMultiFileList::Copy() const {
+	// The view already shares the table and snapshot in its immutable configuration.
+	auto result = unique_ptr<IcebergMultiFileList>(
+	    new IcebergMultiFileList(planner->CreateView(IcebergTableFilters()), delete_execution));
+	result->have_bound = have_bound;
+	result->names = names;
+	result->types = types;
+	return std::move(result);
+}
+
+IcebergDeleteExecutionState &IcebergMultiFileList::GetDeleteReader() const {
+	return *delete_execution;
+}
+
+void IcebergMultiFileList::SetTable(IcebergTableSchemaVersion &table) {
+	planner->SetTable(table);
+}
+
+optional_ptr<IcebergTableSchemaVersion> IcebergMultiFileList::GetTable() const {
+	return planner->GetTable();
+}
+
+void IcebergMultiFileList::Bind(vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (have_bound) {
+		names = StringsToIdentifiers(this->names);
+		return_types = types;
+		return;
+	}
+	if (!planner->HasScanInfo()) {
+		D_ASSERT(!planner->GetPath().empty());
+		auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(planner->GetContext(), planner->GetPath(),
+		                                                                    planner->GetOptions());
+		auto &metadata = *resolved_metadata.metadata;
+		auto snapshot_info = ResolveIcebergSnapshot(metadata, *planner->GetOptions().snapshot_lookup);
+		auto &schema = metadata.GetSchemaFromId(snapshot_info.schema_id);
+		planner->SetScanInfo(make_shared_ptr<IcebergScanInfo>(resolved_metadata.table_location,
+		                                                      std::move(resolved_metadata.metadata), snapshot_info,
+		                                                      schema, std::move(resolved_metadata.file_secret)));
+	}
+	for (auto &schema_entry : planner->GetSchema().columns) {
+		names.push_back(Identifier(schema_entry->name));
+		return_types.push_back(schema_entry->type);
+	}
+	QueryResult::DeduplicateColumns(names);
+	have_bound = true;
+	this->names = IdentifiersToStrings(names);
+	types = return_types;
+}
+
+shared_ptr<IcebergDeleteData> IcebergMultiFileList::GetExistingPositionalDeleteData(const string &file_path) const {
+	return delete_execution->GetExistingPositionalDeleteData(file_path);
+}
+
+IcebergDeletePlan IcebergMultiFileList::ProcessDeletes(const IcebergFileScanTask &task) const {
+	IcebergDeleteExecutionContext execution {planner->GetContext(),    FileSystem::GetFileSystem(planner->GetContext()),
+	                                         planner->GetPath(),       planner->ShouldRelocateFiles(),
+	                                         planner->GetMetadata(),   planner->GetFileSecret(),
+	                                         task.qualify_delete_paths};
+	return delete_execution->ProcessDeletes(execution, task.original_file_path, task.delete_files);
+}
+
+unique_ptr<IcebergMultiFileList>
+IcebergMultiFileList::PushdownInternal(const TableFilterSet &new_filters,
+                                       const vector<ColumnIndex> &column_indexes) const {
+	IcebergTableFilters result_filter_set;
+	for (auto &entry : new_filters.ColumnFilters()) {
+		auto projection_index = ProjectionIndex(entry.GetIndex().GetIndex());
+		auto &column_index = column_indexes[projection_index];
+		auto primary_index = column_index.GetPrimaryIndex();
+		if (primary_index >= names.size()) {
+			continue;
+		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "IcebergMultiFileList::PushdownInternal");
+		result_filter_set.PushFilter(column_index, filter.Copy());
+	}
+	return WithPlannerFilters(std::move(result_filter_set));
+}
+
+unique_ptr<IcebergMultiFileList> IcebergMultiFileList::WithPlannerFilters(IcebergTableFilters filters) const {
+	auto result = unique_ptr<IcebergMultiFileList>(
+	    new IcebergMultiFileList(planner->CreateView(std::move(filters)), delete_execution));
+	result->have_bound = true;
+	result->names = names;
+	result->types = types;
+	return result;
+}
+
+unique_ptr<MultiFileList>
+IcebergMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdown_info) const {
+	auto &column_indexes = pushdown_info.column_indexes;
+	auto &filters = pushdown_info.filters;
+	if (filters.ColumnFilterCount() == 0) {
+		return nullptr;
+	}
+
+	D_ASSERT(filters.ColumnFilterCount() >= planner->Filters().FilterCount());
+	bool filters_changed = false;
+	for (auto &entry : filters.ColumnFilters()) {
+		auto &filter =
+		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "IcebergMultiFileList::DynamicFilterPushdown");
+		auto column_id = column_indexes[entry.GetIndex().GetIndex()];
+		auto previous = planner->Filters().TryGetFilterByColumnIndex(column_id);
+		if (!previous || !IcebergTableFilters::FiltersEqual(filter, *previous)) {
+			filters_changed = true;
+		}
+	}
+	return filters_changed ? PushdownInternal(filters, column_indexes) : nullptr;
+}
+
+unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &,
+                                                                      MultiFilePushdownInfo &info,
+                                                                      vector<unique_ptr<Expression>> &filters) const {
+	if (filters.empty()) {
+		return nullptr;
+	}
+	FilterCombiner combiner(context);
+	for (const auto &filter : filters) {
+		combiner.AddFilter(filter->Copy());
+	}
+	auto filter_set = IcebergTableFilters::GenerateTableScanFilters(combiner, info.column_indexes);
+	filter_set.Finalize();
+	if (filter_set.ColumnFilterCount() == 0) {
+		return nullptr;
+	}
+	return PushdownInternal(filter_set, info.column_indexes);
+}
+
+OpenFileInfo IcebergMultiFileList::GetFileInternal(idx_t file_id) const {
+	auto task = planner->GetDataFileDescriptor(file_id);
+	if (!task) {
+		return OpenFileInfo();
+	}
+	auto file = IcebergMultiFileReader::FileInfo(*task);
+	planner->GetFileSecret().Apply(file);
+	return file;
+}
+
+vector<OpenFileInfo> IcebergMultiFileList::GetAllFiles() const {
+	vector<OpenFileInfo> result;
+	for (idx_t i = 0;; i++) {
+		auto file = GetFileInternal(i);
+		if (file.path.empty()) {
+			break;
+		}
+		result.push_back(std::move(file));
+	}
+	return result;
+}
+
+FileExpandResult IcebergMultiFileList::GetExpandResult() const {
+	// DuckDB also asks the original list after a filtered view has started. Enumerating here would open
+	// manifests outside that view just to return the same expansion hint.
+	return FileExpandResult::MULTIPLE_FILES;
+}
+
+idx_t IcebergMultiFileList::GetTotalFileCount() const {
+	return planner->GetTotalFileCount();
+}
+
+unique_ptr<NodeStatistics> IcebergMultiFileList::GetCardinality(ClientContext &) const {
+	return planner->GetCardinality();
+}
+
+OpenFileInfo IcebergMultiFileList::GetFile(idx_t file_id) const {
+	return GetFileInternal(file_id);
+}
+
+} // namespace duckdb

@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/metastore/iceberg_metastore_backend.hpp"
 
 #include "duckdb/common/exception/transaction_exception.hpp"
@@ -50,7 +51,7 @@ IcebergMetastoreBackend::~IcebergMetastoreBackend() {
 rest_api_objects::TableMetadata IcebergMetastoreBackend::ReadMetadataFile(ClientContext &context,
                                                                           const string &metadata_location) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	return IcebergTableMetadata::Parse(OpenFileInfo(metadata_location), fs, "none");
+	return IcebergTableMetadataIO::Parse(OpenFileInfo(metadata_location), fs, "none");
 }
 
 //===--------------------------------------------------------------------===//
@@ -161,7 +162,7 @@ IcebergCreatedTable IcebergMetastoreBackend::CreateTable(ClientContext &context,
 	auto metadata = CreateInitialMetadata(table, location);
 	// A catalog server creates the metadata directory of a new table; here the manifests are the first files in it
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto metadata_directory = metadata.GetMetadataPath(fs);
+	auto metadata_directory = IcebergTableMetadataIO::GetMetadataPath(metadata, fs);
 	if (!fs.IsRemoteFile(metadata_directory)) {
 		fs.CreateDirectoriesRecursive(metadata_directory);
 	}

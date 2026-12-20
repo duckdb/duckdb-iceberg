@@ -1,0 +1,38 @@
+#pragma once
+
+#include "duckdb/common/multi_file/multi_file_data.hpp"
+#include "execution/scan/deletes/iceberg_delete_data.hpp"
+#include <roaring/roaring.hh>
+
+namespace duckdb {
+
+struct IcebergDeletionVectorData : public enable_shared_from_this<IcebergDeletionVectorData>, IcebergDeleteData {
+public:
+	IcebergDeletionVectorData(const IcebergFileIdentity &file)
+	    : IcebergDeleteData(IcebergDeleteType::DELETION_VECTOR, file) {
+	}
+	virtual ~IcebergDeletionVectorData() override {
+	}
+
+public:
+	unique_ptr<DeleteFilter> ToFilter() const override;
+	void ToSet(set<idx_t> &out) const override;
+
+public:
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+};
+
+struct IcebergDeletionVector : public DeleteFilter {
+public:
+	IcebergDeletionVector(shared_ptr<const IcebergDeletionVectorData> data) : data(data) {
+	}
+
+public:
+	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;
+
+public:
+	//! Immutable state of the deletion vector. One instance is shared by every thread scanning the data file.
+	shared_ptr<const IcebergDeletionVectorData> data;
+};
+
+} // namespace duckdb

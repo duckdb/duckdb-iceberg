@@ -1,3 +1,4 @@
+#include "catalog/rest/storage/iceberg_secret_lookup.hpp"
 #include "catalog/rest/storage/authorization/oauth2.hpp"
 
 #include "duckdb/main/extension_helper.hpp"
@@ -11,7 +12,7 @@
 #include "iceberg_extension.hpp"
 #include "common/iceberg_utils.hpp"
 #include "iceberg_logging.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/api/api_utils.hpp"
 
 #include "rest_catalog/objects/oauth_token_response.hpp"
@@ -258,7 +259,7 @@ OAuth2Authorization::FromAttachOptions(AttachedDatabase &db, ClientContext &cont
 
 	if (create_secret_options.empty()) {
 		//! Look up an ICEBERG secret
-		iceberg_secret = IcebergCatalog::GetIcebergSecret(context, secret);
+		iceberg_secret = IcebergSecretLookup::GetIcebergSecret(context, secret);
 		if (!iceberg_secret) {
 			if (!secret.empty()) {
 				throw InvalidConfigurationException("No ICEBERG secret by the name of '%s' could be found", secret);

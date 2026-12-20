@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/transaction/iceberg_client_commit.hpp"
 
 #include "duckdb/common/exception/transaction_exception.hpp"
@@ -536,7 +537,7 @@ string IcebergClientCommit::WriteMetadataFile(ClientContext &context, IcebergTab
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto file_name = StringUtil::Format("%05d-%s.metadata.json", version, UUID::ToString(UUID::GenerateRandomUUID()));
 	auto path = fs.JoinPath(metadata_directory, file_name);
-	metadata.WriteMetadata(context, path);
+	IcebergTableMetadataIO::WriteMetadata(metadata, context, path);
 	return path;
 }
 

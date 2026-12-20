@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "function/iceberg_functions.hpp"
@@ -48,7 +49,8 @@ static unique_ptr<FunctionData> IcebergHistoryBind(ClientContext &context, Table
 	IcebergOptions options(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
 	auto bind_data = make_uniq<IcebergHistoryBindData>();
-	bind_data->metadata = std::move(IcebergUtils::ResolveTableMetadata(context, input_string, options).metadata);
+	bind_data->metadata =
+	    std::move(IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options).metadata);
 
 	names.emplace_back("made_current_at");
 	return_types.emplace_back(LogicalType::TIMESTAMP_MS);

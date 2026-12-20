@@ -1,5 +1,6 @@
 #pragma once
 
+#include "iceberg_options.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
 

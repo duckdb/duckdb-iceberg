@@ -1,7 +1,11 @@
 #pragma once
 
-#include "core/metadata/manifest/avro/iceberg_avro_multi_file_list.hpp"
-#include "core/metadata/manifest/avro/avro_manifest_cache.hpp"
+#include "iceberg_options.hpp"
+#include "storage/iceberg_file_secret.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/avro/iceberg_avro_multi_file_list.hpp"
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
 #include "duckdb/common/set.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
 

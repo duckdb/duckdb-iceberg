@@ -1,4 +1,3 @@
-add_subdirectory(deletes)
 add_subdirectory(expression)
 add_subdirectory(metadata)
 

@@ -13,7 +13,7 @@
 #include "execution/operator/copy/iceberg_copy_options.hpp"
 #include "execution/operator/copy/iceberg_copy_result.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_metadata.hpp"
+#include "catalog/transaction/iceberg_transaction_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 
 namespace duckdb {

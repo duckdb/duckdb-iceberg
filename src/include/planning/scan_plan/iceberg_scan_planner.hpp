@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include "iceberg_options.hpp"
+#include "storage/iceberg_file_secret.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
 #include "duckdb/common/types/batched_data_collection.hpp"
 #include "duckdb/function/partition_stats.hpp"
 

@@ -1,4 +1,4 @@
-#include "function/iceberg_scan_snapshot.hpp"
+#include "function/scan/iceberg_scan_snapshot.hpp"
 
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "planning/snapshot/iceberg_scan_info.hpp"

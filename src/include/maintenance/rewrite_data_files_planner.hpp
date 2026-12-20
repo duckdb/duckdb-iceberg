@@ -14,6 +14,8 @@
 
 namespace duckdb {
 
+class Binder;
+class LogicalOperator;
 struct IcebergTable;
 
 struct RewriteCandidate {
@@ -74,5 +76,7 @@ struct RewriteDataFilesPlanInput {
 };
 
 RewritePlan PlanRewrite(ClientContext &context, RewriteDataFilesPlanInput input);
+
+unique_ptr<LogicalOperator> BindCandidateCopy(Binder &binder, const RewritePlan &plan);
 
 } // namespace duckdb

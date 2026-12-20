@@ -1,8 +1,10 @@
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "common/iceberg_location.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_value.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "common/iceberg_value.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
 
 namespace duckdb {
@@ -36,8 +38,8 @@ void IcebergTrackedFileFields::BindContentStats(const IcebergTableSchema &schema
 			if (value.IsNull() || value.type() != column->type) {
 				return;
 			}
-			auto encoded = IcebergValue::SerializeValue(value, column->type, bound,
-			                                            {IcebergMetricsMode::FULL, DConstants::INVALID_INDEX});
+			auto encoded = IcebergBounds::SerializeValue(value, column->type, bound,
+			                                             {IcebergMetricsMode::FULL, DConstants::INVALID_INDEX});
 			if (encoded.HasValue()) {
 				bounds.emplace(id, encoded.GetValue());
 			}
@@ -62,7 +64,7 @@ IcebergDataFile BindDataFile(const IcebergScanPlanContext &context, const Iceber
 	}
 	IcebergDataFile file;
 	file.content = IcebergManifestEntryContentType::DATA;
-	file.file_path = IcebergUtils::ResolveTableRelativeLocation(context.path, entry.location);
+	file.file_path = IcebergLocation::ResolveTableRelativeLocation(context.path, entry.location);
 	file.file_format = entry.file_format;
 	file.file_size_in_bytes = entry.file_size_in_bytes;
 	file.record_count = entry.record_count;

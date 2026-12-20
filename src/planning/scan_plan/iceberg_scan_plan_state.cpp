@@ -1,3 +1,4 @@
+#include "iceberg_options.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_state.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"

@@ -1,8 +1,8 @@
 #include "execution/operator/iceberg_delete.hpp"
 
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -10,8 +10,8 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 
 namespace duckdb {
 

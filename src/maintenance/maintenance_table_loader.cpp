@@ -1,3 +1,4 @@
+#include "catalog/iceberg_catalog_lookup.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "common/iceberg_utils.hpp"
 
@@ -6,17 +7,17 @@
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/exception.hpp"
 
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/iceberg_schema_set.hpp"
-#include "catalog/rest/iceberg_table_set.hpp"
+#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/iceberg_schema_set.hpp"
+#include "catalog/iceberg_table_set.hpp"
 
 namespace duckdb {
 
 QualifiedName ResolveMaintenanceTableName(ClientContext &context, const string &identifier, const char *function_name) {
-	auto name = IcebergUtils::ParseTableName(context, identifier);
+	auto name = IcebergCatalogLookup::ParseTableName(context, identifier);
 	if (name.Path().size() >= 3) {
 		return name;
 	}
@@ -25,7 +26,7 @@ QualifiedName ResolveMaintenanceTableName(ClientContext &context, const string &
 	if (!IcebergUtils::IsIcebergCatalog(entry.Cast<InCatalogEntry>().catalog)) {
 		throw InvalidInputException("%s: '%s' is not an Iceberg table", function_name, identifier);
 	}
-	return IcebergUtils::GetQualifiedTableName(entry);
+	return IcebergCatalogLookup::GetQualifiedTableName(entry);
 }
 
 IcebergSchemaEntry &LoadIcebergSchema(ClientContext &context, const QualifiedName &table_name,

@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 
@@ -13,11 +14,11 @@
 
 #include "iceberg_logging.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/storage/iceberg_authorization.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "common/iceberg_value.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "rest_catalog/objects/completed_planning_result.hpp"
 #include "rest_catalog/objects/data_file.hpp"

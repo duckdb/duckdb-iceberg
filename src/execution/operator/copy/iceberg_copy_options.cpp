@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "execution/operator/copy/iceberg_copy_options.hpp"
 
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -38,7 +39,7 @@ IcebergCopyInput::IcebergCopyInput(ClientContext &context, const IcebergTableMet
     : table_metadata(table_metadata), schema(schema), ctas_info(std::move(ctas_info_p)) {
 	if (!ctas_info) {
 		auto &fs = FileSystem::GetFileSystem(context);
-		data_path = table_metadata.GetDataPath(fs);
+		data_path = IcebergTableMetadataIO::GetDataPath(table_metadata, fs);
 	}
 
 	// Get partition spec if the table is partitioned

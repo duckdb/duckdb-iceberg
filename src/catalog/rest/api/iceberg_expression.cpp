@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_schema_json.hpp"
 #include "catalog/rest/api/iceberg_expression.hpp"
 
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -6,7 +7,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
-#include "catalog/rest/api/iceberg_type.hpp"
+#include "common/iceberg_type.hpp"
 
 namespace duckdb {
 
@@ -51,7 +52,7 @@ IcebergExpression::LiteralExpression(const string &type, const string &column_na
 	result->comparison_predicate->term = ReferenceExpression(column_name);
 	try {
 		result->comparison_predicate->value.emplace();
-		result->comparison_predicate->value->primitive_type_value = IcebergTypeHelper::PrimitiveTypeFromValue(literal);
+		result->comparison_predicate->value->primitive_type_value = IcebergSchemaJSON::PrimitiveTypeFromValue(literal);
 	} catch (...) {
 		return nullptr;
 	}
@@ -87,12 +88,12 @@ unique_ptr<rest_api_objects::Predicate> IcebergExpression::SetExpression(const s
 				if (!added_zero) {
 					for (bool negative : {true, false}) {
 						literals.emplace_back().primitive_type_value =
-						    IcebergTypeHelper::PrimitiveTypeFromValue(SignedZero(value.type(), negative));
+						    IcebergSchemaJSON::PrimitiveTypeFromValue(SignedZero(value.type(), negative));
 					}
 					added_zero = true;
 				}
 			} else {
-				literals.emplace_back().primitive_type_value = IcebergTypeHelper::PrimitiveTypeFromValue(value);
+				literals.emplace_back().primitive_type_value = IcebergSchemaJSON::PrimitiveTypeFromValue(value);
 			}
 		}
 	} catch (...) {

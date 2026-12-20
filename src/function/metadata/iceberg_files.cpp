@@ -1,9 +1,16 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/common/string.hpp"
 
 #include "function/iceberg_functions.hpp"
-#include "core/metadata/partition/iceberg_partition_struct.hpp"
+#include "function/metadata/iceberg_partition_struct.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -35,13 +42,13 @@ struct IcebergFilesGlobalState : public GlobalTableFunctionState {
 		auto global_state = make_uniq<IcebergFilesGlobalState>();
 		if (bind_data.snapshot_to_scan.snapshot) {
 			global_state->manifest_list =
-			    IcebergManifestList::Load(bind_data.table_location, *bind_data.metadata, bind_data.snapshot_to_scan,
-			                              context, bind_data.options, bind_data.file_secret);
+			    IcebergManifestListScan::Load(bind_data.table_location, *bind_data.metadata, bind_data.snapshot_to_scan,
+			                                  context, bind_data.options, bind_data.file_secret);
 		}
 		return std::move(global_state);
 	}
 
-	unique_ptr<IcebergManifestList> manifest_list;
+	unique_ptr<IcebergLoadedManifestList> manifest_list;
 	idx_t manifest_idx = 0;
 	idx_t entry_idx = 0;
 	//! Assigns inherited first row ids to the entries of the current manifest
@@ -93,11 +100,11 @@ static unique_ptr<FunctionData> IcebergFilesBind(ClientContext &context, TableFu
 
 	bind_data->options = IcebergOptions(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, bind_data->options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, bind_data->options);
 	bind_data->table_location = std::move(resolved_metadata.table_location);
 	bind_data->metadata = std::move(resolved_metadata.metadata);
 	bind_data->file_secret = std::move(resolved_metadata.file_secret);
-	bind_data->snapshot_to_scan = bind_data->metadata->GetSnapshot(*bind_data->options.snapshot_lookup);
+	bind_data->snapshot_to_scan = ResolveIcebergSnapshot(*bind_data->metadata, *bind_data->options.snapshot_lookup);
 	bind_data->partition_fields = IcebergPartitionStruct::GetFields(*bind_data->metadata);
 	for (auto &column : bind_data->metadata->GetLatestSchema().columns) {
 		GetMetricsFields(*column, "", bind_data->metrics_fields);
@@ -239,7 +246,7 @@ static Value ReadableMetricsValue(ClientContext &context, const vector<IcebergFi
 		//! Bounds that can't be decoded, such as geometry bounding boxes, are left NULL
 		auto lower = BoundValue(data_file.lower_bounds, column.id);
 		auto upper = BoundValue(data_file.upper_bounds, column.id);
-		auto stats = IcebergPredicateStats::DeserializeBounds(context, lower, upper, field.name, type);
+		auto stats = IcebergBounds::DeserializeBounds(context, lower, upper, field.name, type);
 		auto lower_bound = stats.lower_bound ? stats.lower_bound->DefaultCastAs(type) : Value(type);
 		auto upper_bound = stats.upper_bound ? stats.upper_bound->DefaultCastAs(type) : Value(type);
 

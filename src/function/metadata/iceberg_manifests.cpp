@@ -1,10 +1,19 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "common/iceberg_location.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/common/string.hpp"
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "core/metadata/manifest/parquet_manifest_reader.hpp"
+#include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 namespace duckdb {
@@ -79,8 +88,8 @@ static Value GetPartitionSummaries(ClientContext &context, const IcebergTableMet
 		if (source_it != source_to_column_id.end()) {
 			auto &column = IcebergTableSchema::GetFromColumnIndex(schema.columns, source_it->second, 0);
 			auto result_type = field.transform.GetSerializedType(column.type);
-			auto stats = IcebergPredicateStats::DeserializeBounds(context, field_summary.lower_bound,
-			                                                      field_summary.upper_bound, column.name, result_type);
+			auto stats = IcebergBounds::DeserializeBounds(context, field_summary.lower_bound, field_summary.upper_bound,
+			                                              column.name, result_type);
 			lower_bound = BoundToString(field.transform, stats.lower_bound);
 			upper_bound = BoundToString(field.transform, stats.upper_bound);
 		}
@@ -102,12 +111,12 @@ static void ReadAvroDescriptors(ClientContext &context, const IcebergResolvedMet
 	vector<IcebergManifestListEntry> manifests;
 	if (!snapshot.snapshot->manifests.empty()) {
 		// V1 inline paths have no descriptors. The manifest header supplies the partition spec.
-		manifests = IcebergManifestList::Load(table.table_location, *table.metadata, snapshot, context, options,
-		                                      table.file_secret)
+		manifests = IcebergManifestListScan::Load(table.table_location, *table.metadata, snapshot, context, options,
+		                                          table.file_secret)
 		                ->TakeManifestListEntries();
 	} else {
-		IcebergManifestList::LoadManifestFiles(snapshot, *table.metadata, context, manifests, table.file_secret,
-		                                       options.allow_moved_paths ? &table.table_location : nullptr);
+		manifest_list::LoadManifestFiles(snapshot, *table.metadata, context, manifests, table.file_secret,
+		                                 options.allow_moved_paths ? &table.table_location : nullptr);
 	}
 	auto &schema = table.metadata->GetSchemaFromId(snapshot.schema_id);
 	for (auto &entry : manifests) {
@@ -132,7 +141,7 @@ static void AppendReference(vector<ManifestRow> &rows, const string &table_locat
 		return;
 	}
 	auto &row = rows.emplace_back();
-	row.path = IcebergUtils::ResolveTableRelativeLocation(table_location, ref.location);
+	row.path = IcebergLocation::ResolveTableRelativeLocation(table_location, ref.location);
 	row.file_format = StringUtil::Upper(ref.file_format);
 	row.length = ref.file_size_in_bytes;
 	row.content = content;
@@ -180,9 +189,9 @@ static unique_ptr<FunctionData> IcebergManifestsBind(ClientContext &context, Tab
 
 	IcebergOptions options(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 
-	auto snapshot = resolved_metadata.metadata->GetSnapshot(*options.snapshot_lookup);
+	auto snapshot = ResolveIcebergSnapshot(*resolved_metadata.metadata, *options.snapshot_lookup);
 	if (snapshot.HasRootManifest()) {
 		ReadRootDescriptors(context, resolved_metadata, *snapshot.snapshot->root_manifest, bind_data->rows);
 	} else if (snapshot.snapshot) {

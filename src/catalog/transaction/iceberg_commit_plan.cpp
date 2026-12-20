@@ -11,13 +11,13 @@
 #include <thread>
 
 #include "catalog/transaction/iceberg_commit_state.hpp"
-#include "catalog/rest/api/iceberg_table_requirement.hpp"
-#include "catalog/rest/api/table_update.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_update.hpp"
+#include "catalog/transaction/iceberg_table_requirement.hpp"
+#include "catalog/transaction/table_update.hpp"
+#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
+#include "catalog/transaction/iceberg_transaction_update.hpp"
 #include "common/iceberg_constants.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 

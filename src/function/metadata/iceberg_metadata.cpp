@@ -1,3 +1,8 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/enums/join_type.hpp"
@@ -75,7 +80,7 @@ static vector<string> IcebergManifestNames() {
 }
 
 struct IcebergMetaDataBindData : public TableFunctionData {
-	unique_ptr<IcebergManifestList> iceberg_table;
+	unique_ptr<IcebergLoadedManifestList> iceberg_table;
 };
 
 struct IcebergMetaDataGlobalTableFunctionState : public GlobalTableFunctionState {
@@ -99,7 +104,7 @@ static unique_ptr<FunctionData> IcebergMetaDataBind(ClientContext &context, Tabl
 
 	IcebergOptions options(input.named_parameters);
 	auto input_string = input.inputs[0].ToString();
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 
 	auto expected_table_uuid = input.named_parameters.find("expected_table_uuid");
 	if (expected_table_uuid != input.named_parameters.end()) {
@@ -110,12 +115,12 @@ static unique_ptr<FunctionData> IcebergMetaDataBind(ClientContext &context, Tabl
 		}
 	}
 
-	auto snapshot_to_scan = resolved_metadata.metadata->GetSnapshot(*options.snapshot_lookup);
+	auto snapshot_to_scan = ResolveIcebergSnapshot(*resolved_metadata.metadata, *options.snapshot_lookup);
 
 	if (snapshot_to_scan.snapshot) {
 		ret->iceberg_table =
-		    IcebergManifestList::Load(resolved_metadata.table_location, *resolved_metadata.metadata, snapshot_to_scan,
-		                              context, options, resolved_metadata.file_secret);
+		    IcebergManifestListScan::Load(resolved_metadata.table_location, *resolved_metadata.metadata,
+		                                  snapshot_to_scan, context, options, resolved_metadata.file_secret);
 	}
 
 	auto manifest_types = IcebergManifestTypes();

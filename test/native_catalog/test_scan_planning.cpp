@@ -1,4 +1,10 @@
 #define CATCH_CONFIG_RUNNER
+#include "storage/metadata/avro/avro_manifest_cache.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
+#include "storage/iceberg_deletion_vector_codec.hpp"
+#include "planning/pruning/iceberg_table_filter.hpp"
 #include "duckdb/main/context.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
@@ -16,22 +22,22 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/api/iceberg_expression.hpp"
 #include "catalog/rest/api/iceberg_scan_planning.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
-#include "core/deletes/iceberg_deletion_vector.hpp"
-#include "core/expression/iceberg_value.hpp"
-#include "core/metadata/manifest/avro/iceberg_avro_manifest_reader.hpp"
+#include "execution/scan/deletes/iceberg_deletion_vector.hpp"
+#include "common/iceberg_value.hpp"
+#include "storage/metadata/avro/iceberg_avro_manifest_reader.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
-#include "function/scan_planning/iceberg_row_filter.hpp"
-#include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "function/scan/iceberg_row_filter.hpp"
+#include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 #include "planning/metadata_io/iceberg_manifest_cache.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
-#include "core/metadata/manifest/parquet_manifest_reader.hpp"
+#include "storage/metadata/parquet/parquet_manifest_reader.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>
@@ -122,7 +128,7 @@ IcebergTableFilters Filters(ClientContext &context, const LogicalType &schema, c
 		columns.emplace_back(i);
 	}
 	bool always_false = false;
-	auto filters = IcebergRowFilter::TableFilters(context, *expression, columns, always_false);
+	auto filters = IcebergTableFilters::FromExpression(context, *expression, columns, always_false);
 	REQUIRE_FALSE(always_false);
 	IcebergTableFilters result;
 	for (auto &entry : filters.ColumnFilters()) {
@@ -228,7 +234,7 @@ TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-p
 				file.content = IcebergManifestEntryContentType::DATA;
 				file.record_count = 2;
 				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
-				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				auto bound = IcebergBounds::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
 				REQUIRE_FALSE(bound.HasError());
 				REQUIRE(bound.HasValue());
 				file.lower_bounds[17] = bound.GetValue();
@@ -290,7 +296,7 @@ TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips d
 				file.content = IcebergManifestEntryContentType::DATA;
 				file.record_count = 2;
 				auto value = Value::DOUBLE(static_cast<double>(i + 1)).DefaultCastAs(type);
-				auto bound = IcebergValue::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
+				auto bound = IcebergBounds::SerializeValue(value, type, SerializeBound::LOWER_BOUND);
 				REQUIRE_FALSE(bound.HasError());
 				REQUIRE(bound.HasValue());
 				file.lower_bounds[17] = bound.GetValue();
@@ -748,9 +754,8 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	unordered_map<int32_t, roaring::Roaring> bitmaps;
 	bitmaps.emplace(0, roaring::Roaring {1, 5, 9});
 	bitmaps.emplace(1, roaring::Roaring {7});
-	auto blob = IcebergDeletionVectorData::ToBlob(bitmaps);
-	IcebergFileIdentity file("data.parquet");
-	REQUIRE(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()));
+	auto blob = IcebergDeletionVectorCodec::ToBlob(bitmaps);
+	REQUIRE(IcebergDeletionVectorCodec::FromBlob(blob.data(), blob.size()) == bitmaps);
 
 	//! Refused with a query error, not one that invalidates the database
 	auto refused = [&](vector<data_t> cut, bool fix_length) {
@@ -758,7 +763,7 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 			Store<uint32_t>(BSwap(static_cast<uint32_t>(cut.size() - 2 * sizeof(uint32_t))), cut.data());
 		}
 		try {
-			IcebergDeletionVectorData::FromBlob(file, cut.data(), cut.size());
+			IcebergDeletionVectorCodec::FromBlob(cut.data(), cut.size());
 		} catch (InvalidInputException &) {
 			return true;
 		}
@@ -775,7 +780,7 @@ TEST_CASE("Iceberg deletion vector blobs that are cut short or padded are refuse
 	//! Bytes between the bitmaps and the checksum
 	blob.insert(blob.end() - sizeof(uint32_t), 4, data_t(0));
 	Store<uint32_t>(BSwap(static_cast<uint32_t>(blob.size() - 2 * sizeof(uint32_t))), blob.data());
-	REQUIRE_THROWS_WITH(IcebergDeletionVectorData::FromBlob(file, blob.data(), blob.size()),
+	REQUIRE_THROWS_WITH(IcebergDeletionVectorCodec::FromBlob(blob.data(), blob.size()),
 	                    Catch::Matchers::Contains("4 bytes after its bitmaps"));
 }
 
@@ -1887,7 +1892,7 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	auto &context = *test.connection.context;
 	auto &fs = FileSystem::GetFileSystem(context);
 	vector<IcebergManifestListEntry> descriptors;
-	IcebergManifestList::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
+	manifest_list::LoadManifestFiles(base.GetSnapshot(), base.GetMetadata(), context, descriptors);
 	REQUIRE(descriptors.size() == 2);
 	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
 	// Orphan cleanup projects just the paths. It reports the reads and leaves both decoded manifests cold.
@@ -2099,6 +2104,8 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	DuckDB database(nullptr);
 	shared_ptr<IcebergParsedManifest> payload;
 	IcebergDeleteManifestRef carried;
+	shared_ptr<const IcebergDeleteCandidateIndex> retained_index;
+	idx_t builds = 0;
 	auto spec = PartitionSpec();
 	auto data = DeleteEntry(0, Value(string(100, 'x'))).data_file;
 	{
@@ -2110,9 +2117,11 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 		    IcebergManifestMetadata(0, 17, 2, IcebergManifestContentType::DELETE),
 		    {DeleteEntry(0, Value(string(100, 'x'))), DeleteEntry(1, Value()),
 		     DeleteEntry(2, Value(string(100, 'x')))});
-		payload = make_shared_ptr<IcebergParsedManifest>(*creator.context, manifest, metadata, 32);
+		payload = make_shared_ptr<IcebergParsedManifest>(manifest, metadata, 32);
 		carried.target = payload->DeleteManifest();
-		REQUIRE(carried.target->delete_index.get() == payload->DeleteIndex().get());
+		retained_index =
+		    IcebergDeleteCandidateIndex::GetCached(*creator.context, carried.target->entries, spec, builds);
+		REQUIRE(builds == 1);
 		REQUIRE(carried.target->entries.get() == &manifest.GetManifestEntries());
 		auto &cache = ObjectCache::GetObjectCache(*creator.context);
 		cache.PutWithTypePrefix<IcebergParsedManifest>("lifetime", payload);
@@ -2120,10 +2129,14 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	Connection reader(database);
 	auto &cache = ObjectCache::GetObjectCache(*reader.context);
 	REQUIRE(cache.GetWithTypePrefix<IcebergParsedManifest>("lifetime").get() == payload.get());
-	REQUIRE(Candidates(*payload->DeleteIndex(), data, 17) == vector<idx_t> {0, 2});
+	REQUIRE(IcebergDeleteCandidateIndex::GetCached(*reader.context, carried.target->entries, spec, builds).get() ==
+	        retained_index.get());
+	REQUIRE(builds == 1);
+	REQUIRE(Candidates(*retained_index, data, 17) == vector<idx_t> {0, 2});
 	cache.DeleteWithTypePrefix<IcebergParsedManifest>("lifetime");
 	payload.reset();
-	const auto &index = *carried.target->delete_index;
+	cache.EvictToReduceMemory(cache.GetCurrentMemory());
+	const auto &index = *retained_index;
 	REQUIRE(Candidates(index, data, 17) == vector<idx_t> {0, 2});
 	REQUIRE(&index.Entries() == carried.target->entries.get());
 }
@@ -2596,8 +2609,8 @@ void CheckComparison(ClientContext &context, ExpressionType comparison, const Va
 }
 
 void SetIntegerMetrics(IcebergDataFile &file, int32_t field_id, int32_t lower, int32_t upper) {
-	auto lo = IcebergValue::SerializeValue(Value(lower), LogicalType::INTEGER, SerializeBound::LOWER_BOUND);
-	auto hi = IcebergValue::SerializeValue(Value(upper), LogicalType::INTEGER, SerializeBound::UPPER_BOUND);
+	auto lo = IcebergBounds::SerializeValue(Value(lower), LogicalType::INTEGER, SerializeBound::LOWER_BOUND);
+	auto hi = IcebergBounds::SerializeValue(Value(upper), LogicalType::INTEGER, SerializeBound::UPPER_BOUND);
 	REQUIRE_FALSE(lo.HasError());
 	REQUIRE_FALSE(hi.HasError());
 	file.lower_bounds[field_id] = lo.GetValue();
@@ -2827,8 +2840,8 @@ TEST_CASE("Iceberg strict floating file bounds account for NaNs and missing metr
 		auto one = Value(1).DefaultCastAs(type);
 		auto two = Value(2).DefaultCastAs(type);
 		auto nan = Value("NaN").DefaultCastAs(type);
-		file.lower_bounds[field_id] = IcebergValue::SerializeValue(one, type, SerializeBound::LOWER_BOUND).GetValue();
-		file.upper_bounds[field_id] = IcebergValue::SerializeValue(one, type, SerializeBound::UPPER_BOUND).GetValue();
+		file.lower_bounds[field_id] = IcebergBounds::SerializeValue(one, type, SerializeBound::LOWER_BOUND).GetValue();
+		file.upper_bounds[field_id] = IcebergBounds::SerializeValue(one, type, SerializeBound::UPPER_BOUND).GetValue();
 		auto check = [&](ExpressionType comparison, const Value &constant, Match expected) {
 			auto filter = ExpressionFilter::CreateComparisonFilter(comparison, constant);
 			INFO(filter->ToString("x"));

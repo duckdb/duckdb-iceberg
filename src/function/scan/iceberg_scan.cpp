@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -34,22 +35,22 @@
 
 #include "common/iceberg_utils.hpp"
 #include "iceberg_options.hpp"
-#include "planning/iceberg_multi_file_reader.hpp"
+#include "execution/scan/iceberg_multi_file_reader.hpp"
 #include "planning/iceberg_optimizer.hpp"
 #include "function/iceberg_functions.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/schema/iceberg_schema_entry.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
 
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
-#include "core/expression/iceberg_predicate_stats.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "planning/pruning/iceberg_predicate_stats.hpp"
+#include "common/iceberg_value.hpp"
 
 namespace duckdb {
 
@@ -207,8 +208,8 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	}
 	auto &table = catalog_entry->Cast<IcebergTableSchemaVersion>().table_info;
 	if ((!table_uuid.empty() && table.GetMetadata().table_uuid != table_uuid) ||
-	    (table_uuid.empty() &&
-	     table.GetMetadata().GetMetadataPath(FileSystem::GetFileSystem(context)) != metadata_path)) {
+	    (table_uuid.empty() && IcebergTableMetadataIO::GetMetadataPath(
+	                               table.GetMetadata(), FileSystem::GetFileSystem(context)) != metadata_path)) {
 		ThrowCannotCopyScan(qualified_name, "the table changed after the scan was bound");
 	}
 

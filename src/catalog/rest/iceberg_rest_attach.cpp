@@ -1,3 +1,4 @@
+#include "catalog/rest/storage/iceberg_secret_lookup.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 
 #include "duckdb/common/array.hpp"
@@ -6,7 +7,7 @@
 #include "duckdb/main/secret/secret.hpp"
 
 #include "catalog/rest/api/catalog_api.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "catalog/rest/storage/authorization/none.hpp"
 #include "catalog/rest/storage/authorization/oauth2.hpp"
 #include "catalog/rest/storage/authorization/sigv4.hpp"
@@ -322,7 +323,7 @@ static void GlueAttach(ClientContext &context, IcebergRestOptions &input) {
 	// look up any s3 secret
 
 	// if there is no secret, an error will be thrown
-	auto secret_entry = IcebergCatalog::GetStorageSecret(context, secret);
+	auto secret_entry = IcebergSecretLookup::GetStorageSecret(context, secret);
 	auto kv_secret = dynamic_cast<const KeyValueSecret &>(*secret_entry->secret);
 	auto region = kv_secret.TryGetValue("region");
 

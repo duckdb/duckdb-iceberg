@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/metastore/iceberg_metastore.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -60,7 +61,7 @@ string IcebergMetastore::WriteMetadata(ClientContext &context, IcebergMetastoreC
                                        IcebergTableMetadata &metadata, optional_ptr<const IcebergTableMetadata> base,
                                        const string &base_location) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto metadata_directory = metadata.GetMetadataPath(fs);
+	auto metadata_directory = IcebergTableMetadataIO::GetMetadataPath(metadata, fs);
 	if (!fs.IsRemoteFile(metadata_directory)) {
 		fs.CreateDirectoriesRecursive(metadata_directory);
 	}

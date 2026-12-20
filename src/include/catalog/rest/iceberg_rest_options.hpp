@@ -7,9 +7,23 @@
 
 #pragma once
 
-#include "iceberg_attach.hpp"
+#include "catalog/iceberg_attach.hpp"
 
 namespace duckdb {
+
+enum class IcebergEndpointType : uint8_t { AWS_S3TABLES, AWS_GLUE, INVALID };
+
+enum class IcebergAuthorizationType : uint8_t { OAUTH2, SIGV4, NONE, INVALID };
+
+enum class IRCAccessDelegationMode : uint8_t { NONE, VENDED_CREDENTIALS };
+
+//! Translate supported catalog properties to the same option names used by ATTACH.
+//! Unknown server properties are ignored; unknown ATTACH options are still rejected.
+unordered_map<string, Value> NormalizeIcebergCatalogOptions(const case_insensitive_map_t<string> &properties);
+//! Merge one normalized property layer, including individual extra HTTP headers.
+void MergeIcebergOptions(unordered_map<string, Value> &target, const unordered_map<string, Value> &source);
+bool IsIcebergAuthorizationOption(const string &name);
+void FilterIcebergAuthorizationOptions(unordered_map<string, Value> &options, IcebergAuthorizationType type);
 
 //! The ATTACH options of the REST backend, after the catalog's /v1/config was applied
 struct IcebergRestOptions {

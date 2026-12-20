@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/iceberg_constants.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
 
@@ -9,10 +10,8 @@
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "core/metadata/sort/iceberg_sort_order.hpp"
-#include "iceberg_options.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "rest_catalog/objects/snapshot_references.hpp"
-#include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 
 namespace duckdb {
 
@@ -83,6 +82,10 @@ public:
 	optional_ptr<const IcebergTableSchema> FindSchemaWithFieldId(int32_t field_id) const;
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
+	//! Use the selected schema's type when present, otherwise the widest historical
+	//! source type so dropped columns' partition values are not narrowed after promotion.
+	optional_ptr<const LogicalType> GetPartitionSourceType(ClientContext &context, int32_t field_id,
+	                                                       const IcebergTableSchema &schema) const;
 	//! Visit schemas in ascending schema-id order.
 	void ForEachSchema(const std::function<void(const IcebergTableSchema &)> &callback) const;
 	bool IsEmpty() const;
@@ -104,16 +107,10 @@ public:
 	IcebergTableMetadata &operator=(IcebergTableMetadata &&) = default;
 
 public:
-	//! Opens `file` with its extended information, such as its named secret
-	static rest_api_objects::TableMetadata Parse(const OpenFileInfo &file, FileSystem &fs,
-	                                             const string &metadata_compression_codec,
-	                                             optional_ptr<Context> remote_cache_context = nullptr);
 	static IcebergTableMetadata FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata,
 	                                              const string &fallback_location = "");
 	void RequireWritableVersion(int32_t max_version = MAX_ICEBERG_WRITE_VERSION) const;
 	IcebergTableMetadata Copy() const;
-	static string GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,
-	                              const IcebergOptions &options);
 	optional_ptr<const IcebergSnapshot> GetLatestSnapshot() const;
 	const IcebergTableSchema &GetLatestSchema() const;
 	bool HasPartitionSpec() const;
@@ -127,13 +124,6 @@ public:
 	optional_ptr<const IcebergSnapshot> GetSnapshotById(int64_t snapshot_id) const;
 	optional_ptr<const IcebergSnapshot> GetSnapshotByTimestampMS(timestamp_ms_t timestamp) const;
 
-	//! Version extraction and identification
-	static bool UnsafeVersionGuessingEnabled(ClientContext &context);
-	static string GetTableVersionFromHint(const string &path, FileSystem &fs, string version_format);
-	static string GuessTableVersion(const string &meta_path, FileSystem &fs, const IcebergOptions &options);
-	static string PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob);
-
-	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
@@ -141,11 +131,8 @@ public:
 	optional_ptr<const IcebergPartitionSpec> FindDataFilePartitionSpec(int32_t spec_id) const;
 	optional_ptr<const IcebergSortOrder> FindSortOrderById(int32_t sort_id) const;
 	optional_ptr<const IcebergStatisticsFile> FindStatisticsFile(int64_t snapshot_id) const;
-	IcebergSnapshotScanInfo GetSnapshot(const IcebergSnapshotLookup &lookup) const;
 
 	const string &GetLocation() const;
-	const string GetDataPath(FileSystem &fs) const;
-	const string GetMetadataPath(FileSystem &fs) const;
 
 	bool HasLastColumnId() const;
 	idx_t GetLastColumnId() const;
@@ -172,8 +159,6 @@ public:
 	string PartitionStatisticsToWrite() const {
 		return StatisticsJSON(partition_statistics_json);
 	}
-	void WriteMetadata(ClientContext &context, const string &path) const;
-	bool WriteVersionHint(ClientContext &context, const string &path, const string &metadata_json_path) const;
 
 public:
 	void SetCurrentSchemaId(int32_t schema_id);

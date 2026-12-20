@@ -12,7 +12,7 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
 namespace duckdb {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"

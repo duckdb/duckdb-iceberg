@@ -1,15 +1,18 @@
 #include "execution/operator/copy/iceberg_delete_writer.hpp"
 
 #include "common/iceberg_utils.hpp"
-#include "core/deletes/iceberg_deletion_vector.hpp"
-#include "core/expression/iceberg_value.hpp"
+#include "storage/iceberg_deletion_vector_codec.hpp"
+#include "storage/metadata/iceberg_puffin_io.hpp"
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/parallel/thread_context.hpp"
 #include "iceberg_logging.hpp"
-#include "planning/iceberg_multi_file_list.hpp"
+#include "execution/scan/iceberg_multi_file_list.hpp"
 
 namespace duckdb {
 
@@ -167,7 +170,7 @@ IcebergDeleteFileWrite IcebergDeleteWriter::Materialize(ClientContext &context, 
 		write.updated_leaves.insert(write.updated_leaves.end(), prior->source_manifests.begin(),
 		                            prior->source_manifests.end());
 	}
-	write.deletion_vector = IcebergDeletionVectorData::ToBlob(positions);
+	write.deletion_vector = IcebergDeletionVectorCodec::ToBlob(positions);
 	file.file_format = "puffin";
 	file.record_count = positions.size();
 	file.content_size_in_bytes = write.deletion_vector.size();
@@ -210,7 +213,7 @@ IcebergDeleteWriter::WriteEqualityDelete(ClientContext &context, const IcebergTa
 	D_ASSERT(!equality_predicates.empty());
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto data_path = metadata.GetDataPath(fs);
+	auto data_path = IcebergTableMetadataIO::GetDataPath(metadata, fs);
 	string delete_filename = UUID::ToString(UUID::GenerateRandomUUID()) + "-equality-deletes.parquet";
 	string delete_file_path = fs.JoinPath(data_path, delete_filename);
 
@@ -344,13 +347,13 @@ IcebergDeleteWriter::WriteEqualityDelete(ClientContext &context, const IcebergTa
 		if (!min_value || !max_value) {
 			continue;
 		}
-		auto lower = IcebergValue::SerializeFileBound(*min_value, predicate.type, SerializeBound::LOWER_BOUND);
+		auto lower = IcebergBounds::SerializeFileBound(*min_value, predicate.type, SerializeBound::LOWER_BOUND);
 		if (lower.HasError()) {
 			throw InvalidConfigurationException(lower.GetError());
 		} else if (lower.HasValue()) {
 			delete_file.lower_bounds[predicate.field_id] = lower.GetValue();
 		}
-		auto upper = IcebergValue::SerializeFileBound(*max_value, predicate.type, SerializeBound::UPPER_BOUND);
+		auto upper = IcebergBounds::SerializeFileBound(*max_value, predicate.type, SerializeBound::UPPER_BOUND);
 		if (upper.HasError()) {
 			throw InvalidConfigurationException(upper.GetError());
 		} else if (upper.HasValue()) {

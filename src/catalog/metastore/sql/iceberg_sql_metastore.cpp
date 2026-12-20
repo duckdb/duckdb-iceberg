@@ -9,9 +9,9 @@
 #include "duckdb/parser/keyword_helper.hpp"
 
 #include "catalog/metastore/iceberg_metastore_backend.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
-#include "iceberg_attach.hpp"
+#include "catalog/iceberg_attach.hpp"
 #include "iceberg_logging.hpp"
 
 namespace duckdb {

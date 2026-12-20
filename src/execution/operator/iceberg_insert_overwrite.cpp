@@ -1,7 +1,10 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/transaction/iceberg_transaction_data.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "iceberg_options.hpp"
@@ -366,7 +369,7 @@ struct ReplacedFileCollector {
 				result->manifest_list.emplace_back(list_entry.GetFile());
 			}
 		} else {
-			IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context, result->manifest_list);
+			manifest_list::LoadManifestFiles(snapshot_info, metadata, context, result->manifest_list);
 		}
 		for (auto &list_entry : result->manifest_list) {
 			if (MayHoldReplacedFiles(list_entry)) {
@@ -403,7 +406,9 @@ struct ReplacedFileCollector {
 			}
 			for (const auto &pending : pending_manifests) {
 				if (pending.manifest.GetMetadata().content == content) {
-					AddManifest(pending.manifest.CreateScanEntry(context, metadata, pending.GetScanSequenceNumber()));
+					AddManifest(IcebergManifestListEntry::CreateForScan(context, pending.GetScanSequenceNumber(),
+					                                                    metadata, pending.manifest.GetMetadata(),
+					                                                    pending.manifest.GetEntries()));
 				}
 			}
 		}

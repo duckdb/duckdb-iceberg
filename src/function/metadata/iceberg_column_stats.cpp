@@ -1,3 +1,10 @@
+#include "iceberg_options.hpp"
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "storage/statistics/iceberg_bounds.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
+#include "catalog/iceberg_catalog_lookup.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -14,7 +21,7 @@
 namespace duckdb {
 
 struct IcebergColumnStatsBindData : public TableFunctionData {
-	unique_ptr<IcebergManifestList> iceberg_table;
+	unique_ptr<IcebergLoadedManifestList> iceberg_table;
 	IcebergSnapshotScanInfo snapshot_to_scan;
 	shared_ptr<const IcebergTableMetadata> metadata;
 	optional_ptr<const IcebergTableSchema> schema;
@@ -62,15 +69,15 @@ static unique_ptr<FunctionData> IcebergColumnStatsBind(ClientContext &context, T
 
 	auto input_string = input.inputs[0].ToString();
 	IcebergOptions options(input.named_parameters);
-	auto resolved_metadata = IcebergUtils::ResolveTableMetadata(context, input_string, options);
+	auto resolved_metadata = IcebergCatalogLookup::ResolveTableMetadata(context, input_string, options);
 	ret->metadata = std::move(resolved_metadata.metadata);
 
-	ret->snapshot_to_scan = ret->metadata->GetSnapshot(*options.snapshot_lookup);
+	ret->snapshot_to_scan = ResolveIcebergSnapshot(*ret->metadata, *options.snapshot_lookup);
 
 	if (ret->snapshot_to_scan.snapshot) {
 		ret->iceberg_table =
-		    IcebergManifestList::Load(resolved_metadata.table_location, *ret->metadata, ret->snapshot_to_scan, context,
-		                              options, resolved_metadata.file_secret);
+		    IcebergManifestListScan::Load(resolved_metadata.table_location, *ret->metadata, ret->snapshot_to_scan,
+		                                  context, options, resolved_metadata.file_secret);
 		ret->schema = ret->metadata->GetSchemaFromId(ret->snapshot_to_scan.schema_id);
 
 		ret->source_to_column_id = ret->schema->GetSourceIdMap();
@@ -225,8 +232,8 @@ static void IcebergColumnStatsFunction(ClientContext &context, TableFunctionInpu
 						upper_bound_str = Value().ToString();
 					}
 				} else {
-					auto stats = IcebergPredicateStats::DeserializeBounds(context, lower_bound, upper_bound,
-					                                                      column.name, column.type);
+					auto stats =
+					    IcebergBounds::DeserializeBounds(context, lower_bound, upper_bound, column.name, column.type);
 					//! GEOMETRY and GEOGRAPHY bounds are a bounding box (no scalar min/max), so lower_bound /
 					//! upper_bound carry the box serialized as a JSON object instead of a scalar.
 					if (stats.geometry_stats) {

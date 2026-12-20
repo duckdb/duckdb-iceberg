@@ -1,3 +1,4 @@
+#include "storage/metadata/iceberg_table_metadata_io.hpp"
 #include "catalog/rest/iceberg_client_commit_verifier.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -54,9 +55,9 @@ void IcebergClientCommitVerifier::VerifyTable(PreparedTable &table, const Iceber
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto written = table.expected->Copy();
 	auto path = IcebergClientCommit::WriteMetadataFile(context, written, table.base.get(), table.base_metadata_location,
-	                                                   written.GetMetadataPath(fs));
+	                                                   IcebergTableMetadataIO::GetMetadataPath(written, fs));
 	try {
-		auto reread = IcebergTableMetadata::FromTableMetadata(IcebergTableMetadata::Parse(path, fs, "none"));
+		auto reread = IcebergTableMetadata::FromTableMetadata(IcebergTableMetadataIO::Parse(path, fs, "none"));
 		for (auto &difference : IcebergClientCommit::Compare(reread, actual)) {
 			differences.push_back("in the written metadata file, " + difference);
 		}

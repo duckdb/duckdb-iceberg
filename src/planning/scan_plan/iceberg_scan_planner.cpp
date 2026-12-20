@@ -1,11 +1,13 @@
+#include "storage/metadata/iceberg_snapshot_selection.hpp"
+#include "storage/iceberg_file_utils.hpp"
 #include "planning/scan_plan/iceberg_scan_planner.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
+#include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
+#include "catalog/transaction/iceberg_transaction_data.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
-#include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "planning/scan_plan/iceberg_partition_constants.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 #include "planning/scan_plan/iceberg_scan_statistics.hpp"
@@ -225,7 +227,7 @@ bool IcebergScanPlanner::ConsumeDataFileBatches(idx_t file_id, IcebergScanPlanPr
 		}
 		IcebergDeleteTarget target {{data.partition_spec_id, file.partition_info}, data.leaf_location};
 		if (ShouldRelocateFiles()) {
-			auto entry_path = IcebergUtils::GetFullPath(GetPath(), file.file_path, fs);
+			auto entry_path = IcebergFileUtils::GetFullPath(GetPath(), file.file_path, fs);
 			if (entry_path != file.file_path) {
 				shared_state->delete_targets[entry_path] = target;
 			}
@@ -274,7 +276,8 @@ IcebergDataFileDescriptor IcebergScanPlanner::CreateDataFileDescriptor(const Ice
 	auto &file = entry.file;
 	IcebergDataFileDescriptor task;
 	task.original_file_path = file.file_path;
-	task.file_path = ShouldRelocateFiles() ? IcebergUtils::GetFullPath(GetPath(), file.file_path, fs) : file.file_path;
+	task.file_path =
+	    ShouldRelocateFiles() ? IcebergFileUtils::GetFullPath(GetPath(), file.file_path, fs) : file.file_path;
 	task.file_format = file.file_format;
 	task.file_size_in_bytes = file.file_size_in_bytes;
 	task.record_count = file.record_count;

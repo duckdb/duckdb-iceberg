@@ -27,8 +27,6 @@ public:
 	                                 const rest_api_objects::PrimitiveTypeValue &primitive_value);
 	bool IsIcebergPrimitiveType() const;
 
-	ColumnDefinition GetColumnDefinition() const;
-	MultiFileColumnDefinition GetMultiFileColumnDefinition() const;
 	unique_ptr<IcebergColumnDefinition> Copy() const;
 	bool Equals(const IcebergColumnDefinition &other) const;
 	void SetWriteDefault(const Value &default_value, idx_t iceberg_version);
@@ -51,10 +49,6 @@ public:
 
 private:
 	static LogicalType ParseGeographyType(const string &type_str);
-	Value GetWriteDefault() const;
-	//! The write defaults of a STRUCT: `struct_default` is used when the STRUCT is missing, `field_defaults` when a
-	//! supplied STRUCT is missing some of its fields. Internal only, never written to Iceberg metadata.
-	Value GetWriteDefaultDescriptor() const;
 
 public:
 	int32_t id;

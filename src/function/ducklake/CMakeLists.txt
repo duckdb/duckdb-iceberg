@@ -4,6 +4,7 @@ add_library(
   ducklake_column_stats.cpp
   ducklake_data_file.cpp
   ducklake_delete_file.cpp
+  ducklake_metadata_conversion.cpp
   ducklake_partition.cpp
   ducklake_partition_column.cpp
   ducklake_schema.cpp
