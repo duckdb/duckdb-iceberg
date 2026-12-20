@@ -50,7 +50,7 @@ bool IcebergScanOrder::IsPending() const {
 }
 
 void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &schema,
-                             bool has_matching_delete_manifests, vector<BoundIcebergManifestEntry> &manifest_entries) {
+                             bool has_matching_delete_manifests, IcebergBoundFileList &manifest_entries) {
 	if (!options || applied) {
 		return;
 	}
@@ -73,7 +73,8 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 	auto field_id = order_column.id;
 
 	bool can_prune = opts.row_limit.IsValid();
-	vector<IcebergOrderEntry> order_entries;
+	auto &allocator = manifest_entries.get_allocator().GetAllocator();
+	vector<IcebergOrderEntry, true, stl_allocator<IcebergOrderEntry>> order_entries(allocator);
 	order_entries.reserve(manifest_entries.size());
 	for (idx_t i = 0; i < manifest_entries.size(); i++) {
 		auto &data_file = manifest_entries[i].entry.data_file;
@@ -116,10 +117,14 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 		return stat_type == OrderByStatistics::MAX ? entry.lower : entry.upper;
 	};
 
-	std::stable_sort(order_entries.begin(), order_entries.end(),
-	                 [&](const IcebergOrderEntry &left, const IcebergOrderEntry &right) {
-		                 return ascending ? primary(left) < primary(right) : primary(right) < primary(left);
-	                 });
+	std::sort(order_entries.begin(), order_entries.end(),
+	          [&](const IcebergOrderEntry &left, const IcebergOrderEntry &right) {
+		          // Keep the physical file order for equal bounds without a second sort buffer.
+		          if (primary(left) == primary(right)) {
+			          return left.entry_idx < right.entry_idx;
+		          }
+		          return ascending ? primary(left) < primary(right) : primary(right) < primary(left);
+	          });
 
 	idx_t keep = order_entries.size();
 	if (can_prune && opts.row_limit.GetIndex() > 0) {
@@ -150,7 +155,7 @@ void IcebergScanOrder::Apply(ClientContext &context, const IcebergTableSchema &s
 		           order_entries.size(), opts.row_limit.GetIndex());
 	}
 
-	vector<BoundIcebergManifestEntry> reordered;
+	IcebergBoundFileList reordered(allocator);
 	reordered.reserve(keep);
 	for (idx_t i = 0; i < keep; i++) {
 		reordered.push_back(manifest_entries[order_entries[i].entry_idx]);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "planning/scan_plan/iceberg_scan_plan_context.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "planning/iceberg_manifest_read_state.hpp"
 #include "planning/metadata_io/manifest/bound_iceberg_manifest_entry.hpp"
@@ -37,6 +38,7 @@ public:
 
 private:
 	IcebergScanPlanContext context;
+	IcebergMetadataReservation descriptor_memory;
 	annotated_mutex delete_manifest_lock DUCKDB_ACQUIRED_AFTER(lock);
 	ManifestEntryReadState read_state;
 

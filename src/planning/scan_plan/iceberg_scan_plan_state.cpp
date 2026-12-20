@@ -1,4 +1,5 @@
 #include "planning/scan_plan/iceberg_scan_plan_state.hpp"
+#include "common/iceberg_utils.hpp"
 #include "planning/scan_plan/iceberg_manifest_store.hpp"
 #include "planning/scan_plan/iceberg_scan_plan_provider.hpp"
 
@@ -8,7 +9,30 @@ IcebergScanPlanState::IcebergScanPlanState(ClientContext &context_p, shared_ptr<
                                            string path_p, const IcebergOptions &options_p)
     : context(context_p),
       fs(FileSystem::GetFileSystem(context)), configuration {std::move(scan_info_p), std::move(path_p), nullptr,
-                                                             options_p, true} {
+                                                             options_p, true},
+      relocated_paths(BufferAllocator::Get(context)), data_file_partitions(BufferAllocator::Get(context)) {
+}
+
+void IcebergScanPlanState::RegisterDeleteTarget(const IcebergDataFile &file, int32_t spec_id) {
+	const DeleteTarget target {spec_id, file};
+	data_file_partitions.insert_or_assign(string_t(file.file_path), target);
+	if (configuration.options.allow_moved_paths) {
+		auto path = IcebergUtils::GetFullPath(configuration.path, file.file_path, fs);
+		auto found = data_file_partitions.find(string_t(path));
+		if (found == data_file_partitions.end()) {
+			data_file_partitions.emplace(relocated_paths.AddBlob(path.data(), path.size()), target);
+		} else {
+			found->second = target;
+		}
+	}
+}
+
+IcebergPartition IcebergScanPlanState::GetTargetPartition(const string &path) const {
+	auto found = data_file_partitions.find(string_t(path));
+	if (found == data_file_partitions.end()) {
+		throw InvalidConfigurationException("Could not find data file '%s' in manifest entries", path);
+	}
+	return {found->second.spec_id, found->second.file.get().partition_info};
 }
 
 const IcebergScanConfiguration &IcebergScanPlanState::Configuration() const {

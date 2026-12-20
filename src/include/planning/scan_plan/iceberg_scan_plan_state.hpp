@@ -1,6 +1,9 @@
 #pragma once
 
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/stl_allocator.hpp"
+#include "duckdb/common/string_map_set.hpp"
+#include "duckdb/common/types/string_heap.hpp"
 #include "iceberg_options.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/snapshot/iceberg_scan_info.hpp"
@@ -56,8 +59,8 @@ public:
 	IcebergManifestStore &GetManifestStore(IcebergScanPlanContext context) DUCKDB_REQUIRES(lock);
 
 	mutable annotated_mutex lock;
-	//! FIXME: these are only used by deletes, we should find a better way to do this
-	mutable unordered_map<string, IcebergPartition> data_file_partitions DUCKDB_GUARDED_BY(lock);
+	void RegisterDeleteTarget(const IcebergDataFile &file, int32_t spec_id) DUCKDB_REQUIRES(lock);
+	IcebergPartition GetTargetPartition(const string &path) const DUCKDB_REQUIRES(lock);
 	IcebergEqualityDeleteBounds &GetEqualityDeleteBounds(idx_t manifest_idx, idx_t entry_idx);
 
 private:
@@ -71,6 +74,15 @@ private:
 	unique_ptr<IcebergManifestStore> manifest_store DUCKDB_GUARDED_BY(lock);
 	//! Destroy the provider before the manifest store it may reference.
 	unique_ptr<IcebergScanPlanProvider> scan_plan_provider DUCKDB_GUARDED_BY(lock);
+	//! Entries live in the shared provider/store for every filtered view. Only relocated
+	//! paths need another owner; copy the partition fields when the writer asks for them.
+	struct DeleteTarget {
+		int32_t spec_id;
+		reference<const IcebergDataFile> file;
+	};
+	StringHeap relocated_paths DUCKDB_GUARDED_BY(lock);
+	unordered_map<string_t, DeleteTarget, StringHash, StringEquality, stl_allocator<pair<const string_t, DeleteTarget>>>
+	    data_file_partitions DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb

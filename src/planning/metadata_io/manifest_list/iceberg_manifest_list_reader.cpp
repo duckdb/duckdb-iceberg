@@ -1,4 +1,5 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
@@ -51,8 +52,9 @@ static optional<idx_t> ReadOptionalCount(const char *name, const typename Vector
 	return NumericCast<idx_t>(value);
 }
 
-void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
-                                   vector<IcebergManifestListEntry> &result) {
+void ManifestListReader::ReadChunk(DataChunk &chunk, IcebergManifestListScanInfo &scan) {
+	auto table_format_version = scan.IcebergVersion();
+	auto &result = scan.result;
 	auto count = chunk.size();
 
 	//! Setup logic
@@ -121,6 +123,36 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 		first_row_id_entries.emplace(first_row_id->Values<int64_t>());
 	}
 
+	if (scan.descriptor_memory) {
+		auto &memory = *scan.descriptor_memory;
+		// Admit nested storage once per Avro chunk, before copying paths or constructing BLOB Values.
+		idx_t bytes = 0;
+		for (idx_t i = 0; i < count; i++) {
+			bytes += ReadRequiredField<string_t>("manifest_path", manifest_path_entries[i]).GetSize() + sizeof(string);
+			auto partitions = partitions_entries[i];
+			if (!partitions.IsValid()) {
+				continue;
+			}
+			bytes += partitions.GetListLength() * sizeof(FieldSummary);
+			for (auto summary : partitions.GetChildValues()) {
+				for (auto bound : {summary.GetChildValue<2>(), summary.GetChildValue<3>()}) {
+					if (bound.IsValid()) {
+						// StringValueInfo, shared control block, allocation rounding and the bound bytes.
+						bytes += sizeof(string) + 64 + bound.GetValueUnsafe().GetSize();
+					}
+				}
+			}
+		}
+		memory.Grow(bytes);
+		if (result.size() + count > result.capacity()) {
+			auto old_capacity = result.capacity();
+			auto capacity = MaxValue<idx_t>(result.size() + count, old_capacity * 2);
+			memory.Grow(capacity * sizeof(IcebergManifestListEntry));
+			result.reserve(capacity);
+			memory.Resize(memory.GetSize() - old_capacity * sizeof(IcebergManifestListEntry));
+		}
+	}
+
 	//! Conversion logic
 	for (idx_t i = 0; i < count; i++) {
 		auto manifest_path = ReadRequiredField<string_t>("manifest_path", manifest_path_entries[i]).GetString();
@@ -173,6 +205,7 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 		if (partition_entry.IsValid()) {
 			manifest.partitions.has_partitions = true;
 			auto &summaries = manifest.partitions.field_summary;
+			summaries.reserve(partition_entry.GetListLength());
 			for (const auto summary_entry : partition_entry.GetChildValues()) {
 				FieldSummary summary;
 				auto contains_null_entry = summary_entry.template GetChildValue<0>();
@@ -193,7 +226,7 @@ void ManifestListReader::ReadChunk(DataChunk &chunk, idx_t table_format_version,
 				} else {
 					summary.upper_bound = Value(LogicalType::BLOB);
 				}
-				summaries.push_back(summary);
+				summaries.push_back(std::move(summary));
 			}
 		}
 		result.emplace_back(

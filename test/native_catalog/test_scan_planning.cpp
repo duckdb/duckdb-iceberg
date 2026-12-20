@@ -26,6 +26,7 @@
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/metadata_io/manifest_list/bound_iceberg_manifest_list_entry.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 #include "planning/scan_order/iceberg_scan_order.hpp"
 
 #include <future>
@@ -213,7 +214,7 @@ TEST_CASE("Iceberg scan order requires known zero NaN counts to prune floating-p
 		for (int64_t nan_count : {-1, 0, 1}) {
 			CAPTURE(nan_count);
 			vector<IcebergManifestEntry> files(3);
-			vector<BoundIcebergManifestEntry> entries;
+			IcebergBoundFileList entries(BufferAllocator::Get(*connection.context));
 			for (idx_t i = 0; i < files.size(); i++) {
 				auto &file = files[i].data_file;
 				files[i].status = IcebergManifestEntryStatusType::ADDED;
@@ -275,7 +276,7 @@ TEST_CASE("Iceberg scan order keeps a file with an unknown NaN count and skips d
 		// Bounds [1, 1], [2, 2], [3, 3] and [4, 4]. Only file 1 has no NaN count, so it can hold NaN.
 		vector<IcebergManifestEntry> files(4);
 		auto apply = [&](OrderByStatistics order_by, OrderType order_type, idx_t limit) {
-			vector<BoundIcebergManifestEntry> entries;
+			IcebergBoundFileList entries(BufferAllocator::Get(*connection.context));
 			for (idx_t i = 0; i < files.size(); i++) {
 				auto &file = files[i].data_file;
 				files[i].status = IcebergManifestEntryStatusType::ADDED;
@@ -478,6 +479,68 @@ TEST_CASE("Iceberg concurrent nested filter lookups retain extracted and missing
 	REQUIRE_FALSE(y_filter->EvaluateWithConstant(context, Value(2)));
 	REQUIRE(parent->Equals(*original));
 	Query(connection, "COMMIT");
+}
+
+TEST_CASE("Iceberg manifest-list descriptor admission includes paths, summaries and vector capacity",
+          "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	IcebergTableMetadata metadata {IcebergTableMetadataSchemas()};
+	metadata.iceberg_version = 2;
+	IcebergSnapshotScanInfo snapshot;
+	auto result = connection.Query(
+	    "SELECT repeat('m', 512) || i, 1::BIGINT, 0::INTEGER, 1::BIGINT,"
+	    "0::INTEGER, 0::INTEGER, 0::INTEGER, 0::BIGINT, 0::BIGINT, 0::BIGINT,"
+	    "[{contains_null: false, contains_nan: false, lower_bound: repeat('a', 128)::BLOB,"
+	    "upper_bound: repeat('b', 256)::BLOB}], 0::INTEGER, 1::BIGINT, 1::BIGINT FROM range(128) t(i)");
+	REQUIRE_FALSE(result->HasError());
+	auto chunk = result->Fetch();
+	REQUIRE(chunk);
+	auto &manager = BufferManager::GetBufferManager(*connection.context);
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	{
+		IcebergMetadataReservation memory(*connection.context);
+		vector<IcebergManifestListEntry> descriptors;
+		IcebergManifestListScanInfo scan(metadata, snapshot, descriptors);
+		scan.descriptor_memory = &memory;
+		manager.SetMemoryLimit(baseline + 8192);
+		REQUIRE_THROWS_AS(manifest_list::ManifestListReader::ReadChunk(*chunk, scan), OutOfMemoryException);
+		REQUIRE(descriptors.empty());
+		manager.SetMemoryLimit(limit);
+		manifest_list::ManifestListReader::ReadChunk(*chunk, scan);
+		REQUIRE(descriptors.size() == chunk->size());
+		REQUIRE(memory.GetSize() >= descriptors.size() * (sizeof(IcebergManifestListEntry) + 512 + 128 + 256));
+		REQUIRE(manager.GetUsedMemory() == baseline + memory.GetSize());
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Iceberg filtered merge-on-read targets share partitions with the writer", "[iceberg_planning]") {
+	PlanningTest test;
+	Query(test.connection, "CREATE TABLE lake.default.t (id INTEGER, p INTEGER) PARTITIONED BY (p)");
+	Query(test.connection, "INSERT INTO lake.default.t VALUES (1, 11), (2, 22)");
+	auto bound = test.Bind();
+	auto &base = bound->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	bool write_target = false;
+	SECTION("Ordinary scans skip the partition directory") {
+	}
+	SECTION("A writer resolves the partition for the filtered view's file") {
+		base.SetMergeOnReadTarget();
+		write_target = true;
+	}
+	auto schema = LogicalType::STRUCT({{"id", LogicalType::INTEGER}, {"p", LogicalType::INTEGER}});
+	auto filtered = base.CreateView(Filters(*test.connection.context, schema, "p=22"));
+	auto task = filtered->GetScanTask(0);
+	REQUIRE(task);
+	REQUIRE_FALSE(filtered->GetScanTask(1));
+	if (write_target) {
+		auto partition = base.GetPartitionForDataFile(task->file_path);
+		REQUIRE(partition.fields.size() == 1);
+		REQUIRE(partition.fields[0].value == Value(22));
+	} else {
+		REQUIRE_THROWS_AS(base.GetPartitionForDataFile(task->file_path), InvalidConfigurationException);
+	}
 }
 
 TEST_CASE("Iceberg filtered views recompute delete predicates on a shared provider", "[iceberg_planning]") {
