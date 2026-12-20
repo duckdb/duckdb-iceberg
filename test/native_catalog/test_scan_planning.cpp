@@ -181,17 +181,17 @@ TEST_CASE("Iceberg writer drains unpublished file paths after metadata admission
 	DataChunk chunk;
 	chunk.Initialize(Allocator::Get(context), types, 1);
 	chunk.SetChildCardinality(1);
-	chunk.SetValue(0, 0, Value(first));
+	chunk.data[0].SetValue(0, Value(first));
 	auto property =
 	    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {Value("min")}, {Value(string(4 * 1024 * 1024, 'x'))});
-	chunk.SetValue(4, 0, Value::MAP(LogicalType::VARCHAR, property.type(), {Value("v")}, {property}));
-	chunk.SetValue(5, 0, Value(types[5]));
+	chunk.data[4].SetValue(0, Value::MAP(LogicalType::VARCHAR, property.type(), {Value("v")}, {property}));
+	chunk.data[5].SetValue(0, Value(types[5]));
 	Query(test.connection, "SET memory_limit='8MiB'");
 	{
 		IcebergInsertGlobalState state(context);
 		state.RecordProducedPaths(chunk, true);
 		state.AddFiles(chunk, "t", metadata);
-		chunk.SetValue(0, 0, Value(second));
+		chunk.data[0].SetValue(0, Value(second));
 		state.RecordProducedPaths(chunk, true);
 		state.AddFiles(chunk, "t", metadata);
 		REQUIRE_THROWS_WITH(IcebergInsert::GetInsertManifestEntries(state),
