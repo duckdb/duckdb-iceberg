@@ -174,7 +174,8 @@ static void StageUpdate(ClientContext &context, IcebergTableSchemaVersion &table
 	    [&](IcebergTable &tbl) {
 		    auto &data = tbl.GetOrCreateTransactionData(transaction);
 		    data.AddUpdateSnapshot(context, std::move(deletes.entries), std::move(written_files),
-		                           std::move(deletes.altered_manifests), merge_action,
+		                           std::move(deletes.altered_manifests),
+		                           merge_action ? IcebergSnapshotSource::MERGE : IcebergSnapshotSource::UPDATE,
 		                           std::move(deletes.updated_leaves));
 	    },
 	    MAX_ICEBERG_UPDATE_VERSION);

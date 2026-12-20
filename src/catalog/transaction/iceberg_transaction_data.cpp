@@ -19,9 +19,31 @@
 
 namespace duckdb {
 
+//! The overwrite inspected this table. It affects replay only if another statement publishes a change to it.
+struct EmptyOverwriteUpdate : public IcebergTableUpdate {
+	EmptyOverwriteUpdate() : IcebergTableUpdate(IcebergTableUpdateType::EMPTY_OVERWRITE) {
+	}
+	bool PublishesUpdate() const override {
+		return false;
+	}
+	void CreateUpdate(DatabaseInstance &, ClientContext &, IcebergCommitState &) const override {
+	}
+};
+
 static bool HasTableUpdate(const vector<unique_ptr<IcebergTableUpdate>> &updates, IcebergTableUpdateType type) {
 	for (const auto &update : updates) {
 		if (update->type == type) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Only staged ref changes count here. COMMIT also emits a set-main update after all pending snapshots.
+template <class REF_UPDATE>
+static bool ChangesMainRef(const vector<unique_ptr<IcebergTableUpdate>> &updates) {
+	for (const auto &update : updates) {
+		if (update->type == REF_UPDATE::TYPE && update->Cast<REF_UPDATE>().ref_name == "main") {
 			return true;
 		}
 	}
@@ -114,6 +136,28 @@ bool IcebergTransactionData::HasUpdate(IcebergTableUpdateType type) const {
 	return HasTableUpdate(updates, type);
 }
 
+bool IcebergTransactionData::HasAssertCreate() const {
+	for (const auto &requirement : requirements) {
+		if (requirement->type == AssertCreateRequirement::TYPE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool IcebergTransactionData::ReplacesTable() const {
+	return ChangesMainRef<RemoveSnapshotRef>(updates);
+}
+
+optional_ptr<RemoveSnapshots> IcebergTransactionData::GetSnapshotExpiration() {
+	for (auto &update : updates) {
+		if (update->type == RemoveSnapshots::TYPE) {
+			return update->Cast<RemoveSnapshots>();
+		}
+	}
+	return nullptr;
+}
+
 bool IcebergTransactionData::HasPendingSnapshots() const {
 	lock_guard<mutex> guard(lock);
 	return !alters.empty();
@@ -121,7 +165,8 @@ bool IcebergTransactionData::HasPendingSnapshots() const {
 
 bool IcebergTransactionData::HasPendingV3Snapshot() const {
 	lock_guard<mutex> guard(lock);
-	return has_pending_v3_snapshot;
+	// Format upgrades are ordered with snapshots and the format cannot be downgraded.
+	return !alters.empty() && alters.back().get().format_version >= 3;
 }
 
 sequence_number_t IcebergTransactionData::PendingManifest::GetScanSequenceNumber() const {
@@ -153,24 +198,12 @@ vector<IcebergManifestListEntry> IcebergTransactionData::TakeExistingManifestLis
 	return std::move(existing_manifest_list);
 }
 
-bool IcebergTransactionData::ContainsDelete() const {
-	for (auto &update : updates) {
-		if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
-			continue;
-		}
-		if (update->Cast<IcebergAddSnapshot>().GetOperation() == IcebergSnapshotOperationType::DELETE) {
-			return true;
-		}
-	}
-	return false;
-}
-
 void IcebergTransactionData::VerifySnapshotExpirationAllowed() const {
 	//! These updates are not all materialized in the metadata used by the expiration planner.
 	if (HasTableUpdate(updates, IcebergTableUpdateType::ADD_SNAPSHOT)) {
 		throw TransactionException("Snapshot expiration cannot follow data changes in the same transaction");
 	}
-	if (HasTableUpdate(updates, IcebergTableUpdateType::SET_SNAPSHOT_REF)) {
+	if (ChangesMainRef<SetSnapshotRef>(updates)) {
 		throw TransactionException(
 		    "Snapshot expiration cannot be combined with snapshot rollback in the same transaction");
 	}
@@ -210,28 +243,21 @@ void IcebergTransactionData::VerifyMergeDeletesComplete() const {
 	}
 }
 
-bool IcebergTransactionData::SupportsAppendRetry() const {
-	if (!requirements.empty()) {
-		return false;
+IcebergRetryPolicy IcebergTransactionData::GetRetryPolicy() const {
+	if (!requirements.empty() || updates.empty()) {
+		return IcebergRetryPolicy::NEVER;
 	}
-	//! A MERGE that only inserts commits a plain append, but its WHEN NOT MATCHED rows were chosen against the
-	//! snapshot it read. Re-applying them on top of a concurrent commit could insert rows that now match.
-	if (merge_query_id) {
-		return false;
-	}
-	//! Likewise the files an INSERT OVERWRITE replaced, also when it only removes them (a DELETE snapshot).
-	if (contains_overwrite) {
-		return false;
-	}
-	if (updates.empty()) {
-		return false;
-	}
-	for (auto &update : updates) {
-		if (!update->IsRetryable()) {
-			return false;
+	auto result = IcebergRetryPolicy::REBASE;
+	for (const auto &update : updates) {
+		auto policy = update->GetRetryPolicy();
+		if (policy == IcebergRetryPolicy::NEVER) {
+			return policy;
+		}
+		if (policy == IcebergRetryPolicy::VALIDATE_DELETE) {
+			result = policy;
 		}
 	}
-	return true;
+	return result;
 }
 
 bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const {
@@ -256,11 +282,11 @@ bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const 
 
 void IcebergTransactionData::VerifyCanAddSnapshot() const {
 	VerifyNoSnapshotExpiration(updates, "Data changes");
-	if (rolls_back) {
+	if (ChangesMainRef<SetSnapshotRef>(updates)) {
 		throw InvalidInputException("Cannot change table \"%s\" after rolling it back in the same transaction",
 		                            table_info.name);
 	}
-	if (has_maintenance_rewrite) {
+	if (!alters.empty() && alters.back().get().source == IcebergSnapshotSource::REWRITE_DATA_FILES) {
 		throw InvalidInputException("Cannot change table \"%s\" after rewriting its data files in the same transaction",
 		                            table_info.name);
 	}
@@ -268,7 +294,8 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 
 void IcebergTransactionData::StageSnapshot(
     ClientContext &context, IcebergSnapshotOperationType operation, IcebergManifestDeletes &&altered_manifests,
-    bool merge_action, const std::function<void(IcebergAddSnapshot &, const IcebergTableMetadata &)> &prepare,
+    IcebergSnapshotSource source,
+    const std::function<void(IcebergAddSnapshot &, const IcebergTableMetadata &)> &prepare,
     optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
 	//! Action sinks from the same MERGE can finalize concurrently.
 	lock_guard<mutex> guard(lock);
@@ -279,13 +306,14 @@ void IcebergTransactionData::StageSnapshot(
 		scan_sequence_number = IcebergSnapshot::NextSequenceNumber(metadata.last_sequence_number);
 	}
 
-	auto snapshot = make_uniq<IcebergAddSnapshot>(metadata.GetCurrentSchemaId(), operation);
+	auto snapshot = make_uniq<IcebergAddSnapshot>(metadata, operation, source);
 	prepare(*snapshot, metadata);
-	AddSnapshotUpdate(context, std::move(snapshot), std::move(altered_manifests), merge_action);
+	AddSnapshotUpdate(context, std::move(snapshot), std::move(altered_manifests));
 }
 
 void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_ptr<IcebergAddSnapshot> add_snapshot,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+                                               IcebergManifestDeletes &&altered_manifests) {
+	const bool merge_action = add_snapshot->source == IcebergSnapshotSource::MERGE;
 	auto alter_index = alters.size();
 	auto query_id = context.transaction.GetActiveQuery();
 	if (merge_action && merge_query_id && *merge_query_id == query_id) {
@@ -301,7 +329,6 @@ void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_pt
 			merge_query_id = query_id;
 			merge_alter_index = alter_index;
 		}
-		has_pending_v3_snapshot |= table_info.GetMetadata().iceberg_version >= 3;
 	}
 
 	auto versioned_deletes = manifest_deletes.AtVersion(alter_index);
@@ -312,7 +339,7 @@ void IcebergTransactionData::AddSnapshotUpdate(ClientContext &context, unique_pt
 
 void IcebergTransactionData::AddSnapshot(ClientContext &context, IcebergSnapshotOperationType operation,
                                          vector<IcebergManifestEntry> &&data_files,
-                                         IcebergManifestDeletes &&altered_manifests, bool merge_action) {
+                                         IcebergManifestDeletes &&altered_manifests, IcebergSnapshotSource source) {
 	switch (operation) {
 	case IcebergSnapshotOperationType::APPEND:
 	case IcebergSnapshotOperationType::REPLACE:
@@ -329,29 +356,31 @@ void IcebergTransactionData::AddSnapshot(ClientContext &context, IcebergSnapshot
 			snapshot.AddDataFiles(metadata, std::move(data_files));
 		}
 		//! A MERGE can select unmatched rows from an empty V4 table whose schema changes before commit.
-		if (metadata.current_snapshot_id || (merge_action && metadata.iceberg_version >= 4)) {
-			TableAddAssertCurrentSchemaId();
-		}
+		snapshot.requires_current_schema = metadata.current_snapshot_id.has_value() ||
+		                                   (source == IcebergSnapshotSource::MERGE && metadata.iceberg_version >= 4);
 	};
-	StageSnapshot(context, operation, std::move(altered_manifests), merge_action, prepare);
+	StageSnapshot(context, operation, std::move(altered_manifests), source, prepare);
 }
 
 void IcebergTransactionData::AddDeleteSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action,
+                                               IcebergManifestDeletes &&altered_manifests, IcebergSnapshotSource source,
                                                unordered_set<string> updated_leaves) {
 	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
 		snapshot.updated_leaves = std::move(updated_leaves);
 		snapshot.AddDeleteFiles(metadata, std::move(delete_files));
-		if (metadata.current_snapshot_id) {
-			TableAddAssertCurrentSchemaId();
-		}
+		snapshot.requires_current_schema = metadata.current_snapshot_id.has_value();
 	};
-	StageSnapshot(context, IcebergSnapshotOperationType::DELETE, std::move(altered_manifests), merge_action, prepare);
+	StageSnapshot(context, IcebergSnapshotOperationType::DELETE, std::move(altered_manifests), source, prepare);
 }
 
 void IcebergTransactionData::AddOverwriteSnapshot(ClientContext &context, vector<IcebergManifestEntry> &&data_files,
                                                   IcebergManifestDeletes &&replaced_files, bool replace_partitions,
                                                   optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
+	if (data_files.empty() && replaced_files.IsEmpty()) {
+		lock_guard<mutex> guard(lock);
+		updates.push_back(make_uniq<EmptyOverwriteUpdate>());
+		return;
+	}
 	//! Without written rows the snapshot only removes files, which is a DELETE.
 	auto operation =
 	    data_files.empty() ? IcebergSnapshotOperationType::DELETE : IcebergSnapshotOperationType::OVERWRITE;
@@ -359,48 +388,45 @@ void IcebergTransactionData::AddOverwriteSnapshot(ClientContext &context, vector
 		if (!data_files.empty()) {
 			snapshot.AddDataFiles(metadata, std::move(data_files));
 		}
-		if (metadata.current_snapshot_id) {
-			TableAddAssertCurrentSchemaId();
-		}
+		snapshot.requires_current_schema = metadata.current_snapshot_id.has_value();
 		if (replace_partitions) {
 			snapshot.SetSummaryProperty("replace-partitions", "true");
 		}
-		contains_overwrite = true;
 	};
-	StageSnapshot(context, operation, std::move(replaced_files), false, prepare, manifest_list);
+	StageSnapshot(context, operation, std::move(replaced_files), IcebergSnapshotSource::INSERT_OVERWRITE, prepare,
+	              manifest_list);
 }
 
 void IcebergTransactionData::AddUpdateSnapshot(ClientContext &context, partitioned_manifest_entry_map_t &&delete_files,
                                                vector<IcebergManifestEntry> &&data_files,
-                                               IcebergManifestDeletes &&altered_manifests, bool merge_action,
+                                               IcebergManifestDeletes &&altered_manifests, IcebergSnapshotSource source,
                                                unordered_set<string> updated_leaves) {
 	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
 		if (metadata.iceberg_version >= 4) {
 			//! A schema change can leave the scanned snapshot current but invalidate the replacement rows.
-			TableAddAssertCurrentSchemaId();
+			snapshot.requires_current_schema = true;
 			snapshot.updated_leaves = std::move(updated_leaves);
 		}
 		snapshot.AddDeleteFiles(metadata, std::move(delete_files));
 		snapshot.AddDataFiles(metadata, std::move(data_files));
 	};
-	StageSnapshot(context, IcebergSnapshotOperationType::OVERWRITE, std::move(altered_manifests), merge_action,
-	              prepare);
+	StageSnapshot(context, IcebergSnapshotOperationType::OVERWRITE, std::move(altered_manifests), source, prepare);
 }
 
-void IcebergTransactionData::TableAddSchema(int32_t schema_id) {
-	if (!has_assert_create && !initial_last_column_id.IsValid()) {
+void IcebergTransactionData::TableAddSchema(int32_t schema_id, IcebergSchemaChange change) {
+	if (!HasAssertCreate() && !initial_last_column_id.IsValid()) {
 		throw InvalidConfigurationException(
 		    "Cannot add a schema to table '%s': Iceberg metadata is missing 'last-column-id'", table_info.name);
 	}
 	auto &schema = table_info.GetMetadata().GetSchemaFromId(schema_id);
 	auto add_schema_update = make_uniq<AddSchemaUpdate>(schema.Copy(), table_info.GetMetadata().last_column_id);
 	updates.push_back(std::move(add_schema_update));
-	TableSetCurrentSchema(schema_id);
+	TableSetCurrentSchema(schema_id, change);
 }
 
-void IcebergTransactionData::TableSetCurrentSchema(int32_t schema_id) {
+void IcebergTransactionData::TableSetCurrentSchema(int32_t schema_id, IcebergSchemaChange change) {
 	// Later specs and sort orders are validated against the schema current at this point in the transaction.
-	updates.push_back(make_uniq<SetCurrentSchema>(schema_id));
+	updates.push_back(make_uniq<SetCurrentSchema>(schema_id, change));
 }
 
 void IcebergTransactionData::TableAssignUUID() {
@@ -408,17 +434,12 @@ void IcebergTransactionData::TableAssignUUID() {
 }
 
 void IcebergTransactionData::TableAddAssertCreate() {
-	has_assert_create = true;
 	requirements.push_back(make_uniq<AssertCreateRequirement>());
 	transaction.ValidateCommit();
 }
 
 void IcebergTransactionData::TableAddAssertUUID() {
 	requirements.push_back(make_uniq<AssertTableUUIDRequirement>(table_info.GetMetadata().table_uuid));
-}
-
-void IcebergTransactionData::TableAddAssertCurrentSchemaId() {
-	assert_schema_id = true;
 }
 
 void IcebergTransactionData::TableAddUpradeFormatVersion() {
@@ -445,12 +466,10 @@ void IcebergTransactionData::TableSetDefaultSpec() {
 void IcebergTransactionData::TableReplaceContents(IcebergTableMetadata &metadata) {
 	lock_guard<mutex> guard(lock);
 	//! Earlier snapshot updates would be replayed at commit, restoring the contents being replaced.
-	if (!alters.empty() || rolls_back) {
+	if (!alters.empty() || ChangesMainRef<SetSnapshotRef>(updates)) {
 		throw InvalidInputException("Cannot replace table \"%s\": it was already changed in this transaction",
 		                            table_info.name);
 	}
-	replaces_table = true;
-	assert_schema_id = true;
 	metadata.current_snapshot_id.reset();
 	if (metadata.refs) {
 		metadata.refs->additional_properties.erase("main");
@@ -473,31 +492,16 @@ void IcebergTransactionData::TableRemoveProperties(const vector<string> &propert
 	updates.push_back(make_uniq<RemoveProperties>(properties));
 }
 
-void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files_p) {
-	if (!expired_snapshots.empty() && clean_expired_files != clean_expired_files_p) {
-		throw InvalidInputException("iceberg_expire_snapshots: 'clean_expired_files' must match the earlier call in "
-		                            "this transaction");
+void IcebergTransactionData::TableRemoveSnapshots(const vector<int64_t> &snapshot_ids, bool clean_expired_files) {
+	auto expiration = GetSnapshotExpiration();
+	if (!expiration) {
+		auto update = make_uniq<RemoveSnapshots>();
+		expiration = *update;
+		updates.push_back(std::move(update));
+		//! This detects changes to main. New refs and retention-only policy changes can leave main untouched.
+		requirements.push_back(make_uniq<AssertRefSnapshotId>(table_info.GetMetadata().current_snapshot_id));
 	}
-	clean_expired_files = clean_expired_files_p;
-	//! The transaction's metadata loses these snapshots below; the cleanup needs their manifest lists.
-	auto &snapshots = table_info.GetMetadata().snapshots;
-	for (auto snapshot_id : snapshot_ids) {
-		auto entry = snapshots.find(snapshot_id);
-		if (entry != snapshots.end()) {
-			expired_snapshots.push_back(entry->second);
-		}
-	}
-	for (auto &update : updates) {
-		if (update->type == IcebergTableUpdateType::REMOVE_SNAPSHOTS) {
-			update->Cast<RemoveSnapshots>().AddSnapshotIds(snapshot_ids);
-			return;
-		}
-	}
-	updates.push_back(make_uniq<RemoveSnapshots>(snapshot_ids));
-	//! The standard requirement detects changes to main, but cannot detect a
-	//! concurrently created ref or retention-only policy changes.
-	const auto &metadata = table_info.GetMetadata();
-	requirements.push_back(make_uniq<AssertRefSnapshotId>(metadata.current_snapshot_id));
+	expiration->AddSnapshots(table_info.GetMetadata(), snapshot_ids, clean_expired_files);
 }
 
 void IcebergTransactionData::TableSetLocation() {
@@ -526,7 +530,7 @@ static bool IsAncestorOfCurrentSnapshot(const IcebergTableMetadata &metadata, in
 void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 	VerifyNoSnapshotExpiration(updates, "Snapshot rollback");
 	//! The commit points main at the last snapshot the transaction adds, which would undo the rollback
-	if (!alters.empty() || rolls_back) {
+	if (!alters.empty() || ChangesMainRef<SetSnapshotRef>(updates)) {
 		throw InvalidInputException("Cannot roll back table \"%s\": it was already changed in this transaction",
 		                            table_info.name);
 	}
@@ -549,7 +553,6 @@ void IcebergTransactionData::TableRollbackToSnapshot(int64_t snapshot_id) {
 	// Optimistic concurrency: require main still points at the snapshot we observed.
 	requirements.push_back(make_uniq<AssertRefSnapshotId>(current_snapshot_id));
 	updates.push_back(make_uniq<SetSnapshotRef>(snapshot_id));
-	rolls_back = true;
 
 	// Iceberg intentionally does not roll current-schema-id back with the snapshot;
 	// schema evolution stays forward-only. See https://github.com/apache/iceberg/issues/5591

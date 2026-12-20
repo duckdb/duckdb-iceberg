@@ -7,6 +7,8 @@ namespace duckdb {
 
 struct IcebergCommitState;
 
+enum class IcebergRetryPolicy : uint8_t { NEVER, REBASE, VALIDATE_DELETE };
+
 enum class IcebergTableUpdateType : uint8_t {
 	ASSIGN_UUID,
 	UPGRADE_FORMAT_VERSION,
@@ -27,7 +29,9 @@ enum class IcebergTableUpdateType : uint8_t {
 	REMOVE_STATISTICS,
 	REMOVE_PARTITION_SPECS,
 	REMOVE_SCHEMAS,
-	ENABLE_ROW_LINEAGE
+	ENABLE_ROW_LINEAGE,
+	//! A static INSERT OVERWRITE inspected the table but had no files to add or remove.
+	EMPTY_OVERWRITE
 };
 
 struct IcebergTableUpdate {
@@ -39,8 +43,11 @@ public:
 
 public:
 	virtual void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const = 0;
-	virtual bool IsRetryable() const {
-		return false;
+	virtual IcebergRetryPolicy GetRetryPolicy() const {
+		return IcebergRetryPolicy::NEVER;
+	}
+	virtual bool PublishesUpdate() const {
+		return true;
 	}
 
 public:

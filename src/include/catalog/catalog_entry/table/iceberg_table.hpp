@@ -50,7 +50,8 @@ public:
 	                                  IcebergColumnMove move, const vector<Identifier> &reference_path);
 	//! Install a schema on this transaction-local table. ALTER also validates references and updates column properties.
 	void IntroduceNewSchema(ClientContext &context, IcebergTransactionData &transaction_data,
-	                        shared_ptr<IcebergTableSchema> new_schema, bool is_alter = true);
+	                        shared_ptr<IcebergTableSchema> new_schema,
+	                        IcebergSchemaChange change = IcebergSchemaChange::ALTER);
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
 	idx_t GetNextPartitionFieldId() const;

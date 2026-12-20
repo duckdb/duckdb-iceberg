@@ -18,14 +18,17 @@ namespace duckdb {
 
 struct IcebergTableMetadata;
 
+enum class IcebergSnapshotSource : uint8_t { INSERT, DELETE, UPDATE, MERGE, INSERT_OVERWRITE, REWRITE_DATA_FILES };
+
 struct IcebergAddSnapshot : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::ADD_SNAPSHOT;
 
 public:
-	IcebergAddSnapshot(int32_t schema_id, IcebergSnapshotOperationType operation);
+	IcebergAddSnapshot(const IcebergTableMetadata &metadata, IcebergSnapshotOperationType operation,
+	                   IcebergSnapshotSource source);
 
 public:
-	bool IsRetryable() const override;
+	IcebergRetryPolicy GetRetryPolicy() const override;
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 	const list<IcebergPendingManifest> &GetPendingManifests() const;
 	void AddDataFiles(const IcebergTableMetadata &metadata, vector<IcebergManifestEntry> &&data_files);
@@ -33,13 +36,15 @@ public:
 	//! Moves another MERGE action's manifests here; the caller merges its file invalidations separately.
 	void Merge(IcebergAddSnapshot &other);
 	void SetManifestDeletes(VersionedIcebergManifestDeletes manifest_deletes);
-	//! Data and delete manifests touched by the row delta in the scanned snapshot.
-	unordered_set<string> updated_leaves;
 	//! A property of the snapshot's summary besides the operation and the metrics
 	void SetSummaryProperty(const string &key, const string &value);
-	IcebergSnapshotOperationType GetOperation() const {
-		return operation;
-	}
+
+	//! The statement that selected the files. An insert-only MERGE also writes an APPEND snapshot.
+	const IcebergSnapshotSource source;
+	const int32_t format_version;
+	bool requires_current_schema = false;
+	//! Data and delete manifests touched by the row delta in the scanned snapshot.
+	unordered_set<string> updated_leaves;
 
 private:
 	//! Appending another MERGE action preserves references borrowed by a traversal.

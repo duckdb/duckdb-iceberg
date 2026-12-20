@@ -265,17 +265,20 @@ void IcebergCopyOnWriteRewrite::StageRewrite(ClientContext &context, IcebergTran
                                              IcebergSnapshotOperationType operation,
                                              vector<IcebergManifestEntry> &&new_entries,
                                              IcebergManifestDeletes &&replaced_files) const {
-	if (!merged_rows) {
-		IcebergFileRewrite::StageRewrite(context, transaction_data, state, operation, std::move(new_entries),
-		                                 std::move(replaced_files));
-		return;
+	auto source = IcebergSnapshotSource::DELETE;
+	if (merged_rows) {
+		source = IcebergSnapshotSource::MERGE;
+	} else if (updated_rows) {
+		source = IcebergSnapshotSource::UPDATE;
 	}
-	//! A MERGE's rewrite joins the snapshot its actions stage
 	if (operation == IcebergSnapshotOperationType::DELETE) {
+		if (!new_entries.empty()) {
+			throw InternalException("A file-removal-only rewrite cannot add data files");
+		}
 		transaction_data.AddDeleteSnapshot(context, partitioned_manifest_entry_map_t(), std::move(replaced_files),
-		                                   true);
+		                                   source);
 	} else {
-		transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files), true);
+		transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files), source);
 	}
 }
 

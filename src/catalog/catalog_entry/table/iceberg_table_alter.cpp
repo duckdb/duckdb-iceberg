@@ -271,9 +271,6 @@ void TableAlter::SetPartitionedBy(const SetPartitionedByInfo &partition_info) {
 		                              table.GetMetadataMutable().iceberg_version);
 	}
 
-	// Ensure schema is the same as current
-	transaction_data.TableAddAssertCurrentSchemaId();
-
 	table.SetPartitionedBy(transaction_data.transaction, partition_info.partition_keys, current_schema);
 }
 
@@ -281,9 +278,6 @@ void TableAlter::SetSortedBy(const SetSortedByInfo &sort_info) {
 	for (auto &order : sort_info.orders) {
 		ThrowIfMapKey(current_schema, *order.expression);
 	}
-
-	// Ensure schema is the same as current
-	transaction_data.TableAddAssertCurrentSchemaId();
 
 	table.SetSortedBy(context, transaction_data.transaction, sort_info.orders, current_schema);
 }
@@ -343,8 +337,7 @@ void TableAlter::RemoveColumn(const RemoveColumnInfo &remove_column_info) {
 		throw CatalogException("Cannot drop column: table '%s' only has one column remaining!", table.name);
 	}
 
-	table.IntroduceNewSchema(context, transaction_data, std::move(new_schema));
-	transaction_data.drops_field = true;
+	table.IntroduceNewSchema(context, transaction_data, std::move(new_schema), IcebergSchemaChange::DROP_FIELD);
 }
 
 void TableAlter::ChangeColumnType(const ChangeColumnTypeInfo &change_type_info) {
@@ -670,8 +663,7 @@ void TableAlter::RemoveField(const RemoveFieldInfo &remove_field_info) {
 		                       StringUtil::Join(IdentifiersToStrings(column_path), "."));
 	}
 	parent.RemoveChild(child->name);
-	table.IntroduceNewSchema(context, transaction_data, std::move(new_schema));
-	transaction_data.drops_field = true;
+	table.IntroduceNewSchema(context, transaction_data, std::move(new_schema), IcebergSchemaChange::DROP_FIELD);
 }
 
 } // namespace

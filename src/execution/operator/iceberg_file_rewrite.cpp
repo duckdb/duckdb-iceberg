@@ -101,21 +101,6 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
 	return SinkFinalizeType::READY;
 }
 
-void IcebergFileRewrite::StageRewrite(ClientContext &context, IcebergTransactionData &transaction_data,
-                                      const IcebergFileRewriteGlobalState &state,
-                                      IcebergSnapshotOperationType operation,
-                                      vector<IcebergManifestEntry> &&new_entries,
-                                      IcebergManifestDeletes &&replaced_files) const {
-	if (operation == IcebergSnapshotOperationType::DELETE) {
-		if (!new_entries.empty()) {
-			throw InternalException("A file-removal-only rewrite cannot add data files");
-		}
-		transaction_data.AddDeleteSnapshot(context, partitioned_manifest_entry_map_t(), std::move(replaced_files));
-	} else {
-		transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files));
-	}
-}
-
 string IcebergFileRewrite::GetName() const {
 	return "ICEBERG_FILE_REWRITE";
 }

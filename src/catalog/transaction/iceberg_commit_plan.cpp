@@ -63,36 +63,31 @@ struct IcebergRetryBackoff {
 static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state,
                                     const IcebergTransactionData &transaction_data,
                                     const optional_ptr<const IcebergSnapshot> &current_snapshot) {
-	const bool has_assert_create = transaction_data.has_assert_create;
+	const bool has_assert_create = transaction_data.HasAssertCreate();
 	for (auto &requirement : transaction_data.requirements) {
 		requirement->CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create &&
-	    (transaction_data.assert_schema_id || transaction_data.HasUpdate(IcebergTableUpdateType::SET_CURRENT_SCHEMA))) {
+	const auto &required = commit_state.initial_requirements;
+	if (!has_assert_create && required.count(AssertCurrentSchemaIdRequirement::TYPE)) {
 		AssertCurrentSchemaIdRequirement requirement(transaction_data.initial_schema_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
 	//! As in Iceberg's UpdateRequirements: these updates are only valid on top of the table state this transaction
 	//! started from, so the commit asserts that state.
-	if (!has_assert_create && (transaction_data.assert_last_assigned_field_id ||
-	                           transaction_data.HasUpdate(IcebergTableUpdateType::ADD_SCHEMA))) {
+	if (!has_assert_create && required.count(AssertLastAssignedFieldIdRequirement::TYPE)) {
 		AssertLastAssignedFieldIdRequirement requirement(
 		    NumericCast<int32_t>(transaction_data.initial_last_column_id.GetIndex()));
 		requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create && transaction_data.HasUpdate(IcebergTableUpdateType::ADD_PARTITION_SPEC)) {
+	if (!has_assert_create && required.count(AssertLastAssignedPartitionIdRequirement::TYPE)) {
 		AssertLastAssignedPartitionIdRequirement requirement(transaction_data.initial_last_partition_field_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
-	// A concurrent layout change can invalidate the layout IDs chosen for replacement files.
-	const bool assert_both_layouts = transaction_data.drops_field || transaction_data.replaces_table;
-	if (!has_assert_create &&
-	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SPEC))) {
+	if (!has_assert_create && required.count(AssertDefaultSpecIdRequirement::TYPE)) {
 		AssertDefaultSpecIdRequirement requirement(transaction_data.initial_default_spec_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create &&
-	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SORT_ORDER))) {
+	if (!has_assert_create && required.count(AssertDefaultSortOrderIdRequirement::TYPE)) {
 		//! V1 metadata may omit sort orders; its implicit default is the unsorted order.
 		int32_t default_sort_order_id = UNSORTED_SORT_ORDER_ID;
 		if (transaction_data.initial_default_sort_order_id.IsValid()) {
@@ -101,11 +96,11 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		AssertDefaultSortOrderIdRequirement requirement(default_sort_order_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (!has_assert_create && commit_state.table_info.HasTransactionUpdates()) {
+	if (!has_assert_create) {
 		auto uuid_requirement = AssertTableUUIDRequirement(transaction_data.initial_table_uuid);
 		uuid_requirement.CreateRequirement(db, context, commit_state);
 	}
-	if (transaction_data.replaces_table) {
+	if (transaction_data.ReplacesTable()) {
 		AssertRefSnapshotId requirement(transaction_data.initial_snapshot_id);
 		requirement.CreateRequirement(db, context, commit_state);
 	} else if (current_snapshot && transaction_data.HasPendingSnapshots()) {
@@ -167,16 +162,9 @@ static bool DeleteCanReapply(const IcebergTableMetadata &metadata, int64_t base_
 //! attempt (tip == scan) and for non-delete transactions.
 static void VerifyDeleteRetryability(const IcebergTable &table_info,
                                      optional_ptr<const IcebergSnapshot> current_snapshot) {
-	if (!table_info.transaction_data) {
-		return;
-	}
-	auto &transaction_data = *table_info.transaction_data;
-	if (!transaction_data.ContainsDelete()) {
-		return;
-	}
 	//! No base snapshot: the delete targets data created in this transaction, so there is no
 	//! committed base to rebase against and nothing to verify.
-	auto base_snapshot_id = transaction_data.GetBaseSnapshotId();
+	auto base_snapshot_id = table_info.transaction_data->GetBaseSnapshotId();
 	if (!base_snapshot_id || !current_snapshot) {
 		return;
 	}
@@ -218,13 +206,16 @@ static void StageTableCommit(DatabaseInstance &db, IcebergTable &table_info, Cli
 	const bool first_table = info.changes.empty();
 	auto retry_config = IcebergRetryConfig::FromTableMetadata(metadata);
 	info.retry_config = first_table ? retry_config : info.retry_config.MostLenient(retry_config);
-	info.retryable = (first_table || info.retryable) && transaction_data.SupportsAppendRetry();
+	auto policy = transaction_data.GetRetryPolicy();
+	info.retryable = (first_table || info.retryable) && policy != IcebergRetryPolicy::NEVER;
 	const bool has_pending_snapshots = transaction_data.HasPendingSnapshots();
 	if (has_pending_snapshots) {
 		table_info.LoadCredentials(context);
 		commit_state.LoadExistingManifests(db, transaction_data.TakeExistingManifestList());
 	}
-	VerifyDeleteRetryability(commit_state.table_info, current_snapshot);
+	if (policy == IcebergRetryPolicy::VALIDATE_DELETE) {
+		VerifyDeleteRetryability(commit_state.table_info, current_snapshot);
+	}
 
 	for (auto &update : transaction_data.updates) {
 		update->CreateUpdate(db, context, commit_state);
@@ -325,7 +316,7 @@ bool IcebergCommitPlan::ReplacesTableWithoutNewSnapshot() const {
 	}
 	for (const auto &entry : updates->updated_tables) {
 		const auto &data = entry.second.get().transaction_data;
-		if (data && data->replaces_table && data->initial_snapshot_id && !data->HasPendingSnapshots()) {
+		if (data && data->ReplacesTable() && data->initial_snapshot_id && !data->HasPendingSnapshots()) {
 			return true;
 		}
 	}

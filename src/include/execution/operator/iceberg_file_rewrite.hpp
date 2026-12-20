@@ -75,7 +75,7 @@ protected:
 	virtual void StageRewrite(ClientContext &context, IcebergTransactionData &transaction_data,
 	                          const IcebergFileRewriteGlobalState &state, IcebergSnapshotOperationType operation,
 	                          vector<IcebergManifestEntry> &&new_entries,
-	                          IcebergManifestDeletes &&replaced_files) const;
+	                          IcebergManifestDeletes &&replaced_files) const = 0;
 
 private:
 	const IcebergWriteOperation write_operation;

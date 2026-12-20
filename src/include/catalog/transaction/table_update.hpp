@@ -123,13 +123,16 @@ struct UpgradeFormatVersion : public IcebergTableUpdate {
 	int32_t format_version;
 };
 
+enum class IcebergSchemaChange : uint8_t { ALTER, DROP_FIELD, REPLACE_DEFINITION };
+
 struct SetCurrentSchema : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::SET_CURRENT_SCHEMA;
 
-	explicit SetCurrentSchema(int32_t schema_id);
+	SetCurrentSchema(int32_t schema_id, IcebergSchemaChange change);
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 
 	int32_t schema_id;
+	IcebergSchemaChange change;
 };
 
 struct AddPartitionSpec : public IcebergTableUpdate {
@@ -191,11 +194,15 @@ struct RemoveProperties : public IcebergTableUpdate {
 struct RemoveSnapshots : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::REMOVE_SNAPSHOTS;
 
-	explicit RemoveSnapshots(vector<int64_t> snapshot_ids);
-	void AddSnapshotIds(const vector<int64_t> &snapshot_ids);
+	RemoveSnapshots() : IcebergTableUpdate(TYPE) {
+	}
+	void AddSnapshots(const IcebergTableMetadata &metadata, const vector<int64_t> &ids, bool clean_files);
 	void CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const override;
 
 	vector<int64_t> snapshot_ids;
+	//! Keep their manifest lists for cleanup after publication.
+	vector<IcebergSnapshot> expired_snapshots;
+	bool clean_expired_files = true;
 };
 
 struct SetLocation : public IcebergTableUpdate {

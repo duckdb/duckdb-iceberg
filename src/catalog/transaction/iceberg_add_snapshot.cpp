@@ -7,17 +7,28 @@
 
 namespace duckdb {
 
-IcebergAddSnapshot::IcebergAddSnapshot(int32_t schema_id, IcebergSnapshotOperationType operation)
-    : IcebergTableUpdate(TYPE), schema_id(schema_id), operation(operation) {
+IcebergAddSnapshot::IcebergAddSnapshot(const IcebergTableMetadata &metadata, IcebergSnapshotOperationType operation,
+                                       IcebergSnapshotSource source)
+    : IcebergTableUpdate(TYPE), source(source), format_version(metadata.iceberg_version),
+      schema_id(metadata.GetCurrentSchemaId()), operation(operation) {
 }
 
-bool IcebergAddSnapshot::IsRetryable() const {
-	//! The commit plan checks the ancestry and isolation level for DELETE on retry.
-	return operation == IcebergSnapshotOperationType::APPEND || operation == IcebergSnapshotOperationType::DELETE;
+IcebergRetryPolicy IcebergAddSnapshot::GetRetryPolicy() const {
+	if (source == IcebergSnapshotSource::INSERT && operation == IcebergSnapshotOperationType::APPEND) {
+		return IcebergRetryPolicy::REBASE;
+	}
+	if (source == IcebergSnapshotSource::DELETE && operation == IcebergSnapshotOperationType::DELETE) {
+		return IcebergRetryPolicy::VALIDATE_DELETE;
+	}
+	// A MERGE or INSERT OVERWRITE chose its rows or files against the scanned snapshot.
+	return IcebergRetryPolicy::NEVER;
 }
 
 void IcebergAddSnapshot::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                       IcebergCommitState &commit_state) const {
+	if (requires_current_schema) {
+		commit_state.initial_requirements.insert(AssertCurrentSchemaIdRequirement::TYPE);
+	}
 	auto writer =
 	    commit_state.CreateSnapshotWriter(schema_id, operation, manifest_deletes ? &*manifest_deletes : nullptr);
 	// A staged snapshot or a concurrent append may have moved the target files since the scan.
@@ -53,6 +64,7 @@ void IcebergAddSnapshot::AddDeleteFiles(const IcebergTableMetadata &metadata,
 }
 
 void IcebergAddSnapshot::Merge(IcebergAddSnapshot &other) {
+	D_ASSERT(source == IcebergSnapshotSource::MERGE && other.source == source);
 	if (schema_id != other.schema_id) {
 		throw InternalException("Cannot combine MERGE actions with different schemas");
 	}
@@ -69,6 +81,7 @@ void IcebergAddSnapshot::Merge(IcebergAddSnapshot &other) {
 	if (operation != other.operation) {
 		operation = IcebergSnapshotOperationType::OVERWRITE;
 	}
+	requires_current_schema |= other.requires_current_schema;
 	updated_leaves.insert(other.updated_leaves.begin(), other.updated_leaves.end());
 	pending_manifests.splice(pending_manifests.end(), other.pending_manifests);
 }

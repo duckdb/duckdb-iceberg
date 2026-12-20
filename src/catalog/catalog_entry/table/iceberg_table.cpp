@@ -882,16 +882,12 @@ bool IcebergTable::HasTransactionUpdates() const {
 		return false;
 	}
 	auto &data = *transaction_data;
-	if (!data.updates.empty()) {
-		return true;
+	for (const auto &update : data.updates) {
+		if (update->PublishesUpdate()) {
+			return true;
+		}
 	}
-	if (!data.requirements.empty()) {
-		return true;
-	}
-	if (data.assert_schema_id) {
-		return true;
-	}
-	return false;
+	return !data.requirements.empty();
 }
 
 void IcebergTable::RefreshFromCatalog(ClientContext &context) {

@@ -108,7 +108,9 @@ public:
 		    [&](IcebergTable &tbl) {
 			    auto &data = tbl.GetOrCreateTransactionData(transaction);
 			    data.AddDeleteSnapshot(context, std::move(result.entries), std::move(result.altered_manifests),
-			                           action.merge_delete_action_index.IsValid(), std::move(result.updated_leaves));
+			                           action.merge_delete_action_index.IsValid() ? IcebergSnapshotSource::MERGE
+			                                                                      : IcebergSnapshotSource::DELETE,
+			                           std::move(result.updated_leaves));
 		    },
 		    MAX_ICEBERG_DELETE_VERSION);
 	}

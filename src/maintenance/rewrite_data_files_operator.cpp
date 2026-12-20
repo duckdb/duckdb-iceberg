@@ -131,11 +131,8 @@ void PhysicalRewriteDataFiles::StageRewrite(ClientContext &context, IcebergTrans
 		//! Recheck at execution: other operators in this statement may have staged changes since binding.
 		ValidateRewriteTransaction(transaction_data);
 	}
-	IcebergFileRewrite::StageRewrite(context, transaction_data, state, operation, std::move(new_entries),
-	                                 std::move(replaced_files));
-	//! This is a maintenance restriction, not an implicit side effect of writing a REPLACE snapshot.
-	lock_guard<mutex> guard(transaction_data.lock);
-	transaction_data.has_maintenance_rewrite = true;
+	transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files),
+	                             IcebergSnapshotSource::REWRITE_DATA_FILES);
 }
 
 unique_ptr<GlobalSourceState> PhysicalRewriteDataFiles::GetGlobalSourceState(ClientContext &context) const {

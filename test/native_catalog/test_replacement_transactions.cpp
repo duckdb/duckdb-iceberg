@@ -120,7 +120,8 @@ TEST_CASE("Replacement detaches main while preserving historical metadata and ot
 	metadata.refs->additional_properties.at("tag").type = "tag";
 	// Sequence exhaustion leaves a cached base without registering the attempted snapshot.
 	metadata.last_sequence_number = NumericLimits<int64_t>::Maximum();
-	REQUIRE_THROWS_AS(data.AddSnapshot(*test.connection.context, IcebergSnapshotOperationType::APPEND, {}, {}),
+	REQUIRE_THROWS_AS(data.AddSnapshot(*test.connection.context, IcebergSnapshotOperationType::APPEND, {}, {},
+	                                   IcebergSnapshotSource::INSERT),
 	                  InvalidConfigurationException);
 	metadata.last_sequence_number = original->last_sequence_number;
 	REQUIRE(data.GetBaseSnapshotId() == old_id);
@@ -140,7 +141,7 @@ TEST_CASE("Replacement detaches main while preserving historical metadata and ot
 	REQUIRE(data.initial_snapshot_id == original->current_snapshot_id);
 	REQUIRE(data.GetExistingManifestList().empty());
 	REQUIRE_FALSE(data.GetBaseSnapshotId());
-	REQUIRE_FALSE(data.SupportsAppendRetry());
+	REQUIRE(data.GetRetryPolicy() == IcebergRetryPolicy::NEVER);
 	// The metadata owner held by existing readers is unchanged.
 	REQUIRE(original->current_snapshot_id);
 	REQUIRE(original->refs->additional_properties.count("main") == 1);
@@ -311,7 +312,7 @@ TEST_CASE("Replacement rejects earlier data changes and rollback without changin
 	REQUIRE_THROWS_WITH(test.Replace(), Catch::Contains("it was already changed in this transaction"));
 	REQUIRE(table.GetMetadata().ToJSON() == before);
 	REQUIRE(data.updates.size() == update_count);
-	REQUIRE_FALSE(data.replaces_table);
+	REQUIRE_FALSE(data.ReplacesTable());
 	Query(test.connection, "COMMIT");
 	CheckRows(test.connection, expected);
 }
