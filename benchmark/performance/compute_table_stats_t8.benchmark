@@ -1,0 +1,6 @@
+# name: benchmark/performance/compute_table_stats_t8.benchmark
+# description: iceberg_compute_table_stats over the six columns of an 8,000,000-row table, 8 threads
+# group: [performance]
+
+template benchmark/performance/compute_table_stats.benchmark.in
+THREADS=8

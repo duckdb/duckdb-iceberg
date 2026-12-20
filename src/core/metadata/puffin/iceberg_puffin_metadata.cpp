@@ -198,6 +198,10 @@ idx_t IcebergPuffinWriter::WriteBlob(const vector<data_t> &blob, IcebergPuffinBl
 	return offset;
 }
 
+void IcebergPuffinWriter::AddFileProperty(const string &key, const string &value) {
+	properties.emplace_back(key, value);
+}
+
 idx_t IcebergPuffinWriter::Finish() {
 	JSONWriter json;
 	auto root = json.CreateObject();
@@ -206,6 +210,13 @@ idx_t IcebergPuffinWriter::Finish() {
 	root.Add("blobs", blob_array);
 	for (const auto &blob : blobs) {
 		blob_array.Append(WriteBlobMetadata(json, blob));
+	}
+	if (!properties.empty()) {
+		auto file_properties = json.CreateObject();
+		root.Add("properties", file_properties);
+		for (const auto &property : properties) {
+			file_properties.AddString(property.first, property.second);
+		}
 	}
 	auto payload = json.ToString();
 	// Footer: magic, uncompressed JSON, little-endian payload size, flags, magic.
@@ -217,6 +228,7 @@ idx_t IcebergPuffinWriter::Finish() {
 	writer.WriteData(reinterpret_cast<const_data_ptr_t>(payload.data()), payload.size());
 	writer.WriteData(trailer, sizeof(trailer));
 	writer.Close();
+	footer_size = sizeof(PUFFIN_MAGIC) + payload.size() + sizeof(trailer);
 	return writer.GetTotalWritten();
 }
 

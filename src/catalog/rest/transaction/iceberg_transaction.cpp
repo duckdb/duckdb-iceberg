@@ -1020,8 +1020,14 @@ void IcebergTransaction::CleanupFiles() {
 			auto &transaction_data = table.transaction_data;
 			//! Delete each table's files while its storage credentials are in scope.
 			vector<string> data_files;
+			vector<string> statistics_files;
 			unordered_set<string> seen_paths;
 			for (auto &update : transaction_data->updates) {
+				if (update->type == IcebergTableUpdateType::SET_STATISTICS) {
+					//! The statistics file this transaction wrote; the catalog never learned of it
+					statistics_files.push_back(update->Cast<SetStatistics>().statistics_file.path);
+					continue;
+				}
 				if (update->type != IcebergTableUpdateType::ADD_SNAPSHOT) {
 					continue;
 				}
@@ -1036,7 +1042,7 @@ void IcebergTransaction::CleanupFiles() {
 					}
 				}
 			}
-			if (data_files.empty()) {
+			if (data_files.empty() && statistics_files.empty()) {
 				continue;
 			}
 			try {
@@ -1044,11 +1050,14 @@ void IcebergTransaction::CleanupFiles() {
 				table.LoadCredentials(temp_context);
 			} catch (std::exception &ex) {
 				DUCKDB_LOG(temp_context, IcebergLogType,
-				           "Iceberg Transaction Cleanup, failed to load credentials for %llu data_file(s): %s",
-				           static_cast<uint64_t>(data_files.size()), ex.what());
+				           "Iceberg Transaction Cleanup, failed to load credentials for %llu data_file(s) and %llu "
+				           "statistics file(s): %s",
+				           static_cast<uint64_t>(data_files.size()), static_cast<uint64_t>(statistics_files.size()),
+				           ex.what());
 				continue;
 			}
 			RemoveFilesBestEffort(temp_context, fs, data_files, "data_file");
+			RemoveFilesBestEffort(temp_context, fs, statistics_files, "statistics file");
 		}
 	}
 }

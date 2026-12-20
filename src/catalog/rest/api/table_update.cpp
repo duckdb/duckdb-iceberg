@@ -295,6 +295,35 @@ void RemoveSnapshots::CreateUpdate(DatabaseInstance &db, ClientContext &context,
 	update.remove_snapshots_update->snapshot_ids = snapshot_ids;
 }
 
+SetStatistics::SetStatistics(IcebergStatisticsFile statistics_file_p)
+    : IcebergTableUpdate(IcebergTableUpdateType::SET_STATISTICS), statistics_file(std::move(statistics_file_p)) {
+}
+
+void SetStatistics::CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const {
+	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
+	auto &update = commit_state.table_change.updates.back();
+	update.set_statistics_update = rest_api_objects::SetStatisticsUpdate();
+	auto &set_statistics = *update.set_statistics_update;
+	set_statistics.base_update.action = "set-statistics";
+	//! The REST spec deprecates this field in favour of the one in 'statistics'; catalogs from before that read it
+	set_statistics.snapshot_id = statistics_file.snapshot_id;
+
+	auto &statistics = set_statistics.statistics;
+	statistics.snapshot_id = statistics_file.snapshot_id;
+	statistics.statistics_path = statistics_file.path;
+	statistics.file_size_in_bytes = statistics_file.file_size_in_bytes;
+	statistics.file_footer_size_in_bytes = statistics_file.file_footer_size_in_bytes;
+	for (auto &blob : statistics_file.blobs) {
+		rest_api_objects::BlobMetadata blob_metadata;
+		blob_metadata.type = blob.type;
+		blob_metadata.snapshot_id = blob.snapshot_id;
+		blob_metadata.sequence_number = blob.sequence_number;
+		blob_metadata.fields = blob.fields;
+		blob_metadata.properties = blob.properties;
+		statistics.blob_metadata.push_back(std::move(blob_metadata));
+	}
+}
+
 SetLocation::SetLocation(string location)
     : IcebergTableUpdate(IcebergTableUpdateType::SET_LOCATION), location(std::move(location)) {
 }
