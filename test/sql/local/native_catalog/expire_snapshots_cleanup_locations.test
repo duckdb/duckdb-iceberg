@@ -1,0 +1,193 @@
+# name: test/sql/local/native_catalog/expire_snapshots_cleanup_locations.test
+# description: Snapshot cleanup deletes only files under the table location and its write paths
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+require-env FILE_CLEANUP_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.expire_locations (id INTEGER) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.expire_locations VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.expire_locations VALUES (2);
+
+statement ok
+INSERT INTO my_datalake.default.expire_locations VALUES (3);
+
+statement ok
+CREATE MACRO table_response() AS TABLE
+FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/expire_locations', NULL)
+SELECT body::JSON AS response;
+
+statement ok
+CREATE MACRO serve_table(response) AS TABLE
+FROM iceberg_test_catalog_request('POST', '/__test/response', json_object(
+	'method', 'GET', 'path', '/v1/namespaces/default/tables/expire_locations', 'status', 200, 'body', response)::VARCHAR)
+SELECT status;
+
+statement ok
+SET VARIABLE location = (SELECT response->>'$.metadata.location' FROM table_response());
+
+statement ok
+SET VARIABLE first_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.expire_locations) WHERE sequence_number = 1
+);
+
+statement ok
+SET VARIABLE second_snapshot = (
+	SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.expire_locations) WHERE sequence_number = 2
+);
+
+# The metadata names three statistics files of snapshots that expire: one under the table location, one in another
+# directory, and one with a '..' component.
+statement ok
+SET VARIABLE inside_file = getvariable('location') || '/metadata/expired-statistics.puffin';
+
+statement ok
+SET VARIABLE outside_file = '{TEMP_DIR_ABSOLUTE}/expire_locations_outside.txt';
+
+statement ok
+SET VARIABLE sibling_file = parse_dirpath(getvariable('location')) || '/expire_locations_sibling.txt';
+
+statement ok
+SET VARIABLE parent_reference_path = getvariable('location') || '/metadata/../../expire_locations_sibling.txt';
+
+statement ok
+COPY (SELECT 1) TO (getvariable('inside_file')) (FORMAT CSV);
+
+statement ok
+COPY (SELECT 1) TO (getvariable('outside_file')) (FORMAT CSV);
+
+statement ok
+COPY (SELECT 1) TO (getvariable('sibling_file')) (FORMAT CSV);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/expire_locations',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'set-statistics', 'statistics', json_object(
+			'snapshot-id', getvariable('first_snapshot'), 'statistics-path', getvariable('outside_file'),
+			'file-size-in-bytes', 1, 'file-footer-size-in-bytes', 0, 'blob-metadata', json_array())),
+		json_object('action', 'set-partition-statistics', 'partition-statistics', json_object(
+			'snapshot-id', getvariable('first_snapshot'), 'statistics-path', getvariable('parent_reference_path'),
+			'file-size-in-bytes', 1)),
+		json_object('action', 'set-statistics', 'statistics', json_object(
+			'snapshot-id', getvariable('second_snapshot'), 'statistics-path', getvariable('inside_file'),
+			'file-size-in-bytes', 1, 'file-footer-size-in-bytes', 0, 'blob-metadata', json_array()))
+	))::VARCHAR);
+----
+200
+
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+BEGIN;
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.expire_locations',
+	older_than => TIMESTAMP '2999-01-01', retain_last => 1);
+----
+2	1
+
+# After the commit the catalog lists neither the removed snapshots nor their statistics files.
+statement ok
+SET VARIABLE after_commit = (SELECT json_merge_patch(response, json_object('metadata', json_object(
+	'snapshots', json_array(response->'$.metadata.snapshots[-1]'),
+	'statistics', json_array(), 'partition-statistics', json_array()))) FROM table_response());
+
+query I
+FROM serve_table(getvariable('after_commit'));
+----
+204
+
+statement ok
+COMMIT;
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+# Like a catalog that removes them with their snapshots, drop the statistics entries from the mock's metadata.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/expire_locations',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'remove-statistics', 'snapshot-id', getvariable('first_snapshot')),
+		json_object('action', 'remove-partition-statistics', 'snapshot-id', getvariable('first_snapshot')),
+		json_object('action', 'remove-statistics', 'snapshot-id', getvariable('second_snapshot'))
+	))::VARCHAR);
+----
+200
+
+# The statistics file under the table location is deleted with its snapshot. The other two stay.
+query III
+SELECT (SELECT count(*) FROM glob(getvariable('inside_file'))),
+	(SELECT count(*) FROM glob(getvariable('outside_file'))),
+	(SELECT count(*) FROM glob(getvariable('sibling_file')));
+----
+0	1	1
+
+query I
+SELECT count(*) FROM duckdb_logs()
+WHERE type = 'Iceberg' AND message LIKE 'Iceberg Snapshot Expiration, kept 2 file(s) of the expired snapshots of table %';
+----
+1
+
+query I
+SELECT * FROM my_datalake.default.expire_locations ORDER BY id;
+----
+1
+2
+3
+
+# A write path in another directory belongs to the table, so the files written there are still deleted.
+statement ok
+CREATE TABLE my_datalake.default.expire_write_path (id INTEGER) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.expire_write_path SET ('write.data.path' = '{TEMP_DIR_ABSOLUTE}/expire_write_path_data');
+
+statement ok
+INSERT INTO my_datalake.default.expire_write_path VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.expire_write_path VALUES (2);
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.expire_write_path', rewrite_all = true);
+----
+2	1
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/expire_write_path_data/**/*.parquet');
+----
+3
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.expire_write_path',
+	older_than => TIMESTAMP '2999-01-01', retain_last => 1);
+----
+2	1
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/expire_write_path_data/**/*.parquet');
+----
+1
+
+query I
+SELECT * FROM my_datalake.default.expire_write_path ORDER BY id;
+----
+1
+2
