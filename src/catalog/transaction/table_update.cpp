@@ -17,6 +17,7 @@ AddSchemaUpdate::AddSchemaUpdate(shared_ptr<IcebergTableSchema> schema_p, option
 
 void AddSchemaUpdate::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                    IcebergCommitState &commit_state) const {
+	commit_state.initial_requirements.insert(AssertLastAssignedFieldIdRequirement::TYPE);
 	(void)db;
 	(void)context;
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
@@ -166,12 +167,21 @@ void UpgradeFormatVersion::CreateUpdate(DatabaseInstance &db, ClientContext &con
 	req.upgrade_format_version_update->format_version = format_version;
 }
 
-SetCurrentSchema::SetCurrentSchema(int32_t schema_id)
-    : IcebergTableUpdate(IcebergTableUpdateType::SET_CURRENT_SCHEMA), schema_id(schema_id) {
+SetCurrentSchema::SetCurrentSchema(int32_t schema_id, IcebergSchemaChange change)
+    : IcebergTableUpdate(IcebergTableUpdateType::SET_CURRENT_SCHEMA), schema_id(schema_id), change(change) {
 }
 
 void SetCurrentSchema::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                     IcebergCommitState &commit_state) const {
+	commit_state.initial_requirements.insert(AssertCurrentSchemaIdRequirement::TYPE);
+	if (change == IcebergSchemaChange::DROP_FIELD) {
+		// The field must still be unused by both default layouts.
+		commit_state.initial_requirements.insert(AssertDefaultSpecIdRequirement::TYPE);
+		commit_state.initial_requirements.insert(AssertDefaultSortOrderIdRequirement::TYPE);
+	} else if (change == IcebergSchemaChange::REPLACE_DEFINITION) {
+		// Replacement assigns field IDs even when it selects an existing schema.
+		commit_state.initial_requirements.insert(AssertLastAssignedFieldIdRequirement::TYPE);
+	}
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
 	req.set_current_schema_update = rest_api_objects::SetCurrentSchemaUpdate();
@@ -185,6 +195,7 @@ AddPartitionSpec::AddPartitionSpec(const IcebergPartitionSpec &partition_spec)
 
 void AddPartitionSpec::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                     IcebergCommitState &commit_state) const {
+	commit_state.initial_requirements.insert(AssertLastAssignedPartitionIdRequirement::TYPE);
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
 	req.add_partition_spec_update = rest_api_objects::AddPartitionSpecUpdate();
@@ -227,6 +238,8 @@ SetDefaultSortOrder::SetDefaultSortOrder(int32_t sort_order_id)
 
 void SetDefaultSortOrder::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                        IcebergCommitState &commit_state) const {
+	commit_state.initial_requirements.insert(AssertCurrentSchemaIdRequirement::TYPE);
+	commit_state.initial_requirements.insert(AssertDefaultSortOrderIdRequirement::TYPE);
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
 	req.set_default_sort_order_update = rest_api_objects::SetDefaultSortOrderUpdate();
@@ -240,6 +253,8 @@ SetDefaultSpec::SetDefaultSpec(int32_t spec_id)
 
 void SetDefaultSpec::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                   IcebergCommitState &commit_state) const {
+	commit_state.initial_requirements.insert(AssertCurrentSchemaIdRequirement::TYPE);
+	commit_state.initial_requirements.insert(AssertDefaultSpecIdRequirement::TYPE);
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
 	req.set_default_spec_update = rest_api_objects::SetDefaultSpecUpdate();
@@ -277,13 +292,19 @@ static void SortAndRemoveDuplicates(vector<int64_t> &values) {
 	values.erase(std::unique(values.begin(), values.end()), values.end());
 }
 
-RemoveSnapshots::RemoveSnapshots(vector<int64_t> snapshot_ids_p)
-    : IcebergTableUpdate(IcebergTableUpdateType::REMOVE_SNAPSHOTS), snapshot_ids(std::move(snapshot_ids_p)) {
-	SortAndRemoveDuplicates(snapshot_ids);
-}
-
-void RemoveSnapshots::AddSnapshotIds(const vector<int64_t> &snapshot_ids_p) {
-	snapshot_ids.insert(snapshot_ids.end(), snapshot_ids_p.begin(), snapshot_ids_p.end());
+void RemoveSnapshots::AddSnapshots(const IcebergTableMetadata &metadata, const vector<int64_t> &ids, bool clean_files) {
+	if (!expired_snapshots.empty() && clean_expired_files != clean_files) {
+		throw InvalidInputException("iceberg_expire_snapshots: 'clean_expired_files' must match the earlier call in "
+		                            "this transaction");
+	}
+	clean_expired_files = clean_files;
+	for (auto id : ids) {
+		auto entry = metadata.snapshots.find(id);
+		if (entry != metadata.snapshots.end()) {
+			expired_snapshots.push_back(entry->second);
+		}
+	}
+	snapshot_ids.insert(snapshot_ids.end(), ids.begin(), ids.end());
 	SortAndRemoveDuplicates(snapshot_ids);
 }
 
@@ -340,6 +361,12 @@ RemoveSnapshotRef::RemoveSnapshotRef(string ref_name_p) : IcebergTableUpdate(TYP
 
 void RemoveSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                      IcebergCommitState &commit_state) const {
+	if (ref_name == "main") {
+		// Replacing the contents depends on the schema and both layouts seen by the writer.
+		commit_state.initial_requirements.insert(AssertCurrentSchemaIdRequirement::TYPE);
+		commit_state.initial_requirements.insert(AssertDefaultSpecIdRequirement::TYPE);
+		commit_state.initial_requirements.insert(AssertDefaultSortOrderIdRequirement::TYPE);
+	}
 	rest_api_objects::TableUpdate update;
 	update.remove_snapshot_ref_update.emplace();
 	update.remove_snapshot_ref_update->base_update.action = "remove-snapshot-ref";

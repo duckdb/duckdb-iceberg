@@ -194,10 +194,10 @@ static void VerifyReferencedFieldsKept(const IcebergTableMetadata &table_metadat
 }
 
 void IcebergTable::IntroduceNewSchema(ClientContext &context, IcebergTransactionData &transaction_data,
-                                      shared_ptr<IcebergTableSchema> new_schema, bool is_alter) {
+                                      shared_ptr<IcebergTableSchema> new_schema, IcebergSchemaChange change) {
 	auto &old_schema = GetMetadataMutable().GetLatestSchema();
 	//! A replacement brings its own partition spec and sort order, ALTER keeps the ones the table has
-	if (is_alter) {
+	if (change != IcebergSchemaChange::REPLACE_DEFINITION) {
 		VerifyReferencedFieldsKept(GetMetadataMutable(), old_schema, *new_schema);
 	}
 	auto &schemas = GetMetadataMutable().GetSchemasMutable();
@@ -206,14 +206,14 @@ void IcebergTable::IntroduceNewSchema(ClientContext &context, IcebergTransaction
 	auto &result_schema = schemas.AddSchemaOrGetExisting(std::move(new_schema));
 	if (result_schema.schema_id == new_schema_id) {
 		CreateSchemaVersion(result_schema);
-		transaction_data.TableAddSchema(new_schema_id);
+		transaction_data.TableAddSchema(new_schema_id, change);
 	} else {
-		transaction_data.TableSetCurrentSchema(result_schema.schema_id);
+		transaction_data.TableSetCurrentSchema(result_schema.schema_id, change);
 	}
 	GetMetadataMutable().SetCurrentSchemaId(result_schema.schema_id);
 
 	//! ALTER maintains schema-dependent properties, replacement preserves them unless explicitly supplied.
-	if (is_alter) {
+	if (change != IcebergSchemaChange::REPLACE_DEFINITION) {
 		UpdatePerColumnProperties(*this, transaction_data, old_schema, result_schema);
 		UpdateNameMapping(context, *this, transaction_data, old_schema, result_schema);
 	}

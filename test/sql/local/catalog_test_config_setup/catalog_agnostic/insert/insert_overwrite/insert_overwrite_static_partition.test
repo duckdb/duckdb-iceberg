@@ -158,7 +158,18 @@ SELECT id, p, v FROM my_datalake.default.overwrite_static ORDER BY id;
 
 # without rows and without a match nothing changes
 statement ok
+SET VARIABLE before_empty_overwrite = (
+    SELECT metadata_location FROM iceberg_load_table_response(my_datalake.default.overwrite_static)
+);
+
+statement ok
 INSERT OVERWRITE my_datalake.default.overwrite_static PARTITION (p = 77) SELECT 1, 'none' WHERE false;
+
+query I
+SELECT metadata_location = getvariable('before_empty_overwrite')
+FROM iceberg_load_table_response(my_datalake.default.overwrite_static);
+----
+true
 
 query IIT
 SELECT id, p, v FROM my_datalake.default.overwrite_static ORDER BY id;

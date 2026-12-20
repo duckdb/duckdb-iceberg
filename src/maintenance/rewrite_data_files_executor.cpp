@@ -26,7 +26,7 @@ void ValidateRewriteSnapshot(const RewritePlan &plan, const IcebergTable &table_
 void ValidateRewriteTransaction(const IcebergTransactionData &transaction_data) {
 	for (auto &update : transaction_data.updates) {
 		//! A format upgrade is the one change maintenance already follows.
-		if (update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION) {
+		if (update->PublishesUpdate() && update->type != IcebergTableUpdateType::UPGRADE_FORMAT_VERSION) {
 			throw NotImplementedException(
 			    "iceberg_rewrite_data_files: table '%s' has uncommitted changes in this transaction; commit them first",
 			    transaction_data.table_info.name);

@@ -451,12 +451,6 @@ void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &t
 		manifests = collector.LoadManifests(context, table);
 	}
 	collector.Collect(context, manifests.get());
-	if (written_files.empty() && collector.replaced_files.IsEmpty()) {
-		//! Nothing to stage, but that depended on the files of the table the transaction reads
-		lock_guard<mutex> guard(transaction_data.lock);
-		transaction_data.contains_overwrite = true;
-		return;
-	}
 	//! The manifest list handed over is the one of the snapshot the transaction reads
 	D_ASSERT(!manifests || manifests->snapshot_id == snapshot->snapshot_id);
 	transaction_data.AddOverwriteSnapshot(context, std::move(written_files), std::move(collector.replaced_files),

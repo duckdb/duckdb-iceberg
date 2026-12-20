@@ -1,6 +1,8 @@
 #pragma once
 
 #include "catalog/iceberg_catalog_types.hpp"
+#include "catalog/transaction/iceberg_table_requirement.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "storage/metadata/iceberg_row_id_allocator.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot.hpp"
@@ -39,6 +41,8 @@ public:
 	vector<string> &created_metadata_files;
 
 	IcebergTableChange table_change;
+	//! Initial metadata values the staged updates rely on. Assert each once per commit attempt.
+	unordered_set<IcebergTableRequirementType> initial_requirements;
 
 private:
 	int64_t ReconstructTotalFilesSize(int32_t schema_id);

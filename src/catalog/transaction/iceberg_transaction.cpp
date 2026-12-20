@@ -86,7 +86,7 @@ IcebergCommitChanges IcebergTransaction::GetCommitChanges() const {
 		changes.updated_tables = updates->updated_tables.size();
 		for (const auto &entry : updates->updated_tables) {
 			const auto &data = entry.second.get().transaction_data;
-			if (data && data->has_assert_create) {
+			if (data && data->HasAssertCreate()) {
 				changes.has_assert_create = true;
 				break;
 			}
@@ -198,18 +198,18 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
                                                      ClientContext &context) {
 	for (auto &entry : alter_update.updated_tables) {
 		auto &table = entry.second.get();
-		if (!table.transaction_data || table.transaction_data->expired_snapshots.empty()) {
+		if (!table.transaction_data) {
 			continue;
 		}
-		auto &transaction_data = *table.transaction_data;
-		if (!transaction_data.clean_expired_files) {
+		auto expiration = table.transaction_data->GetSnapshotExpiration();
+		if (!expiration || !expiration->clean_expired_files || expiration->expired_snapshots.empty()) {
 			continue;
 		}
 		if (!catalog.GetBackend().Capabilities().delete_written_files) {
 			DUCKDB_LOG(context, IcebergLogType,
 			           "Iceberg Snapshot Expiration, kept the files of %llu expired snapshot(s) of table \"%s\": "
 			           "remove_files_on_delete is off",
-			           static_cast<uint64_t>(transaction_data.expired_snapshots.size()), table.name);
+			           static_cast<uint64_t>(expiration->expired_snapshots.size()), table.name);
 			continue;
 		}
 		try {
@@ -224,7 +224,7 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 			if (after->table_uuid != before.table_uuid) {
 				throw InvalidConfigurationException("The table UUID changed after snapshot expiration");
 			}
-			auto files = PlanExpiredSnapshotFiles(context, before, transaction_data.expired_snapshots, *after);
+			auto files = PlanExpiredSnapshotFiles(context, before, expiration->expired_snapshots, *after);
 			auto &fs = FileSystem::GetFileSystem(context);
 			RemoveFilesBestEffort(context, fs, files.data_files, "expired data file");
 			RemoveFilesBestEffort(context, fs, files.manifests, "expired manifest");
