@@ -1817,6 +1817,7 @@ TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceb
 	IcebergManifestListEntry manifest(
 	    IcebergManifestFile("delete.avro", 1024, 1, IcebergManifest(17, IcebergManifestContentType::DELETE, 1)),
 	    IcebergManifestMetadata(0, 17, 2, IcebergManifestContentType::DELETE), std::move(files));
+	manifest.manifest_header["schema"] = Value(string(65536, 's'));
 	auto entries = manifest.ShareManifestEntries();
 	const auto baseline = manager.GetUsedMemory();
 	const auto limit = manager.GetMaxMemory();
@@ -1835,11 +1836,15 @@ TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceb
 	REQUIRE(hit.get() == payload.get());
 	auto index = hit->DeleteIndex();
 	payload.reset();
-	hit.reset();
-	// The cache can drop its node under pressure, but an index reader still owns the buckets.
+	// The cache can drop its node under pressure while a reader holds the parsed manifest.
 	REQUIRE(cache.EvictToMemoryLimit(built));
 	REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>("index-memory"));
 	REQUIRE(manager.GetUsedMemory() == built);
+	hit.reset();
+	// The index-only reader keeps its directory and the referenced entries, and releases the copied header.
+	auto index_only = manager.GetUsedMemory();
+	REQUIRE(index_only < built - 65536);
+	REQUIRE(index_only > baseline + entries->size() * sizeof(idx_t));
 	REQUIRE(index->Lookup("path/to/referenced/data/file/3000", 17, {}).front().get().front() == 3000);
 	index.reset();
 	REQUIRE(manager.GetUsedMemory() == baseline);
