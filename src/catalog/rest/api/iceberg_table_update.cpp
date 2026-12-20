@@ -102,7 +102,7 @@ static optional<IcebergManifestListEntry> RewriteManifestFile(const IcebergManif
 
 	auto rewritten_entries = file.PrepareEntriesForRewrite(loaded_manifest.TakeManifestEntries());
 	bool removed_any_entries = false;
-	for (auto &manifest_entry : rewritten_entries) {
+	for (auto &manifest_entry : rewritten_entries.entries) {
 		if (!deletes.IsInvalidated({manifest_entry.data_file.file_path, manifest_entry.data_file.content_offset})) {
 			continue;
 		}

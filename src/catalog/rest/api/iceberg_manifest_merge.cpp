@@ -209,7 +209,7 @@ optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntr
 	const bool is_v3 = table_metadata.iceberg_version >= 3;
 
 	//! Gather every entry from the bin's manifests, preserving status and historical sequence numbers.
-	vector<IcebergManifestEntry> merged_entries;
+	IcebergManifestEntries merged_entries(commit_state.context);
 	//! Merging is a pure physical repack: it creates no new rows, so V3 row lineage must be
 	//! preserved, not reassigned. The first_row_id is a manifest-file-level value, so the merged
 	//! manifest's first_row_id is the smallest first_row_id among the manifests it absorbs.
@@ -230,16 +230,14 @@ optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntr
 		                  ? member
 		                  : IcebergManifestMerge::ScanManifestEntries(member, commit_state, schema_id);
 		auto prepared = loaded.GetFile().PrepareEntriesForRewrite(loaded.TakeManifestEntries());
-		for (auto &entry : prepared) {
-			merged_entries.push_back(std::move(entry));
-		}
+		merged_entries.Append(prepared);
 	}
 
 	//! A bin can collapse to nothing (e.g. every entry was a DELETED-by-an-earlier-snapshot entry and
 	//! was filtered out above). An empty manifest must never be written -- WriteToFile asserts on it
 	//! (and an empty Avro manifest is meaningless). Return an entry with no manifest_entries so the
 	//! caller drops it; do this BEFORE CreateFromEntries/WriteToFile.
-	if (merged_entries.empty()) {
+	if (merged_entries.entries.empty()) {
 		return std::nullopt;
 	}
 
