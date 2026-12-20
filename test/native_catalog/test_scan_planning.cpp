@@ -1640,9 +1640,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 	REQUIRE(rebound.GetFirstRowId() == 300);
 	// Rewriting resolves this descriptor's inheritance in a private copy.
 	auto rewritten = file.PrepareEntriesForRewrite(second[0].TakeManifestEntries());
-	REQUIRE(rewritten[0].GetSnapshotId() == entry.GetSnapshotId(file));
+	REQUIRE(rewritten.entries[0].GetSnapshotId() == entry.GetSnapshotId(file));
 	REQUIRE(entry.status == IcebergManifestEntryStatusType::ADDED);
-	REQUIRE(rewritten[0].status == IcebergManifestEntryStatusType::EXISTING);
+	REQUIRE(rewritten.entries[0].status == IcebergManifestEntryStatusType::EXISTING);
 	REQUIRE(&first[0].GetManifestEntries()[0] == entry_address);
 
 	IcebergManifestFileScanInfo info(context, base.GetMetadata(), base.GetSnapshot(), descriptors, base.GetOptions(),
