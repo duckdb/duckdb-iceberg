@@ -41,6 +41,18 @@ idx_t ValueMemory(const Value &value) {
 	return size;
 }
 
+IcebergMetadataReservation AdmitHeader(ClientContext &context, const InsertionOrderPreservingMap<Value> &header) {
+	// The ordered map has both a vector and a hash directory, with private capacities.
+	// Conservatively allow 2x growth in both containers and two copies of each key.
+	idx_t bytes = header.size() * 4 * (sizeof(pair<string, Value>) + 4 * sizeof(void *));
+	for (auto &field : header) {
+		bytes += 2 * (field.first.capacity() + 1) + ValueMemory(field.second);
+	}
+	IcebergMetadataReservation reservation(context);
+	reservation.Grow(bytes);
+	return reservation;
+}
+
 template <class T>
 idx_t MapMemory(const unordered_map<int32_t, T> &map) {
 	return map.bucket_count() * sizeof(void *) +
@@ -126,15 +138,9 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 
 IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &manifest,
                                              const IcebergTableMetadata &metadata, idx_t key_size)
-    : entries(manifest.ShareManifestEntries()), header(manifest.manifest_header),
-      estimated_memory(sizeof(*this) + 2 * key_size + 128) {
+    : entries(manifest.ShareManifestEntries()), header_memory(AdmitHeader(context, manifest.manifest_header)),
+      header(manifest.manifest_header), estimated_memory(sizeof(*this) + 2 * key_size + 128) {
 	estimated_memory += EstimateManifestEntries(*entries);
-	// The ordered map has both a vector and a hash directory, with private capacities.
-	// Conservatively allow 2x growth in both containers and two copies of each key.
-	estimated_memory += header.size() * 4 * (sizeof(pair<string, Value>) + 4 * sizeof(void *));
-	for (auto &field : header) {
-		estimated_memory += 2 * (field.first.capacity() + 1) + ValueMemory(field.second);
-	}
 	if (manifest.manifest_metadata->content == IcebergManifestContentType::DELETE) {
 		auto spec_id = manifest.manifest_metadata->partition_spec_id;
 		auto spec = metadata.FindPartitionSpecById(spec_id);
@@ -144,7 +150,6 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 			                                    manifest.GetFile().manifest_path, spec_id);
 		}
 		delete_index = make_shared_ptr<IcebergDeleteCandidateIndex>(context, entries, *spec);
-		estimated_memory += delete_index->EstimatedIndexMemory();
 	}
 }
 

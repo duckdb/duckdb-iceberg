@@ -1801,6 +1801,50 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	REQUIRE(&payload->Entries()[0] == &payload->DeleteIndex()->Entries()[0]);
 }
 
+TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	auto &manager = BufferManager::GetBufferManager(context);
+	auto &cache = ObjectCache::GetObjectCache(context);
+	IcebergPartitionSpec spec(17);
+	IcebergTableMetadata metadata {IcebergTableMetadataSchemas()};
+	metadata.partition_specs.emplace(17, spec);
+	vector<IcebergManifestEntry> files;
+	for (idx_t i = 0; i < 8192; i++) {
+		files.push_back(DeleteEntry(i, Value(), "path/to/referenced/data/file/" + to_string(i)));
+	}
+	IcebergManifestListEntry manifest(
+	    IcebergManifestFile("delete.avro", 1024, 1, IcebergManifest(17, IcebergManifestContentType::DELETE, 1)),
+	    IcebergManifestMetadata(0, 17, 2, IcebergManifestContentType::DELETE), std::move(files));
+	auto entries = manifest.ShareManifestEntries();
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	manager.SetMemoryLimit(baseline + 32768);
+	REQUIRE_THROWS_AS(IcebergDeleteCandidateIndex(context, entries, spec), OutOfMemoryException);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	manager.SetMemoryLimit(limit);
+
+	auto payload = make_shared_ptr<IcebergParsedManifest>(context, manifest, metadata, 32);
+	auto built = manager.GetUsedMemory();
+	REQUIRE(built > baseline + entries->size() * sizeof(idx_t));
+	auto weight = payload->GetEstimatedCacheMemory().GetIndex();
+	cache.PutWithTypePrefix<IcebergParsedManifest>("index-memory", payload);
+	REQUIRE(manager.GetUsedMemory() == built + weight);
+	auto hit = cache.GetWithTypePrefix<IcebergParsedManifest>("index-memory");
+	REQUIRE(hit.get() == payload.get());
+	auto index = hit->DeleteIndex();
+	payload.reset();
+	hit.reset();
+	// The cache can drop its node under pressure, but an index reader still owns the buckets.
+	REQUIRE(cache.EvictToMemoryLimit(built));
+	REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>("index-memory"));
+	REQUIRE(manager.GetUsedMemory() == built);
+	REQUIRE(index->Lookup("path/to/referenced/data/file/3000", 17, {}).front().get().front() == 3000);
+	index.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 namespace {
 
 //! Fails every open of one delete file, and lets a test wait until that happened.

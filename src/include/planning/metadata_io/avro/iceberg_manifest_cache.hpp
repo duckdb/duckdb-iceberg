@@ -37,6 +37,7 @@ public:
 
 private:
 	const shared_ptr<const vector<IcebergManifestEntry>> entries;
+	IcebergMetadataReservation header_memory;
 	const InsertionOrderPreservingMap<Value> header;
 	shared_ptr<const IcebergDeleteCandidateIndex> delete_index;
 	idx_t estimated_memory;
