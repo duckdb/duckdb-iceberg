@@ -19,8 +19,10 @@ CREATE MACRO entries(n) AS TABLE SELECT 0 AS kind, 'data-' || i || '.parquet' AS
 	1::BIGINT AS bytes, 1::BIGINT AS rows, tracking(1,NULL,NULL,NULL) AS tracking FROM range(n) r(i);
 
 statement ok
-COPY (FROM entries(2050)) TO '{TEMP_DIR}/leaf.parquet'
-	(FIELD_IDS getvariable('ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+COPY (SELECT *, {'id':{'lo':1,'hi':1,'nulls':0::BIGINT}} AS stats, true AS tight FROM entries(2050)) TO '{TEMP_DIR}/leaf.parquet'
+	(FIELD_IDS struct_insert(getvariable('ids'), tight:=151,
+	stats:={__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202,nulls:10204}}),
+	KV_METADATA {'schema-id':'0','format-version':'4'});
 
 statement ok
 COPY (FROM entries(0)) TO '{TEMP_DIR}/empty.parquet'
@@ -439,5 +441,47 @@ statement error
 SELECT * FROM iceberg_scan_plan('{TEMP_DIR}/avro-2.metadata.json');
 ----
 has entry count 1, expected 2
+
+endloop
+
+# These file names compress into a small leaf but expand to more than 32 MiB of physical metadata.
+# A predicate excludes every file, so the result and the number of opened data files stay constant.
+statement ok
+COPY (SELECT e.* REPLACE (repeat('p', 4096) || path AS path), {'id':{'lo':1,'hi':1}} AS stats
+	FROM entries(10000) e) TO '{TEMP_DIR}/long-paths.parquet' (ROW_GROUP_SIZE 2048, FIELD_IDS struct_insert(getvariable('ids'),
+	stats:={__duckdb_field_id:146,id:{__duckdb_field_id:10200,lo:10201,hi:10202}}),
+	KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (FROM single_leaf('long-paths.parquet',10000,100)) TO '{TEMP_DIR}/long-root.parquet'
+	(FIELD_IDS getvariable('root_ids'), KV_METADATA {'schema-id':'0','format-version':'4'});
+
+statement ok
+COPY (SELECT metadata('long-root.parquet')) TO '{TEMP_DIR}/long.metadata.json'
+	(FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+SET threads=1;
+
+foreach cache false true
+
+statement ok
+SET iceberg_enable_manifest_cache={cache};
+
+statement ok
+SET memory_limit='32MiB';
+
+statement error
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/long.metadata.json', row_filter='id=0');
+----
+<REGEX>:.*[Mm]emory.*
+
+statement ok
+RESET memory_limit;
+
+query I
+SELECT count(*) FROM iceberg_scan_plan('{TEMP_DIR}/long.metadata.json', row_filter='id=0');
+----
+0
 
 endloop

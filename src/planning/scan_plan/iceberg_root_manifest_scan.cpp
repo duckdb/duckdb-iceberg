@@ -17,8 +17,9 @@ namespace {
 
 IcebergResolvedDataFile ResolveDataFile(const IcebergScanPlanContext &context,
                                         const IcebergParsedParquetManifest &parsed, idx_t position,
-                                        const IcebergTrackedDataFile &entry, const IcebergTracking &tracking) {
-	IcebergResolvedDataFile result {parsed.DataFile(context, position, entry),
+                                        const IcebergTrackedDataFile &entry, const IcebergTracking &tracking,
+                                        IcebergMetadataReservation *transient = nullptr) {
+	IcebergResolvedDataFile result {parsed.DataFile(context, position, entry, transient),
 	                                entry.spec_id.value_or(IcebergPartitionSpec::NO_SPEC_ID),
 	                                tracking.sequence_number,
 	                                tracking.first_row_id,
@@ -52,7 +53,7 @@ shared_ptr<MANIFEST> FindCachedManifest(const IcebergScanPlanContext &context, c
 
 template <class MANIFEST>
 void CacheManifest(const IcebergScanPlanContext &context, const string &key, const shared_ptr<MANIFEST> &parsed) {
-	parsed->EstimateMemory(key.size(), context.path.size());
+	parsed->EstimateMemory(key.size());
 	context.context.InterruptCheck();
 	ObjectCache::GetObjectCache(context.context).PutWithTypePrefix<MANIFEST>(key, parsed);
 }
@@ -95,13 +96,14 @@ public:
 			}
 		} else {
 			// Keep physical entries only for a cacheable miss. DataFile() owns the stable scan projection either way.
+			IcebergMetadataReservation transient_memory(context.context);
 			vector<IcebergTrackedDataFile> transient;
 			auto &entries = binding_key ? loading->manifest.entries : transient;
 			auto start = entries.size();
-			auto more = reader->ReadEntries(entries);
+			auto more = reader->ReadEntries(entries, binding_key ? *loading->manifest.memory : transient_memory);
 			ValidateCount(reader->RowsRead(), !more);
 			if (more) {
-				PublishEntries(entries, start, entries.size());
+				PublishEntries(entries, start, entries.size(), binding_key ? nullptr : &transient_memory);
 			} else {
 				if (binding_key) {
 					CacheManifest(context, key, loading);
@@ -132,7 +134,10 @@ private:
 			ValidateCount(leaf->parsed->manifest.entries.size(), true);
 		} else {
 			reader = make_uniq<ParquetManifestReader>(context.context, file);
-			loading = make_shared_ptr<IcebergParsedLeafManifest>();
+			loading = make_shared_ptr<IcebergParsedLeafManifest>(context.context);
+			if (binding_key) {
+				loading->manifest.memory = make_uniq<IcebergMetadataReservation>(context.context);
+			}
 			static_cast<IcebergTrackedManifestHeader &>(loading->manifest) = reader->header;
 			leaf->parsed = loading;
 		}
@@ -150,13 +155,14 @@ private:
 		}
 	}
 
-	void PublishEntries(const vector<IcebergTrackedDataFile> &entries, idx_t start, idx_t end) {
+	void PublishEntries(const vector<IcebergTrackedDataFile> &entries, idx_t start, idx_t end,
+	                    IcebergMetadataReservation *transient = nullptr) {
 		vector<IcebergResolvedDataFile> files;
 		auto &ref = leaf->ref.get();
 		for (idx_t i = start; i < end; i++, position++) {
 			auto &entry = entries[i];
 			if (auto tracking = ref.ResolveLiveTracking(entry, position, next_row_id)) {
-				files.push_back(ResolveDataFile(context, *leaf->parsed, position, entry, *tracking));
+				files.push_back(ResolveDataFile(context, *leaf->parsed, position, entry, *tracking, transient));
 				files.back().leaf_location = &ref.location;
 			}
 		}
@@ -190,7 +196,7 @@ void IcebergManifestStore::LoadRootManifest(const IcebergRootManifestRef &ref) {
 	}
 	bool cache_miss = parquet_binding_key && !parsed;
 	if (!parsed) {
-		parsed = make_shared_ptr<IcebergParsedRootManifest>();
+		parsed = make_shared_ptr<IcebergParsedRootManifest>(context.context);
 		parsed->manifest = ParquetManifestReader::ReadRoot(context.context, file);
 	}
 	const auto &root = parsed->manifest;
