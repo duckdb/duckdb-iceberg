@@ -14,13 +14,18 @@ struct IcebergTable;
 //! owner; in-flight requests and readers can keep the generation alive independently.
 class IcebergLoadTableResponse {
 public:
-	explicit IcebergLoadTableResponse(rest_api_objects::LoadTableResult result) : result(std::move(result)) {
+	static shared_ptr<const IcebergLoadTableResponse> Parse(ClientContext &context, const string &body);
+
+	explicit IcebergLoadTableResponse(rest_api_objects::LoadTableResult result,
+	                                  unique_ptr<IcebergTableMetadataMemory> memory = nullptr)
+	    : memory(std::move(memory)), result(std::move(result)) {
 	}
 
 	//! Cleanup must propagate metadata-file errors because an embedded response can omit retained snapshots.
 	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context, const IcebergTable &table,
 	                                                   bool allow_fallback = true) const;
 
+	const unique_ptr<IcebergTableMetadataMemory> memory;
 	const rest_api_objects::LoadTableResult result;
 
 private:

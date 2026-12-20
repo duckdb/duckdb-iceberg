@@ -195,41 +195,11 @@ HTTPHeaders AWSInput::SignRequest(RequestType request_type, ClientContext &conte
 }
 
 unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientContext &context, HTTPHeaders &headers,
-                                           const string &data) {
-	// before signing, so the signature uses the crypto module of httpfs
+                                           const string &data, optional_ptr<IcebergMetadataReservation> body_memory) {
+	// Load httpfs before signing so the signature uses its crypto module.
 	APIUtils::LoadHttpfs(context);
-	auto &db = DatabaseInstance::GetDatabase(context);
-	auto res = SignRequest(request_type, context, headers, data);
-
-	string request_url = URL();
-	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
-	auto &params = session.Parameters();
-
-	switch (request_type) {
-	case RequestType::HEAD_REQUEST: {
-		HeadRequestInfo head_request(request_url, res, params);
-		return session.Request(head_request);
-	}
-	case RequestType::DELETE_REQUEST: {
-		DeleteRequestInfo delete_request(request_url, res, params);
-		return session.Request(delete_request);
-	}
-	case RequestType::GET_REQUEST: {
-		GetRequestInfo get_request(request_url, res, params, nullptr, nullptr);
-		return session.Request(get_request);
-	}
-	case RequestType::POST_REQUEST: {
-		PostRequestInfo post_request(request_url, res, params, reinterpret_cast<const_data_ptr_t>(data.c_str()),
-		                             data.size());
-		auto x = session.Request(post_request);
-		if (x) {
-			x->body = post_request.buffer_out;
-		}
-		return x;
-	}
-	default:
-		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
-	}
+	auto signed_headers = SignRequest(request_type, context, headers, data);
+	return APIUtils::Send(request_type, context, URL(), signed_headers, data, body_memory);
 }
 
 } // namespace duckdb

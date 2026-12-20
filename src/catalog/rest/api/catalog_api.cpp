@@ -1,4 +1,5 @@
 #include "catalog/rest/api/catalog_api.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -205,6 +206,16 @@ IcebergLoadTableRequest::IcebergLoadTableRequest(vector<string> namespace_items,
 	}
 }
 
+shared_ptr<const IcebergLoadTableResponse> IcebergLoadTableResponse::Parse(ClientContext &context, const string &body) {
+	auto parser = IcebergTableMetadataMemory::ReserveParser(context, body.size());
+	auto doc = ICUtils::APIResultToDoc(body);
+	auto root = doc->GetRoot();
+	auto memory = make_uniq<IcebergTableMetadataMemory>(context, root, true);
+	auto result = ICUtils::ParseLoadTableResult(root);
+	context.InterruptCheck();
+	return make_shared_ptr<const IcebergLoadTableResponse>(std::move(result), std::move(memory));
+}
+
 IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, IcebergCatalog &catalog) const {
 	auto url_builder = IRCAPI::GetTableEndpoint(catalog, namespace_items, table_name);
 
@@ -220,7 +231,9 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 	if (can_revalidate) {
 		headers.Insert("If-None-Match", etag);
 	}
-	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+	IcebergMetadataReservation body_memory(context);
+	auto result =
+	    catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers, "", body_memory);
 	IcebergLoadTableResult ret;
 	ret.status_ = result->status;
 	if (result->status == HTTPStatusCode::NotModified_304) {
@@ -238,6 +251,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		return ret;
 	}
 	if (result->status != HTTPStatusCode::OK_200) {
+		auto parser = IcebergTableMetadataMemory::ReserveParser(context, result->body.size());
 		unique_ptr<JSONDocument> out_doc;
 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
 		if (!error_obj.IsValid()) {
@@ -246,9 +260,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
 		return ret;
 	}
-	auto doc = ICUtils::APIResultToDoc(result->body);
-	auto metadata_root = doc->GetRoot();
-	ret.result_ = make_shared_ptr<const IcebergLoadTableResponse>(ICUtils::ParseLoadTableResult(metadata_root));
+	ret.result_ = IcebergLoadTableResponse::Parse(context, result->body);
 	if (result->headers.HasHeader("ETag")) {
 		ret.etag = result->headers.GetHeaderValue("ETag");
 	}
@@ -673,9 +685,9 @@ void IRCAPI::CommitNamespacePropertiesUpdate(ClientContext &context, IcebergCata
 	}
 }
 
-rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context, IcebergCatalog &catalog,
-                                                         const vector<string> &namespace_items,
-                                                         const IcebergCreateTableRequest &request) {
+shared_ptr<const IcebergLoadTableResponse> IRCAPI::CommitNewTable(ClientContext &context, IcebergCatalog &catalog,
+                                                                  const vector<string> &namespace_items,
+                                                                  const IcebergCreateTableRequest &request) {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
@@ -691,17 +703,19 @@ rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context,
 		// if you are creating a table with stage create, you need vended credentials
 		APIUtils::AddAccessDelegationHeader(headers, catalog.attach_options.access_mode);
 		ICUtils::LogPostBody(context, url_builder, create_table_json);
-		auto response =
-		    catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, create_table_json);
+		IcebergMetadataReservation body_memory(context);
+		auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers,
+		                                              create_table_json, body_memory);
 		if (response->status != HTTPStatusCode::OK_200) {
 			throw HTTPException(
 			    *response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
 			    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
 		}
-		auto doc = ICUtils::APIResultToDoc(response->body);
-		auto root = doc->GetRoot();
-		auto load_table_result = ICUtils::ParseLoadTableResult(root);
-		return load_table_result;
+		return IcebergLoadTableResponse::Parse(context, response->body);
+	} catch (const OutOfMemoryException &) {
+		throw;
+	} catch (const InterruptException &) {
+		throw;
 	} catch (const NotImplementedException &) {
 		throw;
 	} catch (const HTTPException &) {
