@@ -467,8 +467,7 @@ IcebergTable &IcebergTableSet::CreateNewEntry(ClientContext &context, IcebergCat
 
 	// Immediately create the table with stage_create = true to get metadata & data location(s)
 	// transaction commit will either commit with data (OR) create the table with stage_create = false
-	auto new_table_result = make_shared_ptr<const IcebergLoadTableResponse>(
-	    IRCAPI::CommitNewTable(context, catalog, schema.namespace_items, create_table_request));
+	auto new_table_result = IRCAPI::CommitNewTable(context, catalog, schema.namespace_items, create_table_request);
 
 	auto id = schema.GetEntryId(info.GetTableName().GetIdentifierName());
 	if (!catalog.attach_options.stage_create_tables) {

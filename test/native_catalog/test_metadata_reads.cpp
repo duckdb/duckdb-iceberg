@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "catalog/rest/api/api_utils.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
@@ -26,6 +28,7 @@ struct MetadataRequest {
 struct MetadataHTTPState {
 	unordered_map<string, string> files;
 	vector<MetadataRequest> requests;
+	idx_t streamed_bytes = 0;
 
 	idx_t Count(RequestType type) const {
 		idx_t count = 0;
@@ -54,10 +57,12 @@ public:
 		if (info.content_handler) {
 			for (idx_t offset = 0; offset < response->body.size(); offset += 1023) {
 				auto length = MinValue<idx_t>(1023, response->body.size() - offset);
+				state->streamed_bytes += length;
 				if (!info.content_handler(const_data_ptr_cast(response->body.data() + offset), length)) {
 					break;
 				}
 			}
+			response->body.clear();
 		}
 		return response;
 	}
@@ -152,13 +157,13 @@ struct MetadataReadTest {
 		return result;
 	}
 
-	rest_api_objects::TableMetadata ReadMetadata(const OpenFileInfo &file, const string &codec = "") {
+	IcebergParsedTableMetadata ReadMetadata(const OpenFileInfo &file, const string &codec = "") {
 		// Each read gets a new connection and HTTPFS query state. Only the database's external cache survives.
 		Connection connection(database);
 		connection.BeginTransaction();
 		auto fs = make_shared_ptr<CachingFileSystemWrapper>(FileSystem::GetFileSystem(*connection.context),
 		                                                    *database.instance);
-		auto result = IcebergTableMetadata::Parse(file, *fs, codec);
+		auto result = IcebergTableMetadata::Parse(*connection.context, file, *fs, codec);
 		connection.Commit();
 		return result;
 	}
@@ -174,6 +179,28 @@ struct MetadataReadTest {
 };
 
 } // namespace
+
+TEST_CASE("LoadTable admits streaming response growth and releases failed attempts", "[iceberg_metadata]") {
+	MetadataReadTest test;
+	Connection connection(test.database);
+	const string path = "/tables/large";
+	test.state->files[path] = string(8 * 1024 * 1024, 'x');
+	test.Query("SET GLOBAL memory_limit = '3MiB'");
+	connection.BeginTransaction();
+	auto url = string(ORIGIN) + path;
+	HTTPHeaders headers(*test.database.instance);
+	IcebergMetadataReservation memory(*connection.context);
+	REQUIRE_THROWS_AS(APIUtils::Send(RequestType::GET_REQUEST, *connection.context, url, headers, "", memory),
+	                  OutOfMemoryException);
+	CHECK(test.state->streamed_bytes < test.state->files[path].size());
+	CHECK(memory.GetSize() == 0);
+
+	test.state->files[path] = string(32 * 1024, 'y');
+	auto response = APIUtils::Send(RequestType::GET_REQUEST, *connection.context, url, headers, "", memory);
+	CHECK(response->body == test.state->files[path]);
+	CHECK(memory.GetSize() >= response->body.size());
+	connection.Commit();
+}
 
 TEST_CASE("Metadata downloads preserve shared open options and named credentials", "[iceberg_metadata]") {
 	MetadataReadTest test;
@@ -192,8 +219,8 @@ TEST_CASE("Metadata downloads preserve shared open options and named credentials
 	}
 	SECTION("The metadata parser") {
 		auto metadata = test.ReadMetadata(file);
-		REQUIRE(metadata.current_snapshot_id);
-		CHECK(*metadata.current_snapshot_id == 2354745328521181395);
+		REQUIRE(metadata.metadata.current_snapshot_id);
+		CHECK(*metadata.metadata.current_snapshot_id == 2354745328521181395);
 	}
 	CHECK(file.ToValue() == original);
 	CHECK(shared_file.ToValue() == original);
@@ -278,8 +305,8 @@ TEST_CASE("Versioned metadata reuses the external file cache across connections"
 	OpenFileInfo file(string(ORIGIN) + path);
 	for (idx_t i = 0; i < 2; i++) {
 		auto metadata = test.ReadMetadata(file, codec);
-		REQUIRE(metadata.current_snapshot_id);
-		CHECK(*metadata.current_snapshot_id == snapshot_id);
+		REQUIRE(metadata.metadata.current_snapshot_id);
+		CHECK(*metadata.metadata.current_snapshot_id == snapshot_id);
 		CHECK(test.state->Count(RequestType::GET_REQUEST) == 1);
 		CHECK(test.state->Count(RequestType::HEAD_REQUEST) == 0);
 	}
@@ -288,8 +315,8 @@ TEST_CASE("Versioned metadata reuses the external file cache across connections"
 	// A new metadata location must not reuse the previous version's bytes.
 	test.state->files["/v1.metadata.json"] = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v1.metadata.json");
 	auto previous = test.ReadMetadata(string(ORIGIN) + "/v1.metadata.json");
-	REQUIRE(previous.current_snapshot_id);
-	CHECK(*previous.current_snapshot_id == 7817332053627255703);
+	REQUIRE(previous.metadata.current_snapshot_id);
+	CHECK(*previous.metadata.current_snapshot_id == 7817332053627255703);
 	CHECK(test.state->Count(RequestType::GET_REQUEST) == 2);
 	CHECK(test.state->Count(RequestType::HEAD_REQUEST) == 0);
 }
@@ -308,8 +335,8 @@ TEST_CASE("Metadata caching respects explicit validation and disabled caching", 
 	auto original = file.ToValue();
 	for (idx_t i = 0; i < 2; i++) {
 		auto metadata = test.ReadMetadata(file);
-		REQUIRE(metadata.current_snapshot_id);
-		CHECK(*metadata.current_snapshot_id == 2354745328521181395);
+		REQUIRE(metadata.metadata.current_snapshot_id);
+		CHECK(*metadata.metadata.current_snapshot_id == 2354745328521181395);
 		CHECK(test.state->Count(RequestType::GET_REQUEST) == i + 1);
 		CHECK(test.state->Count(RequestType::HEAD_REQUEST) == 0);
 	}
@@ -323,8 +350,8 @@ TEST_CASE("A failed metadata download is retried by the next read", "[iceberg_me
 	CHECK(test.state->Count(RequestType::GET_REQUEST) == 1);
 	test.state->files["/metadata.json"] = MetadataReadTest::Fixture("lineitem_iceberg/metadata/v2.metadata.json");
 	auto metadata = test.ReadMetadata(file);
-	REQUIRE(metadata.current_snapshot_id);
-	CHECK(*metadata.current_snapshot_id == 2354745328521181395);
+	REQUIRE(metadata.metadata.current_snapshot_id);
+	CHECK(*metadata.metadata.current_snapshot_id == 2354745328521181395);
 	CHECK(test.state->Count(RequestType::GET_REQUEST) == 2);
 	CHECK(test.state->Count(RequestType::HEAD_REQUEST) == 0);
 }

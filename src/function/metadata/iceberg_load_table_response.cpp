@@ -39,7 +39,8 @@ struct IcebergLoadTableResponseGlobalState : public GlobalTableFunctionState {
 	}
 };
 
-static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const IcebergLoadTableResponseBindData &bind_data) {
+static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const IcebergLoadTableResponseBindData &bind_data,
+                                            IcebergMetadataReservation &body_memory) {
 	auto &ic_catalog = bind_data.ic_catalog;
 	auto &ic_schema = bind_data.ic_schema;
 	auto &ic_table_entry = bind_data.table_entry;
@@ -50,7 +51,7 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	HTTPHeaders headers(*context.db);
 	APIUtils::AddAccessDelegationHeader(headers, ic_catalog.attach_options.access_mode);
 	unique_ptr<HTTPResponse> response =
-	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+	    ic_catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers, "", body_memory);
 	if (!response->Success()) {
 		throw IOException("GET request to '%s' failed with status %s: %s", url_builder.GetURLEncoded(),
 		                  EnumUtil::ToString(response->status), response->body);
@@ -134,12 +135,15 @@ static void IcebergLoadTableResponseFunction(ClientContext &context, TableFuncti
 	}
 	global_state.done = true;
 
-	auto response = MakeRequest(context, bind_data);
+	IcebergMetadataReservation body_memory(context);
+	auto response = MakeRequest(context, bind_data, body_memory);
 
 	// Parse the response as JSON
+	auto parser = IcebergTableMetadataMemory::ReserveParser(context, response->body.size());
 	auto doc = ICUtils::APIResultToDoc(response->body);
 	auto root = doc->GetRoot();
 
+	IcebergTableMetadataMemory model_memory(context, root, true);
 	auto load_result = ICUtils::ParseLoadTableResult(root);
 
 	output.SetChildCardinality(1);

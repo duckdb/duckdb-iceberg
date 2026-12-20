@@ -6,6 +6,8 @@
 
 namespace duckdb {
 
+class IcebergMetadataReservation;
+
 enum class OAuth2GrantType : uint8_t { CLIENT_CREDENTIALS, REFRESH_TOKEN };
 
 struct OAuth2Credentials {
@@ -66,7 +68,9 @@ public:
 	                  optional_ptr<unordered_map<string, Value>> client_options = nullptr);
 	unique_ptr<HTTPResponse> Request(RequestType request_type, ClientContext &context,
 	                                 const IRCEndpointBuilder &endpoint_builder, HTTPHeaders &headers,
-	                                 const string &data = "") override DUCKDB_EXCLUDES(token_mutex);
+	                                 const string &data = "",
+	                                 optional_ptr<IcebergMetadataReservation> body_memory = nullptr) override
+	    DUCKDB_EXCLUDES(token_mutex);
 	static string GetToken(ClientContext &context, const OAuth2Credentials &credentials, const string &uri,
 	                       const string &scope);
 	static void SetCatalogSecretParameters(CreateSecretFunction &function);

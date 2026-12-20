@@ -3,6 +3,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/storage/buffer/temporary_file_information.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
@@ -380,6 +381,53 @@ TEST_CASE("Staleness reads and table copies share metadata until a writer detach
 	REQUIRE(scan_owner->GetTableProperty("owner-test") == "private");
 	REQUIRE(copy.GetMetadata().GetTableProperty("owner-test") == "next");
 	REQUIRE(scan_owner != copy.GetMetadataOwner());
+}
+
+TEST_CASE("Metadata memory follows live response generations and mutable copies", "[iceberg_cache]") {
+	LoadTableCacheTest test;
+	auto &context = *test.connection.context;
+	auto &table = test.Table();
+	test.Catalog().attach_options.use_metadata_location = false;
+	auto body = test.Query("SELECT json_merge_patch(getvariable('original_response'), "
+	                       "json_object('metadata', json_object('properties', json_object('large', ?))))::VARCHAR",
+	                       Value(string(131072, 'x')))
+	                ->Collection()
+	                .GetValue(0, 0)
+	                .GetValue<string>();
+	auto used = [&] {
+		auto &manager = BufferManager::GetBufferManager(context);
+		return manager.GetMemoryUsageInfo()[idx_t(MemoryTag::EXTENSION)].size;
+	};
+	auto original = test.Cache().BeginLoad(test.key)->cached_result;
+	auto baseline = used();
+	{
+		auto response = IcebergLoadTableResponse::Parse(context, body);
+		auto wire = used() - baseline;
+		REQUIRE(wire >= 131072);
+		test.Cache().SetOrOverwrite(test.key, response);
+		auto reader = response->GetMetadata(context, table);
+		auto both = used();
+		REQUIRE(both >= baseline + wire + 131072);
+		REQUIRE(response->GetMetadata(context, table) == reader);
+		REQUIRE(used() == both);
+
+		auto newer = IcebergLoadTableResponse::Parse(context, body);
+		test.Cache().SetOrOverwrite(test.key, newer);
+		REQUIRE(used() == both + wire);
+		response.reset();
+		REQUIRE(used() == both);
+		test.Cache().SetOrOverwrite(test.key, original);
+		newer.reset();
+		auto one_model = used();
+		REQUIRE(one_model == both - wire);
+
+		auto copy = reader->Copy();
+		REQUIRE(&copy.GetLatestSchema() == &reader->GetLatestSchema());
+		REQUIRE(used() >= one_model + 131072);
+		reader.reset();
+		REQUIRE(used() == one_model);
+	}
+	REQUIRE(used() == baseline);
 }
 
 TEST_CASE("Authoritative metadata fallback does not poison a parsed generation", "[iceberg_cache]") {

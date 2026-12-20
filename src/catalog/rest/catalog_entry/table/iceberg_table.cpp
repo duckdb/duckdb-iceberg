@@ -988,9 +988,9 @@ IcebergTableMetadata IcebergTable::CreateMetadataFromLog(ClientContext &context,
 	auto fs = make_shared_ptr<CachingFileSystemWrapper>(FileSystem::GetFileSystem(context), *context.db);
 	auto metadata_file =
 	    IcebergFileCredentialsCallback::GetFileInfo(context, *this, log[log_item_index.GetIndex()].metadata_file);
-	auto parsed_metadata = IcebergTableMetadata::Parse(metadata_file, *fs, "");
+	auto parsed_metadata = IcebergTableMetadata::Parse(context, metadata_file, *fs, "");
 
-	return IcebergTableMetadata::FromTableMetadata(parsed_metadata);
+	return IcebergTableMetadata::FromTableMetadata(parsed_metadata.metadata, parsed_metadata.memory.get());
 }
 
 IcebergTable IcebergTable::Copy(IcebergTransaction &iceberg_transaction) const {
@@ -1073,7 +1073,9 @@ IcebergTable::IcebergTable(IcebergCatalog &catalog, IcebergSchemaEntry &schema, 
 
 IcebergTable::IcebergTable(IcebergCatalog &catalog, IcebergSchemaEntry &schema, const string &name,
                            shared_ptr<const IcebergLoadTableResponse> load_table_result)
-    : IcebergTable(catalog, schema, name, IcebergTableMetadata::FromTableMetadata(load_table_result->result.metadata)) {
+    : IcebergTable(catalog, schema, name,
+                   IcebergTableMetadata::FromTableMetadata(load_table_result->result.metadata,
+                                                           load_table_result->memory.get())) {
 	SetLoadTableResult(std::move(load_table_result));
 }
 
@@ -1098,7 +1100,8 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 	optional<OpenFileInfo> metadata_file;
 	const bool use_metadata_file = table.catalog.attach_options.use_metadata_location && result.metadata_location;
 	auto handle_file_error = [&](const std::exception &ex) {
-		if (!allow_fallback) {
+		if (!allow_fallback || ErrorData(ex).Type() == ExceptionType::OUT_OF_MEMORY ||
+		    ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
 			throw;
 		}
 		DUCKDB_LOG(context, IcebergLogType,
@@ -1120,23 +1123,25 @@ IcebergLoadTableResponse::GetMetadata(ClientContext &context, const IcebergTable
 		           "table_metadata_conversions=0 snapshots_converted=0");
 		return metadata;
 	}
-	unique_ptr<rest_api_objects::TableMetadata> file_metadata;
+	unique_ptr<IcebergParsedTableMetadata> file_metadata;
 	if (metadata_file) {
 		try {
 			auto &fs = FileSystem::GetFileSystem(context);
 			auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
-			file_metadata = make_uniq<rest_api_objects::TableMetadata>(
-			    IcebergTableMetadata::Parse(*metadata_file, *caching_fs, "none"));
+			file_metadata = make_uniq<IcebergParsedTableMetadata>(
+			    IcebergTableMetadata::Parse(context, *metadata_file, *caching_fs, "none"));
 		} catch (std::exception &ex) {
 			handle_file_error(ex);
 		}
 	}
 	auto parsed = make_shared_ptr<const IcebergTableMetadata>(
-	    IcebergTableMetadata::FromTableMetadata(file_metadata ? *file_metadata : result.metadata));
+	    IcebergTableMetadata::FromTableMetadata(file_metadata ? file_metadata->metadata : result.metadata,
+	                                            file_metadata ? file_metadata->memory.get() : memory.get()));
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg metadata phase=table_metadata_conversion scope=catalog_initialization "
 	           "table_metadata_conversions=1 snapshots_converted=%llu",
 	           parsed->snapshots.size());
+	context.InterruptCheck();
 	// A transient file failure does not establish the effective authoritative version. Retry on the next
 	// read, and never substitute this fallback for a successfully parsed metadata-location payload.
 	if (!use_metadata_file || file_metadata) {
