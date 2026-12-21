@@ -3,11 +3,14 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/logging/logger.hpp"
 
 #include "catalog/rest/api/iceberg_table_update.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/rest/iceberg_file_credentials.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
@@ -110,15 +113,16 @@ vector<vector<idx_t>> IcebergManifestMerge::BinPackManifests(const vector<int64_
 	for (idx_t rev = weights.size(); rev-- > 0;) {
 		auto weight = weights[rev];
 		OpenBin *target = nullptr;
+		int64_t next_weight = 0;
 		for (auto &b : open_bins) {
-			if (b.weight + weight <= target_weight) {
+			if (TryAddOperator::Operation(b.weight, weight, next_weight) && next_weight <= target_weight) {
 				target = &b;
 				break;
 			}
 		}
 		if (target) {
 			target->items.push_back(rev);
-			target->weight += weight;
+			target->weight = next_weight;
 		} else {
 			OpenBin b;
 			b.items.push_back(rev);
@@ -167,6 +171,12 @@ bool IcebergManifestMerge::ShouldMergeBin(const vector<idx_t> &bin, idx_t min_co
 //===--------------------------------------------------------------------===//
 // Merge execution
 //===--------------------------------------------------------------------===//
+namespace {
+
+void ScanManifestEntriesBatch(vector<IcebergManifestListEntry> &manifest_files, const vector<idx_t> &manifest_indexes,
+                              IcebergCommitState &commit_state, int32_t schema_id);
+
+} // namespace
 
 //! Read the manifest_entries of a manifest from its Avro file, reusing the vectorized manifest
 //! reader. Returns the list entry with `manifest_entries` populated. Shared by the delete-rewrite
@@ -176,7 +186,23 @@ IcebergManifestListEntry IcebergManifestMerge::ScanManifestEntries(const Iceberg
                                                                    int32_t schema_id) {
 	vector<IcebergManifestListEntry> manifest_files;
 	manifest_files.push_back(list_entry);
-	manifest_files[0].ResetManifestEntries();
+	ScanManifestEntriesBatch(manifest_files, {0}, commit_state, schema_id);
+	return std::move(manifest_files[0]);
+}
+
+namespace {
+
+//! Read the manifest_entries of the selected manifests in a single AvroScan batch (concurrently
+//! when multiple manifests and threads are available), automatically leveraging the parsed-manifest
+//! cache for any hits.
+void ScanManifestEntriesBatch(vector<IcebergManifestListEntry> &manifest_files, const vector<idx_t> &manifest_indexes,
+                              IcebergCommitState &commit_state, int32_t schema_id) {
+	if (manifest_indexes.empty()) {
+		return;
+	}
+	for (auto idx : manifest_indexes) {
+		manifest_files[idx].ResetManifestEntries();
+	}
 
 	IcebergOptions options;
 	auto &fs = FileSystem::GetFileSystem(commit_state.context);
@@ -186,22 +212,56 @@ IcebergManifestListEntry IcebergManifestMerge::ScanManifestEntries(const Iceberg
 	snapshot_info.snapshot = commit_state.GetLatestSnapshot();
 	snapshot_info.schema_id = schema_id;
 
+	IcebergFileSecret file_secret(IcebergFileCredentialsCallback::Get(commit_state.context, commit_state.table_info),
+	                              std::to_string(commit_state.table_info.catalog.GetOid()));
 	auto manifest_scan =
-	    AvroScan::ScanManifest(snapshot_info, manifest_files, options, fs, "", table_metadata, commit_state.context);
-	auto reader = make_uniq<manifest_file::ManifestReader>(*manifest_scan);
-	while (!reader->Finished()) {
-		reader->Read();
+	    AvroScan::ScanManifest(snapshot_info, manifest_files, options, fs, "", table_metadata, commit_state.context,
+	                           nullptr, manifest_indexes, std::move(file_secret));
+	manifest_file::ManifestReader::ReadAll(commit_state.context, *manifest_scan);
+
+	for (auto idx : manifest_indexes) {
+		if (!manifest_files[idx].HasManifestEntries()) {
+			manifest_files[idx].GetOrCreateManifestEntries();
+		}
+		manifest_files[idx].GetManifest().SetCountsFromEntries(manifest_files[idx].GetManifestEntries());
 	}
-	manifest_scan->Complete();
-	auto result = std::move(manifest_files[0]);
-	result.GetManifest().SetCountsFromEntries(result.GetManifestEntries());
-	return result;
 }
 
-namespace {
+struct PlannedBin {
+	int32_t schema_id;
+	int32_t spec_id;
+	vector<idx_t> global_indices;
+	bool should_merge;
+};
+
+//! Bin-pack a single compatible group of manifests and append its planned bins.
+//! Returns true if at least one bin in this group should be merged.
+bool PlanBinsForGroup(const vector<IcebergManifestListEntry> &input, const vector<idx_t> &group_indices,
+                      int32_t schema_id, int32_t spec_id, const IcebergManifestMergeConfig &config,
+                      vector<PlannedBin> &planned_bins) {
+	vector<int64_t> weights;
+	weights.reserve(group_indices.size());
+	for (auto idx : group_indices) {
+		weights.push_back(input[idx].GetFile().manifest_length);
+	}
+	auto bins = IcebergManifestMerge::BinPackManifests(weights, config.target_size_bytes);
+
+	bool any_merge = false;
+	for (auto &local_bin : bins) {
+		vector<idx_t> bin;
+		bin.reserve(local_bin.size());
+		for (auto local : local_bin) {
+			bin.push_back(group_indices[local]);
+		}
+		bool should_merge = IcebergManifestMerge::ShouldMergeBin(bin, config.min_count_to_merge);
+		any_merge = any_merge || should_merge;
+		planned_bins.push_back(PlannedBin {schema_id, spec_id, std::move(bin), should_merge});
+	}
+	return any_merge;
+}
 
 //! Merge one spec-homogeneous bin into a single new manifest. Returns the new list entry.
-optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntry> &input, const vector<idx_t> &bin,
+optional<IcebergManifestListEntry> MergeBin(vector<IcebergManifestListEntry> &input, const vector<idx_t> &bin,
                                             IcebergManifestContentType content, IcebergSnapshotWriter &writer,
                                             IcebergCommitState &commit_state, int32_t schema_id,
                                             int32_t partition_spec_id) {
@@ -226,10 +286,13 @@ optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntr
 				min_first_row_id = *file.first_row_id;
 			}
 		}
-		auto loaded = member.HasManifestEntries()
-		                  ? member
-		                  : IcebergManifestMerge::ScanManifestEntries(member, commit_state, schema_id);
-		auto prepared = loaded.GetFile().PrepareEntriesForRewrite(loaded.TakeManifestEntries());
+		vector<IcebergManifestEntry> prepared;
+		if (member.HasManifestEntries()) {
+			prepared = file.PrepareEntriesForRewrite(member.TakeManifestEntries());
+		} else {
+			auto loaded = IcebergManifestMerge::ScanManifestEntries(member, commit_state, schema_id);
+			prepared = loaded.GetFile().PrepareEntriesForRewrite(loaded.TakeManifestEntries());
+		}
 		for (auto &entry : prepared) {
 			merged_entries.push_back(std::move(entry));
 		}
@@ -253,51 +316,131 @@ optional<IcebergManifestListEntry> MergeBin(const vector<IcebergManifestListEntr
 	return writer.WriteReplacementManifest(manifest_metadata, std::move(merged_entries), first_row_id);
 }
 
+void EmitPlannedBins(vector<IcebergManifestListEntry> &input, const vector<PlannedBin> &planned_bins,
+                     IcebergManifestContentType content, IcebergSnapshotWriter &writer,
+                     IcebergCommitState &commit_state, vector<IcebergManifestListEntry> &result) {
+	for (const auto &planned : planned_bins) {
+		if (!planned.should_merge) {
+			for (auto idx : planned.global_indices) {
+				result.push_back(std::move(input[idx]));
+			}
+			continue;
+		}
+		auto merged =
+		    MergeBin(input, planned.global_indices, content, writer, commit_state, planned.schema_id, planned.spec_id);
+		if (!merged) {
+			continue;
+		}
+		result.push_back(std::move(*merged));
+	}
+}
+
 } // namespace
 
 vector<IcebergManifestListEntry>
 IcebergManifestMerge::MergeManifests(vector<IcebergManifestListEntry> &&input, IcebergManifestContentType content,
                                      const IcebergManifestMergeConfig &config, IcebergSnapshotWriter &writer,
                                      IcebergCommitState &commit_state, int32_t current_schema_id) {
-	vector<IcebergManifestListEntry> result;
 	if (!config.enabled || input.size() <= 1) {
-		for (auto &member : input) {
-			result.push_back(std::move(member));
-		}
-		return result;
+		return std::move(input);
 	}
 
-	//! Bins never span partition specs and are merged only once they hold `min_count_to_merge` manifests,
-	//! so unless one spec has that many, nothing can merge: skip loading the entries, one GET per manifest.
-	map<int32_t, idx_t> manifests_per_spec;
-	bool can_merge = false;
-	for (auto &member : input) {
-		auto spec_id = member.GetFile().partition_spec_id;
-		auto &manifest_count = manifests_per_spec[spec_id];
-		manifest_count++;
-		if (manifest_count >= config.min_count_to_merge) {
-			can_merge = true;
-			break;
+	const idx_t min_bin_size = MaxValue<idx_t>(config.min_count_to_merge, 2);
+
+	//! Bins never span partition specs and are merged only once they hold at least `min_bin_size`
+	//! manifests, so unless one spec has that many, nothing can merge: skip loading entries.
+	map<int32_t, vector<idx_t>> spec_groups;
+	bool any_spec_has_enough = false;
+	for (idx_t i = 0; i < input.size(); i++) {
+		auto spec_id = input[i].GetFile().partition_spec_id;
+		auto &indices = spec_groups[spec_id];
+		indices.push_back(i);
+		if (indices.size() >= min_bin_size) {
+			any_spec_has_enough = true;
 		}
 	}
-	if (!can_merge) {
-		for (auto &member : input) {
-			result.push_back(std::move(member));
-		}
-		return result;
+	if (!any_spec_has_enough) {
+		return std::move(input);
 	}
 
-	//! Load the entries of the manifests if they're not already loaded
-	for (auto &member : input) {
-		if (member.HasManifestEntries()) {
-			//! Already loaded, no need to scan
-			continue;
+	auto &table_metadata = commit_state.GetTableMetadata();
+	idx_t schema_count = 0;
+	int32_t only_schema_id = current_schema_id;
+	table_metadata.GetSchemas().ForEachSchema([&](const IcebergTableSchema &schema) {
+		schema_count++;
+		only_schema_id = schema.schema_id;
+	});
+	bool single_schema = (schema_count == 1);
+	if (single_schema) {
+		for (const auto &member : input) {
+			if (member.manifest_metadata && member.manifest_metadata->schema_id != only_schema_id) {
+				single_schema = false;
+				break;
+			}
 		}
-		auto loaded = IcebergManifestMerge::ScanManifestEntries(member, commit_state, current_schema_id);
-		member = std::move(loaded);
 	}
 
-	//! Group by spec_id+schema_id, so we only merge manifests that are compatible
+	vector<IcebergManifestListEntry> result;
+	if (single_schema) {
+		//! Single-schema fast path: all manifests share `only_schema_id`, so bin-pack directly using
+		//! manifest-list lengths and only read the manifests belonging to bins that will actually merge.
+		vector<PlannedBin> planned_bins;
+		bool any_merge = false;
+		for (const auto &group : spec_groups) {
+			if (PlanBinsForGroup(input, group.second, only_schema_id, group.first, config, planned_bins)) {
+				any_merge = true;
+			}
+		}
+
+		if (!any_merge) {
+			return std::move(input);
+		}
+
+		vector<idx_t> to_read;
+		for (const auto &planned : planned_bins) {
+			if (!planned.should_merge) {
+				continue;
+			}
+			for (auto idx : planned.global_indices) {
+				if (!input[idx].HasManifestEntries()) {
+					to_read.push_back(idx);
+				}
+			}
+		}
+		if (!to_read.empty()) {
+			ScanManifestEntriesBatch(input, to_read, commit_state, only_schema_id);
+		}
+
+		//! Guard against tables where historical schemas were pruned (e.g. via remove-schemas) while
+		//! carried-over manifests still record an older schema_id in their Avro header. If any loaded
+		//! manifest disagrees with `only_schema_id`, fall through to the multi-schema path below; already
+		//! loaded entries are retained in `input` and will not be re-read.
+		bool all_match_only_schema = true;
+		for (auto idx : to_read) {
+			if (!input[idx].manifest_metadata || input[idx].manifest_metadata->schema_id != only_schema_id) {
+				all_match_only_schema = false;
+				break;
+			}
+		}
+
+		if (all_match_only_schema) {
+			EmitPlannedBins(input, planned_bins, content, writer, commit_state, result);
+			return result;
+		}
+	}
+
+	//! Multi-schema table: manifest list entries omit schema_id, so read all remaining manifests
+	//! before grouping by (schema_id, partition_spec_id), preserving the existing bin-packing semantics.
+	vector<idx_t> to_read;
+	for (idx_t i = 0; i < input.size(); i++) {
+		if (!input[i].HasManifestEntries()) {
+			to_read.push_back(i);
+		}
+	}
+	if (!to_read.empty()) {
+		ScanManifestEntriesBatch(input, to_read, commit_state, current_schema_id);
+	}
+
 	map<std::pair<int32_t, int32_t>, vector<idx_t>> groups;
 	for (idx_t i = 0; i < input.size(); i++) {
 		auto schema_id = input[i].manifest_metadata->schema_id;
@@ -310,44 +453,11 @@ IcebergManifestMerge::MergeManifests(vector<IcebergManifestListEntry> &&input, I
 		groups[std::make_pair(*schema_id, spec_id)].push_back(i);
 	}
 
-	for (auto &group : groups) {
-		auto schema_id = group.first.first;
-		auto spec_id = group.first.second;
-		auto &group_indices = group.second;
-
-		//! Bin-pack using manifest-file-level lengths only. Indices in `bins` are into
-		//! `group_indices`.
-		vector<int64_t> weights;
-		weights.reserve(group_indices.size());
-		for (auto idx : group_indices) {
-			weights.push_back(input[idx].GetFile().manifest_length);
-		}
-		auto bins = IcebergManifestMerge::BinPackManifests(weights, config.target_size_bytes);
-
-		for (auto &local_bin : bins) {
-			//! Translate local (group) indices back to global input indices.
-			vector<idx_t> bin;
-			bin.reserve(local_bin.size());
-			for (auto local : local_bin) {
-				bin.push_back(group_indices[local]);
-			}
-
-			if (!IcebergManifestMerge::ShouldMergeBin(bin, config.min_count_to_merge)) {
-				for (auto idx : bin) {
-					result.push_back(std::move(input[idx]));
-				}
-				continue;
-			}
-
-			auto merged = MergeBin(input, bin, content, writer, commit_state, schema_id, spec_id);
-			//! A bin can collapse to nothing (e.g. all entries were deleted and filtered out); never
-			//! write or reference an empty manifest.
-			if (!merged) {
-				continue;
-			}
-			result.push_back(std::move(*merged));
-		}
+	vector<PlannedBin> planned_bins;
+	for (const auto &group : groups) {
+		PlanBinsForGroup(input, group.second, group.first.first, group.first.second, config, planned_bins);
 	}
+	EmitPlannedBins(input, planned_bins, content, writer, commit_state, result);
 	return result;
 }
 
