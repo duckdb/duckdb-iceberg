@@ -1,0 +1,148 @@
+# name: test/sql/local/catalog_custom_setup/azure_mock/test_azure_refresh_failure.test
+# description: OAuth2 with a duckdb-azure token secret keeps a still valid token when re-creating the secret fails
+# group: [azure_mock]
+
+# Requires: python3 scripts/azure_mock_server.py 19131, see test_azure_initial_token.test
+require-env AZURE_MOCK_SERVER_AVAILABLE
+
+include test/sql/init_requires
+
+require azure
+
+require json
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+statement ok
+CALL enable_logging(level='warning');
+
+statement ok
+CREATE SECRET az_fail (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+statement ok
+ATTACH 'warehouse' AS fail_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'oauth2',
+	SECRET az_fail
+);
+
+# The token endpoint fails (e.g. an IMDS hiccup) while every catalog request tries to refresh. The token is still
+# valid for an hour, so the requests go out with it and the query succeeds.
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=100');
+
+statement ok
+SET iceberg_test_force_token_expiry=true;
+
+statement ok
+SHOW ALL TABLES;
+
+query IIII
+SELECT last_bearer, token_requests, token_failures > 0, unauthorized FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-1	1	true	0
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE message LIKE '%Could not refresh the token of secret%az_fail%';
+----
+true
+
+# Once the token endpoint is back, the refresh succeeds
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=0');
+
+statement ok
+SHOW ALL TABLES;
+
+query I
+SELECT token_requests > 1 AND last_bearer = 'azure-mock-token-' || token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+true
+
+statement ok
+SET iceberg_test_force_token_expiry=false;
+
+# A 401 means the catalog rejected the current token, so a failed refresh is an error. A new ATTACH, so the request
+# cannot be answered from the namespaces the attached catalog has already listed.
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=100');
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reject_next?n=1');
+
+statement error
+ATTACH 'warehouse' AS rejected_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'oauth2',
+	SECRET az_fail
+);
+----
+Failed to fetch an Azure access token
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=0');
+
+statement ok
+DETACH fail_catalog;
+
+statement ok
+DROP SECRET az_fail;
+
+# An expired token is never used: if its refresh fails, that is an error
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/reset');
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/token_lifetime?seconds=3');
+
+statement ok
+CREATE SECRET az_expired (TYPE azure, PROVIDER credential_chain, CHAIN 'managed_identity', EXPORT_TOKEN true);
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/token_lifetime?seconds=3600');
+
+sleep 4 seconds
+
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=100');
+
+statement error
+ATTACH 'warehouse' AS expired_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'oauth2',
+	SECRET az_expired
+);
+----
+Failed to fetch an Azure access token
+
+query II
+SELECT catalog_requests, token_failures > 0 FROM read_json('http://127.0.0.1:19131/state');
+----
+0	true
+
+# Once the token endpoint is back, the first catalog request re-creates the secret
+statement ok
+SELECT * FROM read_json('http://127.0.0.1:19131/fail_token_next?n=0');
+
+statement ok
+ATTACH 'warehouse' AS expired_catalog (
+	TYPE ICEBERG,
+	URI 'http://127.0.0.1:19131',
+	AUTHORIZATION_TYPE 'oauth2',
+	SECRET az_expired
+);
+
+query II
+SELECT last_bearer, token_requests FROM read_json('http://127.0.0.1:19131/state');
+----
+azure-mock-token-2	2
+
+statement ok
+DETACH expired_catalog;
+
+statement ok
+DROP SECRET az_expired;

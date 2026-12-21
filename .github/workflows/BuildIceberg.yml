@@ -169,6 +169,10 @@ jobs:
     with:
       artifact-name: *artifact-name
 
+  test-azure-mock:
+    name: Test against Azure mock token endpoint and catalog
+    uses: ./.github/workflows/test-azure-mock-catalog.yml
+
   test-gravitino:
     name: Test against Gravitino Catalog
     needs: test-fixture
