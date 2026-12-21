@@ -237,7 +237,7 @@ public:
 	optional<vector<IcebergManifestEntry>> manifest_entries;
 	//! Only completed, unbound content is shared. The descriptor above stays scan-local.
 	shared_ptr<const class IcebergParsedManifest> parsed_manifest;
-	InsertionOrderPreservingMap<Value> manifest_header;
+	shared_ptr<const struct IcebergManifestHeader> manifest_header;
 
 private:
 	shared_ptr<const vector<IcebergManifestEntry>> shared_entries;

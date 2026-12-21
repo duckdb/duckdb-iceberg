@@ -443,17 +443,19 @@ IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry
 		return result;
 	}
 	provider->ReadDeleteManifests(manifest_indexes, table_filters.FilterCount());
+	IcebergDeleteCandidateIndex::Reader reader;
 	vector<IcebergDeleteManifestHandle> indexes;
 	{
 		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 		indexes = provider->GetDeleteIndexes(manifest_indexes);
+		reader.Swap(idle_delete_reader);
 	}
 	auto &data_file = data_manifest_entry.entry.data_file;
 	auto partition_values = IcebergFilePruner::PartitionValueMap(data_file);
 	auto spec_id = data_manifests[data_manifest_entry.manifest_file_idx].entry.GetManifest().partition_spec_id;
 	idx_t candidates_visited = 0;
 	for (auto &handle : indexes) {
-		auto buckets = handle.index->Lookup(data_file.file_path, spec_id, partition_values);
+		auto buckets = reader.Lookup(handle.index, data_file.file_path, spec_id, partition_values);
 		for (auto &bucket : buckets) {
 			candidates_visited += bucket.get().size();
 			for (auto entry_idx : bucket.get()) {
@@ -476,6 +478,13 @@ IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry
 					result.emplace_back(delete_entry.data_file);
 				}
 			}
+		}
+	}
+	// Keep one warm probe for this scan. Excess workers release their reservations at return.
+	if (reader.HasProbe()) {
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		if (!idle_delete_reader.HasProbe()) {
+			reader.Swap(idle_delete_reader);
 		}
 	}
 	delete_candidate_visits += candidates_visited;
