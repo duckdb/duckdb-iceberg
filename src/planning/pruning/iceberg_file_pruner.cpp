@@ -204,6 +204,59 @@ bool IcebergFilePruner::PartitionMatchesFilter(int32_t spec_id, const vector<Ice
 	return PartitionValuesMatchFilter(spec_id, partition_info, {}, file_path, false, covered_columns);
 }
 
+static bool IsUsableFileBound(const Value &bound) {
+	if (bound.IsNull()) {
+		return false;
+	}
+	switch (bound.type().id()) {
+	case LogicalTypeId::FLOAT:
+		return !Value::IsNan(bound.GetValue<float>());
+	case LogicalTypeId::DOUBLE:
+		return !Value::IsNan(bound.GetValue<double>());
+	default:
+		return true;
+	}
+}
+
+static bool FileMatchesComparison(ClientContext &context, const IcebergDataFile &data_file,
+                                  const IcebergColumnDefinition &column, const IcebergFileComparison &arm) {
+	const auto lower = data_file.lower_bounds.find(column.id);
+	const auto upper = data_file.upper_bounds.find(column.id);
+	if (lower == data_file.lower_bounds.end() || upper == data_file.upper_bounds.end()) {
+		return true;
+	}
+	auto stats =
+	    IcebergPredicateStats::DeserializeBounds(context, lower->second, upper->second, column.name, column.type);
+	if (!stats.lower_bound || !stats.upper_bound || !IsUsableFileBound(*stats.lower_bound) ||
+	    !IsUsableFileBound(*stats.upper_bound) || *stats.lower_bound > *stats.upper_bound) {
+		return true;
+	}
+	// The binder only accepts INTEGER to BIGINT widening.
+	if (column.type != arm.constant.type()) {
+		stats.SetLowerBound(stats.lower_bound->DefaultCastAs(arm.constant.type(), true));
+		stats.SetUpperBound(stats.upper_bound->DefaultCastAs(arm.constant.type(), true));
+	}
+	const auto nan_count = data_file.nan_value_counts.find(column.id);
+	if (nan_count != data_file.nan_value_counts.end()) {
+		stats.has_nan = nan_count->second > 0;
+	}
+	return IcebergPredicate::ComparisonMayMatch(arm.constant, arm.comparison, stats);
+}
+
+bool IcebergFilePruner::DataFileMayMatchDisjunctions(const IcebergDataFile &data_file) const {
+	if (data_file.content != IcebergManifestEntryContentType::DATA) {
+		return true;
+	}
+	for (const auto &disjunction : table_filters.disjunctions) {
+		if (std::none_of(disjunction.begin(), disjunction.end(), [&](const IcebergFileComparison &arm) {
+			    return FileMatchesComparison(context, data_file, *schema.columns[arm.column_index], arm);
+		    })) {
+			return false;
+		}
+	}
+	return true;
+}
+
 IcebergMetricsMatch IcebergFilePruner::FileMatchesFilter(const IcebergManifest &manifest_file,
                                                          const IcebergManifestEntry &manifest_entry,
                                                          bool evaluate_strict) const {
