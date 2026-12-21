@@ -48,7 +48,9 @@ IcebergPuffinBlobMetadata IcebergDeleteWriter::VectorMetadata(const IcebergDataF
 void IcebergDeleteWriter::WriteDeletionVectors(ClientContext &context,
                                                vector<reference<IcebergDeleteFileWrite>> &inputs) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	IcebergPuffinWriter writer(fs, IcebergPositionDeleteWriter::DeleteFilePath(fs, *inputs[0].get().entry.data_file.referenced_data_file, "puffin"),
+	IcebergPuffinWriter writer(fs,
+	                           IcebergPositionDeleteWriter::DeleteFilePath(
+	                               fs, *inputs[0].get().entry.data_file.referenced_data_file, "puffin"),
 	                           context);
 	for (auto &entry : inputs) {
 		context.InterruptCheck();
