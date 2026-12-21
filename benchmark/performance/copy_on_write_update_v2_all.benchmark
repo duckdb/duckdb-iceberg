@@ -1,0 +1,11 @@
+# name: benchmark/performance/copy_on_write_update_v2_all.benchmark
+# description: Copy-on-write UPDATE of every row, without a predicate, v2
+# group: [performance]
+
+template benchmark/performance/copy_on_write_update.benchmark.in
+OPERATION=update
+FORMAT_VERSION=2
+LOCALITY=all
+TABLE=cow_update_v2_all
+PREDICATE=true
+EXPECTED=16000000
