@@ -44,7 +44,8 @@ idx_t ValueMemory(const Value &value) {
 IcebergMetadataReservation AdmitHeader(ClientContext &context, const InsertionOrderPreservingMap<Value> &header) {
 	// The ordered map has both a vector and a hash directory, with private capacities.
 	// Conservatively allow 2x growth in both containers and two copies of each key.
-	idx_t bytes = header.size() * 4 * (sizeof(pair<string, Value>) + 4 * sizeof(void *));
+	idx_t bytes =
+	    sizeof(IcebergManifestHeader) + header.size() * 4 * (sizeof(pair<string, Value>) + 4 * sizeof(void *));
 	for (auto &field : header) {
 		bytes += 2 * (field.first.capacity() + 1) + ValueMemory(field.second);
 	}
@@ -136,10 +137,14 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	return key;
 }
 
+IcebergManifestHeader::IcebergManifestHeader(ClientContext &context, InsertionOrderPreservingMap<Value> fields_p)
+    : memory(AdmitHeader(context, fields_p)), fields(std::move(fields_p)) {
+}
+
 IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergManifestListEntry &manifest,
                                              const IcebergTableMetadata &metadata, idx_t key_size)
-    : entries(manifest.ShareManifestEntries()), header_memory(AdmitHeader(context, manifest.manifest_header)),
-      header(manifest.manifest_header), estimated_memory(sizeof(*this) + 2 * key_size + 128) {
+    : entries(manifest.ShareManifestEntries()), header(manifest.manifest_header),
+      estimated_memory(sizeof(*this) + 2 * key_size + 128) {
 	estimated_memory += EstimateManifestEntries(*entries);
 	if (manifest.manifest_metadata->content == IcebergManifestContentType::DELETE) {
 		auto spec_id = manifest.manifest_metadata->partition_spec_id;
@@ -156,7 +161,10 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFileScanInfo &scan,
                                                         const IcebergManifestListEntry &manifest) const {
 	auto &file = manifest.GetFile();
-	auto metadata = IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file);
+	if (!header) {
+		throw InternalException("Missing Avro header for parsed manifest '%s'", file.manifest_path);
+	}
+	auto metadata = IcebergManifestMetadata::FromAvroMetadata(header->fields, file.manifest_path, scan.metadata, file);
 	if (metadata.content != file.content ||
 	    (metadata.format_version >= 2 && metadata.partition_spec_id != file.partition_spec_id)) {
 		throw InvalidConfigurationException("Manifest file '%s' header does not match its manifest-list descriptor",
@@ -234,7 +242,7 @@ void IcebergManifestListEntry::ResetManifestEntries() {
 	manifest_entries.reset();
 	shared_entries.reset();
 	parsed_manifest.reset();
-	manifest_header.clear();
+	manifest_header.reset();
 	manifest_metadata.reset();
 }
 

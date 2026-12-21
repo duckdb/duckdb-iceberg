@@ -99,12 +99,12 @@ AvroScan::~AvroScan() {
 void AvroScan::FindCachedManifests() {
 	auto &info = scan_info->Cast<IcebergManifestFileScanInfo>();
 	Value setting;
-	const bool enabled =
+	info.retain_manifest_headers =
 	    context.TryGetCurrentSetting(ENABLE_MANIFEST_CACHE_CONFIG_VARIABLE, setting) && setting.GetValue<bool>();
 	vector<idx_t> to_read;
 	for (auto index : info.manifest_indexes) {
 		auto &manifest = info.manifest_files[index];
-		if (enabled) {
+		if (info.retain_manifest_headers) {
 			auto key = ManifestCacheKey(info, index);
 			auto cached = ObjectCache::GetObjectCache(context).GetWithTypePrefix<IcebergParsedManifest>(key);
 			if (cached) {
@@ -153,6 +153,7 @@ void AvroScan::Complete() {
 		auto &miss = cache_misses[i];
 		auto &manifest = info.manifest_files[miss.first];
 		manifest.parsed_manifest = payloads[i];
+		manifest.manifest_header.reset();
 		ObjectCache::GetObjectCache(context).PutWithTypePrefix<IcebergParsedManifest>(miss.second, payloads[i]);
 		if (payloads[i]->DeleteIndex()) {
 			DUCKDB_LOG(context, IcebergLogType,

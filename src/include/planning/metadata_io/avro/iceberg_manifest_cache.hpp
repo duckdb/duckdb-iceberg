@@ -8,6 +8,17 @@ namespace duckdb {
 
 class IcebergManifestFileScanInfo;
 
+//! Raw Avro metadata retained for cache validation, including its database memory charge.
+struct IcebergManifestHeader {
+	IcebergManifestHeader(ClientContext &context, InsertionOrderPreservingMap<Value> fields);
+
+private:
+	IcebergMetadataReservation memory;
+
+public:
+	const InsertionOrderPreservingMap<Value> fields;
+};
+
 //! Immutable file content, independent of manifest-list inheritance and scan state.
 class IcebergParsedManifest : public ObjectCacheEntry {
 public:
@@ -37,8 +48,7 @@ public:
 
 private:
 	const shared_ptr<const vector<IcebergManifestEntry>> entries;
-	IcebergMetadataReservation header_memory;
-	const InsertionOrderPreservingMap<Value> header;
+	const shared_ptr<const IcebergManifestHeader> header;
 	shared_ptr<const IcebergDeleteCandidateIndex> delete_index;
 	idx_t estimated_memory;
 };

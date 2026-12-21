@@ -105,6 +105,7 @@ public:
 	FileSystem &fs;
 	string iceberg_path;
 	const bool project_file_paths;
+	bool retain_manifest_headers = false;
 	//! partition_field_id -> semantic column type (e.g. INTEGER for DAY)
 	map<idx_t, LogicalType> partition_field_id_to_type;
 	//! Resolve a mixed-type field ID against the spec of the manifest that supplied its value.

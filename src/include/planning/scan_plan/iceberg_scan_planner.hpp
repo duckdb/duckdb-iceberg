@@ -115,6 +115,7 @@ private:
 	mutable vector<BoundIcebergManifestListEntry> data_manifests;
 	mutable vector<bool> data_manifest_matches DUCKDB_GUARDED_BY(shared_state->lock);
 	mutable IcebergScanOrder scan_order DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable IcebergDeleteCandidateIndex::Reader idle_delete_reader DUCKDB_GUARDED_BY(shared_state->lock);
 	//! Lifetime totals for this filtered planner view, emitted once on destruction.
 	//! Visits are added once per lookup; predicates count only cache initialization.
 	mutable idx_t scan_tasks DUCKDB_GUARDED_BY(shared_state->lock) = 0;

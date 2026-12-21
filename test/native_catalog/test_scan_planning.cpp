@@ -1611,8 +1611,14 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 		scan->Complete();
 		return scan->scan_info->Cast<IcebergManifestFileScanInfo>().manifest_parses.load();
 	};
+	Query(test.connection, "SET iceberg_enable_manifest_cache=false");
+	auto uncached = descriptors;
+	REQUIRE(read(uncached, {0}) == 1);
+	REQUIRE_FALSE(uncached[0].manifest_header);
+	Query(test.connection, "SET iceberg_enable_manifest_cache=true");
 	auto first = descriptors;
 	REQUIRE(read(first, {0}) == 1);
+	REQUIRE_FALSE(first[0].manifest_header);
 	REQUIRE(first[0].parsed_manifest);
 	REQUIRE_FALSE(first[1].HasManifestEntries());
 	auto owner = first[0].parsed_manifest;
@@ -1735,7 +1741,9 @@ TEST_CASE("Iceberg parsed manifest ownership inheritance identity and eviction",
 			reader.Read();
 		}
 		auto retained_entry = &rejected_files[0].GetManifestEntries()[0];
-		rejected_files[1].manifest_header["content"] = Value("deletes");
+		auto fields = rejected_files[1].manifest_header->fields;
+		fields["content"] = Value("deletes");
+		rejected_files[1].manifest_header = make_shared_ptr<IcebergManifestHeader>(context, std::move(fields));
 		REQUIRE_THROWS_WITH(rejected->Complete(), Catch::Contains("header does not match"));
 		REQUIRE(&rejected_files[0].GetManifestEntries()[0] == retained_entry);
 		REQUIRE(rejected_files[0].GetManifestEntries()[0].data_file.file_path == entry_address->data_file.file_path);
@@ -1801,6 +1809,78 @@ TEST_CASE("Iceberg frozen partition index survives its creating connection and c
 	REQUIRE(&payload->Entries()[0] == &payload->DeleteIndex()->Entries()[0]);
 }
 
+TEST_CASE("Iceberg wide partition index admits table and reader scratch separately", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	auto &manager = BufferManager::GetBufferManager(context);
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = baseline + 2 * 1024 * 1024;
+	manager.SetMemoryLimit(limit);
+	auto spec = PartitionSpec();
+	auto entry = DeleteEntry(0, Value::INTEGER(0));
+	for (idx_t i = 1; i < 32; i++) {
+		auto field = spec.fields.front();
+		field.source_id += i;
+		field.partition_field_id += i;
+		entry.data_file.partition_info.push_back({field.partition_field_id, Value::INTEGER(i)});
+		spec.fields.push_back(std::move(field));
+	}
+	{
+		auto index = make_shared_ptr<IcebergDeleteCandidateIndex>(context, vector<IcebergManifestEntry> {entry}, spec);
+		auto values = IcebergFilePruner::PartitionValueMap(entry.data_file);
+		IcebergDeleteCandidateIndex::Reader reader;
+		auto lookup = [&](IcebergDeleteCandidateIndex::Reader &worker) {
+			return worker.Lookup(index, entry.data_file.file_path, spec.spec_id, values).front().get().front();
+		};
+		const auto built = manager.GetUsedMemory();
+		manager.SetMemoryLimit(built + 32768);
+		REQUIRE_THROWS_AS(lookup(reader), OutOfMemoryException);
+		REQUIRE(manager.GetUsedMemory() == built);
+		manager.SetMemoryLimit(limit);
+		REQUIRE(lookup(reader) == 0);
+		const auto warm = manager.GetUsedMemory();
+		REQUIRE(warm > built);
+		manager.SetMemoryLimit(warm + 32768);
+		{
+			IcebergDeleteCandidateIndex::Reader second;
+			REQUIRE_THROWS_AS(lookup(second), OutOfMemoryException);
+			REQUIRE(lookup(reader) == 0);
+			REQUIRE(manager.GetUsedMemory() == warm);
+			manager.SetMemoryLimit(limit);
+			REQUIRE(lookup(second) == 0);
+			REQUIRE(manager.GetUsedMemory() > warm);
+		}
+		REQUIRE(manager.GetUsedMemory() == warm);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Iceberg frozen partition index releases the final batch of string keys", "[iceberg_planning]") {
+	DuckDB database(nullptr);
+	Connection connection(database);
+	auto &context = *connection.context;
+	auto &manager = BufferManager::GetBufferManager(context);
+	const auto baseline = manager.GetUsedMemory();
+	auto spec = PartitionSpec();
+	Value partition(string(4096, 'p'));
+	auto retained = [&](idx_t count) {
+		vector<IcebergManifestEntry> files;
+		for (idx_t i = 0; i < count; i++) {
+			files.push_back(DeleteEntry(i, partition));
+		}
+		IcebergDeleteCandidateIndex index(context, std::move(files), spec);
+		const auto bytes = manager.GetUsedMemory() - baseline;
+		REQUIRE(Candidates(index, index.Entries().front().data_file, spec.spec_id).size() == count);
+		return bytes;
+	};
+	const auto full = retained(2 * STANDARD_VECTOR_SIZE);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	const auto partial = retained(2 * STANDARD_VECTOR_SIZE - 1);
+	REQUIRE(partial <= full + 65536);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceberg_planning]") {
 	DuckDB database(nullptr);
 	Connection connection(database);
@@ -1817,7 +1897,6 @@ TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceb
 	IcebergManifestListEntry manifest(
 	    IcebergManifestFile("delete.avro", 1024, 1, IcebergManifest(17, IcebergManifestContentType::DELETE, 1)),
 	    IcebergManifestMetadata(0, 17, 2, IcebergManifestContentType::DELETE), std::move(files));
-	manifest.manifest_header["schema"] = Value(string(65536, 's'));
 	auto entries = manifest.ShareManifestEntries();
 	const auto baseline = manager.GetUsedMemory();
 	const auto limit = manager.GetMaxMemory();
@@ -1826,7 +1905,13 @@ TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceb
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	manager.SetMemoryLimit(limit);
 
+	InsertionOrderPreservingMap<Value> fields;
+	fields["schema"] = Value(string(65536, 's'));
+	manifest.manifest_header = make_shared_ptr<IcebergManifestHeader>(context, std::move(fields));
+	auto descriptor = manifest;
 	auto payload = make_shared_ptr<IcebergParsedManifest>(context, manifest, metadata, 32);
+	manifest.parsed_manifest = payload;
+	manifest.manifest_header.reset();
 	auto built = manager.GetUsedMemory();
 	REQUIRE(built > baseline + entries->size() * sizeof(idx_t));
 	auto weight = payload->GetEstimatedCacheMemory().GetIndex();
@@ -1841,7 +1926,13 @@ TEST_CASE("Iceberg delete index admission follows the last index handle", "[iceb
 	REQUIRE_FALSE(cache.GetWithTypePrefix<IcebergParsedManifest>("index-memory"));
 	REQUIRE(manager.GetUsedMemory() == built);
 	hit.reset();
-	// The index-only reader keeps its directory and the referenced entries, and releases the copied header.
+	// Detaching the published descriptor drops its parsed payload. The descriptor copied
+	// before publication still owns the header and its charge.
+	manifest.GetOrCreateManifestEntries();
+	REQUIRE(manager.GetUsedMemory() == built);
+	REQUIRE(StringValue::Get(descriptor.manifest_header->fields.at("schema")).size() == 65536);
+	descriptor.ResetManifestEntries();
+	// Only the index and its directory remain charged.
 	auto index_only = manager.GetUsedMemory();
 	REQUIRE(index_only < built - 65536);
 	REQUIRE(index_only > baseline + entries->size() * sizeof(idx_t));
