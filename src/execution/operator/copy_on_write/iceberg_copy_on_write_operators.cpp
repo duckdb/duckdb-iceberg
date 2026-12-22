@@ -191,8 +191,8 @@ SinkResultType IcebergCopyOnWriteFileMatches::Sink(ExecutionContext &context, Da
 	auto &state = input.local_state.Cast<FileMatchesLocalState>();
 	UnifiedVectorFormat file_data;
 	UnifiedVectorFormat position_data;
-	chunk.data[0].ToUnifiedFormat(chunk.size(), file_data);
-	chunk.data[1].ToUnifiedFormat(chunk.size(), position_data);
+	chunk.data[0].ToUnifiedFormat(file_data);
+	chunk.data[1].ToUnifiedFormat(position_data);
 	auto files = UnifiedVectorFormat::GetData<string_t>(file_data);
 	auto positions = UnifiedVectorFormat::GetData<int64_t>(position_data);
 	optional_ptr<vector<int64_t>> current;
@@ -298,9 +298,10 @@ SourceResultType IcebergCopyOnWriteFileMatches::GetDataInternal(ExecutionContext
 	auto &state = input.global_state.Cast<FileMatchesSourceState>();
 	idx_t count = 0;
 	while (state.offset < gstate.other_files.size() && count < STANDARD_VECTOR_SIZE) {
-		chunk.data[0].SetValue(count++, Value(gstate.other_files[state.offset++]));
+		chunk.data[0].Append(Value(gstate.other_files[state.offset++]));
+		count++;
 	}
-	chunk.SetCardinality(count);
+	chunk.SetChildCardinality(count);
 	return state.offset < gstate.other_files.size() ? SourceResultType::HAVE_MORE_OUTPUT : SourceResultType::FINISHED;
 }
 
