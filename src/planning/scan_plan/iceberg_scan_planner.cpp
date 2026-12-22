@@ -477,6 +477,34 @@ vector<IcebergFullyMatchedFile> IcebergScanPlanner::GetFullyMatchedFiles(const I
 	return result;
 }
 
+optional<int64_t> IcebergScanPlanner::GetRecordCount(const string &file_path) const {
+	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+	auto rebuild = [&]() {
+		if (record_counts_entries == data_manifest_entries.size()) {
+			return;
+		}
+		record_counts.clear();
+		for (auto &entry : data_manifest_entries) {
+			auto file = CreateDataFileDescriptor(entry);
+			record_counts[file.file_path] = file.record_count;
+		}
+		record_counts_entries = data_manifest_entries.size();
+	};
+	rebuild();
+	auto entry = record_counts.find(file_path);
+	if (entry == record_counts.end()) {
+		//! Another view of the scan may have planned the file: plan all of this view's files
+		for (idx_t file_id = data_manifest_entries.size(); GetDataFile(file_id, guard); file_id++) {
+		}
+		rebuild();
+		entry = record_counts.find(file_path);
+		if (entry == record_counts.end()) {
+			return nullopt;
+		}
+	}
+	return entry->second;
+}
+
 vector<IcebergDeleteFile>
 IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry &data_manifest_entry) const {
 	vector<IcebergDeleteFile> result;

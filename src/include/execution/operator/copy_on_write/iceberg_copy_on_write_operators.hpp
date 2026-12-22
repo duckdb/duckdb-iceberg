@@ -58,6 +58,51 @@ public:
 	string GetName() const override;
 };
 
+//! For a DELETE or UPDATE: takes the (filename, file_row_number) of the matched rows and returns each touched file's
+//! name once, except for the files whose every live row matched. Those are recorded instead, so the keep scan does
+//! not read them. A file is fully matched when its distinct matched positions and the distinct positions its earlier
+//! deletes removed add up to its record count. Rows an equality delete removed are in neither, so such a file is read
+//! as before.
+class IcebergCopyOnWriteFileMatches : public PhysicalOperator {
+public:
+	IcebergCopyOnWriteFileMatches(PhysicalPlan &physical_plan, PhysicalOperator &child,
+	                              vector<reference<const IcebergMultiFileList>> target_scans);
+
+	//! The statement's scans of the target table: they plan its files and load their deletes
+	vector<reference<const IcebergMultiFileList>> target_scans;
+
+	//! The fully matched files; valid once its pipeline has finished
+	const vector<IcebergFullyMatchedFile> &GetFullyMatchedFiles() const;
+
+public:
+	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
+	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
+	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const override;
+	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+	                          OperatorSinkFinalizeInput &input) const override;
+	unique_ptr<GlobalSourceState> GetGlobalSourceState(ClientContext &context) const override;
+	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
+	                                 OperatorSourceInput &input) const override;
+
+	bool IsSink() const override {
+		return true;
+	}
+	bool ParallelSink() const override {
+		return true;
+	}
+	bool IsSource() const override {
+		return true;
+	}
+
+	string GetName() const override;
+
+private:
+	//! Whether every live row of the file matched; if so, adds it to 'result'
+	bool TryAddFullyMatched(const string &file, vector<int64_t> &positions,
+	                        vector<IcebergFullyMatchedFile> &result) const;
+};
+
 //! Passes the kept rows of a V3 copy-on-write rewrite through, refusing any whose lineage is still NULL. Such a row
 //! was inserted earlier in this transaction, and a NULL written here would inherit from the replacement file,
 //! changing the identity or last update of an unchanged row between the two snapshots published at commit.
@@ -93,6 +138,9 @@ public:
 	//! For a DELETE: the files whose every row it matches by their metadata. No scan reads them; they are removed,
 	//! and their live rows are deleted rows.
 	vector<IcebergFullyMatchedFile> skipped_files;
+	//! For a DELETE or UPDATE: the touched files whose every live row matched. The keep scan does not read them;
+	//! they are removed, and their live rows are deleted (or, for an UPDATE, written from the matched rows).
+	optional_ptr<IcebergCopyOnWriteFileMatches> file_matches;
 
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
@@ -110,6 +158,9 @@ private:
 	//! cannot, so this is the number of distinct deleted rows. The kept rows are the rows the writer wrote. The live
 	//! rows of the skipped files are deleted too.
 	idx_t GetDeletedCount(idx_t kept) const;
+	//! The files removed without being read, and the number of their live rows
+	vector<reference<const IcebergFullyMatchedFile>> GetSkippedFiles() const;
+	idx_t GetSkippedRows() const;
 
 	IcebergTable &table;
 	//! The rows of the touched files (the join with dict's output), which also records the files

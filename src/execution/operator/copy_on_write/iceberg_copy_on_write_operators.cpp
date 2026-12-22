@@ -2,6 +2,7 @@
 #include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -142,6 +143,179 @@ string IcebergCopyOnWriteRowCounter::GetName() const {
 }
 
 //===--------------------------------------------------------------------===//
+// File matches
+//===--------------------------------------------------------------------===//
+namespace {
+
+using file_positions_t = unordered_map<string, vector<int64_t>>;
+
+class FileMatchesGlobalState : public GlobalSinkState {
+public:
+	mutex lock;
+	file_positions_t files;
+	vector<IcebergFullyMatchedFile> fully_matched;
+	//! The touched files that are not fully matched, which the source returns
+	vector<string> other_files;
+};
+
+class FileMatchesLocalState : public LocalSinkState {
+public:
+	file_positions_t files;
+};
+
+class FileMatchesSourceState : public GlobalSourceState {
+public:
+	idx_t offset = 0;
+};
+
+} // namespace
+
+IcebergCopyOnWriteFileMatches::IcebergCopyOnWriteFileMatches(PhysicalPlan &physical_plan, PhysicalOperator &child,
+                                                             vector<reference<const IcebergMultiFileList>> target_scans)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::VARCHAR},
+                       child.estimated_cardinality),
+      target_scans(std::move(target_scans)) {
+	children.push_back(child);
+}
+
+unique_ptr<GlobalSinkState> IcebergCopyOnWriteFileMatches::GetGlobalSinkState(ClientContext &context) const {
+	return make_uniq<FileMatchesGlobalState>();
+}
+
+unique_ptr<LocalSinkState> IcebergCopyOnWriteFileMatches::GetLocalSinkState(ExecutionContext &context) const {
+	return make_uniq<FileMatchesLocalState>();
+}
+
+SinkResultType IcebergCopyOnWriteFileMatches::Sink(ExecutionContext &context, DataChunk &chunk,
+                                                   OperatorSinkInput &input) const {
+	auto &state = input.local_state.Cast<FileMatchesLocalState>();
+	UnifiedVectorFormat file_data;
+	UnifiedVectorFormat position_data;
+	chunk.data[0].ToUnifiedFormat(chunk.size(), file_data);
+	chunk.data[1].ToUnifiedFormat(chunk.size(), position_data);
+	auto files = UnifiedVectorFormat::GetData<string_t>(file_data);
+	auto positions = UnifiedVectorFormat::GetData<int64_t>(position_data);
+	optional_ptr<vector<int64_t>> current;
+	string_t current_file;
+	for (idx_t i = 0; i < chunk.size(); i++) {
+		auto file_idx = file_data.sel->get_index(i);
+		auto position_idx = position_data.sel->get_index(i);
+		if (!file_data.validity.RowIsValid(file_idx) || !position_data.validity.RowIsValid(position_idx)) {
+			throw InternalException("Copy-on-write: a matched row has no filename or file_row_number");
+		}
+		if (!current || !(files[file_idx] == current_file)) {
+			current = state.files[files[file_idx].GetString()];
+			current_file = files[file_idx];
+		}
+		current->push_back(positions[position_idx]);
+	}
+	return SinkResultType::NEED_MORE_INPUT;
+}
+
+SinkCombineResultType IcebergCopyOnWriteFileMatches::Combine(ExecutionContext &context,
+                                                             OperatorSinkCombineInput &input) const {
+	auto &gstate = input.global_state.Cast<FileMatchesGlobalState>();
+	auto &state = input.local_state.Cast<FileMatchesLocalState>();
+	lock_guard<mutex> guard(gstate.lock);
+	for (auto &entry : state.files) {
+		auto &positions = gstate.files[entry.first];
+		if (positions.empty()) {
+			positions = std::move(entry.second);
+		} else {
+			positions.insert(positions.end(), entry.second.begin(), entry.second.end());
+		}
+	}
+	return SinkCombineResultType::FINISHED;
+}
+
+bool IcebergCopyOnWriteFileMatches::TryAddFullyMatched(const string &file, vector<int64_t> &positions,
+                                                       vector<IcebergFullyMatchedFile> &result) const {
+	optional<int64_t> record_count;
+	shared_ptr<IcebergDeleteData> deletes;
+	for (auto &scan : target_scans) {
+		if (!record_count) {
+			record_count = scan.get().GetRecordCount(file);
+		}
+		if (!deletes) {
+			deletes = scan.get().GetExistingPositionalDeleteData(file);
+		}
+	}
+	if (!record_count || *record_count <= 0) {
+		return false;
+	}
+	//! DELETE ... USING and UPDATE ... FROM can match a row more than once
+	std::sort(positions.begin(), positions.end());
+	positions.erase(std::unique(positions.begin(), positions.end()), positions.end());
+	if (positions.front() < 0 || positions.back() >= *record_count) {
+		return false;
+	}
+	idx_t deleted = 0;
+	if (deletes) {
+		set<idx_t> deleted_positions;
+		deletes->ToSet(deleted_positions);
+		deleted = NumericCast<idx_t>(
+		    std::distance(deleted_positions.begin(), deleted_positions.lower_bound(NumericCast<idx_t>(*record_count))));
+	}
+	//! The matched rows are live, so they are none of the deleted ones
+	if (positions.size() + deleted != NumericCast<idx_t>(*record_count)) {
+		return false;
+	}
+	IcebergFullyMatchedFile matched;
+	matched.file_path = file;
+	matched.removed_files.emplace_back(file);
+	if (deletes) {
+		//! SPEC: a removed data file's deletion vector is removed too. Like AddReplacedFile, this also removes the
+		//! file-scoped position delete files.
+		for (auto &delete_file : deletes->source_files) {
+			matched.removed_files.push_back(delete_file);
+		}
+	}
+	matched.live_rows = positions.size();
+	result.push_back(std::move(matched));
+	return true;
+}
+
+SinkFinalizeType IcebergCopyOnWriteFileMatches::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                                         OperatorSinkFinalizeInput &input) const {
+	auto &gstate = input.global_state.Cast<FileMatchesGlobalState>();
+	for (auto &entry : gstate.files) {
+		if (!TryAddFullyMatched(entry.first, entry.second, gstate.fully_matched)) {
+			gstate.other_files.push_back(entry.first);
+		}
+		//! Only the counts are needed from here on
+		vector<int64_t>().swap(entry.second);
+	}
+	return SinkFinalizeType::READY;
+}
+
+unique_ptr<GlobalSourceState> IcebergCopyOnWriteFileMatches::GetGlobalSourceState(ClientContext &context) const {
+	return make_uniq<FileMatchesSourceState>();
+}
+
+SourceResultType IcebergCopyOnWriteFileMatches::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
+                                                                OperatorSourceInput &input) const {
+	auto &gstate = sink_state->Cast<FileMatchesGlobalState>();
+	auto &state = input.global_state.Cast<FileMatchesSourceState>();
+	idx_t count = 0;
+	while (state.offset < gstate.other_files.size() && count < STANDARD_VECTOR_SIZE) {
+		chunk.data[0].SetValue(count++, Value(gstate.other_files[state.offset++]));
+	}
+	chunk.SetCardinality(count);
+	return state.offset < gstate.other_files.size() ? SourceResultType::HAVE_MORE_OUTPUT : SourceResultType::FINISHED;
+}
+
+const vector<IcebergFullyMatchedFile> &IcebergCopyOnWriteFileMatches::GetFullyMatchedFiles() const {
+	if (!sink_state) {
+		throw InternalException("Copy-on-write: the fully matched files were read before they were found");
+	}
+	return sink_state->Cast<FileMatchesGlobalState>().fully_matched;
+}
+
+string IcebergCopyOnWriteFileMatches::GetName() const {
+	return "ICEBERG_COPY_ON_WRITE_FILE_MATCHES";
+}
+
+//===--------------------------------------------------------------------===//
 // Lineage check
 //===--------------------------------------------------------------------===//
 IcebergCopyOnWriteLineageCheck::IcebergCopyOnWriteLineageCheck(PhysicalPlan &physical_plan, PhysicalOperator &child,
@@ -243,7 +417,7 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	                                                      : IcebergSnapshotOperationType::DELETE);
 	//! Every live row of a touched file is written once, kept or updated, unless an UPDATE ... FROM matched a row
 	//! more than once: then that row is written once per match.
-	if (updated_rows && state.insert_count.load() != touched_rows.GetCount()) {
+	if (updated_rows && state.insert_count.load() != touched_rows.GetCount() + GetSkippedRows()) {
 		throw NotImplementedException(
 		    "The same row was updated multiple times - this is not (yet) supported in Iceberg. Eliminate "
 		    "duplicate matches prior to running the UPDATE");
@@ -258,8 +432,8 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	for (auto &file : touched_rows.GetFiles()) {
 		AddReplacedFile(result, file, target_files);
 	}
-	for (auto &file : skipped_files) {
-		for (auto &removed : file.removed_files) {
+	for (auto &file : GetSkippedFiles()) {
+		for (auto &removed : file.get().removed_files) {
 			result.replaced_files.push_back(removed);
 		}
 	}
@@ -284,11 +458,29 @@ void IcebergCopyOnWriteRewrite::StageRewrite(IcebergTransactionData &transaction
 	}
 }
 
-idx_t IcebergCopyOnWriteRewrite::GetDeletedCount(idx_t kept) const {
-	idx_t skipped = 0;
+vector<reference<const IcebergFullyMatchedFile>> IcebergCopyOnWriteRewrite::GetSkippedFiles() const {
+	vector<reference<const IcebergFullyMatchedFile>> result;
 	for (auto &file : skipped_files) {
-		skipped += file.live_rows;
+		result.push_back(file);
 	}
+	if (file_matches) {
+		for (auto &file : file_matches->GetFullyMatchedFiles()) {
+			result.push_back(file);
+		}
+	}
+	return result;
+}
+
+idx_t IcebergCopyOnWriteRewrite::GetSkippedRows() const {
+	idx_t result = 0;
+	for (auto &file : GetSkippedFiles()) {
+		result += file.get().live_rows;
+	}
+	return result;
+}
+
+idx_t IcebergCopyOnWriteRewrite::GetDeletedCount(idx_t kept) const {
+	auto skipped = GetSkippedRows();
 	if (touched_rows.GetFiles().empty()) {
 		return skipped;
 	}
