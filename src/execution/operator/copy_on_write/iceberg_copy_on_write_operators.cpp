@@ -113,12 +113,13 @@ OperatorFinalResultType IcebergCopyOnWriteRowCounter::OperatorFinalize(Pipeline 
                                                                        OperatorFinalizeInput &input) const {
 	keep_filters->ClearFilters(*this);
 	auto files = std::move(input.global_state.Cast<RowCounterGlobalState>().files);
-	if (!files.empty()) {
-		auto column = make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, idx_t(0));
-		auto filter =
-		    ExpressionFilter::CreateInExpression(std::move(column), vector<Value>(files.begin(), files.end()));
-		keep_filters->PushFilter(*this, keep_filename, make_uniq<ExpressionFilter>(std::move(filter)));
-	}
+	auto column = make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, idx_t(0));
+	//! No touched file: a filename is never NULL, so the keep scan skips every file
+	auto filter =
+	    files.empty()
+	        ? ExpressionFilter::CreateNullCheckExpression(std::move(column), ExpressionType::OPERATOR_IS_NULL)
+	        : ExpressionFilter::CreateInExpression(std::move(column), vector<Value>(files.begin(), files.end()));
+	keep_filters->PushFilter(*this, keep_filename, make_uniq<ExpressionFilter>(std::move(filter)));
 	return OperatorFinalResultType::FINISHED;
 }
 
@@ -257,6 +258,11 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 	for (auto &file : touched_rows.GetFiles()) {
 		AddReplacedFile(result, file, target_files);
 	}
+	for (auto &file : skipped_files) {
+		for (auto &removed : file.removed_files) {
+			result.replaced_files.push_back(removed);
+		}
+	}
 	return result;
 }
 
@@ -279,14 +285,18 @@ void IcebergCopyOnWriteRewrite::StageRewrite(IcebergTransactionData &transaction
 }
 
 idx_t IcebergCopyOnWriteRewrite::GetDeletedCount(idx_t kept) const {
+	idx_t skipped = 0;
+	for (auto &file : skipped_files) {
+		skipped += file.live_rows;
+	}
 	if (touched_rows.GetFiles().empty()) {
-		return 0;
+		return skipped;
 	}
 	auto touched = touched_rows.GetCount();
 	if (kept > touched) {
 		throw InternalException("Copy-on-write: kept %llu rows of the %llu rows of the touched files", kept, touched);
 	}
-	return touched - kept;
+	return touched - kept + skipped;
 }
 
 } // namespace duckdb

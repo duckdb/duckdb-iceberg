@@ -65,6 +65,9 @@ public:
 	unique_ptr<BaseStatistics> GetColumnStatistics(column_t column_index) const;
 	void GetStatistics(vector<PartitionStatistics> &result) const;
 	IcebergPartition GetPartitionForDataFile(const string &file_path) const;
+	//! The files of this view whose every row passes 'filters', as their partition values and column bounds prove,
+	//! and whose live rows the metadata counts exactly: files without deletes, or with only a deletion vector.
+	vector<IcebergFullyMatchedFile> GetFullyMatchedFiles(const IcebergTableFilters &filters) const;
 
 private:
 	explicit IcebergScanPlanner(shared_ptr<IcebergScanPlanState> shared_state);

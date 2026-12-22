@@ -423,6 +423,60 @@ IcebergPartition IcebergScanPlanner::GetPartitionForDataFile(const string &file_
 	throw InvalidConfigurationException("Could not find data file '%s' in manifest entries", file_path);
 }
 
+//! A deletion vector of the data file: it holds the exact count of the rows it deletes in its record count
+static bool IsDeletionVectorOf(const IcebergDeleteFile &delete_file, const string &data_file_path) {
+	return delete_file.content == IcebergManifestEntryContentType::POSITION_DELETES &&
+	       StringUtil::CIEquals(delete_file.file_format, "puffin") && delete_file.content_offset &&
+	       delete_file.referenced_data_file && *delete_file.referenced_data_file == data_file_path;
+}
+
+vector<IcebergFullyMatchedFile> IcebergScanPlanner::GetFullyMatchedFiles(const IcebergTableFilters &filters) const {
+	vector<IcebergFullyMatchedFile> result;
+	if (!filters.HasFilters()) {
+		return result;
+	}
+	vector<BoundIcebergManifestEntry> entries;
+	vector<IcebergDataFileDescriptor> files;
+	{
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		InitializeView(guard);
+		if (GetScanPlanProvider().IsServerSidePlan()) {
+			return result;
+		}
+		IcebergFilePruner pruner(context, GetMetadata(), GetSchema(), filters);
+		for (idx_t file_id = 0; GetDataFile(file_id, guard); file_id++) {
+			auto &entry = data_manifest_entries[file_id];
+			auto &manifest = data_manifests[entry.manifest_file_idx].entry.GetManifest();
+			if (pruner.FileMatchesFilter(manifest, entry.entry, true) == IcebergMetricsMatch::ROWS_MUST_MATCH) {
+				entries.push_back(entry);
+				files.push_back(CreateDataFileDescriptor(entry));
+			}
+		}
+	}
+	for (idx_t i = 0; i < entries.size(); i++) {
+		auto &file = files[i];
+		//! A delete file the view's filters skip only deletes rows that fail them, so none of this file's rows
+		auto delete_files = ResolveApplicableDeleteFiles(entries[i]);
+		IcebergFullyMatchedFile matched;
+		matched.file_path = file.file_path;
+		matched.removed_files.emplace_back(file.original_file_path);
+		int64_t deleted_rows = 0;
+		if (delete_files.size() == 1 && IsDeletionVectorOf(delete_files[0], file.original_file_path)) {
+			deleted_rows = delete_files[0].record_count;
+			matched.removed_files.emplace_back(delete_files[0].file_path, delete_files[0].content_offset);
+		} else if (!delete_files.empty()) {
+			//! Position delete files can overlap, and equality deletes depend on the rows: only a scan counts them
+			continue;
+		}
+		if (file.record_count < 0 || deleted_rows < 0 || deleted_rows > file.record_count) {
+			continue;
+		}
+		matched.live_rows = NumericCast<idx_t>(file.record_count - deleted_rows);
+		result.push_back(std::move(matched));
+	}
+	return result;
+}
+
 vector<IcebergDeleteFile>
 IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry &data_manifest_entry) const {
 	vector<IcebergDeleteFile> result;

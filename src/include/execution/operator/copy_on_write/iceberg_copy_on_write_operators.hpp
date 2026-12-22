@@ -11,6 +11,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "execution/operator/iceberg_file_rewrite.hpp"
+#include "planning/scan_plan/iceberg_scan_task.hpp"
 
 namespace duckdb {
 
@@ -89,6 +90,10 @@ public:
 	                          shared_ptr<IcebergCopyOnWriteMergeRows> merge_rows,
 	                          const IcebergMultiFileList &target_files, unique_ptr<LogicalOperator> logical_plan);
 
+	//! For a DELETE: the files whose every row it matches by their metadata. No scan reads them; they are removed,
+	//! and their live rows are deleted rows.
+	vector<IcebergFullyMatchedFile> skipped_files;
+
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
@@ -102,7 +107,8 @@ protected:
 
 private:
 	//! Every live row of a touched file is either deleted or kept. `deletee` may list a row twice, the probe side
-	//! cannot, so this is the number of distinct deleted rows. The kept rows are the rows the writer wrote.
+	//! cannot, so this is the number of distinct deleted rows. The kept rows are the rows the writer wrote. The live
+	//! rows of the skipped files are deleted too.
 	idx_t GetDeletedCount(idx_t kept) const;
 
 	IcebergTable &table;

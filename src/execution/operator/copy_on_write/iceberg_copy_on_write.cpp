@@ -21,6 +21,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -377,6 +378,66 @@ optional_ptr<IcebergMultiFileList> UnfilteredTargetFiles(LogicalOperator &match_
 	return files.GetTable() ? &files : nullptr;
 }
 
+//! For a DELETE whose plan is its table's scan with pushed-down filters: the files whose every row the filters match,
+//! as their metadata proves. A filter on the scan's filename makes it skip them before opening them, so neither the
+//! scan nor the keep scan reads them, and the rewrite removes them.
+vector<IcebergFullyMatchedFile> SkipFullyMatchedFiles(LogicalOperator &match_plan) {
+	reference<LogicalOperator> op = match_plan;
+	while (op.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (op.get().children.size() != 1) {
+			return {};
+		}
+		op = *op.get().children[0];
+	}
+	if (op.get().type != LogicalOperatorType::LOGICAL_GET) {
+		return {};
+	}
+	auto &get = op.get().Cast<LogicalGet>();
+	//! Rows that a filter above the scan, or a dynamic one, rejects would be counted as deleted
+	if (!get.table_filters.HasFilters() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
+	    get.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !get.bind_data) {
+		return {};
+	}
+	auto &file_list = get.bind_data->Cast<MultiFileBindData>().file_list;
+	if (!file_list || !file_list->Cast<IcebergMultiFileList>().GetTable()) {
+		return {};
+	}
+	auto &column_ids = get.GetColumnIds();
+	optional_idx filename_column;
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		if (column_ids[i].GetPrimaryIndex() == MultiFileReader::COLUMN_IDENTIFIER_FILENAME) {
+			filename_column = i;
+		}
+	}
+	if (!filename_column.IsValid()) {
+		return {};
+	}
+	IcebergTableFilters filters;
+	for (auto &entry : get.table_filters) {
+		auto &column_index = column_ids[entry.GetIndex().GetIndex()];
+		//! A filter on a virtual column, such as the filename, says nothing a file's metadata can prove
+		if (column_index.GetPrimaryIndex() >= get.names.size()) {
+			return {};
+		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "SkipFullyMatchedFiles");
+		filters.PushFilter(column_index, filter.Copy());
+	}
+	auto matched = file_list->Cast<IcebergMultiFileList>().GetScanPlanner().GetFullyMatchedFiles(filters);
+	if (matched.empty()) {
+		return matched;
+	}
+	vector<Value> paths;
+	for (auto &file : matched) {
+		paths.emplace_back(file.file_path);
+	}
+	auto column = make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, idx_t(0));
+	auto not_in = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN);
+	not_in->GetChildrenMutable().push_back(ExpressionFilter::CreateInExpression(std::move(column), std::move(paths)));
+	get.table_filters.PushFilter(ProjectionIndex(filename_column.GetIndex()),
+	                             make_uniq<ExpressionFilter>(std::move(not_in)));
+	return matched;
+}
+
 //! Every matched file is replaced whole. Count the scan's rows and record their filenames before projecting the
 //! UPDATE's new values. A DELETE consumes the counter directly and writes no files.
 PhysicalOperator &PlanWholeFileRewrite(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -533,6 +594,11 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 			return PlanWholeFileRewrite(context, planner, table, match_plan, *files, row_id_indexes[0],
 			                            std::move(values));
 		}
+	}
+	//! An UPDATE writes the new version of every matched row, so it reads them even from fully matched files
+	vector<IcebergFullyMatchedFile> skipped_files;
+	if (!merge && !is_update) {
+		skipped_files = SkipFullyMatchedFiles(match_plan);
 	}
 
 	//! keep: the whole table again (on V3 followed by its row lineage columns), with its filename and file_row_number
@@ -748,6 +814,7 @@ PhysicalOperator &PlanRewrite(ClientContext &context, PhysicalPlanGenerator &pla
 	                                         merge ? merged_ref->merged_rows : nullptr,
 	                                         merge ? merge->merge_rows : nullptr, target_files, std::move(plan))
 	        .Cast<IcebergCopyOnWriteRewrite>();
+	rewrite.skipped_files = std::move(skipped_files);
 	rewrite.PlanCopy(context, planner, metadata, rows_plan, optional_idx(),
 	                 with_row_lineage ? IcebergInsertVirtualColumns::WRITE_ROW_ID_AND_SEQUENCE_NUMBER
 	                                  : IcebergInsertVirtualColumns::NONE);
