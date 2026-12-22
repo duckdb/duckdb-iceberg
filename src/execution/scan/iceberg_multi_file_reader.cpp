@@ -177,7 +177,14 @@ IcebergMultiFileReader::InitializeGlobalState(ClientContext &context, const Mult
                                               const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
                                               const vector<MultiFileColumnDefinition> &global_columns,
                                               const vector<ColumnIndex> &global_column_ids) {
+	ThrowIfScanReadsUnsupported(ScanColumns(file_list), global_column_ids);
 	return make_uniq<IcebergMultiFileReaderGlobalState>(file_list);
+}
+
+const vector<unique_ptr<IcebergColumnDefinition>> &
+IcebergMultiFileReader::ScanColumns(const MultiFileList &file_list) const {
+	auto &iceberg_multi_file_list = dynamic_cast<const IcebergMultiFileList &>(file_list);
+	return iceberg_multi_file_list.GetScanPlanner().GetSchema().columns;
 }
 
 static IcebergEqualityDeleteReadColumn

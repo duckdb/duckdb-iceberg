@@ -1,0 +1,562 @@
+# name: test/sql/local/native_catalog/geo_type_strings.test
+# description: Geometry and geography type strings follow Iceberg Java: what it refuses doesn't load; a valid type whose CRS DuckDB can't parse loads, and only the statements that read or write that field are refused
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Type strings Iceberg Java 1.12 refuses: the table doesn't load, and the error quotes the type
+
+statement ok
+CREATE TABLE my_datalake.default.refused_0 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_0', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_0',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry()"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_0;
+----
+Invalid geometry type format: geometry()
+
+statement ok
+CREATE TABLE my_datalake.default.refused_1 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_1', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_1',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry( )"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_1;
+----
+Invalid geometry type format: geometry( )
+
+statement ok
+CREATE TABLE my_datalake.default.refused_2 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_2', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_2',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry(NAD83(HARN Corrected))"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_2;
+----
+Invalid geometry type format: geometry(NAD83(HARN Corrected))
+
+statement ok
+CREATE TABLE my_datalake.default.refused_3 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_3', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_3',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(, spherical)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_3;
+----
+Invalid geography type format: geography(, spherical)
+
+statement ok
+CREATE TABLE my_datalake.default.refused_4 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_4', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_4',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical, x)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_4;
+----
+Invalid geography type format: geography(OGC:CRS84, spherical, x)
+
+statement ok
+CREATE TABLE my_datalake.default.refused_5 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/refused_5', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/refused_5',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, foo)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+statement error
+DESCRIBE my_datalake.default.refused_5;
+----
+Unknown Iceberg geography edge-interpolation algorithm: foo
+
+# Valid type strings DuckDB handles. Schema changes send each one back as the catalog has it, though DuckDB spells
+# some CRSs differently.
+
+statement ok
+CREATE TABLE my_datalake.default.kept_0 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_0', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/kept_0',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry(OGC:CRS84, foo)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.kept_0) WHERE column_name = 'g';
+----
+GEOMETRY('OGC:CRS84, foo')
+
+statement ok
+INSERT INTO my_datalake.default.kept_0 (id) VALUES (1);
+
+statement ok
+ALTER TABLE my_datalake.default.kept_0 ADD COLUMN x INTEGER;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_0', NULL);
+----
+geometry(OGC:CRS84, foo)
+
+statement ok
+CREATE TABLE my_datalake.default.kept_1 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_1', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/kept_1',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry({\"type\": \"GeographicCRS\"})"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.kept_1) WHERE column_name = 'g';
+----
+GEOMETRY('{"type":"GeographicCRS"}')
+
+statement ok
+INSERT INTO my_datalake.default.kept_1 (id) VALUES (1);
+
+statement ok
+ALTER TABLE my_datalake.default.kept_1 ADD COLUMN x INTEGER;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_1', NULL);
+----
+geometry({"type": "GeographicCRS"})
+
+statement ok
+CREATE TABLE my_datalake.default.kept_2 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_2', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/kept_2',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry( ogc:crs84 )"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.kept_2) WHERE column_name = 'g';
+----
+GEOMETRY('OGC:CRS84')
+
+statement ok
+INSERT INTO my_datalake.default.kept_2 (id) VALUES (1);
+
+statement ok
+ALTER TABLE my_datalake.default.kept_2 ADD COLUMN x INTEGER;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_2', NULL);
+----
+geometry( ogc:crs84 )
+
+statement ok
+CREATE TABLE my_datalake.default.kept_3 (id INTEGER, g GEOMETRY('OGC:CRS84')) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_3', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/kept_3',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(EPSG:4326)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.kept_3) WHERE column_name = 'g';
+----
+GEOGRAPHY('EPSG:4326')
+
+statement ok
+INSERT INTO my_datalake.default.kept_3 (id) VALUES (1);
+
+statement ok
+ALTER TABLE my_datalake.default.kept_3 ADD COLUMN x INTEGER;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/kept_3', NULL);
+----
+geography(EPSG:4326)
+
+# A valid geography whose CRS DuckDB's parser rejects: the table loads, and only the statements that read or write
+# the field are refused. Write the table with OGC:CRS84 geometry fields, then switch them to geography(NAD83(HARN Corrected), spherical) through REST.
+statement ok
+CREATE TABLE my_datalake.default.unparsed_geography (
+	id INTEGER,
+	g GEOMETRY('OGC:CRS84'),
+	s STRUCT(a INTEGER, g GEOMETRY('OGC:CRS84')),
+	l GEOMETRY('OGC:CRS84')[],
+	m MAP(VARCHAR, GEOMETRY('OGC:CRS84'))
+) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.unparsed_geography VALUES
+	(1, 'POINT (1 2)', {'a': 10, 'g': 'POINT (1 2)'}, ['POINT (1 2)'], MAP {'k': 'POINT (1 2)'}),
+	(2, 'POINT (3 4)', {'a': 20, 'g': 'POINT (3 4)'}, [], MAP {}),
+	(3, NULL, NULL, NULL, NULL);
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/unparsed_geography', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/unparsed_geography',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geography(NAD83(HARN Corrected), spherical)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.unparsed_geography) WHERE column_name = 'g';
+----
+GEOGRAPHY
+
+query I
+SELECT count(*) FROM my_datalake.default.unparsed_geography;
+----
+3
+
+query II
+SELECT id, s.a FROM my_datalake.default.unparsed_geography ORDER BY id;
+----
+1	10
+2	20
+3	NULL
+
+statement error
+SELECT g FROM my_datalake.default.unparsed_geography;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT * FROM my_datalake.default.unparsed_geography;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT id FROM my_datalake.default.unparsed_geography WHERE g IS NULL;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT s.g FROM my_datalake.default.unparsed_geography;
+----
+Reading field "s.g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT s FROM my_datalake.default.unparsed_geography;
+----
+Reading field "s.g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT l FROM my_datalake.default.unparsed_geography;
+----
+Reading field "l.element" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+SELECT m FROM my_datalake.default.unparsed_geography;
+----
+Reading field "m.value" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+INSERT INTO my_datalake.default.unparsed_geography (id) VALUES (4);
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+statement error
+UPDATE my_datalake.default.unparsed_geography SET id = 5 WHERE id = 1;
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+# A merge-on-read DELETE writes only deletion vectors
+statement ok
+DELETE FROM my_datalake.default.unparsed_geography WHERE id = 3;
+
+query I
+SELECT id FROM my_datalake.default.unparsed_geography ORDER BY id;
+----
+1
+2
+
+# A copy-on-write DELETE rewrites the remaining rows, field included
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geography SET ('write.delete.mode' = 'copy-on-write');
+
+statement error
+DELETE FROM my_datalake.default.unparsed_geography WHERE id = 2;
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geography(NAD83(HARN Corrected), spherical)
+
+# Schema changes keep the type as the catalog has it
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geography ADD COLUMN x INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geography RENAME COLUMN g TO g2;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/unparsed_geography', NULL);
+----
+geography(NAD83(HARN Corrected), spherical)
+
+statement ok
+DROP TABLE my_datalake.default.unparsed_geography;
+
+# A valid geometry whose CRS DuckDB's parser rejects: the table loads, and only the statements that read or write
+# the field are refused. Write the table with OGC:CRS84 geometry fields, then switch them to geometry(GEOGCRS[) through REST.
+statement ok
+CREATE TABLE my_datalake.default.unparsed_geometry (
+	id INTEGER,
+	g GEOMETRY('OGC:CRS84'),
+	s STRUCT(a INTEGER, g GEOMETRY('OGC:CRS84')),
+	l GEOMETRY('OGC:CRS84')[],
+	m MAP(VARCHAR, GEOMETRY('OGC:CRS84'))
+) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.unparsed_geometry VALUES
+	(1, 'POINT (1 2)', {'a': 10, 'g': 'POINT (1 2)'}, ['POINT (1 2)'], MAP {'k': 'POINT (1 2)'}),
+	(2, 'POINT (3 4)', {'a': 20, 'g': 'POINT (3 4)'}, [], MAP {}),
+	(3, NULL, NULL, NULL, NULL);
+
+statement ok
+SET VARIABLE table_metadata = (
+	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/unparsed_geometry', NULL)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/unparsed_geometry',
+	'{"requirements":[],"updates":[
+		{"action":"add-schema","schema":' ||
+			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
+				'"geometry(OGC:CRS84)"', '"geometry(GEOGCRS[)"'),
+				'"schema-id":0', '"schema-id":1') || '},
+		{"action":"set-current-schema","schema-id":-1}]}');
+----
+200
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.unparsed_geometry) WHERE column_name = 'g';
+----
+GEOMETRY
+
+query I
+SELECT count(*) FROM my_datalake.default.unparsed_geometry;
+----
+3
+
+query II
+SELECT id, s.a FROM my_datalake.default.unparsed_geometry ORDER BY id;
+----
+1	10
+2	20
+3	NULL
+
+statement error
+SELECT g FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT * FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT id FROM my_datalake.default.unparsed_geometry WHERE g IS NULL;
+----
+Reading field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT s.g FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "s.g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT s FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "s.g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT l FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "l.element" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+SELECT m FROM my_datalake.default.unparsed_geometry;
+----
+Reading field "m.value" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+INSERT INTO my_datalake.default.unparsed_geometry (id) VALUES (4);
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+statement error
+UPDATE my_datalake.default.unparsed_geometry SET id = 5 WHERE id = 1;
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+# A merge-on-read DELETE writes only deletion vectors
+statement ok
+DELETE FROM my_datalake.default.unparsed_geometry WHERE id = 3;
+
+query I
+SELECT id FROM my_datalake.default.unparsed_geometry ORDER BY id;
+----
+1
+2
+
+# A copy-on-write DELETE rewrites the remaining rows, field included
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geometry SET ('write.delete.mode' = 'copy-on-write');
+
+statement error
+DELETE FROM my_datalake.default.unparsed_geometry WHERE id = 2;
+----
+Writing to a table with field "g" is not supported: DuckDB can't parse the CRS of type geometry(GEOGCRS[)
+
+# Schema changes keep the type as the catalog has it
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geometry ADD COLUMN x INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.unparsed_geometry RENAME COLUMN g TO g2;
+
+query T
+SELECT json_extract_string(body, '$.metadata.schemas[-1].fields[1].type') FROM
+	iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/unparsed_geometry', NULL);
+----
+geometry(GEOGCRS[)
+
+statement ok
+DROP TABLE my_datalake.default.unparsed_geometry;

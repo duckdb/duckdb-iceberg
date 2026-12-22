@@ -139,6 +139,10 @@ public:
 	                 ClientContext &context) override;
 	unique_ptr<MultiFileReader> Copy() const override;
 
+protected:
+	//! The table schema's columns, in the order of the bound columns
+	virtual const vector<unique_ptr<IcebergColumnDefinition>> &ScanColumns(const MultiFileList &file_list) const;
+
 	MultiFileReaderVirtualColumnBinding
 	GetVirtualColumnExpression(ClientContext &context, MultiFileReaderData &reader_data,
 	                           const vector<MultiFileColumnDefinition> &local_columns, const idx_t column_id,

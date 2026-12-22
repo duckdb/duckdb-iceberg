@@ -169,6 +169,10 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		return true;
 	}
 
+	const vector<unique_ptr<IcebergColumnDefinition>> &ScanColumns(const MultiFileList &) const override {
+		return function_info->Cast<IcebergTaskScanInfo>().execution->schema.columns;
+	}
+
 	ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data, const MultiFileBindData &bind,
 	                                      const vector<MultiFileColumnDefinition> &columns,
 	                                      const vector<ColumnIndex> &column_ids, optional_ptr<TableFilterSet> filters,
