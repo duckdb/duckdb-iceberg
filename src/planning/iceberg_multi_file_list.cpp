@@ -92,6 +92,10 @@ shared_ptr<IcebergDeleteData> IcebergMultiFileList::GetExistingPositionalDeleteD
 	return delete_execution->GetExistingPositionalDeleteData(file_path);
 }
 
+optional<int64_t> IcebergMultiFileList::GetRecordCount(const string &file_path) const {
+	return planner->GetRecordCount(file_path);
+}
+
 IcebergDeletePlan IcebergMultiFileList::ProcessDeletes(const IcebergFileScanTask &task) const {
 	IcebergDeleteExecutionContext execution {planner->GetContext(),  FileSystem::GetFileSystem(planner->GetContext()),
 	                                         planner->GetPath(),     planner->GetOptions(),
