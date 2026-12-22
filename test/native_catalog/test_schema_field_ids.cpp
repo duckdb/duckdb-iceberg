@@ -4,6 +4,7 @@
 // Catch includes Windows headers, whose DELETE macro conflicts with Iceberg's enums.
 #include "duckdb/common/windows_undefs.hpp"
 #include "catalog/rest/api/iceberg_create_table_request.hpp"
+#include "core/metadata/manifest/iceberg_manifest_list.hpp"
 
 using namespace duckdb;
 
@@ -47,6 +48,27 @@ void CheckFields(const IcebergTableSchema &schema, const vector<pair<int32_t, st
 }
 
 } // namespace
+
+TEST_CASE("An ID-less V1 manifest can only be rewritten under its writer schema", "[iceberg_schema]") {
+	SchemaTest test;
+	auto current = test.Schema({{"id", LogicalType::BIGINT}});
+	auto metadata = test.Metadata(current, 1);
+	InsertionOrderPreservingMap<Value> header;
+	header["partition-spec-id"] = Value("0");
+	header["schema"] = Value(R"({"type":"struct","fields":[{"id":1,"name":"id","required":false,"type":"int"}]})");
+
+	auto read_header = [&]() {
+		return IcebergManifestMetadata::FromAvroMetadata(header, "v1.avro", metadata,
+		                                                 IcebergManifest(0, IcebergManifestContentType::DATA, 0));
+	};
+	REQUIRE_FALSE(read_header().schema_id);
+	REQUIRE_THROWS_WITH(read_header().GetSchemaIdForWrite(), Catch::Contains("writer schema is absent"));
+
+	auto original = test.Schema({{"id", LogicalType::INTEGER}});
+	original->schema_id = 7;
+	metadata.GetSchemasMutable().AddSchemaOrGetExisting(original);
+	REQUIRE(read_header().GetSchemaIdForWrite() == 7);
+}
 
 TEST_CASE("Replacement field IDs follow names across reordering", "[iceberg_schema]") {
 	SchemaTest test;

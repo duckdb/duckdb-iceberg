@@ -1,7 +1,8 @@
 .PHONY: fixture fixture-latest gravitino lakekeeper polaris nessie
 
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
-REST_CATALOG_CODEGEN_PYTHON := $(PROJ_DIR)duckdb/.cache/format-venv/bin/python
+REST_CATALOG_CODEGEN_VENV := $(PROJ_DIR)duckdb/.cache/prepare-venv
+REST_CATALOG_CODEGEN_PYTHON := $(REST_CATALOG_CODEGEN_VENV)/bin/python
 
 # Configuration of extension
 EXT_NAME=iceberg
@@ -15,10 +16,6 @@ ICEBERG_DUCKDB_REVISION := $(shell git -C "$(PROJ_DIR)duckdb" rev-parse HEAD 2>/
 ifeq ($(DUCKDB_VERSION),$(ICEBERG_DUCKDB_REVISION))
 unexport DUCKDB_VERSION
 endif
-endif
-
-ifeq (${EQUALITY_DELETE_WRITES_ENABLED}, 1)
-	EXT_FLAGS:=${EXT_FLAGS} -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
 endif
 
 # CI runs slow tests in the dedicated catalog workflows.
@@ -53,7 +50,7 @@ install_requirements:
 .PHONY: rest-catalog-codegen-tools format-rest-catalog-code generate-rest-catalog-code
 
 rest-catalog-codegen-tools:
-	$(MAKE) -C duckdb parser-grammar-tools
+	$(MAKE) -C duckdb parser-grammar-tools FORMAT_VENV="$(REST_CATALOG_CODEGEN_VENV)"
 
 format-rest-catalog-code: rest-catalog-codegen-tools
 	$(REST_CATALOG_CODEGEN_PYTHON) duckdb/scripts/format.py src/include/rest_catalog/objects --fix --noconfirm

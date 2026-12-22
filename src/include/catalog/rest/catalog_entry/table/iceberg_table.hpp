@@ -1,5 +1,6 @@
 #pragma once
 
+#include "catalog/iceberg_entry_id.hpp"
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
@@ -38,15 +39,17 @@ public:
 	                                                  const string &name);
 
 public:
-	void LoadCredentials(ClientContext &context) const;
-	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials) const;
+	//! Resolve credential options in context and register the secrets in destination (defaults to context).
+	void LoadCredentials(ClientContext &context, optional_ptr<ClientContext> destination = nullptr) const;
+	void LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,
+	                     optional_ptr<ClientContext> destination = nullptr) const;
 	optional_ptr<CatalogEntry> GetLatestSchema();
 	idx_t GetIcebergVersion() const;
 	optional_ptr<CatalogEntry> GetSchemaVersion(optional_ptr<BoundAtClause> at);
 	optional_ptr<CatalogEntry> CreateSchemaVersion(const IcebergTableSchema &table_schema);
 	idx_t GetMaxSchemaId();
 	idx_t GetNextPartitionSpecId();
-	idx_t GetNextPartitionFieldId();
+	idx_t GetNextPartitionFieldId() const;
 	idx_t GetNextSortOrderId();
 	optional<int64_t> GetExistingSpecId(IcebergPartitionSpec &spec);
 	optional<int64_t> GetExistingSortOrderId(IcebergSortOrder &sort_order);
@@ -78,9 +81,7 @@ public:
 
 	IcebergTransactionData &GetOrCreateTransactionData(IcebergTransaction &transaction);
 
-	static string GetTableKey(const IcebergCatalog &catalog, const vector<string> &namespace_items,
-	                          const string &table_name);
-	string GetTableKey() const;
+	IcebergEntryId GetEntryId() const;
 	IcebergTableMetadata CreateMetadataFromLog(ClientContext &context, timestamp_ms_t transaction_start_ms,
 	                                           timestamp_ms_t metadata_cutoff_ms) const;
 	// With metadata-log enabled, reconstruct table state at transaction start plus the clock-skew allowance.

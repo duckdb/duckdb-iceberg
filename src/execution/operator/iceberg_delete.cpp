@@ -1,7 +1,8 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "execution/operator/iceberg_delete.hpp"
-#include "execution/operator/iceberg_copy_on_write_delete.hpp"
-#include "execution/operator/merge_into/iceberg_merge_delete_collector.hpp"
+#include "execution/helpers/iceberg_position_delete_writer.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write.hpp"
+#include "execution/operator/iceberg_merge_delete_collector.hpp"
 
 #include "iceberg_logging.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -39,30 +40,11 @@ class IcebergDeleteGlobalState;
 class IcebergTableSchemaVersion;
 
 static bool IsScanCreatedByDelete(const PhysicalTableScan &scan) {
-	if (scan.function.GetName() != "iceberg_scan") {
+	if (scan.function.get_multi_file_reader != IcebergMultiFileReader::CreateInstance || !scan.bind_data) {
 		return false;
 	}
-	if (scan.column_ids.size() < 2) {
-		return false;
-	}
-
-	bool has_file_name = false;
-	bool has_file_row_number = false;
-	for (auto &column : scan.column_ids) {
-		if (!column.HasPrimaryIndex()) {
-			continue;
-		}
-		auto index = column.GetPrimaryIndex();
-		if (index == MultiFileReader::COLUMN_IDENTIFIER_FILENAME) {
-			has_file_name = true;
-		} else if (index == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
-			has_file_row_number = true;
-		}
-		if (has_file_name && has_file_row_number) {
-			return true;
-		}
-	}
-	return false;
+	auto &data = scan.bind_data->Cast<MultiFileBindData>();
+	return data.file_list && data.file_list->Cast<IcebergMultiFileList>().GetScanPlanner().IsMergeOnReadTarget();
 }
 
 optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator &plan) {
@@ -73,7 +55,6 @@ optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator 
 		return merge_input ? FindIcebergScan(*merge_input) : nullptr;
 	}
 	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
-		// does this emit the virtual columns?
 		auto &scan = plan.Cast<PhysicalTableScan>();
 
 		if (IsScanCreatedByDelete(scan)) {
@@ -93,9 +74,11 @@ optional_ptr<PhysicalTableScan> IcebergDelete::FindIcebergScan(PhysicalOperator 
 
 IcebergDelete::IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
                              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
-                             vector<idx_t> row_id_indexes)
-    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1), table(table),
-      multi_file_list(multi_file_list), row_id_indexes(std::move(row_id_indexes)) {
+                             vector<idx_t> row_id_indexes, bool is_equality_delete,
+                             vector<IcebergEqualityDeletePredicate> equality_predicates)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1),
+      is_equality_delete(is_equality_delete), table(table), multi_file_list(multi_file_list),
+      row_id_indexes(std::move(row_id_indexes)), equality_predicates(std::move(equality_predicates)) {
 	children.push_back(child);
 }
 
@@ -137,6 +120,15 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 	}
 
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE: the rewrite that runs after it drops these rows
+		if (!local_state.merge_rows) {
+			local_state.merge_rows = make_uniq<IcebergCopyOnWriteMergeRowsLocalState>(
+			    context.client, copy_on_write_merge_rows->positions.Types());
+		}
+		copy_on_write_merge_rows->Append(*local_state.merge_rows, chunk, row_id_indexes[0], row_id_indexes[1]);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 
 	auto &file_name_vector = chunk.data[row_id_indexes[0]];
 	auto &file_row_number = chunk.data[row_id_indexes[1]];
@@ -173,6 +165,10 @@ SinkResultType IcebergDelete::Sink(ExecutionContext &context, DataChunk &chunk, 
 SinkCombineResultType IcebergDelete::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &global_state = input.global_state.Cast<IcebergDeleteGlobalState>();
 	auto &local_state = input.local_state.Cast<IcebergDeleteLocalState>();
+	if (local_state.merge_rows) {
+		copy_on_write_merge_rows->Combine(*local_state.merge_rows);
+		return SinkCombineResultType::FINISHED;
+	}
 	global_state.FinalFlush(local_state);
 	return SinkCombineResultType::FINISHED;
 }
@@ -202,85 +198,14 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
                                                                const vector<pair<string, set<idx_t>>> &deletes_by_file,
                                                                IcebergDeleteFileInfo delete_file) const {
 	D_ASSERT(!deletes_by_file.empty());
-	auto delete_file_path = delete_file.file_name;
-	auto info = make_uniq<CopyInfo>();
-	info->file_path = delete_file_path;
-	info->format = "parquet";
-	info->is_from = false;
-
-	// generate the field ids to be written by the parquet writer
-	// these field ids follow icebergs ids and names for the delete files
-	child_list_t<Value> values;
-	values.emplace_back("file_path", Value::INTEGER(MultiFileReader::DELETE_FILE_PATH_FIELD_ID));
-	values.emplace_back("pos", Value::INTEGER(MultiFileReader::DELETE_POS_FIELD_ID));
-	auto field_ids = Value::STRUCT(std::move(values));
-	vector<Value> field_input;
-	field_input.push_back(std::move(field_ids));
-	info->options["field_ids"] = std::move(field_input);
-
-	auto codec = table.table_info.GetMetadata().GetDeleteCompressionCodec();
-	if (!codec.empty()) {
-		info->options["codec"].emplace_back(codec);
-	}
-
-	vector<string> names_to_write {"file_path", "pos"};
-	vector<LogicalType> types_to_write {LogicalType::VARCHAR, LogicalType::BIGINT};
-
-	auto &copy_fun = IcebergUtils::GetCopyFunction(context, "parquet");
-	CopyFunctionBindInput bind_input(*info);
-
-	auto function_data =
-	    copy_fun.function.copy_to_bind(context, bind_input, StringsToIdentifiers(names_to_write), types_to_write);
-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
-
-	// generate the physical copy to file
-	auto copy_return_types = GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);
-	PhysicalPlan plan(Allocator::Get(context));
-
-	ThreadContext thread_context(context);
-	ExecutionContext execution_context(context, thread_context, nullptr);
-	auto copy_local_state = copy_fun.function.copy_to_initialize_local(execution_context, *function_data);
-
-	CopyFunctionFileStatistics stats;
-	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
-
-	// run the copy to file
-	vector<LogicalType> write_types;
-	write_types.push_back(LogicalType::VARCHAR);
-	write_types.push_back(LogicalType::BIGINT);
-
-	DataChunk write_chunk;
-	write_chunk.Initialize(context, write_types);
-	auto row_data = FlatVector::GetDataMutable<int64_t>(write_chunk.data[1]);
-	auto sink = [&](idx_t row_count) {
-		write_chunk.SetChildCardinality(row_count);
-		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
-		                               write_chunk);
-	};
-
+	IcebergPositionDeleteWriter writer(context, table.table_info.GetMetadata(), delete_file.file_name);
 	// `deletes_by_file` is ordered by data-file path and each position set is ascending, so the rows
 	// are written sorted by `file_path` then `pos`, as the spec requires.
 	for (auto &entry : deletes_by_file) {
-		// The file_path vector is constant, so one chunk carries the positions of one data file only.
-		Value filename_val(entry.first);
-		write_chunk.data[0].Reference(filename_val, count_t(STANDARD_VECTOR_SIZE));
-		idx_t row_count = 0;
-		for (auto &row_idx : entry.second) {
-			row_data[row_count++] = NumericCast<int64_t>(row_idx);
-			if (row_count >= STANDARD_VECTOR_SIZE) {
-				sink(row_count);
-				row_count = 0;
-			}
-		}
-		if (row_count > 0) {
-			sink(row_count);
-		}
+		writer.AddDeletes(entry.first, entry.second);
 	}
+	auto &stats = writer.Finalize();
 
-	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
-	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
-
-	delete_file.file_name = delete_file_path;
 	delete_file.file_format = "parquet";
 	// Left empty for a single data file, so its equal `file_path` bounds mark the file as file-scoped.
 	if (deletes_by_file.size() > 1) {
@@ -299,8 +224,8 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
 	DUCKDB_LOG(context, IcebergLogType,
 	           "Iceberg DELETE, wrote positional_delete_file '%s' for %llu data_file(s) '%s'..'%s', "
 	           "delete_count=%llu, file_size=%llu bytes",
-	           delete_file_path, deletes_by_file.size(), deletes_by_file.front().first, deletes_by_file.back().first,
-	           stats.row_count, stats.file_size_bytes);
+	           delete_file.file_name, deletes_by_file.size(), deletes_by_file.front().first,
+	           deletes_by_file.back().first, stats.row_count, stats.file_size_bytes);
 	return delete_file;
 }
 
@@ -312,69 +237,10 @@ static void PopulateAlteredManifests(IcebergManifestDeletes &out, const IcebergD
 
 namespace {
 
-string DeleteFilePath(FileSystem &fs, const string &filename, const string &format) {
-	// External writers can use forward slashes for Windows paths. Normalize only
-	// the output directory; delete matching must retain the original data-file path.
-	auto normalized_filename = fs.ConvertSeparators(filename);
-	auto last_sep = normalized_filename.rfind(fs.PathSeparator(normalized_filename));
-	if (last_sep == string::npos) {
-		throw InvalidConfigurationException("Cannot create valid file path for delete file");
-	}
-	// A shared Puffin file lives beside its first data file. Each blob retains its own partition in the manifest.
-	return fs.JoinPath(normalized_filename.substr(0, last_sep + 1),
-	                   UUID::ToString(UUID::GenerateRandomUUID()) + "-deletes." + format);
-}
-
-idx_t DeleteTargetFileSize(const IcebergTableMetadata &metadata) {
-	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
-	auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find(PROPERTY);
-	if (entry == properties.end()) {
-		return 64ULL * 1024 * 1024;
-	}
-	int64_t size;
-	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
-		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
-		                            entry->second);
-	}
-	return static_cast<idx_t>(size);
-}
-
-IcebergDeleteGranularity DeleteGranularity(const IcebergTableMetadata &metadata) {
-	constexpr const char *PROPERTY = "write.delete.granularity";
-	auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find(PROPERTY);
-	if (entry == properties.end()) {
-		return IcebergDeleteGranularity::FILE;
-	}
-	if (StringUtil::CIEquals(entry->second, "file")) {
-		return IcebergDeleteGranularity::FILE;
-	}
-	if (StringUtil::CIEquals(entry->second, "partition")) {
-		return IcebergDeleteGranularity::PARTITION;
-	}
-	throw InvalidInputException("Iceberg: '%s' must be 'file' or 'partition', got '%s'", PROPERTY, entry->second);
-}
-
 //! Deletes may share a delete file only when both the partition values and the spec id are equal: a
 //! reader applies a delete file to a data file only if the partition, spec included, is the same.
 string PartitionGroupKey(const IcebergPartition &partition) {
-	vector<IcebergPartitionInfo> sorted = partition.fields;
-	std::sort(sorted.begin(), sorted.end(),
-	          [](const IcebergPartitionInfo &a, const IcebergPartitionInfo &b) { return a.field_id < b.field_id; });
-	// Length-prefix the values so that keys cannot collide on a delimiter.
-	string key = std::to_string(partition.partition_spec_id);
-	for (auto &field : sorted) {
-		key += ":" + std::to_string(field.field_id) + ":";
-		// NULL is marked separately: it must not collide with an empty string or binary value.
-		if (field.value.IsNull()) {
-			key += "n";
-			continue;
-		}
-		auto value = field.value.ToString();
-		key += "v" + std::to_string(value.size()) + ":" + value;
-	}
-	return key;
+	return std::to_string(partition.partition_spec_id) + ":" + IcebergPartition::ValuesKey(partition.fields);
 }
 
 IcebergPuffinBlobMetadata DeletionVectorMetadata(const IcebergDeleteFileInfo &file) {
@@ -383,8 +249,8 @@ IcebergPuffinBlobMetadata DeletionVectorMetadata(const IcebergDeleteFileInfo &fi
 	metadata.fields.push_back(MultiFileReader::DELETE_POS_FIELD_ID);
 	metadata.snapshot_id = -1;
 	metadata.sequence_number = -1;
-	metadata.properties = case_insensitive_map_t<string> {{"referenced-data-file", file.data_file_path},
-	                                                      {"cardinality", std::to_string(file.delete_count)}};
+	metadata.properties = unordered_map<string, string> {{"referenced-data-file", file.data_file_path},
+	                                                     {"cardinality", std::to_string(file.delete_count)}};
 	return metadata;
 }
 
@@ -417,8 +283,9 @@ public:
 		auto &context = event->GetClientContext();
 		context.InterruptCheck();
 		auto &fs = FileSystem::GetFileSystem(context);
-		IcebergPuffinWriter writer(fs, DeleteFilePath(fs, inputs[0].get().delete_file.data_file_path, "puffin"),
-		                           context);
+		IcebergPuffinWriter writer(
+		    fs, IcebergPositionDeleteWriter::DeleteFilePath(fs, inputs[0].get().delete_file.data_file_path, "puffin"),
+		    context);
 		for (auto &entry : inputs) {
 			context.InterruptCheck();
 			auto &input = entry.get();
@@ -533,9 +400,9 @@ public:
 	void Schedule() override {
 		auto &metadata = op.table.table_info.GetMetadata();
 		// Read the property on every version, so that an invalid value fails the write.
-		auto granularity = DeleteGranularity(metadata);
+		auto granularity = metadata.GetDeleteGranularity();
 		if (metadata.iceberg_version >= 3) {
-			target_file_size = DeleteTargetFileSize(metadata);
+			target_file_size = metadata.GetDeleteTargetFileSize();
 			// A deletion vector is per data file by spec; granularity applies to position deletes only.
 			granularity = IcebergDeleteGranularity::FILE;
 		}
@@ -596,6 +463,10 @@ private:
 void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDeleteGlobalState &global_state,
                                     bool stage_snapshot) const {
 	D_ASSERT(!is_equality_delete);
+	if (copy_on_write_merge_rows) {
+		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it
+		return;
+	}
 	auto pending_deletes = global_state.TakePendingDeletes();
 	if (global_state.merge_deletes) {
 		D_ASSERT(stage_snapshot);
@@ -609,11 +480,6 @@ void IcebergDelete::ScheduleDeletes(Pipeline &pipeline, Event &event, IcebergDel
 	}
 	if (pending_deletes.IsEmpty()) {
 		// An empty UPDATE may have no source scan after optimization.
-		return;
-	}
-	if (copy_on_write_merge_rows) {
-		//! A copy-on-write MERGE drops these rows in the rewrite that runs after it, instead of writing delete files
-		copy_on_write_merge_rows->Add(std::move(pending_deletes));
 		return;
 	}
 	if (!multi_file_list) {
@@ -651,7 +517,8 @@ IcebergDeleteFileWrite IcebergDelete::MaterializeDeletes(ClientContext &context,
 	delete_file.partition_info = multi_file_list->GetScanPlanner().GetPartitionForDataFile(filename);
 
 	if (!write_deletion_vector) {
-		delete_file.file_name = DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
+		delete_file.file_name =
+		    IcebergPositionDeleteWriter::DeleteFilePath(FileSystem::GetFileSystem(context), filename, "parquet");
 		result.delete_file = WritePositionalDeleteFile(context, deletes_by_file, std::move(delete_file));
 		return result;
 	}
@@ -683,8 +550,6 @@ partitioned_manifest_entry_map_t IcebergDeleteWriteResult::GenerateManifestEntri
 		manifest_entry.status = IcebergManifestEntryStatusType::ADDED;
 		auto &data_file = manifest_entry.data_file;
 
-		// This will only ever be triggered when duckdb-iceberg
-		// is built with ICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
 		if (!delete_file.equality_ids.empty()) {
 			//! Equality delete: a global delete identified only by the equality field values.
 			//! It has no referenced data file, no filename bounds and no partition info.
@@ -812,16 +677,12 @@ PhysicalOperator &IcebergDelete::PlanDelete(ClientContext &context, PhysicalPlan
 		DUCKDB_LOG_DEBUG(context, "Could not find IcebergDelete source. Iceberg Multi File list is empty");
 	}
 
-#ifdef ICEBERG_ENABLE_EQUALITY_DELETE_WRITES
 	vector<IcebergEqualityDeletePredicate> equality_predicates;
 	// MERGE deletes only the rows selected by its action conditions, not a broader target-scan predicate.
 	bool is_equality_delete = !IcebergTransaction::Get(context, table.catalog).planning_merge_into &&
 	                          TryGetEqualityDeletePredicates(context, table, child_plan, equality_predicates);
 	return planner.Make<IcebergDelete>(table, multi_file_list, child_plan, std::move(row_id_indexes),
 	                                   is_equality_delete, std::move(equality_predicates));
-#else
-	return planner.Make<IcebergDelete>(table, multi_file_list, child_plan, std::move(row_id_indexes));
-#endif
 }
 
 PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -833,12 +694,14 @@ PhysicalOperator &IcebergCatalog::PlanDelete(ClientContext &context, PhysicalPla
 		auto &alter = irc_transaction.GetOrCreateAlter();
 		auto &updated_table = alter.GetOrInitializeTable(table_entry.table_info);
 		auto &table_metadata = updated_table.GetMetadata();
-		//! V1 tables continue below, where a DELETE is refused
-		if (table_metadata.iceberg_version >= 2 && table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE)) {
+		//! V1 tables continue below, where a DELETE is refused. Without a predicate, merge-on-read drops the files too.
+		if (table_metadata.iceberg_version >= 2 && (table_metadata.UsesCopyOnWrite(WRITE_DELETE_MODE) ||
+		                                            (table_metadata.AllowsMergeOnRead(WRITE_DELETE_MODE) &&
+		                                             IcebergCopyOnWrite::RewritesWholeFiles(*op.children[0])))) {
 			table_entry.table_info.VerifyWriteEncryptionSupported();
 			table_entry.PrepareIcebergScanFromEntry(context);
 			auto &updated_table_entry = *updated_table.schema_versions[table_metadata.GetLatestSchema().schema_id];
-			return IcebergCopyOnWriteDeleteFilter::PlanDelete(context, planner, op, updated_table_entry);
+			return IcebergCopyOnWrite::PlanDelete(context, planner, op, updated_table_entry);
 		}
 	}
 	return Catalog::PlanDelete(context, planner, op);

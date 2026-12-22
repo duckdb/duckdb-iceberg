@@ -1,6 +1,7 @@
 #include "planning/pruning/iceberg_predicate.hpp"
 
 #include "common/iceberg_math.hpp"
+#include "core/expression/iceberg_hash.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -75,7 +76,8 @@ static bool NaNMayMatch(const Value &constant, ExpressionType comparison_type, c
 
 template <class TRANSFORM>
 static bool MatchBoundsConstantTemplated(const Value &constant, ExpressionType comparison_type,
-                                         const IcebergPredicateStats &stats, const IcebergTransform &transform) {
+                                         const IcebergPredicateStats &stats, const IcebergTransform &transform,
+                                         bool adjust_legacy_time = false) {
 	if (constant.IsNull()) {
 		switch (comparison_type) {
 		case ExpressionType::COMPARE_DISTINCT_FROM:
@@ -112,6 +114,25 @@ static bool MatchBoundsConstantTemplated(const Value &constant, ExpressionType c
 		return true;
 	}
 
+	// As in Iceberg's fixInclusiveTimeProjection, older writers could assign a negative period to the next
+	// partition. Equality can match either partition, and an upper limit must include the later one.
+	if (adjust_legacy_time) {
+		auto period = IntegerValue::Get(constant_value);
+		if (period < 0) {
+			switch (comparison_type) {
+			case ExpressionType::COMPARE_EQUAL:
+				return TRANSFORM::CompareEqual(constant_value, stats) ||
+				       TRANSFORM::CompareEqual(Value::INTEGER(period + 1), stats);
+			case ExpressionType::COMPARE_LESSTHAN:
+			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+				constant_value = Value::INTEGER(period + 1);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_EQUAL:
 		return TRANSFORM::CompareEqual(constant_value, stats);
@@ -140,13 +161,15 @@ static bool MatchBoundsConstant(const Value &constant, ExpressionType comparison
 	case IcebergTransformType::TRUNCATE:
 		return MatchBoundsConstantTemplated<TruncateTransform>(constant, comparison_type, stats, transform);
 	case IcebergTransformType::YEAR:
-		return MatchBoundsConstantTemplated<YearTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<YearTransform>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::MONTH:
-		return MatchBoundsConstantTemplated<MonthTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<MonthTransform>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::DAY:
-		return MatchBoundsConstantTemplated<DayTransform>(constant, comparison_type, stats, transform);
+		// day(DATE) directly stores the epoch day and has no rounding step.
+		return MatchBoundsConstantTemplated<DayTransform>(constant, comparison_type, stats, transform,
+		                                                  constant.type().id() != LogicalTypeId::DATE);
 	case IcebergTransformType::HOUR:
-		return MatchBoundsConstantTemplated<HourTransform>(constant, comparison_type, stats, transform);
+		return MatchBoundsConstantTemplated<HourTransform>(constant, comparison_type, stats, transform, true);
 	case IcebergTransformType::VOID_TRANSFORM:
 		return true;
 	default:
@@ -334,6 +357,10 @@ bool MatchVariantBounds(ClientContext &context, ExpressionType comparison_type, 
 	if (!ExpressionExecutor::TryEvaluateScalar(context, right, right_constant)) {
 		return true;
 	}
+	if (right_constant.IsNull()) {
+		//! IS [NOT] DISTINCT FROM NULL is a null test, which the bounds of the field cannot answer
+		return true;
+	}
 
 	Value transformed_lower_bound;
 	Value transformed_upper_bound;
@@ -429,6 +456,23 @@ static optional<LogicalType> FindFilteredColumnType(const Expression &expr) {
 	return result;
 }
 
+static IcebergMetricsMatch MatchComparison(const Value &constant, ExpressionType comparison_type,
+                                           const IcebergPredicateStats &stats, const IcebergTransform &transform,
+                                           bool evaluate_strict) {
+	if (!MatchBoundsConstant(constant, comparison_type, stats, transform)) {
+		return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+	}
+	if (comparison_type == ExpressionType::COMPARE_NOTEQUAL) {
+		//! Assumes equal bounds with no NULLs mean every row holds that value
+		return StrictMatchBoundsConstant(constant, ExpressionType::COMPARE_EQUAL, stats, transform)
+		           ? IcebergMetricsMatch::ROWS_CANNOT_MATCH
+		           : IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+	}
+	return evaluate_strict && StrictMatchBoundsConstant(constant, comparison_type, stats, transform)
+	           ? IcebergMetricsMatch::ROWS_MUST_MATCH
+	           : IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+}
+
 static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const unique_ptr<Expression> &expr_p,
                                                  const IcebergPredicateStats &stats, const IcebergTransform &transform,
                                                  bool evaluate_strict) {
@@ -451,25 +495,15 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 		} else if (right_is_const) {
 			if (left_is_ref) {
 				auto &constant = right.Cast<BoundConstantExpression>().GetValue();
-				if (!MatchBoundsConstant(constant, comparison_type, stats, transform)) {
-					return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
-				}
-				return evaluate_strict && StrictMatchBoundsConstant(constant, comparison_type, stats, transform)
-				           ? IcebergMetricsMatch::ROWS_MUST_MATCH
-				           : IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+				return MatchComparison(constant, comparison_type, stats, transform, evaluate_strict);
 			} else if (is_identity && IsVariantReference(left)) {
 				return InclusiveOnly(MatchVariantBounds(context, comparison_type, left, right, stats, transform));
 			}
 		} else if (left_is_const) {
 			if (right_is_ref) {
 				auto &constant = left.Cast<BoundConstantExpression>().GetValue();
-				auto flipped = FlipComparisonExpression(comparison_type);
-				if (!MatchBoundsConstant(constant, flipped, stats, transform)) {
-					return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
-				}
-				return evaluate_strict && StrictMatchBoundsConstant(constant, flipped, stats, transform)
-				           ? IcebergMetricsMatch::ROWS_MUST_MATCH
-				           : IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+				return MatchComparison(constant, FlipComparisonExpression(comparison_type), stats, transform,
+				                       evaluate_strict);
 			} else if (is_identity && IsVariantReference(right)) {
 				return InclusiveOnly(MatchVariantBounds(context, FlipComparisonExpression(comparison_type), right, left,
 				                                        stats, transform));
@@ -481,6 +515,20 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_CONJUNCTION: {
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
+		if (conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+			//! OR can't match when no child can, and must match when one child must
+			auto result = IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+			for (auto &child : conjunction.GetChildren()) {
+				auto child_result = MatchBoundsExpression(context, child, stats, transform, evaluate_strict);
+				if (child_result == IcebergMetricsMatch::ROWS_MUST_MATCH) {
+					return IcebergMetricsMatch::ROWS_MUST_MATCH;
+				}
+				if (child_result == IcebergMetricsMatch::ROWS_MIGHT_MATCH) {
+					result = IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+				}
+			}
+			return result;
+		}
 		if (conjunction.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
 			return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
 		}
@@ -512,7 +560,7 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 				return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
 			}
 			//! As Java's StrictEvalVisitor: IS NULL holds for every row when the column holds only NULLs, IS NOT NULL
-			//! when it holds none. Partition values never report the former, so only null counts can prove it.
+			//! when it holds none. A live partition value or the file's null counts can prove either case.
 			if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL) {
 				if (!MatchBoundsIsNullFilter(stats)) {
 					return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
@@ -547,6 +595,27 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 				}
 			}
 			return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+		}
+		case ExpressionType::OPERATOR_NOT: {
+			if (bound_operator_expr.GetChildren().size() != 1 ||
+			    bound_operator_expr.GetChildren()[0]->GetExpressionType() != ExpressionType::COMPARE_IN) {
+				return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+			}
+			auto &in_children = bound_operator_expr.GetChildren()[0]->Cast<BoundOperatorExpression>().GetChildren();
+			if (in_children.empty() || !IsDirectReference(*in_children[0])) {
+				return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+			}
+			for (idx_t i = 1; i < in_children.size(); i++) {
+				if (in_children[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+					return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
+				}
+				auto &value = in_children[i]->Cast<BoundConstantExpression>().GetValue();
+				if (MatchComparison(value, ExpressionType::COMPARE_NOTEQUAL, stats, transform, false) ==
+				    IcebergMetricsMatch::ROWS_CANNOT_MATCH) {
+					return IcebergMetricsMatch::ROWS_CANNOT_MATCH;
+				}
+			}
+			return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
 		}
 		default:
 			return IcebergMetricsMatch::ROWS_MIGHT_MATCH;
@@ -615,9 +684,63 @@ static IcebergMetricsMatch MatchBoundsExpression(ClientContext &context, const u
 	}
 }
 
+template <class T>
+static void IncludeWrappedPartition(int32_t width, int64_t first_key, int64_t last_key, int64_t &lower,
+                                    int64_t &upper) {
+	D_ASSERT(!IsPowerOfTwo(width));
+	const auto minimum = NumericLimits<T>::Minimum();
+	auto wrapped = IcebergHash::TruncateInteger(minimum, width);
+	if (wrapped < first_key || wrapped > last_key) {
+		return;
+	}
+	lower = MinValue<int64_t>(lower, minimum);
+	if (first_key == last_key) {
+		// This key represents only the partial partition below the first representable multiple of width.
+		upper = minimum - (minimum % width) - 1;
+	}
+}
+
+static IcebergPredicateStats IntegerTruncateSourceBounds(const IcebergPredicateStats &stats, int32_t width) {
+	auto first_key = stats.lower_bound->GetValue<int64_t>();
+	auto last_key = stats.upper_bound->GetValue<int64_t>();
+	IcebergPredicateStats result(stats);
+	if (width > (1 << 30) && first_key <= NumericLimits<int32_t>::Maximum() &&
+	    last_key >= NumericLimits<int32_t>::Minimum()) {
+		// Older int writers could also overflow (value % width) + width for positive inputs at these widths.
+		result.lower_bound.reset();
+		result.upper_bound.reset();
+		return result;
+	}
+	const bool is_bigint = stats.lower_bound->type().id() == LogicalTypeId::BIGINT ||
+	                       stats.upper_bound->type().id() == LogicalTypeId::BIGINT;
+	auto maximum = is_bigint ? NumericLimits<int64_t>::Maximum() : NumericLimits<int32_t>::Maximum();
+	// An ordinary partition with key k contains values in [k, k + width - 1], clipped to the source type.
+	auto lower = first_key;
+	auto upper = MinValue<int64_t>(last_key, maximum - (width - 1)) + (width - 1);
+	// A BIGINT partition tuple can still contain a wrapped INTEGER key after a column type promotion.
+	IncludeWrappedPartition<int32_t>(width, first_key, last_key, lower, upper);
+	if (is_bigint) {
+		IncludeWrappedPartition<int64_t>(width, first_key, last_key, lower, upper);
+	}
+	auto type = is_bigint ? LogicalType::BIGINT : LogicalType::INTEGER;
+	result.lower_bound = Value::Numeric(type, lower);
+	result.upper_bound = Value::Numeric(type, upper);
+	return result;
+}
+
 IcebergMetricsMatch IcebergPredicate::MatchBounds(ClientContext &context, const ExpressionFilter &filter,
                                                   const IcebergPredicateStats &stats, const IcebergTransform &transform,
                                                   bool evaluate_strict) {
+	if (transform.Type() == IcebergTransformType::TRUNCATE && !IsPowerOfTwo(transform.GetTruncateWidth()) &&
+	    !stats.HasMissingOrNullBounds()) {
+		auto type = stats.lower_bound->type().id();
+		if (type == LogicalTypeId::INTEGER || type == LogicalTypeId::BIGINT) {
+			// A range comparison on partition keys can reverse the order at the signed minimum. Compare the
+			// filter with the source values those keys can represent, for both inclusive and strict evaluation.
+			auto bounds = IntegerTruncateSourceBounds(stats, NumericCast<int32_t>(transform.GetTruncateWidth()));
+			return MatchBoundsExpression(context, filter.expr, bounds, IcebergTransform::Identity(), evaluate_strict);
+		}
+	}
 	return MatchBoundsExpression(context, filter.expr, stats, transform, evaluate_strict);
 }
 

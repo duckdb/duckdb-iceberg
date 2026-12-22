@@ -1,0 +1,45 @@
+# name: test/sql/local/native_catalog/nested_namespace_orphan_files.test
+# description: Orphan cleanup preserves explicit namespace levels and rejects ambiguous dotted names
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+CREATE SCHEMA my_datalake.orphan_parent;
+
+statement ok
+CREATE SCHEMA my_datalake.orphan_parent.child;
+
+statement ok
+CREATE TABLE my_datalake.orphan_parent.child.t AS SELECT 1 AS id;
+
+query T
+SELECT error_code FROM iceberg_remove_orphan_files('my_datalake."orphan_parent.child".t', dry_run => true);
+----
+SUCCESS
+
+# A catalog can also contain a single namespace component with a literal dot.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces', '{"namespace":["orphan_parent.child"]}');
+----
+200
+
+query T
+SELECT error_code FROM iceberg_remove_orphan_files('my_datalake.orphan_parent.child.t', dry_run => true);
+----
+SUCCESS
+
+statement error
+FROM iceberg_remove_orphan_files('my_datalake."orphan_parent.child".t');
+----
+ambiguous Iceberg namespace
+
+statement ok
+USE my_datalake.orphan_parent.child;
+
+statement error
+FROM iceberg_remove_orphan_files('t', dry_run => true);
+----
+ambiguous Iceberg namespace

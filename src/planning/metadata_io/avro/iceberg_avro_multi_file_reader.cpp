@@ -1,7 +1,9 @@
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_reader.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -403,6 +405,16 @@ BuildManifestSchema(const IcebergSnapshot &snapshot, const IcebergTableMetadata 
 	return schema;
 }
 
+static vector<MultiFileColumnDefinition> BuildManifestFilePathSchema() {
+	MultiFileColumnDefinition status("status", LogicalType::INTEGER);
+	status.identifier = Value::INTEGER(STATUS);
+	MultiFileColumnDefinition data_file("data_file", LogicalType::STRUCT({{"file_path", LogicalType::VARCHAR}}));
+	data_file.identifier = Value::INTEGER(DATA_FILE);
+	data_file.children.emplace_back("file_path", LogicalType::VARCHAR);
+	data_file.children.back().identifier = Value::INTEGER(FILE_PATH);
+	return {std::move(status), std::move(data_file)};
+}
+
 } // namespace manifest_file
 
 bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files,
@@ -414,7 +426,6 @@ bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &
 	auto &scan_info = *iceberg_avro_list.info;
 	auto &type = scan_info.type;
 	auto &metadata = scan_info.metadata;
-	auto &snapshot = *scan_info.snapshot_info.snapshot;
 
 	// Build the expected schema with field IDs
 	vector<MultiFileColumnDefinition> schema;
@@ -422,8 +433,12 @@ bool IcebergAvroMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &
 		schema = manifest_list::BuildManifestListSchema(metadata);
 	} else {
 		auto &manifest_file_scan = scan_info.Cast<IcebergManifestFileScanInfo>();
-		auto &partition_field_id_to_type = manifest_file_scan.partition_field_id_to_type;
-		schema = manifest_file::BuildManifestSchema(snapshot, metadata, partition_field_id_to_type);
+		if (manifest_file_scan.project_file_paths) {
+			schema = manifest_file::BuildManifestFilePathSchema();
+		} else {
+			schema = manifest_file::BuildManifestSchema(*scan_info.snapshot_info.snapshot, metadata,
+			                                            manifest_file_scan.partition_field_id_to_type);
+		}
 	}
 
 	// Populate return_types and names from schema
@@ -501,24 +516,25 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 			auto file_idx = manifest_scan_info.GetManifestIndex(reader_data.reader->file_list_idx.GetIndex());
 			lock_guard<mutex> manifest_guard(manifest_scan_info.GetManifestLock(file_idx));
 			auto &manifest_list_entry = manifest_scan_info.manifest_files[file_idx];
+			auto &descriptor = manifest_list_entry.GetFile();
 			if (!manifest_list_entry.manifest_metadata) {
-				auto manifest_path = manifest_list_entry.GetFile().manifest_path.empty()
-				                         ? reader_data.reader->GetFileName()
-				                         : manifest_list_entry.GetFile().manifest_path;
+				auto manifest_path =
+				    descriptor.manifest_path.empty() ? reader_data.reader->GetFileName() : descriptor.manifest_path;
 				manifest_scan_info.SetManifestMetadata(file_idx, IcebergManifestMetadata::FromAvroMetadata(
 				                                                     reader_data.reader->GetMetadata(), manifest_path,
-				                                                     avro_scan_info.metadata,
-				                                                     manifest_list_entry.GetFile().partition_spec_id));
+				                                                     avro_scan_info.metadata, descriptor));
 			}
-			manifest_list_entry.manifest_header = reader_data.reader->GetMetadata();
 			auto &header = *manifest_list_entry.manifest_metadata;
-			auto &descriptor = manifest_list_entry.GetFile();
 			if (header.content != descriptor.content ||
 			    (header.format_version >= 2 && header.partition_spec_id != descriptor.partition_spec_id)) {
 				throw InvalidConfigurationException(
 				    "Manifest file '%s' header does not match its manifest-list descriptor", descriptor.manifest_path);
 			}
 			manifest_scan_info.manifest_parses++;
+			if (manifest_scan_info.project_file_paths) {
+				return result;
+			}
+			manifest_list_entry.manifest_header = reader_data.reader->GetMetadata();
 		}
 		for (auto &partition_spec : avro_scan_info.metadata.partition_specs) {
 			for (auto &spec_field : partition_spec.second.fields) {
@@ -567,6 +583,44 @@ void IcebergAvroMultiFileReader::FinalizeChunk(ClientContext &context, const Mul
 		throw InternalException("AvroScanInfoType not implemented");
 	}
 	return;
+}
+
+static bool IsEncryptedFile(ClientContext &context, const IcebergAvroScanInfo &scan_info, const string &path) {
+	static constexpr const char ENCRYPTED_MAGIC[] = "AGS1";
+	static constexpr idx_t MAGIC_SIZE = sizeof(ENCRYPTED_MAGIC) - 1;
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto file = OpenFileInfo(path);
+	scan_info.file_secret.Apply(file);
+	auto handle = fs.OpenFile(file, FileFlags::FILE_FLAGS_READ);
+	if (handle->GetFileSize() < MAGIC_SIZE) {
+		return false;
+	}
+	char magic[MAGIC_SIZE];
+	handle->Read(magic, MAGIC_SIZE, 0);
+	return memcmp(magic, ENCRYPTED_MAGIC, MAGIC_SIZE) == 0;
+}
+
+shared_ptr<BaseFileReader> IcebergAvroMultiFileReader::CreateReader(ClientContext &context,
+                                                                    GlobalTableFunctionState &gstate,
+                                                                    const OpenFileInfo &file, idx_t file_idx,
+                                                                    const MultiFileBindData &bind_data) {
+	try {
+		return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		//! Check for encryption only after the Avro reader rejects the file
+		if (error.Type() != ExceptionType::INVALID_INPUT || !function_info) {
+			throw;
+		}
+		auto &scan_info = function_info->Cast<IcebergAvroScanInfo>();
+		if (!IsEncryptedFile(context, scan_info, file.path)) {
+			throw;
+		}
+		if (scan_info.type == AvroScanInfoType::MANIFEST_LIST) {
+			throw InvalidConfigurationException("Cannot decrypt manifest list: %s", file.path);
+		}
+		throw InvalidConfigurationException("Cannot decrypt manifest: %s", file.path);
+	}
 }
 
 shared_ptr<MultiFileList> IcebergAvroMultiFileReader::CreateFileList(ClientContext &context,

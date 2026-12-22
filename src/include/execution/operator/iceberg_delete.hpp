@@ -16,6 +16,7 @@
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "execution/operator/iceberg_pending_deletes.hpp"
+#include "execution/operator/copy_on_write/iceberg_copy_on_write_merge_rows.hpp"
 
 namespace duckdb {
 
@@ -51,10 +52,9 @@ class IcebergDeleteLocalState : public LocalSinkState {
 public:
 	string current_file_name;
 	vector<idx_t> file_row_numbers;
+	//! In a copy-on-write MERGE: this thread's share of the rows its action takes
+	unique_ptr<IcebergCopyOnWriteMergeRowsLocalState> merge_rows;
 };
-
-//! How many position-delete files one v2 write produces, from `write.delete.granularity`.
-enum class IcebergDeleteGranularity : uint8_t { FILE, PARTITION };
 
 //! The data files whose deletes go into one delete file, with the positions deleted from each, ordered by
 //! path. One data file under file granularity; the data files of one partition under partition granularity.
@@ -155,28 +155,13 @@ public:
 
 class IcebergDelete : public PhysicalOperator {
 public:
-#ifdef ICEBERG_ENABLE_EQUALITY_DELETE_WRITES
 	IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
 	              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
 	              vector<idx_t> row_id_indexes, bool is_equality_delete,
-	              vector<IcebergEqualityDeletePredicate> equality_predicates)
-	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1),
-	      is_equality_delete(is_equality_delete), table(table), multi_file_list(multi_file_list),
-	      row_id_indexes(std::move(row_id_indexes)), equality_predicates(std::move(equality_predicates)) {
-		children.push_back(child);
-	}
-	//! Whether this delete is written as an Iceberg equality-delete file. Hard-wired to a
-	//! `static constexpr false` when the equality-delete write feature is compiled out, so the
-	//! dead branches that reference it can never trigger at runtime in shipped builds.
+	              vector<IcebergEqualityDeletePredicate> equality_predicates);
+
+	//! Whether this delete is written as an Iceberg equality-delete file.
 	bool is_equality_delete;
-#else
-	static constexpr bool is_equality_delete = false;
-#endif
-
-	IcebergDelete(PhysicalPlan &physical_plan, IcebergTableSchemaVersion &table,
-	              optional_ptr<IcebergMultiFileList> multi_file_list, PhysicalOperator &child,
-	              vector<idx_t> row_id_indexes);
-
 	//! The table to delete from
 	IcebergTableSchemaVersion &table;
 	//! MultiFile list of the Iceberg Scan of the table we are deleting from.
@@ -188,8 +173,8 @@ public:
 
 	//! Contribute this action's files to the active MERGE's snapshot.
 	bool merge_action = false;
-	//! In a copy-on-write MERGE: hand the matched rows to the rewrite that runs after the MERGE, instead of writing
-	//! delete files
+	//! In a copy-on-write MERGE: collect the rows' (filename, file_row_number) here instead of writing delete files;
+	//! the rewrite that runs after the MERGE drops them
 	shared_ptr<IcebergCopyOnWriteMergeRows> copy_on_write_merge_rows;
 	//! Immutable participant information assigned by MERGE planning.
 	optional_idx merge_delete_action_index;

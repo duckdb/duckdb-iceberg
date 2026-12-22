@@ -1,0 +1,36 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test
+# description: Retiring a v1 partition field twice keeps both historical positions for its source
+# group: [create]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+DROP TABLE IF EXISTS v1_repeated_void;
+
+statement ok
+CREATE TABLE v1_repeated_void (id INT, val VARCHAR) PARTITIONED BY (id, val) WITH ('format-version' = 1);
+
+statement ok
+CREATE OR REPLACE TABLE v1_repeated_void (id INT, val VARCHAR) PARTITIONED BY (val);
+
+statement ok
+CREATE OR REPLACE TABLE v1_repeated_void (id INT, val VARCHAR) PARTITIONED BY (val, id);
+
+statement ok
+CREATE OR REPLACE TABLE v1_repeated_void (id INT, val VARCHAR);
+
+query ITTI
+SELECT field_id, name, transform, source_id FROM iceberg_partition_specs(my_datalake.default.v1_repeated_void)
+WHERE is_default ORDER BY field_id;
+----
+1000	id_1000	void	1
+1001	val_1001	void	2
+1002	id_1002	void	1
+
+statement ok
+DROP TABLE v1_repeated_void;

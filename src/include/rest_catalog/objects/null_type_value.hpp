@@ -30,7 +30,7 @@ public:
 	JSONMutableValue ToJSON(JSONWriter &writer) const;
 
 public:
-	void *value;
+	void *value = nullptr;
 };
 
 } // namespace rest_api_objects

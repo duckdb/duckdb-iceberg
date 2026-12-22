@@ -1,0 +1,155 @@
+# name: test/sql/local/native_catalog/rewrite_position_delete_files_inputs.test
+# description: Rewriting external position deletes preserves deleted row values and checks each input's record count
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+foreach kind row_data bad_counts duplicates all_dangling
+
+statement ok
+CREATE TABLE my_datalake.default.pd_{kind} (id INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.pd_{kind} SELECT i FROM range(4098) t(i);
+
+statement ok
+SET VARIABLE data_path = (SELECT IF('{kind}' = 'all_dangling', '{TEST_DIR}/removed.parquet', file_path)
+                          FROM iceberg_files(my_datalake.default.pd_{kind}));
+
+# Multiple chunks and an overlapping position in a second file.
+statement ok
+COPY (SELECT getvariable('data_path') AS file_path, least(i, 4095) AS pos
+      FROM range(IF('{kind}' = 'duplicates', 4097, 4096)) t(i) ORDER BY pos)
+TO '{TEST_DIR}/pd_{kind}_0.parquet' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+statement ok
+COPY (SELECT getvariable('data_path') AS file_path, i AS pos FROM (VALUES (4095::BIGINT), (4096)) t(i))
+TO '{TEST_DIR}/pd_{kind}_1.parquet' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+statement ok
+COPY (SELECT getvariable('data_path') AS file_path, 4096::BIGINT AS pos, {id: 4096} AS "row")
+TO '{TEST_DIR}/pd_{kind}_row.parquet' (FORMAT PARQUET,
+    FIELD_IDS {file_path: 2147483546, pos: 2147483545, 'row': {__duckdb_field_id: 2147483544, id: 1}});
+
+# A writer can publish a deleted row along with its position. For bad_counts the two file counts
+# are off by one in opposite directions, so their sum agrees with the number of physical records.
+statement ok
+COPY (
+    SELECT 1 AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+           {content: 1, file_path: file_name, file_format: 'PARQUET', partition: {},
+            record_count: num_rows + CASE WHEN '{kind}' <> 'bad_counts' THEN 0
+                                          WHEN suffix(file_name, '_0.parquet') THEN 1 ELSE -1 END,
+            file_size_in_bytes: file_size_bytes::BIGINT} AS data_file
+    FROM parquet_file_metadata('{TEST_DIR}/pd_{kind}_*.parquet')
+    WHERE suffix(file_name, '_0.parquet')
+       OR suffix(file_name, IF('{kind}' = 'row_data', '_row.parquet', '_1.parquet'))
+) TO '{TEST_DIR}/pd_{kind}_deletes.avro' (FORMAT AVRO,
+    METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+    FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+               data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+                           partition: 102, record_count: 103, file_size_in_bytes: 104}});
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE data_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.pd_{kind}));
+
+statement ok
+COPY (
+    SELECT manifest_path, manifest_length, partition_spec_id, content, sequence_number, min_sequence_number,
+           added_snapshot_id, added_files_count, existing_files_count, deleted_files_count,
+           added_rows_count, existing_rows_count, deleted_rows_count FROM read_avro(getvariable('data_list'))
+    UNION ALL
+    SELECT filename, size::BIGINT, 0, 1, 2, 2, 2, 2, 0, 0,
+           CASE '{kind}' WHEN 'row_data' THEN 4097 WHEN 'duplicates' THEN 4099 ELSE 4098 END, 0, 0
+    FROM read_blob('{TEST_DIR}/pd_{kind}_deletes.avro')
+) TO '{TEST_DIR}/pd_{kind}_list.avro' (FORMAT AVRO,
+    FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517,
+               sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+               added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+               added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514});
+
+statement ok
+COMMIT;
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/pd_{kind}',
+    json_object('requirements', [], 'updates', [
+        json_object('action', 'add-snapshot', 'snapshot', json_object(
+            'snapshot-id', 2, 'sequence-number', 2, 'schema-id', 0, 'timestamp-ms', epoch_ms(current_timestamp),
+            'manifest-list', '{TEST_DIR}/pd_{kind}_list.avro', 'summary', json_object('operation', 'delete'))),
+        json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 2)]));
+----
+200
+
+query II
+SELECT count(*) = IF('{kind}' = 'all_dangling', 4098, 1), max(id) FROM my_datalake.default.pd_{kind};
+----
+true	4097
+
+endloop
+
+# A replace snapshot may remove every delete file without writing an output.
+query IIII
+SELECT rewritten_delete_files_count, added_delete_files_count, rewritten_bytes_count > 0, added_bytes_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.pd_all_dangling', rewrite_all => true);
+----
+2	0	true	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE content = 1) FROM iceberg_files(my_datalake.default.pd_all_dangling);
+----
+1	0
+
+query I
+SELECT count(*) FROM my_datalake.default.pd_all_dangling;
+----
+4098
+
+# Each oversized input is its own group. Only the file containing the repeated position benefits.
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.pd_duplicates',
+     target_file_size_bytes => 100, max_file_group_size_bytes => 1);
+----
+1	1
+
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.pd_duplicates', rewrite_all => true);
+----
+2	1
+
+query I
+SELECT record_count FROM iceberg_files(my_datalake.default.pd_duplicates) WHERE content = 1;
+----
+4097
+
+query I
+SELECT id FROM my_datalake.default.pd_duplicates;
+----
+4097
+
+statement error
+CALL iceberg_rewrite_position_delete_files('my_datalake.default.pd_row_data', rewrite_all => true);
+----
+contains deleted row values
+
+statement error
+CALL iceberg_rewrite_position_delete_files('my_datalake.default.pd_bad_counts', rewrite_all => true);
+----
+manifest record count
+
+foreach kind row_data bad_counts
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.pd_{kind});
+----
+2
+
+endloop

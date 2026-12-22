@@ -11,12 +11,6 @@ jobs:
   test-sigv4-mock:
     name: Test against SigV4 mock catalog
     runs-on: ubuntu-latest
-    env:
-      ASAN_SYMBOLIZER_PATH: "/usr/bin/llvm-symbolizer"
-      ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=0:external_symbolizer_path=/usr/bin/llvm-symbolizer"
-      LSAN_OPTIONS: "suppressions=${{ github.workspace }}/.combined-sanitizer-leak-suppressions.txt"
-      UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -24,29 +18,10 @@ jobs:
           fetch-depth: 0
           submodules: 'true'
 
-      - name: Download DuckDB-Iceberg artifact
-        uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-catalog-tests
         with:
-          name: ${{ inputs.artifact-name }}
-          path: build
-
-      - name: Extract relassert build artifact
-        run: |
-          rm -rf build/relassert
-          tar -xzf build/relassert-artifact.tar.gz -C build
-          ls -lh build/relassert/test/unittest
-
-      - name: Prepare leak suppressions
-        run: |
-          cp duckdb/.sanitizer-leak-suppressions.txt .combined-sanitizer-leak-suppressions.txt
-          printf '\n' >> .combined-sanitizer-leak-suppressions.txt
-          cat .sanitizer-leak-suppressions.txt >> .combined-sanitizer-leak-suppressions.txt
-
-      # needs llvm for the external symbolizer path
-      - name: Install dependencies
-        run: |
-          sudo apt update -y -qq
-          sudo apt install -y -qq python3-venv tar pkg-config llvm
+          artifact-name: ${{ inputs.artifact-name }}
+          extra-packages: python3-venv tar pkg-config
 
       - name: Run sigv4_mock tests
         env:
@@ -75,5 +50,5 @@ jobs:
             echo "sigv4 mock server failed to start on port 19130"
             exit 1
           fi
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_custom_setup/sigv4_mock/*" "exclude:*.test_slow" --list-test-names-only || true
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_custom_setup/sigv4_mock/*" "exclude:*.test_slow"
+          "$UNITTEST_BINARY" --order lex "$PWD/test/sql/local/catalog_custom_setup/sigv4_mock/*" "exclude:*.test_slow" --list-test-names-only || true
+          "$UNITTEST_BINARY" --order lex "$PWD/test/sql/local/catalog_custom_setup/sigv4_mock/*" "exclude:*.test_slow"

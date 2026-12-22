@@ -108,8 +108,7 @@ static void IcebergScanSerialize(Serializer &serializer, const optional_ptr<Func
 		    "IcebergScan serialization is only supported within the statement that bound the scan");
 	}
 	auto &table_info = table->table_info;
-	auto qualified_name =
-	    QualifiedName(table_info.catalog.GetName(), table_info.schema.name, Identifier(table_info.name));
+	auto qualified_name = table_info.schema.GetQualifiedName(Identifier(table_info.name));
 	serializer.WriteProperty(100, "qualified_name", qualified_name);
 	serializer.WriteProperty(101, "schema_id", scan_info.snapshot_info.schema_id);
 	const bool has_snapshot = scan_info.snapshot_info.snapshot != nullptr;
@@ -137,6 +136,8 @@ static void IcebergScanSerialize(Serializer &serializer, const optional_ptr<Func
 	serializer.WriteProperty(108, "transaction_id", scan_info.serialization_transaction_id);
 	serializer.WriteProperty(109, "query_id", scan_info.serialization_query_id);
 	serializer.WriteProperty(110, "late_materialization", function.late_materialization);
+	serializer.WritePropertyWithDefault<bool>(111, "merge_on_read_target",
+	                                          file_list.GetScanPlanner().IsMergeOnReadTarget());
 }
 
 //! Plan-copying optimizers such as CTE inlining and partitioned execution only fall back to the original, uncopied
@@ -176,6 +177,7 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	auto transaction_id = deserializer.ReadPropertyWithExplicitDefault<hugeint_t>(108, "transaction_id", hugeint_t(0));
 	auto query_id = deserializer.ReadPropertyWithDefault<optional_idx>(109, "query_id");
 	auto late_materialization = deserializer.ReadPropertyWithDefault<bool>(110, "late_materialization");
+	auto merge_on_read_target = deserializer.ReadPropertyWithDefault<bool>(111, "merge_on_read_target");
 
 	// Snapshot/schema IDs do not identify transaction-local writes, credentials, or attachment options.
 	// Reject delayed and cross-connection replay before resolving any table state.
@@ -231,10 +233,13 @@ static unique_ptr<FunctionData> IcebergScanDeserialize(Deserializer &deserialize
 	    (snapshot_id && scan_info.snapshot_info.snapshot->snapshot_id != *snapshot_id)) {
 		ThrowCannotCopyScan(qualified_name, "the rebound scan does not match the bound snapshot and schema");
 	}
+	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
+	auto &file_list = multi_file_data.file_list->Cast<IcebergMultiFileList>();
+	if (merge_on_read_target) {
+		file_list.GetScanPlanner().SetMergeOnReadTarget();
+	}
 	if (planner_filters.HasFilters()) {
 		// Same replacement MultiFileComplexFilterPushdown performs when pushdown prunes the file list
-		auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
-		auto &file_list = multi_file_data.file_list->Cast<IcebergMultiFileList>();
 		multi_file_data.file_list = file_list.WithPlannerFilters(std::move(planner_filters));
 		MultiFileReader::PruneReaders(multi_file_data, *multi_file_data.file_list);
 	}

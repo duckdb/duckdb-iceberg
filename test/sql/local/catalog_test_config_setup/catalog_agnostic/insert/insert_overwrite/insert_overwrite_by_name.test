@@ -1,0 +1,55 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/insert_overwrite/insert_overwrite_by_name.test
+# description: BY NAME binds the original query columns when a PARTITION clause supplies static values
+# group: [insert_overwrite]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.overwrite_by_name;
+
+statement ok
+CREATE TABLE my_datalake.default.overwrite_by_name (v INTEGER, p INTEGER NOT NULL, v_1 INTEGER) PARTITIONED BY (p);
+
+statement ok
+INSERT INTO my_datalake.default.overwrite_by_name VALUES (10, 1, 11), (20, 2, 21);
+
+# Duplicate output names must fail even when the target has a column called v_1.
+statement error
+INSERT OVERWRITE my_datalake.default.overwrite_by_name PARTITION (p = 1) BY NAME
+SELECT 30 AS v, 31 AS V;
+----
+Duplicate column name
+
+query III
+SELECT * FROM my_datalake.default.overwrite_by_name ORDER BY p;
+----
+10	1	11
+20	2	21
+
+# Bind the CTE, set operation and parameters normally. A genuinely named v_1 can be supplied on its own.
+statement ok
+PREPARE overwrite_by_name AS
+WITH vals AS (SELECT $2::INTEGER AS v_1)
+INSERT OVERWRITE my_datalake.default.overwrite_by_name PARTITION (p = $1) BY NAME
+SELECT * FROM vals UNION ALL SELECT v_1 + 1 FROM vals;
+
+statement ok
+EXECUTE overwrite_by_name(1, 40);
+
+query III
+SELECT * FROM my_datalake.default.overwrite_by_name ORDER BY p, v_1;
+----
+NULL	1	40
+NULL	1	41
+20	2	21
+
+statement ok
+DEALLOCATE overwrite_by_name;
+
+statement ok
+DROP TABLE my_datalake.default.overwrite_by_name;

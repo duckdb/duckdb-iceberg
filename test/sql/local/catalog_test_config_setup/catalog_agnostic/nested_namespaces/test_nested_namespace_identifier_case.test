@@ -1,0 +1,99 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/test_nested_namespace_identifier_case.test
+# description: Nested table requests obey the attachment's identifier case policy
+# group: [nested_namespaces]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/nested_namespace_catalog.test_setup
+
+statement ok
+ATTACH '' AS folded (TYPE ICEBERG, URI getvariable('mock_catalog_uri'), AUTHORIZATION_TYPE 'none',
+	ACCESS_DELEGATION_MODE 'none', STAGE_CREATE_TABLES true, IDENTIFIER_CASE 'lowercase');
+
+statement ok
+CREATE SCHEMA folded.Parent;
+
+statement ok
+CREATE SCHEMA folded.Parent.Child;
+
+statement ok
+CREATE TABLE folded.Parent.Child.Events AS SELECT 1 AS id;
+
+statement ok
+INSERT INTO folded.Parent.Child.Events VALUES (2);
+
+statement ok
+CALL enable_logging('HTTP');
+
+query I
+SELECT sum(id) FROM folded.PARENT.CHILD.EVENTS;
+----
+3
+
+# The prefetch and binder should share a single table load for the folded identifier.
+query T
+SELECT regexp_extract(request.url, '/namespaces/(.*)', 1) FROM duckdb_logs_parsed('HTTP')
+WHERE request.url LIKE '%/tables/%';
+----
+parent%1Fchild/tables/events
+
+statement ok
+CREATE SCHEMA folded.Parent.Child.Leaf;
+
+statement ok
+CREATE TABLE folded.Parent.Child.Leaf.Events AS SELECT 7 AS id;
+
+statement ok
+USE folded.default;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Without a catalog qualifier the first component is another namespace level.
+query I
+SELECT id FROM PARENT.CHILD.LEAF.EVENTS;
+----
+7
+
+query T
+SELECT regexp_extract(request.url, '/namespaces/(.*)', 1) FROM duckdb_logs_parsed('HTTP')
+WHERE request.url LIKE '%/tables/%';
+----
+parent%1Fchild%1Fleaf/tables/events
+
+statement ok
+CALL disable_logging();
+
+statement ok
+USE memory.main;
+
+statement ok
+FROM iceberg_expire_snapshots('folded.PARENT.CHILD.EVENTS', retain_last => 1, older_than => timestamp '2999-01-01');
+
+query I
+SELECT count(*) FROM iceberg_snapshots('folded.parent.child.events');
+----
+1
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count
+FROM iceberg_rewrite_data_files('folded."PARENT.CHILD".EVENTS', min_input_files => 2);
+----
+2	1
+
+statement ok
+DROP TABLE folded.Parent.Child.Leaf.Events;
+
+statement ok
+DROP SCHEMA folded.Parent.Child.Leaf;
+
+statement ok
+DROP TABLE folded.Parent.Child.Events;
+
+statement ok
+DROP SCHEMA folded.Parent.Child;
+
+statement ok
+DROP SCHEMA folded.Parent;

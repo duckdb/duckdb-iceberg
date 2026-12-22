@@ -1,0 +1,103 @@
+# name: test/sql/local/native_catalog/entry_id.test
+# description: Dotted entry names and nested namespaces have independent transaction and cache entries
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Advertise view creation for the transaction-local view case below. ROLLBACK discards the staged view.
+statement ok
+SET VARIABLE catalog_config = (SELECT body::JSON FROM iceberg_test_catalog_request('GET', '/v1/config', NULL));
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'GET', 'path', '/v1/config', 'status', 200, 'body',
+		json_merge_patch(getvariable('catalog_config'), json_object('endpoints', list_append(
+			(getvariable('catalog_config')->'endpoints')::VARCHAR[], 'POST /v1/{prefix}/namespaces/{namespace}/views'))))::VARCHAR);
+----
+204
+
+statement ok
+ATTACH OR REPLACE '' AS my_datalake (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', STAGE_CREATE_TABLES true,
+	NAMESPACE_SEPARATOR '.', DISABLE_MULTI_TABLE_COMMIT true);
+
+# The native mock treats the dot in the REST path as a literal. Register the namespace reached
+# by /namespaces/default.eu so the nested SQL name can address a real second table.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces', '{"namespace":["default.eu"]}');
+----
+200
+
+statement ok
+CREATE TABLE my_datalake.default."eu.orders" AS SELECT 11 AS n;
+
+statement ok
+CREATE TABLE my_datalake.default.eu.orders AS SELECT 22 AS n;
+
+statement ok
+BEGIN;
+
+query I
+SELECT n FROM my_datalake.default."eu.orders";
+----
+11
+
+query I
+SELECT n FROM my_datalake.default.eu.orders;
+----
+22
+
+statement ok
+COMMIT;
+
+# Prefetch must also retain both loads when they are scheduled by the same query.
+query II
+SELECT a.n, b.n FROM my_datalake.default."eu.orders" a, my_datalake.default.eu.orders b;
+----
+11	22
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE VIEW my_datalake.default."eu.summary" AS SELECT 33 AS n;
+
+query I
+SELECT n FROM my_datalake.default."eu.summary";
+----
+33
+
+statement error
+SELECT n FROM my_datalake.default.eu.summary;
+----
+does not exist
+
+statement ok
+ROLLBACK;
+
+# Expiration uses the schema already resolved by the transaction, even without permission to list namespaces.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	'{"method":"GET","path":"/v1/namespaces","status":403,"body":{"error":{"code":403,"message":"listing denied","type":"ForbiddenException"}}}');
+----
+204
+
+statement ok
+BEGIN;
+
+query I
+SELECT n FROM my_datalake.default."eu.orders";
+----
+11
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default."eu.orders"');
+----
+already accessed in this transaction
+
+statement ok
+ROLLBACK;

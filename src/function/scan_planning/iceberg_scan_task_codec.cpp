@@ -1,5 +1,6 @@
 #include "function/scan_planning/iceberg_scan_task_codec.hpp"
 #include "core/metadata/partition/iceberg_partition_constants.hpp"
+#include "core/expression/iceberg_value.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include <charconv>
@@ -74,6 +75,21 @@ vector<uint64_t> IcebergScanTaskCodec::PartitionValueIds(const LogicalType &part
 		ids.push_back(UBigIntValue::Get(Value(field.first).DefaultCastAs(LogicalType::UBIGINT)));
 	}
 	return ids;
+}
+
+unordered_map<int32_t, unordered_set<uint64_t>>
+IcebergScanTaskCodec::PartitionFieldsWithoutSource(ClientContext &context, const IcebergTableMetadata &metadata,
+                                                   const IcebergTableSchema &schema) {
+	unordered_map<int32_t, unordered_set<uint64_t>> result;
+	for (auto &spec : metadata.partition_specs) {
+		for (auto &field : spec.second.fields) {
+			auto source_id = NumericCast<int32_t>(field.source_id);
+			if (!IcebergPartitionConstants::GetType(context, source_id, schema, metadata.GetSchemas())) {
+				result[spec.first].insert(field.partition_field_id);
+			}
+		}
+	}
+	return result;
 }
 
 child_list_t<LogicalType> IcebergScanTaskCodec::Columns(const LogicalType &partition_type,
@@ -263,26 +279,6 @@ Value IcebergScanTaskCodec::ReadValue(const Value &input, const InputLayout &bin
 	return value;
 }
 
-//! A plan pinned to a snapshot can carry values from before a schema promotion. Require a lossless conversion
-//! to the execution type. Callers can omit an unusable pruning value, but must reject an unusable fallback.
-static optional<Value> ExactPartitionValue(ClientContext &context, const Value &value, const LogicalType &type) {
-	if (value.type() == type) {
-		return value;
-	}
-	if (value.IsNull()) {
-		return Value(type);
-	}
-	auto cast = value.TryCastAs(context, type, nullptr, true);
-	if (!cast) {
-		return nullopt;
-	}
-	auto back = cast->TryCastAs(context, value.type(), nullptr, true);
-	if (!back || !Value::NotDistinctFrom(*back, value)) {
-		return nullopt;
-	}
-	return cast;
-}
-
 //! The fallback constant of an identity field can have the same older type as its partition value.
 //! Only accept a different type for a constant when the pinned snapshot actually used it for this source.
 static optional<Value> ReadPartitionConstant(ClientContext &context, const Value &value, int32_t source_id,
@@ -307,7 +303,7 @@ static optional<Value> ReadPartitionConstant(ClientContext &context, const Value
 	if (!LogicalType::TryGetMaxLogicalTypeUnchecked(context, value.type(), *type, widest) || widest != *type) {
 		return nullopt;
 	}
-	return ExactPartitionValue(context, value, *type);
+	return IcebergValue::TryCastExact(context, value, *type);
 }
 
 IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const Value &input, const InputLayout &bind,
@@ -373,8 +369,8 @@ IcebergFileScanTask IcebergScanTaskCodec::ReadTask(ClientContext &context, const
 			if (!source_type) {
 				continue;
 			}
-			auto value = ExactPartitionValue(context, value_children[index->second],
-			                                 field.transform.GetBoundsType(*source_type));
+			auto value = IcebergValue::TryCastExact(context, value_children[index->second],
+			                                        field.transform.GetBoundsType(*source_type));
 			if (value) {
 				result.partition_values.push_back(IcebergPartitionInfo {field.partition_field_id, std::move(*value)});
 			}
@@ -449,7 +445,9 @@ Value IcebergScanTaskCodec::WriteDeleteFile(const IcebergDeleteFile &file) {
 }
 
 void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileScanTask &task,
-                                     const vector<uint64_t> &partition_value_ids, DataChunk &output, idx_t row) {
+                                     const vector<uint64_t> &partition_value_ids,
+                                     const unordered_map<int32_t, unordered_set<uint64_t>> &fields_without_source,
+                                     DataChunk &output, idx_t row) {
 	output.data[FILE_PATH].SetValue(row, Value(task.file_path));
 	output.data[FILE_FORMAT].SetValue(row, Value(task.file_format));
 	output.data[FILE_SIZE].SetValue(row, Value::BIGINT(task.file_size_in_bytes));
@@ -467,16 +465,21 @@ void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileSc
 		constants.push_back(value == task.partition_constants.end() ? Value(field.second) : value->second);
 	}
 	output.data[PARTITION_CONSTANTS].SetValue(row, Value::STRUCT(partition_type, std::move(constants)));
-	//! A field of another spec is NULL. A committed file's values already have these types, except across a type
-	//! promotion; a file written in the planning transaction has textual values, cast as its manifest will be.
+	//! A field of another spec is NULL. Values from older schemas can need promotion to the plan's types.
 	//! Each field is written into its child vector, without building a STRUCT value per row.
 	auto &value_fields = StructType::GetChildTypes(output.data[PARTITION_VALUES].GetType());
 	auto &value_children = StructVector::GetEntries(output.data[PARTITION_VALUES]);
 	D_ASSERT(partition_value_ids.size() == value_fields.size());
+	auto without_source = fields_without_source.find(task.partition_spec_id);
 	for (idx_t field_idx = 0; field_idx < value_fields.size(); field_idx++) {
 		auto &field = value_fields[field_idx];
 		auto id = partition_value_ids[field_idx];
 		Value value(field.second);
+		if (without_source != fields_without_source.end() && without_source->second.count(id)) {
+			//! The ID has a type here because another spec reuses it. The file's own value is not of that field.
+			value_children[field_idx].SetValue(row, value);
+			continue;
+		}
 		for (auto &info : task.partition_values) {
 			if (info.field_id != id || info.value.IsNull()) {
 				continue;

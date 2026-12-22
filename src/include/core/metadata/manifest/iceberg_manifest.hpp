@@ -71,6 +71,11 @@ struct IcebergPartitionInfo {
 struct IcebergPartition {
 	int32_t partition_spec_id = 0;
 	vector<IcebergPartitionInfo> fields;
+
+public:
+	//! Equal for two value lists exactly when they hold the same values by partition field id, in any order. A NULL
+	//! value is kept apart from an empty string.
+	static string ValuesKey(const vector<IcebergPartitionInfo> &fields);
 };
 
 struct IcebergDataFile {
@@ -88,7 +93,12 @@ public:
 	// Resolve source types in target_schema, falling back to historical schemas for dropped columns.
 	const vector<IcebergExtendedPartitionInfo> GetExtendedPartitionInfo(ClientContext &context,
 	                                                                    const IcebergTableMetadata &metadata,
-	                                                                    const IcebergTableSchema &target_schema) const;
+	                                                                    const IcebergTableSchema &target_schema,
+	                                                                    const IcebergPartitionSpec &spec) const;
+	//! Whether a manifest of `spec` can be written: GetExtendedPartitionInfo needs a type for every field, and a
+	//! field that is not void has one only while its source column is in one of the table's schemas.
+	static bool CanWritePartitionSpec(ClientContext &context, const IcebergTableMetadata &metadata,
+	                                  const IcebergPartitionSpec &spec);
 
 public:
 	void SetFirstRowId(optional<int64_t> first_row_id);

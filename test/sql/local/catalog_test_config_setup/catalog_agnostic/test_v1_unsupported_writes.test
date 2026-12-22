@@ -98,6 +98,43 @@ SELECT * FROM v1_ctas_tbl;
 ----
 <REGEX>:.*does not exist.*
 
+# Definition-only replacements can retain v1 while changing its partitioning.
+statement ok
+CREATE OR REPLACE TABLE v1_tbl (id INT, val VARCHAR) PARTITIONED BY (id, val);
+
+statement ok
+CREATE OR REPLACE TABLE v1_tbl (id INT, val VARCHAR) PARTITIONED BY (val);
+
+# A retired v1 slot keeps its position and source, but its void transform cannot use a schema column's name.
+query ITTI
+SELECT field_id, name, transform, source_id FROM iceberg_partition_specs(my_datalake.default.v1_tbl)
+WHERE is_default ORDER BY field_id;
+----
+1000	id_1000	void	1
+1001	val	identity	2
+
+statement ok
+CREATE OR REPLACE TABLE v1_tbl (id INT, val VARCHAR);
+
+query ITT
+SELECT field_id, name, transform FROM iceberg_partition_specs(my_datalake.default.v1_tbl)
+WHERE is_default ORDER BY field_id;
+----
+1000	id_1000	void
+1001	val_1001	void
+
+# Reintroducing a retired transform needs a new slot and keeps the old slot's name.
+statement ok
+CREATE OR REPLACE TABLE v1_tbl (id INT, val VARCHAR) PARTITIONED BY (id);
+
+query ITT
+SELECT field_id, name, transform FROM iceberg_partition_specs(my_datalake.default.v1_tbl)
+WHERE is_default ORDER BY field_id;
+----
+1000	id_1000	void
+1001	val_1001	void
+1002	id	identity
+
 # upgrading to v2 makes the table writable
 statement ok
 ALTER TABLE v1_tbl SET ('format-version' = '2');

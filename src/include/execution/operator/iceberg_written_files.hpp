@@ -12,6 +12,7 @@ struct IcebergTable;
 
 enum class IcebergWriteOperation : uint8_t {
 	INSERT,
+	INSERT_OVERWRITE,
 	CTAS,
 	UPDATE,
 	MERGE_INSERT,

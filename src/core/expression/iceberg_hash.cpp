@@ -325,17 +325,13 @@ idx_t IcebergHash::TruncatedStringLength(const char *data, idx_t size, idx_t wid
 //! Canonical truncate computation shared by TruncateTransform::ApplyTransform and the scalar function.
 //! Input must not be null; throws for unsupported types.
 Value IcebergHash::TruncateValue(const Value &v, idx_t width) {
-	auto W = static_cast<int64_t>(width);
 	switch (v.type().id()) {
-	case LogicalTypeId::INTEGER: {
-		auto val = static_cast<int64_t>(v.GetValue<int32_t>());
-		return Value::INTEGER(static_cast<int32_t>(val - (((val % W) + W) % W)));
-	}
-	case LogicalTypeId::BIGINT: {
-		auto val = v.GetValue<int64_t>();
-		return Value::BIGINT(val - (((val % W) + W) % W));
-	}
+	case LogicalTypeId::INTEGER:
+		return Value::INTEGER(TruncateInteger(IntegerValue::Get(v), NumericCast<int32_t>(width)));
+	case LogicalTypeId::BIGINT:
+		return Value::BIGINT(TruncateInteger(BigIntValue::Get(v), NumericCast<int32_t>(width)));
 	case LogicalTypeId::DECIMAL: {
+		auto W = static_cast<int64_t>(width);
 		// Truncate the unscaled integer value, preserving type (scale/precision).
 		// Read the unscaled value according to the physical storage type (INT16/INT32/INT64/INT128).
 		IcebergDecimal::Verify(v.type());

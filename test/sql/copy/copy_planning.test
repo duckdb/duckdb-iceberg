@@ -1,0 +1,44 @@
+# name: test/sql/copy/copy_planning.test
+# description: Planning COPY does not create an Iceberg destination
+# group: [copy]
+
+include test/sql/init_requires
+
+foreach version 2 3
+
+statement ok
+EXPLAIN COPY (SELECT 42 AS id) TO '{TEST_DIR}/copy_explain_{version}/parent/table'
+(FORMAT ICEBERG, "format-version" {version});
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/copy_explain_{version}*/');
+----
+0
+
+statement ok
+COPY (SELECT 42 AS id) TO '{TEST_DIR}/copy_explain_{version}/parent/table'
+(FORMAT ICEBERG, "format-version" {version});
+
+query I
+SELECT id FROM iceberg_scan('{TEST_DIR}/copy_explain_{version}/parent/table');
+----
+42
+
+statement ok
+PREPARE planned_copy AS COPY (SELECT 7 AS id) TO '{TEST_DIR}/copy_prepare_{version}/parent/table'
+(FORMAT ICEBERG, "format-version" {version});
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/copy_prepare_{version}*/');
+----
+0
+
+statement ok
+EXECUTE planned_copy;
+
+query I
+SELECT id FROM iceberg_scan('{TEST_DIR}/copy_prepare_{version}/parent/table');
+----
+7
+
+endloop

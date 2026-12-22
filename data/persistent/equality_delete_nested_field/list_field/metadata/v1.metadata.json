@@ -1,0 +1,96 @@
+{
+  "format-version": 2,
+  "table-uuid": "78ab15c1-d3a6-52e3-8e86-4832572fe3ad",
+  "location": "data/persistent/equality_delete_nested_field/list_field",
+  "last-sequence-number": 2,
+  "last-updated-ms": 1764000001000,
+  "last-column-id": 3,
+  "current-schema-id": 0,
+  "schemas": [
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        },
+        {
+          "id": 2,
+          "name": "l",
+          "type": {
+            "type": "list",
+            "element-id": 3,
+            "element": "int",
+            "element-required": false
+          },
+          "required": false
+        }
+      ],
+      "schema-id": 0,
+      "identifier-field-ids": []
+    }
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [
+    {
+      "spec-id": 0,
+      "fields": []
+    }
+  ],
+  "last-partition-id": 999,
+  "default-sort-order-id": 0,
+  "sort-orders": [
+    {
+      "order-id": 0,
+      "fields": []
+    }
+  ],
+  "properties": {},
+  "current-snapshot-id": 5000000000000000001,
+  "refs": {
+    "main": {
+      "snapshot-id": 5000000000000000001,
+      "type": "branch"
+    }
+  },
+  "snapshots": [
+    {
+      "sequence-number": 1,
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000,
+      "summary": {
+        "operation": "append",
+        "added-data-files": "1",
+        "added-records": "2"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/list_field/metadata/snap-5000000000000000000-1-f3be7bc6-1b36-58d6-8196-4c79a8f9b1f0.avro",
+      "schema-id": 0
+    },
+    {
+      "sequence-number": 2,
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "1"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/list_field/metadata/snap-5000000000000000001-1-6244ccba-151f-5516-938b-6c5966683ef8.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000000
+    }
+  ],
+  "snapshot-log": [
+    {
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000
+    },
+    {
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000
+    }
+  ],
+  "metadata-log": []
+}

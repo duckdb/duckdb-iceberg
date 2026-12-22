@@ -15,7 +15,7 @@ IcebergSchemaSet::IcebergSchemaSet(Catalog &catalog) : catalog(catalog) {
 }
 
 optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, const string &name,
-                                                      OnEntryNotFound if_not_found) {
+                                                      OnEntryNotFound if_not_found, bool list_if_unpinned) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	auto &iceberg_transaction = IcebergTransaction::Get(context, catalog);
@@ -36,6 +36,11 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 	auto created_schema = iceberg_transaction.created_schemas.GetEntry(name);
 	if (created_schema) {
 		return created_schema.get();
+	}
+
+	// Maintenance needs the namespace components reported by the catalog unless this transaction already has them.
+	if (list_if_unpinned && !iceberg_transaction.schemas.count(name)) {
+		LoadEntriesInternal(context);
 	}
 
 	// Track explicit lookups even when a discovery scan already pinned the schema.
@@ -64,7 +69,6 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 		throw CatalogException("Iceberg namespace by the name of '%s' does not exist", name);
 	}
 	if (entry == entries.end()) {
-		CreateSchemaInfo info;
 		auto default_schema = ic_catalog.GetDefaultSchema();
 		auto lookup_name = Identifier(name);
 		if (lookup_name == default_schema) {
@@ -82,11 +86,8 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 				throw CatalogException("Iceberg namespace by the name of '%s' does not exist", name);
 			}
 		}
-		info.SetQualifiedName(
-		    QualifiedName(info.GetQualifiedName().Catalog(), Identifier(name), info.GetQualifiedName().Name()));
-		info.internal = false;
 		// assume schema exists to avoid extra roundtrip
-		auto schema_entry = make_shared_ptr<IcebergSchemaEntry>(catalog, info);
+		auto schema_entry = MakeEntryInternal(iceberg_transaction, IRCAPI::ParseSchemaName(name));
 		auto inserted_entry = CreateEntryInternal(std::move(schema_entry));
 		iceberg_transaction.schemas.emplace(name, inserted_entry);
 		return inserted_entry.get();
@@ -133,18 +134,57 @@ void IcebergSchemaSet::AddEntry(const string &name, shared_ptr<IcebergSchemaEntr
 	entries[name] = std::move(entry);
 }
 
-void IcebergSchemaSet::RemoveEntry(const string &name) {
+void IcebergSchemaSet::RemoveEntry(const string &name, bool dropped) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
 	entries.erase(name);
+	if (dropped) {
+		namespace_oids.erase(name);
+	}
 }
 
-static string GetSchemaName(const vector<string> &items) {
-	return StringUtil::Join(items, ".");
-}
-
-void IcebergSchemaSet::LoadEntries(ClientContext &context) {
+shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntry(ClientContext &context, vector<string> namespace_items) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
-	LoadEntriesInternal(context);
+	return MakeEntryInternal(IcebergTransaction::Get(context, catalog), std::move(namespace_items));
+}
+
+shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::MakeEntryInternal(IcebergTransaction &transaction,
+                                                                   vector<string> namespace_items) {
+	CreateSchemaInfo info;
+	info.internal = false;
+	shared_ptr<IcebergSchemaEntry> parent;
+	// a namespace is named by its last level and reaches the other levels through its parent
+	Identifier name(namespace_items.back());
+	if (namespace_items.size() > 1) {
+		vector<string> parent_items(namespace_items.begin(), namespace_items.end() - 1);
+		auto parent_key = StringUtil::Join(parent_items, IcebergSchemaEntry::NAMESPACE_DELIMITER);
+		parent = transaction.created_schemas.GetSharedEntry(parent_key);
+		if (!parent) {
+			auto transaction_parent = transaction.schemas.find(parent_key);
+			auto catalog_parent = entries.find(parent_key);
+			if (transaction_parent != transaction.schemas.end()) {
+				parent = transaction_parent->second;
+			} else if (catalog_parent != entries.end()) {
+				parent = catalog_parent->second;
+			} else {
+				parent = MakeEntryInternal(transaction, std::move(parent_items));
+			}
+		}
+	}
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), name, info.GetQualifiedName().Name()));
+	// Rolled-back schema creates and their implicit ancestors need no permanent reservation.
+	if (namespace_oids.size() >= next_oid_cleanup) {
+		for (auto it = namespace_oids.begin(); it != namespace_oids.end();) {
+			if (it->second.expired()) {
+				it = namespace_oids.erase(it);
+			} else {
+				++it;
+			}
+		}
+		next_oid_cleanup = MaxValue<idx_t>(64, namespace_oids.size() * 2);
+	}
+	auto &namespace_oid = namespace_oids[StringUtil::Join(namespace_items, IcebergSchemaEntry::NAMESPACE_DELIMITER)];
+	return make_shared_ptr<IcebergSchemaEntry>(catalog, info, std::move(namespace_items), std::move(parent),
+	                                           namespace_oid);
 }
 
 void IcebergSchemaSet::LoadEntriesInternal(ClientContext &context) {
@@ -161,28 +201,26 @@ void IcebergSchemaSet::LoadEntriesInternal(ClientContext &context) {
 	if (context.IsInterrupted()) {
 		throw InterruptException();
 	}
-	ApplyListResult(std::move(schemas));
+	ApplyListResult(iceberg_transaction, std::move(schemas));
 	iceberg_transaction.called_list_schemas = true;
 }
 
-void IcebergSchemaSet::ApplyListResult(IcebergListSchemasResult schemas) {
+void IcebergSchemaSet::ApplyListResult(IcebergTransaction &transaction, IcebergListSchemasResult schemas) {
+	// parents first, so that a nested namespace links to the entry of its parent
+	std::stable_sort(schemas.begin(), schemas.end(), [](const IRCAPISchema &lhs, const IRCAPISchema &rhs) {
+		return lhs.items.size() < rhs.items.size();
+	});
 	for (auto &schema : schemas) {
 		if (schema.items.empty() ||
 		    std::any_of(schema.items.begin(), schema.items.end(), [](const string &item) { return item.empty(); })) {
 			throw InvalidConfigurationException("Iceberg catalog returned an empty namespace name");
 		}
-		CreateSchemaInfo info;
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), Identifier(GetSchemaName(schema.items)),
-		                                    info.GetQualifiedName().Name()));
-		info.internal = false;
-		auto schema_entry = make_shared_ptr<IcebergSchemaEntry>(catalog, info);
-		schema_entry->namespace_items = std::move(schema.items);
-		CreateEntryInternal(std::move(schema_entry));
+		CreateEntryInternal(MakeEntryInternal(transaction, std::move(schema.items)));
 	}
 }
 
 shared_ptr<IcebergSchemaEntry> IcebergSchemaSet::CreateEntryInternal(shared_ptr<IcebergSchemaEntry> entry) {
-	auto &name = entry->name.GetIdentifierName();
+	auto name = entry->GetNamespaceKey();
 	if (name.empty()) {
 		throw InternalException("IcebergSchemaSet::CreateEntry called with empty name");
 	}

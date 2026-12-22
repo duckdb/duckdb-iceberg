@@ -3,47 +3,31 @@ on:
   schedule:
     - cron:  '0 3 * * *' # runs at 3am every night
   workflow_dispatch:
-    inputs:
+    inputs: &cloud-inputs
       duckdb_ref:
         description: 'DuckDB submodule branch name or commit hash. Leave empty to use submodule in the branch'
         required: false
         default: ''
+        type: string
       httpfs_fork:
         description: 'URL of a duckdb-httpfs fork. Leave empty to use default duckdb/duckdb-httpfs.'
         required: false
         default: 'https://github.com/duckdb/duckdb-httpfs'
+        type: string
       httpfs_ref:
         description: 'Commit hash or branch of the httpfs fork. Leave empty to use default.'
         required: false
         default: ''
+        type: string
       pr_number:
         description: 'Pull request number (e.g. 1501) to test instead of the selected branch. Leave empty to use the branch'
         required: false
         default: ''
+        type: string
   workflow_call:
     # Callers must use `secrets: inherit`; no secrets are declared here so the
     # list can't drift out of sync with the ones the steps below actually read.
-    inputs:
-      duckdb_ref:
-        description: 'DuckDB submodule branch name or commit hash. Leave empty to use submodule in the branch'
-        required: false
-        default: ''
-        type: string
-      httpfs_fork:
-        description: 'URL of a duckdb-httpfs fork. Leave empty to use default duckdb/duckdb-httpfs.'
-        required: false
-        default: 'https://github.com/duckdb/duckdb-httpfs'
-        type: string
-      httpfs_ref:
-        description: 'Commit hash or branch of the httpfs fork. Leave empty to use default.'
-        required: false
-        default: ''
-        type: string
-      pr_number:
-        description: 'Pull request number (e.g. 1501) to test instead of the selected branch. Leave empty to use the branch'
-        required: false
-        default: ''
-        type: string
+    inputs: *cloud-inputs
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-pr${{ inputs.pr_number || '' }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}

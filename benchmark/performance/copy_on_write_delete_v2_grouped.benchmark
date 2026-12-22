@@ -1,0 +1,12 @@
+# name: benchmark/performance/copy_on_write_delete_v2_grouped.benchmark
+# description: Copy-on-write DELETE of 40% of the rows, in the first four data files, v2
+# group: [performance]
+
+template benchmark/performance/copy_on_write_delete.benchmark.in
+OPERATION=delete
+FORMAT_VERSION=2
+LOCALITY=grouped
+TABLE=cow_delete_v2_grouped
+PREDICATE=id < 6400000
+EXPECTED=6400000
+REMAINING=9600000

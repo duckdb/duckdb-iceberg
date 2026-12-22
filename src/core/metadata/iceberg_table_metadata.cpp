@@ -17,40 +17,56 @@ namespace duckdb {
 static constexpr const char *THETA_SKETCH_BLOB_TYPE = "apache-datasketches-theta-v1";
 static constexpr const char *NDV_PROPERTY = "ndv";
 
+optional<int64_t> IcebergStatisticsBlob::GetDistinctCount() const {
+	if (type != THETA_SKETCH_BLOB_TYPE || fields.size() != 1) {
+		return optional<int64_t>();
+	}
+	auto property = properties.find(NDV_PROPERTY);
+	if (property == properties.end()) {
+		return optional<int64_t>();
+	}
+	int64_t distinct_count;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(property->second), distinct_count, true) ||
+	    distinct_count < 0) {
+		return optional<int64_t>();
+	}
+	return distinct_count;
+}
+
 optional<int64_t> IcebergStatisticsFile::GetDistinctCount(int32_t field_id) const {
 	for (auto &blob : blobs) {
-		if (blob.type != THETA_SKETCH_BLOB_TYPE || blob.fields.size() != 1 || blob.fields[0] != field_id) {
+		if (blob.fields.size() != 1 || blob.fields[0] != field_id) {
 			continue;
 		}
-		auto property = blob.properties.find(NDV_PROPERTY);
-		if (property == blob.properties.end()) {
-			continue;
+		auto distinct_count = blob.GetDistinctCount();
+		if (distinct_count) {
+			return distinct_count;
 		}
-		int64_t distinct_count;
-		if (!TryCast::Operation<string_t, int64_t>(string_t(property->second), distinct_count, true) ||
-		    distinct_count < 0) {
-			continue;
-		}
-		return distinct_count;
 	}
 	return optional<int64_t>();
 }
 
-optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
-	for (auto &schema_entry : schemas) {
-		auto &schema = *schema_entry.second;
-		auto column = schema.TryGetColumnByFieldId(field_id);
-		if (column) {
-			return column;
+optional_ptr<const IcebergTableSchema> IcebergTableMetadataSchemas::FindSchemaWithFieldId(int32_t field_id) const {
+	for (auto it = schemas.rbegin(); it != schemas.rend(); ++it) {
+		if (it->second->GetSourceIdMap().count(field_id)) {
+			return it->second;
 		}
 	}
 	return nullptr;
+}
+
+optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
+	auto schema = FindSchemaWithFieldId(field_id);
+	return schema ? schema->TryGetColumnByFieldId(field_id) : nullptr;
 }
 
 const IcebergTableSchema &IcebergTableMetadataSchemas::GetSchemaFromId(int32_t schema_id) const {
 	auto it = schemas.find(schema_id);
 	if (it == schemas.end()) {
 		throw InvalidConfigurationException("Schema id %d not found in Iceberg metadata", schema_id);
+	}
+	if (it->second->columns.empty()) {
+		throw InvalidConfigurationException("Iceberg schema %d contains no fields", schema_id);
 	}
 	return *it->second;
 }
@@ -287,7 +303,7 @@ string IcebergTableMetadata::GuessTableVersion(const string &meta_path, FileSyst
 
 		auto found_versions = fs.Glob(fs.JoinPath(meta_path, glob_pattern));
 		if (found_versions.size() > 0) {
-			selected_metadata = PickTableVersion(found_versions, version_pattern, glob_pattern);
+			selected_metadata = PickTableVersion(found_versions, glob_pattern);
 			if (!selected_metadata.empty()) { // Found one
 				return selected_metadata;
 			}
@@ -299,17 +315,45 @@ string IcebergTableMetadata::GuessTableVersion(const string &meta_path, FileSyst
 	    version_format);
 }
 
-string IcebergTableMetadata::PickTableVersion(vector<OpenFileInfo> &found_metadata, string &version_pattern,
-                                              string &glob) {
-	// TODO: Different "table_version" strings could customize this
-	// For now: just sort the versions and take the largest
-	if (!found_metadata.empty()) {
-		std::sort(found_metadata.begin(), found_metadata.end(),
-		          [](const OpenFileInfo &a, const OpenFileInfo &b) { return a.path < b.path; });
-		return found_metadata.back().path;
-	} else {
-		return string();
+//! The number matched by the glob's wildcard, before any '-'
+static optional<int64_t> ParseMetadataVersion(const string &path, const string &glob) {
+	auto wildcard = glob.find('*');
+	if (wildcard == string::npos) {
+		return optional<int64_t>();
 	}
+	auto prefix = glob.substr(0, wildcard);
+	auto suffix = glob.substr(wildcard + 1);
+	auto file_name = StringUtil::GetFileName(path);
+	if (file_name.size() < prefix.size() + suffix.size() || !StringUtil::StartsWith(file_name, prefix) ||
+	    !StringUtil::EndsWith(file_name, suffix)) {
+		return optional<int64_t>();
+	}
+	auto version = file_name.substr(prefix.size(), file_name.size() - prefix.size() - suffix.size());
+	version = version.substr(0, version.find('-'));
+	for (auto c : version) {
+		if (!StringUtil::CharacterIsDigit(c)) {
+			return optional<int64_t>();
+		}
+	}
+	int64_t result;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(version), result, true)) {
+		return optional<int64_t>();
+	}
+	return result;
+}
+
+//! The newest metadata file: the highest version, with files that have no version oldest, then the last path
+string IcebergTableMetadata::PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob) {
+	optional_ptr<const OpenFileInfo> newest;
+	optional<int64_t> newest_version;
+	for (auto &file : found_metadata) {
+		auto version = ParseMetadataVersion(file.path, glob);
+		if (!newest || version > newest_version || (version == newest_version && file.path > newest->path)) {
+			newest = &file;
+			newest_version = version;
+		}
+	}
+	return newest ? newest->path : string();
 }
 
 string IcebergTableMetadata::GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,
@@ -455,7 +499,7 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	if (table_metadata.encryption_keys && !table_metadata.encryption_keys->empty()) {
 		throw NotImplementedException("Iceberg table encryption is not supported (encryption-keys is not empty)");
 	}
-	unordered_map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
 	if (table_metadata.schemas) {
 		for (auto &schema : *table_metadata.schemas) {
 			if (!schema.object_1.schema_id) {
@@ -615,6 +659,16 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 			res.statistics.push_back(std::move(statistics_file));
 		}
 	}
+	if (table_metadata.partition_statistics) {
+		res.partition_statistics.reserve(table_metadata.partition_statistics->size());
+		for (auto &file : *table_metadata.partition_statistics) {
+			IcebergStatisticsFile statistics_file;
+			statistics_file.snapshot_id = file.snapshot_id;
+			statistics_file.path = file.statistics_path;
+			statistics_file.file_size_in_bytes = file.file_size_in_bytes;
+			res.partition_statistics.push_back(std::move(statistics_file));
+		}
+	}
 	// Validate default references before a scan or writer can consume the metadata.
 	res.GetLatestSchema();
 	res.GetLatestPartitionSpec();
@@ -645,6 +699,7 @@ IcebergTableMetadata IcebergTableMetadata::Copy() const {
 	}
 	res.snapshot_log = snapshot_log;
 	res.statistics = statistics;
+	res.partition_statistics = partition_statistics;
 	res.mappings = mappings;
 	res.write_data_path = write_data_path;
 	res.write_metadata_path = write_metadata_path;
@@ -721,6 +776,35 @@ string IcebergTableMetadata::GetDeleteCompressionCodec() const {
 		codec = GetTableProperty(WRITE_PARQUET_COMPRESSION_CODEC);
 	}
 	return codec;
+}
+
+idx_t IcebergTableMetadata::GetDeleteTargetFileSize() const {
+	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return 64ULL * 1024 * 1024;
+	}
+	int64_t size;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
+		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
+		                            entry->second);
+	}
+	return static_cast<idx_t>(size);
+}
+
+IcebergDeleteGranularity IcebergTableMetadata::GetDeleteGranularity() const {
+	constexpr const char *PROPERTY = "write.delete.granularity";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "file")) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "partition")) {
+		return IcebergDeleteGranularity::PARTITION;
+	}
+	throw InvalidInputException("Iceberg: '%s' must be 'file' or 'partition', got '%s'", PROPERTY, entry->second);
 }
 
 bool IcebergTableMetadata::AllowsMergeOnRead(const string &write_mode_property) const {

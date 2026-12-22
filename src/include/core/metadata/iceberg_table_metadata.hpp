@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 #include "core/metadata/schema/iceberg_column_definition.hpp"
@@ -26,6 +27,9 @@ const string WRITE_DELETE_FORMAT_DEFAULT = "write.delete.format.default";
 const string WRITE_PARQUET_COMPRESSION_CODEC = "write.parquet.compression-codec";
 const string WRITE_DELETE_PARQUET_COMPRESSION_CODEC = "write.delete.parquet.compression-codec";
 
+//! How many data files one v2 position delete file may hold deletes for, from `write.delete.granularity`.
+enum class IcebergDeleteGranularity : uint8_t { FILE, PARTITION };
+
 struct IcebergMetadataLogItem {
 public:
 	IcebergMetadataLogItem(const string &path, timestamp_ms_t timestamp_ms)
@@ -39,6 +43,10 @@ public:
 
 //! One blob of a table statistics file, as listed in the table metadata ("blob-metadata")
 struct IcebergStatisticsBlob {
+public:
+	//! The number of distinct values the blob records, when it is a theta sketch of one field
+	optional<int64_t> GetDistinctCount() const;
+
 public:
 	string type;
 	int64_t snapshot_id = 0;
@@ -64,7 +72,7 @@ public:
 struct IcebergTableMetadataSchemas {
 public:
 	IcebergTableMetadataSchemas() = default;
-	explicit IcebergTableMetadataSchemas(unordered_map<int32_t, shared_ptr<const IcebergTableSchema>> schemas_p)
+	explicit IcebergTableMetadataSchemas(map<int32_t, shared_ptr<const IcebergTableSchema>> schemas_p)
 	    : schemas(std::move(schemas_p)) {
 		for (auto &[_, schema] : schemas) {
 			if (!schema) {
@@ -74,15 +82,18 @@ public:
 	}
 
 public:
+	//! Find the highest schema id containing a field, including a field that has since been dropped.
+	optional_ptr<const IcebergTableSchema> FindSchemaWithFieldId(int32_t field_id) const;
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
+	//! Visit schemas in ascending schema-id order.
 	void ForEachSchema(const std::function<void(const IcebergTableSchema &)> &callback) const;
 	bool IsEmpty() const;
 	const IcebergTableSchema &AddSchemaOrGetExisting(shared_ptr<IcebergTableSchema> schema);
 
 private:
 	//! schema_id -> schema
-	unordered_map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
 };
 
 //! A structure to store "LoadTableResult" information that changes as a transaction goes on
@@ -120,13 +131,11 @@ public:
 	static bool UnsafeVersionGuessingEnabled(ClientContext &context);
 	static string GetTableVersionFromHint(const string &path, FileSystem &fs, string version_format);
 	static string GuessTableVersion(const string &meta_path, FileSystem &fs, const IcebergOptions &options);
-	static string PickTableVersion(vector<OpenFileInfo> &found_metadata, string &version_pattern, string &glob);
+	static string PickTableVersion(const vector<OpenFileInfo> &found_metadata, const string &glob);
 
 	//! Internal JSON parsing functions
 	optional_ptr<const IcebergSnapshot> FindSnapshotByIdInternal(int64_t target_id) const;
 	const IcebergTableSchema &GetSchemaFromId(int32_t schema_id) const;
-	//! Searches every schema (current and historical) for a column with the given field-id.
-	//! Used to resolve equality-delete columns that have since been dropped from the table.
 	optional_ptr<const IcebergColumnDefinition> FindColumnByFieldId(int32_t field_id) const;
 	optional_ptr<const IcebergPartitionSpec> FindPartitionSpecById(int32_t spec_id) const;
 	optional_ptr<const IcebergSortOrder> FindSortOrderById(int32_t sort_id) const;
@@ -149,6 +158,10 @@ public:
 	bool UsesCopyOnWrite(const string &write_mode_property) const;
 	static void VerifyNotReservedProperty(const string &key, const string &operation);
 	string GetDeleteCompressionCodec() const;
+	//! 'write.delete.target-file-size-bytes': a positive integer, 64 MB when unset
+	idx_t GetDeleteTargetFileSize() const;
+	//! 'write.delete.granularity': 'file' when unset, else 'file' or 'partition'
+	IcebergDeleteGranularity GetDeleteGranularity() const;
 	//! Whether the given write mode property (write.delete.mode, write.update.mode or write.merge.mode) allows
 	//! writing merge-on-read delete files
 	bool AllowsMergeOnRead(const string &write_mode_property) const;
@@ -206,6 +219,8 @@ public:
 	vector<pair<int64_t /*snapshot_id*/, timestamp_ms_t>> snapshot_log;
 	//! Table statistics files, at most one per snapshot
 	vector<IcebergStatisticsFile> statistics;
+	//! Partition statistics files, at most one per snapshot
+	vector<IcebergStatisticsFile> partition_statistics;
 	vector<IcebergFieldMapping> mappings;
 
 	//! Custom write paths from table properties

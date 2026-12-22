@@ -94,6 +94,8 @@ string ManifestCacheKey(const IcebergManifestFileScanInfo &scan, idx_t manifest_
 	KeyPart(key, path);
 	KeyPart(key, std::to_string(file.manifest_length));
 	KeyPart(key, std::to_string(file.partition_spec_id));
+	// A manifest without a content header uses the descriptor to decide whether to build a delete index.
+	KeyPart(key, std::to_string(static_cast<int32_t>(file.content)));
 	KeyPart(key, std::to_string(scan.metadata.iceberg_version));
 	// Use the actual merged Avro target types, not a table-local numeric schema ID.
 	for (auto &field : scan.partition_field_id_to_type) {
@@ -149,8 +151,7 @@ IcebergParsedManifest::IcebergParsedManifest(ClientContext &context, IcebergMani
 IcebergManifestMetadata IcebergParsedManifest::Validate(const IcebergManifestFileScanInfo &scan,
                                                         const IcebergManifestListEntry &manifest) const {
 	auto &file = manifest.GetFile();
-	auto metadata =
-	    IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file.partition_spec_id);
+	auto metadata = IcebergManifestMetadata::FromAvroMetadata(header, file.manifest_path, scan.metadata, file);
 	if (metadata.content != file.content ||
 	    (metadata.format_version >= 2 && metadata.partition_spec_id != file.partition_spec_id)) {
 		throw InvalidConfigurationException("Manifest file '%s' header does not match its manifest-list descriptor",

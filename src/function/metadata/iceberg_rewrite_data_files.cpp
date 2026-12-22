@@ -2,6 +2,8 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -16,70 +18,67 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "common/iceberg_utils.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "maintenance/maintenance_options.hpp"
+#include "maintenance/maintenance_table_loader.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/rewrite_data_files_operator.hpp"
 #include "maintenance/rewrite_data_files_planner.hpp"
+#include "planning/iceberg_multi_file_reader.hpp"
+
+#include <cmath>
 
 namespace duckdb {
 
 namespace {
 
-constexpr int64_t MIN_TARGET_FILE_SIZE_BYTES = 100;
+constexpr const char *REWRITE_DATA_FILES_NAME = "iceberg_rewrite_data_files";
 
-static QualifiedName ParseRewriteTableName(ClientContext &context, string identifier) {
-	auto name = IcebergUtils::ParseTableName(identifier);
-	if (name.Path().size() == 3) {
-		return name;
+//! A count bound as BIGINT would round a fractional argument (e.g. -0.4 becomes 0), so the original value is checked
+//! for a finite whole number before it is narrowed.
+static int64_t ParseWholeNumberNamedParameter(const Value &value, const char *parameter_name) {
+	auto &type = value.type();
+	bool is_whole = type.IsIntegral();
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		// Converting to DOUBLE can discard fractional digits before we check them.
+		auto scale_factor = Hugeint::POWERS_OF_TEN[DecimalType::GetScale(type)];
+		is_whole = IntegralValue::Get(value) % scale_factor == 0;
+	} else if (type.IsFloating()) {
+		auto number = value.GetValue<double>();
+		is_whole = std::isfinite(number) && std::floor(number) == number;
 	}
-	//! The plan reloads the table by name when it runs, so keep the name it resolved to now
-	auto entry = IcebergUtils::GetTableEntry(context, identifier);
-	if (entry->Cast<InCatalogEntry>().catalog.GetCatalogType() != "iceberg") {
-		throw InvalidInputException("iceberg_rewrite_data_files: '%s' is not an Iceberg table", identifier);
-	}
-	return IcebergUtils::GetQualifiedTableName(*entry);
-}
-
-static int64_t ParseByteSizeNamedParameter(const Value &value, const char *parameter_name) {
-	if (value.type().id() == LogicalTypeId::VARCHAR) {
-		idx_t parsed_value;
-		auto error = StringUtil::TryParseFormattedBytes(StringValue::Get(value), parsed_value);
-		if (!error.empty()) {
-			throw InvalidInputException("iceberg_rewrite_data_files: invalid '%s': %s", parameter_name, error);
-		}
-		if (parsed_value > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
-			throw InvalidInputException("iceberg_rewrite_data_files: '%s' is too large", parameter_name);
-		}
-		return static_cast<int64_t>(parsed_value);
+	if (!is_whole) {
+		throw InvalidInputException("iceberg_rewrite_data_files: '%s' must be a whole number, got %s", parameter_name,
+		                            value.ToString());
 	}
 	return value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
 }
 
 static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, TableFunctionBindInput &input) {
 	RewriteDataFilesPlanInput result;
-	result.table_name = ParseRewriteTableName(context, StringValue::Get(input.inputs[0]));
+	result.table_name =
+	    ResolveMaintenanceTableName(context, StringValue::Get(input.inputs[0]), "iceberg_rewrite_data_files");
 
 	for (auto &kv : input.named_parameters) {
 		auto opt = StringUtil::Lower(kv.first.GetIdentifierName());
 		auto &val = kv.second;
 		if (opt == "target_file_size_bytes") {
-			auto target = ParseByteSizeNamedParameter(val, "target_file_size_bytes");
+			auto target = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "target_file_size_bytes");
 			if (target <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'target_file_size_bytes' must be > 0 bytes, got %lld", target);
 			}
 			result.target_file_size_bytes = target;
 		} else if (opt == "min_file_size_bytes") {
-			auto min_size = ParseByteSizeNamedParameter(val, "min_file_size_bytes");
+			auto min_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "min_file_size_bytes");
 			if (min_size < 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'min_file_size_bytes' must be >= 0 bytes, got %lld", min_size);
 			}
 			result.min_file_size_bytes = min_size;
 		} else if (opt == "max_file_size_bytes") {
-			auto max_size = ParseByteSizeNamedParameter(val, "max_file_size_bytes");
+			auto max_size = ParseByteSizeNamedParameter(val, REWRITE_DATA_FILES_NAME, "max_file_size_bytes");
 			if (max_size <= 0) {
 				throw InvalidInputException(
 				    "iceberg_rewrite_data_files: 'max_file_size_bytes' must be > 0 bytes, got %lld", max_size);
@@ -102,6 +101,28 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 				                            value);
 			}
 			result.max_files_to_rewrite = value;
+		} else if (opt == "delete_file_threshold") {
+			if (val.IsNull()) {
+				throw InvalidInputException("iceberg_rewrite_data_files: 'delete_file_threshold' cannot be NULL");
+			}
+			auto value = ParseWholeNumberNamedParameter(val, "delete_file_threshold");
+			if (value < 0) {
+				throw InvalidInputException(
+				    "iceberg_rewrite_data_files: 'delete_file_threshold' must be >= 0, got %lld", value);
+			}
+			result.delete_file_threshold = value;
+		} else if (opt == "delete_ratio_threshold") {
+			if (val.IsNull()) {
+				throw InvalidInputException("iceberg_rewrite_data_files: 'delete_ratio_threshold' cannot be NULL");
+			}
+			auto value = val.GetValue<double>();
+			//! Also rejects NaN.
+			if (!(value > 0 && value <= 1)) {
+				throw InvalidInputException(
+				    "iceberg_rewrite_data_files: 'delete_ratio_threshold' must be > 0 and <= 1, got %s",
+				    val.ToString());
+			}
+			result.delete_ratio_threshold = value;
 		} else if (opt == "rewrite_all") {
 			result.rewrite_all = BooleanValue::Get(val);
 		} else if (opt == "output_spec_id") {
@@ -111,29 +132,8 @@ static RewriteDataFilesPlanInput ParseRewritePlanInput(ClientContext &context, T
 			result.output_spec_id = val.GetValue<int32_t>();
 		}
 	}
-	if (result.min_file_size_bytes && result.max_file_size_bytes &&
-	    result.min_file_size_bytes.value() > result.max_file_size_bytes.value()) {
-		throw InvalidInputException(
-		    "iceberg_rewrite_data_files: 'min_file_size_bytes' (%lld) must be <= 'max_file_size_bytes' (%lld)",
-		    result.min_file_size_bytes.value(), result.max_file_size_bytes.value());
-	}
-	//! When the caller sets the target, compare it with any explicit threshold. Defaults are 75% and 180%
-	//! of the target, so an omitted threshold cannot violate the Spark ordering.
-	if (result.target_file_size_bytes) {
-		auto target = result.target_file_size_bytes.value();
-		auto min_size = result.min_file_size_bytes ? result.min_file_size_bytes.value() : (target * 3) / 4;
-		auto max_size = result.max_file_size_bytes ? result.max_file_size_bytes.value() : (target * 9) / 5;
-		if (target <= min_size) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be > "
-			                            "'min_file_size_bytes' (%lld)",
-			                            target, min_size);
-		}
-		if (target >= max_size) {
-			throw InvalidInputException("iceberg_rewrite_data_files: 'target_file_size_bytes' (%lld) must be < "
-			                            "'max_file_size_bytes' (%lld)",
-			                            target, max_size);
-		}
-	}
+	RewriteFileSizeBounds::Validate(REWRITE_DATA_FILES_NAME, result.target_file_size_bytes, result.min_file_size_bytes,
+	                                result.max_file_size_bytes, false);
 	return result;
 }
 
@@ -179,6 +179,31 @@ static void FilterCandidateFiles(LogicalOperator &copy, const vector<RewriteCand
 	parent.get().children[0] = std::move(filter);
 }
 
+//! SPEC: a rewrite of a V3 table copies each row's _row_id and _last_updated_sequence_number into the new files.
+//! Append both after the table columns, where the writer expects them; the scan fills in inherited values.
+static void ProjectRowLineage(LogicalOperator &copy) {
+	if (copy.children.size() != 1 || copy.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    copy.children[0]->children.size() != 1 ||
+	    copy.children[0]->children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		throw InternalException("iceberg_rewrite_data_files: expected the COPY to read a projection over a scan");
+	}
+	auto &projection = copy.children[0]->Cast<LogicalProjection>();
+	auto &get = projection.children[0]->Cast<LogicalGet>();
+	for (auto virtual_column :
+	     {COLUMN_IDENTIFIER_ROW_ID, IcebergMultiFileReader::COLUMN_IDENTIFIER_LAST_SEQUENCE_NUMBER}) {
+		auto entry = get.virtual_columns.find(virtual_column);
+		if (entry == get.virtual_columns.end()) {
+			throw InternalException("iceberg_rewrite_data_files: the table scan does not expose virtual column %d",
+			                        static_cast<int64_t>(virtual_column));
+		}
+		auto &column_ids = get.GetMutableColumnIds();
+		column_ids.emplace_back(virtual_column);
+		ColumnBinding binding(get.table_index, ProjectionIndex(column_ids.size() - 1));
+		projection.expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(entry->second.name, entry->second.type, binding));
+	}
+}
+
 //! Bind a LogicalCopyToFile over the candidate scan. The logical COPY is not
 //! executed as-is: CreatePlan peels it off and rebuilds a PhysicalCopyToFile via
 //! IcebergInsert::PlanCopyForInsert (partitioned IcebergCopyOptions). Binding
@@ -206,6 +231,9 @@ static unique_ptr<LogicalOperator> BindCandidateCopy(Binder &binder, const Rewri
 
 	auto copy_binder = Binder::CreateBinder(binder.context, &binder);
 	auto bound_copy = copy_binder->Bind(copy_statement);
+	if (metadata.iceberg_version >= 3) {
+		ProjectRowLineage(*bound_copy.plan);
+	}
 	FilterCandidateFiles(*bound_copy.plan, plan.selected_candidates);
 	return std::move(bound_copy.plan);
 }
@@ -243,6 +271,8 @@ TableFunctionSet IcebergFunctions::GetIcebergRewriteDataFilesFunction() {
 		    .Add("max_file_size_bytes", LogicalType::ANY)
 		    .Add("min_input_files", LogicalType::BIGINT)
 		    .Add("max_files_to_rewrite", LogicalType::BIGINT)
+		    .Add("delete_file_threshold", LogicalType::ANY)
+		    .Add("delete_ratio_threshold", LogicalType::DOUBLE)
 		    .Add("rewrite_all", LogicalType::BOOLEAN)
 		    .Add("output_spec_id", LogicalType::INTEGER);
 	});

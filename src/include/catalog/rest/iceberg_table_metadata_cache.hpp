@@ -17,7 +17,9 @@ public:
 	explicit IcebergLoadTableResponse(rest_api_objects::LoadTableResult result) : result(std::move(result)) {
 	}
 
-	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context, const IcebergTable &table) const;
+	//! Cleanup must propagate metadata-file errors because an embedded response can omit retained snapshots.
+	shared_ptr<const IcebergTableMetadata> GetMetadata(ClientContext &context, const IcebergTable &table,
+	                                                   bool allow_fallback = true) const;
 
 	const rest_api_objects::LoadTableResult result;
 

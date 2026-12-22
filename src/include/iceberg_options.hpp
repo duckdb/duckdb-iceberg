@@ -27,8 +27,8 @@ static constexpr const char *MAX_RESERVED_MANIFEST_ENTRIES_CONFIG_VARIABLE = "ic
 static constexpr uint64_t DEFAULT_MAX_RESERVED_MANIFEST_ENTRIES = 1000000;
 static constexpr uint64_t MAX_MAX_RESERVED_MANIFEST_ENTRIES = 100000000;
 
-// Controls whether eligible delete-free iceberg_scan_tasks descriptor lists share
-// one Parquet multi-file executor. Lists with deletes or distinct residual filters
+// Controls whether eligible iceberg_scan_tasks descriptor lists share one Parquet
+// multi-file executor. Lists with equality deletes or distinct residual filters
 // retain one-task-at-a-time execution.
 static constexpr const char *ENABLE_MULTI_FILE_SCAN_TASKS_CONFIG_VARIABLE = "iceberg_enable_multi_file_scan_tasks";
 static constexpr bool DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS = true;
@@ -39,6 +39,8 @@ static constexpr bool DEFAULT_ENABLE_SCAN_SERIALIZATION = true;
 // Whether a scan gives the optimizer the distinct counts recorded in the table's statistics files.
 static constexpr const char *ENABLE_TABLE_STATISTICS_CONFIG_VARIABLE = "iceberg_enable_table_statistics";
 static constexpr bool DEFAULT_ENABLE_TABLE_STATISTICS = true;
+// Which rows INSERT OVERWRITE replaces: 'static' or 'dynamic'.
+static constexpr const char *PARTITION_OVERWRITE_MODE_CONFIG_VARIABLE = "iceberg_partition_overwrite_mode";
 
 // Controls structural Puffin footer verification for deletion-vector files. When skipping is
 // enabled the deletion vector is read by the manifest's offset and length, which permits

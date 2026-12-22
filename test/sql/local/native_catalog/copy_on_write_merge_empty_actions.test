@@ -1,0 +1,48 @@
+# name: test/sql/local/native_catalog/copy_on_write_merge_empty_actions.test
+# description: Empty MERGE actions do not pin position buffers under the native catalog's local memory budget
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE my_datalake.default.cow_sparse_actions (id BIGINT)
+WITH ('format-version' = '2', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_sparse_actions VALUES (1), (2);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '8MB';
+
+# Each WHEN has its own delete sink. Only the last one receives a position.
+query I
+MERGE INTO my_datalake.default.cow_sparse_actions t USING (VALUES (1), (2)) s(id) ON t.id = s.id
+WHEN MATCHED AND s.id = 3 THEN DELETE
+WHEN MATCHED AND s.id = 4 THEN DELETE
+WHEN MATCHED AND s.id = 5 THEN DELETE
+WHEN MATCHED AND s.id = 6 THEN DELETE
+WHEN MATCHED AND s.id = 7 THEN DELETE
+WHEN MATCHED AND s.id = 8 THEN DELETE
+WHEN MATCHED AND s.id = 9 THEN DELETE
+WHEN MATCHED AND s.id = 10 THEN DELETE
+WHEN MATCHED AND s.id = 11 THEN DELETE
+WHEN MATCHED AND s.id = 12 THEN DELETE
+WHEN MATCHED AND s.id = 13 THEN DELETE
+WHEN MATCHED AND s.id = 14 THEN DELETE
+WHEN MATCHED AND s.id = 15 THEN DELETE
+WHEN MATCHED AND s.id = 16 THEN DELETE
+WHEN MATCHED AND s.id = 17 THEN DELETE
+WHEN MATCHED AND s.id = 18 THEN DELETE
+WHEN MATCHED AND s.id = 1 THEN DELETE;
+----
+1
+
+query I
+SELECT id FROM my_datalake.default.cow_sparse_actions;
+----
+2

@@ -11,9 +11,45 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "utf8proc_wrapper.hpp"
 
+#include <limits>
+
 namespace duckdb {
+
+optional<Value> IcebergValue::TryCastExact(ClientContext &context, const Value &value, const LogicalType &type) {
+	if (value.type() == type) {
+		return value;
+	}
+	if (value.IsNull()) {
+		return Value(type);
+	}
+	Vector source(value, count_t(1));
+	Vector result(type, 1);
+	if (!TryCastExact(context, source, result, 1)) {
+		return nullopt;
+	}
+	return result.GetValue(0);
+}
+
+bool IcebergValue::TryCastExact(ClientContext &context, Vector &source, Vector &result, idx_t count) {
+	string error;
+	if (!VectorOperations::TryCast(context, source, result, count, &error, true)) {
+		return false;
+	}
+	Vector restored(source.GetType(), count);
+	return VectorOperations::TryCast(context, result, restored, count, &error, true) &&
+	       VectorOperations::NotDistinctFrom(source, restored, nullptr, count, nullptr, nullptr) == count;
+}
+
+Value IcebergValue::NormalizePartitionNaN(Value value) {
+	if (!value.IsNull() && value.type().IsFloating() && Value::IsNan(value.GetValue<double>())) {
+		return value.type().id() == LogicalTypeId::FLOAT ? Value::FLOAT(std::numeric_limits<float>::quiet_NaN())
+		                                                 : Value::DOUBLE(std::numeric_limits<double>::quiet_NaN());
+	}
+	return value;
+}
 
 static Value TransformPartitionValueFromBlob(const string_t &blob, const LogicalType &type) {
 	auto result = IcebergValue::DeserializeValue(blob, type);
@@ -413,6 +449,17 @@ std::vector<uint8_t> HexStringToBytes(const std::string &hex) {
 		bytes.push_back(byte);
 	}
 	return bytes;
+}
+
+SerializeResult IcebergValue::SerializeFileBound(Value value, const LogicalType &type, SerializeBound bound,
+                                                 const IcebergMetricsConfig &metrics) {
+	if (type.IsFloating()) {
+		value = value.DefaultCastAs(type);
+		if (value.GetValue<double>() == 0) {
+			value = Value::DOUBLE(bound == SerializeBound::LOWER_BOUND ? -0.0 : 0.0);
+		}
+	}
+	return SerializeValue(std::move(value), type, bound, metrics);
 }
 
 SerializeResult IcebergValue::SerializeValue(Value input_value, const LogicalType &column_type,

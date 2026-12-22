@@ -15,6 +15,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_CONFIG_DIR = REPO_ROOT / "test" / "configs"
 DATA_GENERATORS_DIR = REPO_ROOT / "scripts" / "data_generators"
 ACTIVE_CATALOG_FILE = REPO_ROOT / ".catalogs" / ".active_catalog"
+# Google's mirror of Maven Central. Spark resolves the Iceberg packages from Maven Central, which intermittently
+# refuses downloads from CI runners; Ivy then reports the package as "not found". The mirror is a second source.
+MAVEN_CENTRAL_MIRROR = (DATA_GENERATORS_DIR / "maven-central-mirror.txt").read_text(encoding="utf-8").strip()
 
 REST_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "polaris", "nessie")
 GENERATOR_CATALOG_NAMES = ("fixture", "fixture-latest", "gravitino", "lakekeeper", "local", "polaris", "nessie")
@@ -26,7 +29,8 @@ class SparkRuntime:
     spark_version: Version
     scala_binary_version: str
     iceberg_library_version: str
-    supports_v3: bool
+    capabilities: frozenset[str] = frozenset()
+    package_repository: str | None = None
 
     @property
     def jar_filename(self) -> str:
@@ -50,15 +54,23 @@ class SparkRuntime:
     def aws_bundle_package(self) -> str:
         return f"org.apache.iceberg:iceberg-aws-bundle:{self.iceberg_library_version}"
 
-    def matches_pyspark(self, pyspark_version: Version) -> bool:
-        return tuple(pyspark_version.release[:2]) == tuple(self.spark_version.release[:2])
+    @property
+    def packages(self) -> str:
+        return f"{self.runtime_package},{self.aws_bundle_package}"
 
     @property
-    def capabilities(self) -> frozenset[str]:
-        capabilities = set()
-        if self.supports_v3:
-            capabilities.add("format_v3")
-        return frozenset(capabilities)
+    def repositories(self) -> str:
+        """The remote repositories Spark searches for the packages, besides its defaults."""
+        repositories = [self.package_repository] if self.package_repository else []
+        repositories.append(MAVEN_CENTRAL_MIRROR)
+        return ",".join(repositories)
+
+    @property
+    def pyspark_submit_args(self) -> str:
+        return f"--repositories {self.repositories} --packages {self.packages} pyspark-shell"
+
+    def matches_pyspark(self, pyspark_version: Version) -> bool:
+        return tuple(pyspark_version.release[:2]) == tuple(self.spark_version.release[:2])
 
 
 @dataclass(frozen=True)
@@ -71,9 +83,10 @@ class CatalogProfile:
     pyiceberg_options: dict[str, object]
     pyiceberg_oauth_token_url: str | None = None
     pyiceberg_oauth_payload: dict[str, str] | None = None
-    supports_v3_tables: bool = True
     supports_row_lineage: bool = True
     allows_cleanup: bool = True
+    supports_snapshot_refs: bool = True
+    preferred_spark_runtime: str | None = None
 
     @property
     def duckdb_catalog_init_sql(self) -> str:
@@ -100,13 +113,14 @@ class CatalogProfile:
 
     @property
     def capabilities(self) -> frozenset[str]:
-        capabilities = set()
-        if self.supports_v3_tables:
-            capabilities.add("format_v3")
+        test_env = {entry["env_name"] for entry in load_test_config(self.unittest_config)["test_env"]}
+        capabilities = {f"format_v{v}" for v in (3, 4) if f"FORMAT_V{v}_SUPPORT" in test_env}
         if self.supports_row_lineage:
             capabilities.add("row_lineage")
         if self.allows_cleanup:
             capabilities.add("allows_cleanup")
+        if self.supports_snapshot_refs:
+            capabilities.add("snapshot_refs")
         return frozenset(capabilities)
 
 
@@ -116,21 +130,28 @@ SPARK_RUNTIMES = {
         spark_version=Version("3.5"),
         scala_binary_version="2.12",
         iceberg_library_version="1.9.0",
-        supports_v3=False,
     ),
     "4.0": SparkRuntime(
         name="4.0",
         spark_version=Version("4.0"),
         scala_binary_version="2.13",
         iceberg_library_version="1.10.0",
-        supports_v3=True,
+        capabilities=frozenset({"format_v3"}),
     ),
     "4.1": SparkRuntime(
         name="4.1",
         spark_version=Version("4.1"),
         scala_binary_version="2.13",
         iceberg_library_version="1.11.0",
-        supports_v3=True,
+        capabilities=frozenset({"format_v3"}),
+    ),
+    "4.1-nightly": SparkRuntime(
+        name="4.1-nightly",
+        spark_version=Version("4.1"),
+        scala_binary_version="2.13",
+        iceberg_library_version="1.13.0-SNAPSHOT",
+        capabilities=frozenset({"format_v3", "format_v4"}),
+        package_repository="https://repository.apache.org/content/repositories/snapshots/",
     ),
 }
 
@@ -160,6 +181,7 @@ REST_CATALOG_PROFILES = {
         name="fixture-latest",
         connection_key="fixture",
         unittest_config=TEST_CONFIG_DIR / "fixture-latest.json",
+        preferred_spark_runtime="4.1-nightly",
         pyiceberg_uri=os.getenv("ICEBERG_ENDPOINT", "http://127.0.0.1:8181"),
         pyiceberg_warehouse=os.getenv("WAREHOUSE", ""),
         pyiceberg_oauth_token_url=f"{os.getenv('ICEBERG_ENDPOINT', 'http://127.0.0.1:8181')}/v1/oauth/tokens",
@@ -252,8 +274,9 @@ REST_CATALOG_PROFILES = {
             "s3.path-style-access": "true",
             "s3.ssl.enabled": "false",
         },
-        supports_v3_tables=False,
         supports_row_lineage=False,
+        # Nessie branches and tags version the catalog, not an individual Iceberg table.
+        supports_snapshot_refs=False,
     ),
 }
 
@@ -299,7 +322,7 @@ def resolve_active_catalog(*, allowed_catalogs: tuple[str, ...], purpose: str) -
     return active_catalog
 
 
-def resolve_pyspark_runtime(*, purpose: str) -> tuple[SparkRuntime, Version]:
+def resolve_pyspark_runtime(*, purpose: str, catalog: str | None = None) -> tuple[SparkRuntime, Version]:
     if importlib.util.find_spec("pyspark") is None:
         raise RuntimeError(
             f"PySpark is required for {purpose}, but it is not installed in the current environment."
@@ -307,10 +330,16 @@ def resolve_pyspark_runtime(*, purpose: str) -> tuple[SparkRuntime, Version]:
 
     pyspark = importlib.import_module("pyspark")
     pyspark_version = Version(pyspark.__version__)
+    profile = REST_CATALOG_PROFILES.get(catalog)
+    if profile and profile.preferred_spark_runtime:
+        preferred = get_spark_runtime(profile.preferred_spark_runtime)
+        if preferred.matches_pyspark(pyspark_version):
+            return preferred, pyspark_version
+
     version_key = ".".join(str(part) for part in pyspark_version.release[:2])
     runtime = SPARK_RUNTIMES.get(version_key)
     if runtime is None:
-        supported = ", ".join(SPARK_RUNTIMES.keys())
+        supported = ", ".join(sorted({str(runtime.spark_version) for runtime in SPARK_RUNTIMES.values()}))
         raise RuntimeError(
             f"PySpark {pyspark_version} is not supported for {purpose}. "
             f"Supported PySpark versions map to runtimes: {supported}."

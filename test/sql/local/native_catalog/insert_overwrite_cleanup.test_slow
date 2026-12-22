@@ -1,0 +1,50 @@
+# name: test/sql/local/native_catalog/insert_overwrite_cleanup.test_slow
+# description: A failed INSERT OVERWRITE cleans up every chunk of output files
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+require-env FILE_CLEANUP_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+CREATE TABLE my_datalake.default.overwrite_cleanup_many (id INTEGER NOT NULL, p INTEGER) PARTITIONED BY (p);
+
+statement ok
+INSERT INTO my_datalake.default.overwrite_cleanup_many VALUES (1, -1);
+
+# COPY writes one file per partition. The first chunk of returned statistics already contains a constraint failure.
+statement error
+INSERT OVERWRITE my_datalake.default.overwrite_cleanup_many SELECT NULL::INTEGER, i FROM range(2050) t(i);
+----
+Constraint Error: NOT NULL constraint failed: overwrite_cleanup_many.id
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE original_file = (
+	SELECT file_path FROM iceberg_metadata(my_datalake.default.overwrite_cleanup_many)
+	WHERE content = 'DATA' AND status <> 'DELETED'
+);
+
+query I
+SELECT count(*)
+FROM glob(parse_dirpath(parse_dirpath(getvariable('original_file'))) || '/*/*.parquet');
+----
+1
+
+query II
+SELECT id, p FROM my_datalake.default.overwrite_cleanup_many;
+----
+1	-1
+
+statement ok
+COMMIT;
+
+statement ok
+DROP TABLE my_datalake.default.overwrite_cleanup_many;
