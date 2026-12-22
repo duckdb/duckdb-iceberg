@@ -451,6 +451,16 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		                              REMOVE_ORPHAN_FILES_NAME);
 	}
 	const auto expanded_metadata_location = ExpandStoredOrphanPath(caller_fs, metadata_location, "metadata-location");
+	// Without 'location', the scan root is the table location from the catalog. Delete under it only when the current
+	// metadata file, which the cleanup reads and compares with the catalog response, is in its metadata directory.
+	if (!input.dry_run && input.location.empty() &&
+	    (HasParentDirectoryReference(expanded_metadata_location) ||
+	     !HasOrphanPathPrefix(expanded_metadata_location, JoinOrphanPath(caller_fs, table_location, "metadata")))) {
+		throw InvalidConfigurationException(
+		    "%s: the current metadata file is not in the 'metadata' directory of the table location; pass 'location' "
+		    "to choose the directory to delete from",
+		    REMOVE_ORPHAN_FILES_NAME);
+	}
 
 	auto secret_name = IcebergFileCredentialsCallback::Get(context, table_info);
 	if (!secret_name.empty() && (!input.dry_run || !IsLocalOrphanPath(scan_root))) {

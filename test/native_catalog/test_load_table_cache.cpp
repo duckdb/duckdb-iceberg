@@ -16,6 +16,7 @@
 
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <new>
@@ -839,6 +840,58 @@ TEST_CASE("Physical orphan cleanup deletes only the unreferenced aged file, once
 	if (committed) {
 		REQUIRE(rows->Collection().GetValue(0, 1).GetValue<int32_t>() == 2);
 	}
+}
+
+TEST_CASE("Physical orphan cleanup checks a catalog table location against its metadata directory",
+          "[iceberg_cache][orphan_cleanup]") {
+	LoadTableCacheTest test;
+	test.Query("COMMIT");
+	test.Query("SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL)");
+	auto &fs = FileSystem::GetLocal(*test.database.instance);
+	// The catalog reports an unrelated directory as the table location, and names a metadata file in it that agrees
+	// with the response. The directory has no 'metadata' directory with the table's metadata file.
+	auto unrelated = std::filesystem::path(test.root) / "unrelated";
+	std::filesystem::create_directories(unrelated);
+	auto unrelated_file = (unrelated / "notes.txt").string();
+	std::ofstream(unrelated_file) << "not part of the table";
+	std::filesystem::last_write_time(unrelated_file,
+	                                 std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 7));
+	auto metadata_file = (unrelated / "table.metadata.json").string();
+	test.Query("SET VARIABLE unrelated = '" + unrelated.string() + "'");
+	test.Query("SET VARIABLE unrelated_metadata = '" + metadata_file + "'");
+	std::ofstream(metadata_file) << test.Query(
+	                                        "SELECT json_merge_patch(getvariable('original_response')->'$.metadata', "
+	                                        "json_object('location', getvariable('unrelated')))::VARCHAR")
+	                                    ->Collection()
+	                                    .GetValue(0, 0)
+	                                    .ToString();
+	test.Respond("\"unrelated\"", 200,
+	             test.Query("SELECT json_object('metadata-location', getvariable('unrelated_metadata'), 'metadata', "
+	                        "json_object('location', getvariable('unrelated')))::VARCHAR")
+	                 ->Collection()
+	                 .GetValue(0, 0)
+	                 .ToString());
+
+	auto refused =
+	    test.connection.Query("SELECT deleted_file_count FROM iceberg_remove_orphan_files('lake.default.t')");
+	CHECK(fs.FileExists(unrelated_file));
+	REQUIRE(refused->HasError());
+	CHECK_THAT(refused->GetError(), Catch::Matchers::Contains("pass 'location'"));
+
+	// A preview deletes nothing, so it still lists the location the catalog reports.
+	auto preview = test.Query("SELECT error_code, len(orphan_file_locations) "
+	                          "FROM iceberg_remove_orphan_files('lake.default.t', dry_run => true)");
+	CHECK(preview->Collection().GetValue(0, 0).ToString() == "SUCCESS");
+	CHECK(preview->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
+
+	// The caller can still name the directory to clean.
+	auto chosen =
+	    test.Query("SELECT error_code, deleted_file_count "
+	               "FROM iceberg_remove_orphan_files('lake.default.t', location => getvariable('unrelated'))");
+	CHECK(chosen->Collection().GetValue(0, 0).ToString() == "SUCCESS");
+	CHECK(chosen->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
+	CHECK_FALSE(fs.FileExists(unrelated_file));
+	CHECK(fs.FileExists(metadata_file));
 }
 
 TEST_CASE("An unreadable retained manifest prevents orphan deletion", "[iceberg_cache][orphan_cleanup]") {

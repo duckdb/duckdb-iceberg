@@ -77,7 +77,7 @@ def test_s3_deletes_old_keys_from_listing(tmp_path, unittest_binary, print_unitt
         objects = [(f"table/data/{key}", fraction) for key, fraction in keys]
         if page == 1:
             SubElement(listing, "NextContinuationToken").text = "page2"
-            objects.append(("table/current.metadata.json", "499999"))
+            objects.append(("table/metadata/current.metadata.json", "499999"))
         for path, fraction in objects:
             entry = SubElement(listing, "Contents")
             SubElement(entry, "Key").text = quote(path)
@@ -94,7 +94,7 @@ def test_s3_deletes_old_keys_from_listing(tmp_path, unittest_binary, print_unitt
         schema = {"type": "struct", "fields": [{"id": 1, "name": "id", "type": "int", "required": False}]}
         response = rest.catalog.create(("default",), {"name": "t", "schema": schema, "stage-create": True})
         response["metadata"]["location"] = "s3://warehouse/table"
-        response["metadata-location"] = "s3://warehouse/table/current.metadata.json"
+        response["metadata-location"] = "s3://warehouse/table/metadata/current.metadata.json"
         if delegation == "vended_credentials":
             response["storage-credentials"] = [
                 {
@@ -109,7 +109,7 @@ def test_s3_deletes_old_keys_from_listing(tmp_path, unittest_binary, print_unitt
                 }
             ]
         rest.catalog.tables[(("default",), "t")] = response
-        metadata = tmp_path / "warehouse" / "table" / "current.metadata.json"
+        metadata = tmp_path / "warehouse" / "table" / "metadata" / "current.metadata.json"
         metadata.parent.mkdir(parents=True)
         metadata.write_text(json.dumps(response["metadata"]))
 
