@@ -61,9 +61,9 @@ def _selected_catalog_profile(config: pytest.Config):
     return get_rest_catalog_profile(catalog)
 
 
-def _selected_spark_runtime(config: pytest.Config):
+def _selected_spark_runtime(catalog: str):
     try:
-        runtime, _ = resolve_pyspark_runtime(purpose="catalog-backed test/python runs")
+        runtime, _ = resolve_pyspark_runtime(catalog=catalog, purpose="catalog-backed test/python runs")
     except RuntimeError as exc:
         raise pytest.UsageError(str(exc)) from exc
     return runtime
@@ -78,12 +78,15 @@ def _is_verbose_test_python_run(config: pytest.Config) -> bool:
 
 
 def _requirement_failure_message(requirement: str, catalog_profile, spark_runtime) -> list[str]:
-    if requirement == "format_v3":
+    if requirement in ("format_v3", "format_v4"):
+        version = requirement.removeprefix("format_v")
         failures = []
-        if "format_v3" not in spark_runtime.capabilities:
-            failures.append(f"Spark runtime {spark_runtime.name} does not support Iceberg format version 3")
-        if "format_v3" not in catalog_profile.capabilities:
-            failures.append(f"Catalog '{catalog_profile.name}' does not support Iceberg format version 3 in this suite")
+        if requirement not in spark_runtime.capabilities:
+            failures.append(f"Spark runtime {spark_runtime.name} does not support Iceberg format version {version}")
+        if requirement not in catalog_profile.capabilities:
+            failures.append(
+                f"Catalog '{catalog_profile.name}' does not support Iceberg format version {version} in this suite"
+            )
         return failures
     if requirement == "row_lineage":
         if "row_lineage" not in catalog_profile.capabilities:
@@ -99,7 +102,7 @@ def _requirement_failure_message(requirement: str, catalog_profile, spark_runtim
         return []
     raise pytest.UsageError(
         f"Unknown test/python capability requirement '{requirement}'. "
-        "Supported requirements: format_v3, row_lineage, allows_cleanup, snapshot_refs."
+        "Supported requirements: format_v3, format_v4, row_lineage, allows_cleanup, snapshot_refs."
     )
 
 
@@ -140,7 +143,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "requires_capabilities(*requirements): require named catalog/runtime capabilities before test setup "
-        "(currently: 'format_v3', 'row_lineage', 'allows_cleanup', 'snapshot_refs')",
+        "(currently: 'format_v3', 'format_v4', 'row_lineage', 'allows_cleanup', 'snapshot_refs')",
     )
 
 
@@ -335,7 +338,7 @@ def pytest_collection_modifyitems(config, items):
     needs_catalog_options = any(_requires_catalog_options(str(item.fspath)) for item in items)
     if needs_catalog_options:
         config._catalog_profile = _selected_catalog_profile(config)
-        config._spark_runtime = _selected_spark_runtime(config)
+        config._spark_runtime = _selected_spark_runtime(config._catalog_profile.name)
         config._requirement_skip_log = []
 
     for item in items:

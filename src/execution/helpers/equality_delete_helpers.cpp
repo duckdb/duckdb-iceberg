@@ -30,10 +30,6 @@
 
 namespace duckdb {
 
-//! Equality-delete write helpers. The functions defined here are only invoked when the
-//! ICEBERG_ENABLE_EQUALITY_DELETE_WRITES compile flag is on - in default builds the callers
-//! (in iceberg_delete.cpp) are #ifdef'd out, so this code is dead.
-
 //! Whether a physical-filter expression is built purely from equality-delete forms, i.e. `col = const`,
 //! `col IN (const, ...)`, `col IS NULL`, and AND/OR of those. `col IN (...)` and `col = c1 OR ...` can leave such a
 //! physical filter behind even though they also push down as a scan filter; recognizing it here keeps that delete on
@@ -79,7 +75,10 @@ static bool ExpressionIsEqualityDeleteForm(const Expression &expr) {
 	return false;
 }
 
-static bool PlanContainsPhysicalFilter(PhysicalOperator &plan) {
+static bool HasUnsupportedEqualityDeleteInput(PhysicalOperator &plan) {
+	if (plan.children.size() > 1) {
+		return true;
+	}
 	if (plan.type == PhysicalOperatorType::FILTER) {
 		auto &filter = plan.Cast<PhysicalFilter>();
 		//! The DELETE predicate can leave a physical filter behind even when it is a pure equality form
@@ -90,7 +89,7 @@ static bool PlanContainsPhysicalFilter(PhysicalOperator &plan) {
 		}
 	}
 	for (auto &child : plan.children) {
-		if (PlanContainsPhysicalFilter(child.get())) {
+		if (HasUnsupportedEqualityDeleteInput(child.get())) {
 			return true;
 		}
 	}
@@ -272,8 +271,8 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
 		return false;
 	}
 
-	//! Any filter means this cannot be an equality delete.
-	if (PlanContainsPhysicalFilter(child_plan)) {
+	//! A join or an unsupported residual filter can narrow the rows beyond the target predicates.
+	if (HasUnsupportedEqualityDeleteInput(child_plan)) {
 		return false;
 	}
 

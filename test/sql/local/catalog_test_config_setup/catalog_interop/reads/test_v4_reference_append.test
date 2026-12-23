@@ -1,0 +1,27 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_append.test
+# description: Open a Spark-written V4 table with a Parquet root manifest through the REST catalog
+# group: [reads]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V4_SUPPORT
+
+include test/sql/init_requires
+
+set ignore_error_messages
+
+# The fixture's REST /plan endpoint cannot open Parquet root manifests.
+statement ok
+SET iceberg_use_server_side_scan_planning = false;
+
+query T
+SELECT table_name FROM information_schema.tables
+WHERE table_catalog = 'my_datalake' AND table_schema = 'v4_fixture' AND table_name = 'reference_append';
+----
+reference_append
+
+# The reference writer verified that this snapshot contains rows 11 and 42.
+statement error
+SELECT id FROM my_datalake.v4_fixture.reference_append ORDER BY id;
+----
+Iceberg format-version 4 is not supported, the highest supported version is 3

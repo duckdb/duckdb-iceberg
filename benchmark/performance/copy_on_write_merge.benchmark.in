@@ -1,0 +1,24 @@
+# name: ${FILE_PATH}
+# description: Copy-on-write MERGE of ${LOCALITY} rows of a v${FORMAT_VERSION} table
+# group: [performance]
+
+name Copy-on-write MERGE - ${LOCALITY} - v${FORMAT_VERSION}
+group performance
+subgroup copy_on_write_merge
+
+include benchmark/performance/copy_on_write_load.benchmark.in
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+MERGE INTO my_datalake.default.${TABLE} AS target
+USING (SELECT id FROM my_datalake.default.${TABLE} WHERE ${PREDICATE}) AS source
+ON target.id = source.id
+WHEN MATCHED THEN UPDATE SET v = 'merged';
+
+result_query IIII
+SELECT (SELECT * FROM __answer), count(*), count(*) FILTER (WHERE v = 'merged'),
+    (SELECT count(*) FROM iceberg_metadata('my_datalake.default.${TABLE}') WHERE content <> 'DATA')
+FROM my_datalake.default.${TABLE};
+----
+${EXPECTED}	16000000	${EXPECTED}	0

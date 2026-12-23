@@ -1,26 +1,24 @@
 POLARIS_ENV_FILE ?= scripts/envs/polaris.env
+POLARIS_REVISION := c6a42c47007f1515308ff63cc3c4da392a2c7c7d
+POLARIS_REPO = $(call catalog_repo_dir,polaris,$(POLARIS_REVISION))
+POLARIS_COMPOSE_DIR = $(POLARIS_REPO)/site/content/guides/rustfs
+
+.PHONY: polaris-clone polaris-repo-dir
+polaris-repo-dir:
+	@printf '%s\n' "$(POLARIS_REPO)"
 
 polaris-clone:
-	@if [ ! -d ".catalogs/polaris" ]; then \
-		echo "Cloning Polaris repository..."; \
-		mkdir -p .catalogs && git clone https://github.com/apache/polaris.git .catalogs/polaris; \
-		cd .catalogs/polaris && git checkout c6a42c47007f1515308ff63cc3c4da392a2c7c7d; \
-	else \
-		echo "Polaris repository exists."; \
-	fi
+	python3 scripts/clone_catalog.py "$(POLARIS_REPO)" https://github.com/apache/polaris.git $(POLARIS_REVISION)
 
 polaris-stop:
 	@echo "Stopping Polaris catalog..."
-	@if [ -d ".catalogs/polaris/site/content/guides/rustfs" ]; then \
-		(cd .catalogs/polaris/site/content/guides/rustfs && docker compose down -v); \
-	else \
-		echo "Polaris rustfs directory not found, skipping stop."; \
-	fi
+	$(call stop_catalog_compose,polaris,$(POLARIS_COMPOSE_DIR))
 
-polaris: polaris-clone polaris-stop
+polaris: polaris-clone
+	$(MAKE) polaris-stop
 	$(call stop_active_catalog)
 	@echo "Starting Polaris catalog..."
-	(cd .catalogs/polaris/site/content/guides/rustfs && docker compose -f docker-compose.yml -f "$(CURDIR)/scripts/polaris-compose.override.yml" up -d)
+	(cd "$(POLARIS_COMPOSE_DIR)" && docker compose -f docker-compose.yml -f "$(CURDIR)/scripts/polaris-compose.override.yml" up -d)
 	$(call set_active_catalog,polaris)
 
 polaris-data: polaris

@@ -1,8 +1,8 @@
 #include "planning/deletes/iceberg_equality_delete_fast_filter.hpp"
 
+#include "core/expression/iceberg_value.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <algorithm>
@@ -49,8 +49,9 @@ static bool TypeIsSupported(const LogicalType &type) {
 	}
 }
 
-static bool AddDeleteFile(GroupedAggregateHashTable &hash_table, const vector<LogicalType> &types,
-                          const IcebergEqualityDeleteFile &delete_file, const vector<idx_t> &source_indices) {
+static bool AddDeleteFile(ClientContext &context, GroupedAggregateHashTable &hash_table,
+                          const vector<LogicalType> &types, const IcebergEqualityDeleteFile &delete_file,
+                          const vector<idx_t> &source_indices) {
 	auto count = delete_file.equality_values.size();
 	vector<Vector> cast_columns;
 	cast_columns.reserve(types.size());
@@ -64,8 +65,7 @@ static bool AddDeleteFile(GroupedAggregateHashTable &hash_table, const vector<Lo
 			continue;
 		}
 		cast_columns.emplace_back(types[column_idx], count);
-		string error;
-		if (!VectorOperations::DefaultTryCast(source, cast_columns.back(), count, &error)) {
+		if (!IcebergValue::TryCastExact(context, source, cast_columns.back(), count)) {
 			return false;
 		}
 		groups.data[column_idx].Reference(cast_columns.back());
@@ -193,7 +193,7 @@ IcebergEqualityDeleteFastFilter::BuildResult IcebergEqualityDeleteFastFilterCach
 					auto &file = delete_files[descriptor.file_index].get();
 					error_file_path = file.file_path;
 					built.accelerated_files[file_idx] =
-					    AddDeleteFile(*layout->hash_table, layout->types, file, descriptor.source_indices);
+					    AddDeleteFile(context, *layout->hash_table, layout->types, file, descriptor.source_indices);
 				}
 			} catch (std::exception &ex) {
 				error = ErrorData(ex);

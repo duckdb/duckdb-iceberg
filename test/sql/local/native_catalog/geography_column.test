@@ -26,17 +26,19 @@ INSERT INTO my_datalake.default.geography_table VALUES
 	(3, NULL, NULL, NULL, NULL);
 
 statement ok
-SET VARIABLE table_metadata = (
-	SELECT body FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL)
+SET VARIABLE geography_schema = (
+	SELECT json_merge_patch(json_extract(body, '$.metadata.schemas[0]'), '{"schema-id":1}')
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL)
 );
 
 query I
 SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/geography_table',
 	'{"requirements":[],"updates":[
 		{"action":"add-schema","schema":' ||
-			replace(replace(json_extract(getvariable('table_metadata'), '$.metadata.schemas[0]')::VARCHAR,
-				'"geometry(OGC:CRS84)"', '"geography(OGC:CRS84, spherical)"'),
-				'"schema-id":0', '"schema-id":1') || '},
+			replace(replace(replace(getvariable('geography_schema')::VARCHAR,
+				'"element":"geometry(OGC:CRS84)"', '"element":"geography(OGC:CRS84)"'),
+				'"value":"geometry(OGC:CRS84)"', '"value":"geography(OGC:CRS84, vincenty)"'),
+				'"geometry(OGC:CRS84)"', '"geography"') || '},
 		{"action":"set-current-schema","schema-id":1}]}');
 ----
 200
@@ -48,7 +50,7 @@ id	BIGINT
 g	geography(OGC:CRS84, spherical)
 s	STRUCT(a INTEGER, g geography(OGC:CRS84, spherical))
 l	geography(OGC:CRS84, spherical)[]
-m	MAP(VARCHAR, geography(OGC:CRS84, spherical))
+m	MAP(VARCHAR, geography(OGC:CRS84, vincenty))
 
 query I
 SELECT count(*) FROM my_datalake.default.geography_table;
@@ -155,7 +157,7 @@ SELECT id FROM my_datalake.default.geography_table ORDER BY id;
 1
 2
 
-# Schema changes keep the geography type as the catalog sent it
+# Schema changes write the default CRS and algorithm explicitly and preserve an explicit algorithm.
 statement ok
 ALTER TABLE my_datalake.default.geography_table ADD COLUMN c INTEGER;
 
@@ -167,7 +169,7 @@ SELECT
 	json_extract_string(body, '$.metadata.schemas[-1].fields[4].type.value')
 FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_table', NULL);
 ----
-geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)
+geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS84, vincenty)
 
 # Changes to a geography field, or to a column that holds one, are refused
 statement error

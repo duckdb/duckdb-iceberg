@@ -333,7 +333,8 @@ void FindOrphanNamespace(ClientContext &context, IcebergCatalog &catalog, const 
 		return;
 	}
 	const auto &name = path[level].GetIdentifierName();
-	for (auto dot = name.find('.', start + 1); dot < name.size() - 1; dot = name.find('.', dot + 1)) {
+	for (auto dot = name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, start + 1); dot < name.size() - 1;
+	     dot = name.find(IcebergSchemaEntry::NAMESPACE_DELIMITER, dot + 1)) {
 		prefix.push_back(name.substr(start, dot - start));
 		FindOrphanNamespace(context, catalog, path, level, dot + 1, prefix, match);
 		prefix.pop_back();
@@ -347,7 +348,8 @@ shared_ptr<IcebergSchemaEntry> ResolveDottedOrphanSchema(ClientContext &context,
                                                          IcebergTransaction &transaction,
                                                          const QualifiedName &table_name) {
 	const auto path = table_name.SchemaPath();
-	if (path.size() <= 1 && table_name.Schema().GetIdentifierName().find('.') == string::npos) {
+	if (path.size() <= 1 &&
+	    table_name.Schema().GetIdentifierName().find(IcebergSchemaEntry::NAMESPACE_DELIMITER) == string::npos) {
 		return nullptr;
 	}
 	auto name = IcebergCatalog::GetNamespaceKey(path);
@@ -359,7 +361,7 @@ shared_ptr<IcebergSchemaEntry> ResolveDottedOrphanSchema(ClientContext &context,
 	idx_t dot_count = 0;
 	for (const auto &part : path) {
 		const auto &value = part.GetIdentifierName();
-		dot_count += std::count(value.begin(), value.end(), '.');
+		dot_count += std::count(value.begin(), value.end(), IcebergSchemaEntry::NAMESPACE_DELIMITER[0]);
 	}
 	if (dot_count > MAX_NAMESPACE_DOTS) {
 		throw InvalidInputException("%s: cannot verify Iceberg namespaces with more than %d dots",
@@ -395,7 +397,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	auto &schema =
 	    dotted_schema ? *dotted_schema : catalog.GetSchema(context, table_name.Schema()).Cast<IcebergSchemaEntry>();
 	const auto &name = table_name.Name().GetIdentifierName();
-	auto state = transaction.GetLatestTableState(IcebergTable::GetTableKey(catalog, schema.namespace_items, name));
+	auto state = transaction.GetLatestTableState(schema.GetEntryId(name));
 	if (state && !state->IsUnmodifiedCatalogTable()) {
 		throw TransactionException("%s requires an unmodified catalog table; use a new transaction for '%s'",
 		                           REMOVE_ORPHAN_FILES_NAME, name);

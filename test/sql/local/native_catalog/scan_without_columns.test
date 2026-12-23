@@ -72,6 +72,29 @@ SET VARIABLE scan_tasks = (
 statement ok
 CALL enable_logging('FileSystem');
 
+# The tasks carry position deletes or deletion vectors, so they share one multi-file executor unless the setting is
+# off: the task scan is measured in both executors.
+foreach multi_file true false
+
+statement ok
+SET iceberg_enable_multi_file_scan_tasks={multi_file};
+
+# The executor of the task scan in this iteration: one for the two tasks, or one for each.
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+SELECT count(*) FROM iceberg_scan_tasks(getvariable('scan_tasks'));
+
+query I
+SELECT count(*) = CASE WHEN {multi_file} THEN 1 ELSE 2 END FROM duckdb_logs() WHERE type = 'Iceberg' AND message =
+	'Iceberg scan tasks executor mode=' || CASE WHEN {multi_file} THEN 'multi_file task_count=2' ELSE 'single_file task_count=1' END;
+----
+true
+
+statement ok
+CALL enable_logging('FileSystem');
+
 foreach source my_datalake.default.scan_without_columns iceberg_scan('my_datalake.default.scan_without_columns') iceberg_scan_tasks(getvariable('scan_tasks'))
 
 statement ok
@@ -116,6 +139,11 @@ SELECT getvariable('count_star_bytes') = getvariable('footer_bytes'), getvariabl
 true	true	true
 
 endloop
+
+endloop
+
+statement ok
+SET iceberg_enable_multi_file_scan_tasks=true;
 
 statement ok
 CALL disable_logging();

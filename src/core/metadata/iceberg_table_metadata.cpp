@@ -46,21 +46,27 @@ optional<int64_t> IcebergStatisticsFile::GetDistinctCount(int32_t field_id) cons
 	return optional<int64_t>();
 }
 
-optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
-	for (auto &schema_entry : schemas) {
-		auto &schema = *schema_entry.second;
-		auto column = schema.TryGetColumnByFieldId(field_id);
-		if (column) {
-			return column;
+optional_ptr<const IcebergTableSchema> IcebergTableMetadataSchemas::FindSchemaWithFieldId(int32_t field_id) const {
+	for (auto it = schemas.rbegin(); it != schemas.rend(); ++it) {
+		if (it->second->GetSourceIdMap().count(field_id)) {
+			return it->second;
 		}
 	}
 	return nullptr;
+}
+
+optional_ptr<const IcebergColumnDefinition> IcebergTableMetadataSchemas::FindColumnByFieldId(int32_t field_id) const {
+	auto schema = FindSchemaWithFieldId(field_id);
+	return schema ? schema->TryGetColumnByFieldId(field_id) : nullptr;
 }
 
 const IcebergTableSchema &IcebergTableMetadataSchemas::GetSchemaFromId(int32_t schema_id) const {
 	auto it = schemas.find(schema_id);
 	if (it == schemas.end()) {
 		throw InvalidConfigurationException("Schema id %d not found in Iceberg metadata", schema_id);
+	}
+	if (it->second->columns.empty()) {
+		throw InvalidConfigurationException("Iceberg schema %d contains no fields", schema_id);
 	}
 	return *it->second;
 }
@@ -493,7 +499,7 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	if (table_metadata.encryption_keys && !table_metadata.encryption_keys->empty()) {
 		throw NotImplementedException("Iceberg table encryption is not supported (encryption-keys is not empty)");
 	}
-	unordered_map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
 	if (table_metadata.schemas) {
 		for (auto &schema : *table_metadata.schemas) {
 			if (!schema.object_1.schema_id) {
@@ -770,6 +776,35 @@ string IcebergTableMetadata::GetDeleteCompressionCodec() const {
 		codec = GetTableProperty(WRITE_PARQUET_COMPRESSION_CODEC);
 	}
 	return codec;
+}
+
+idx_t IcebergTableMetadata::GetDeleteTargetFileSize() const {
+	constexpr const char *PROPERTY = "write.delete.target-file-size-bytes";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return 64ULL * 1024 * 1024;
+	}
+	int64_t size;
+	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
+		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'", PROPERTY,
+		                            entry->second);
+	}
+	return static_cast<idx_t>(size);
+}
+
+IcebergDeleteGranularity IcebergTableMetadata::GetDeleteGranularity() const {
+	constexpr const char *PROPERTY = "write.delete.granularity";
+	auto entry = table_properties.find(PROPERTY);
+	if (entry == table_properties.end()) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "file")) {
+		return IcebergDeleteGranularity::FILE;
+	}
+	if (StringUtil::CIEquals(entry->second, "partition")) {
+		return IcebergDeleteGranularity::PARTITION;
+	}
+	throw InvalidInputException("Iceberg: '%s' must be 'file' or 'partition', got '%s'", PROPERTY, entry->second);
 }
 
 bool IcebergTableMetadata::AllowsMergeOnRead(const string &write_mode_property) const {

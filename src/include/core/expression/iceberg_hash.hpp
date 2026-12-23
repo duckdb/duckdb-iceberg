@@ -19,6 +19,8 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 
+#include <type_traits>
+
 namespace duckdb {
 
 class IcebergHash {
@@ -49,6 +51,18 @@ public:
 	static Value BucketValue(const Value &v, int32_t num_buckets);
 	//! TruncateValue: returns the truncated Value preserving type; throws for unsupported types
 	static Value TruncateValue(const Value &v, idx_t width);
+	template <class T>
+	static T TruncateInteger(T value, int32_t width) {
+		D_ASSERT(width > 0);
+		auto remainder = value % width;
+		if (remainder < 0) {
+			remainder += width;
+		}
+		// Iceberg writers wrap the lowest partition key to the source type's width.
+		// Subtract in unsigned arithmetic so this also works at the signed minimum.
+		using U = typename std::make_unsigned<T>::type;
+		return static_cast<T>(static_cast<U>(value) - static_cast<U>(remainder));
+	}
 	//! Byte length of the first `width` Unicode code points of a UTF-8 string (Iceberg truncate[L] on strings)
 	static idx_t TruncatedStringLength(const char *data, idx_t size, idx_t width);
 

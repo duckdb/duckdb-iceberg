@@ -1,0 +1,92 @@
+# name: test/sql/local/native_catalog/rewrite_position_delete_files_cleanup.test
+# description: iceberg_rewrite_position_delete_files removes the delete files it wrote when its commit fails or is rolled back
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+require-env FILE_CLEANUP_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_pd_cleanup (id INTEGER) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_pd_cleanup SELECT i FROM range(1, 11) t(i);
+
+foreach k 1 2 3
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_pd_cleanup WHERE id = {k};
+
+endloop
+
+# Delete files are written beside their data file.
+statement ok
+SET VARIABLE pd_cleanup_glob = (
+    SELECT parse_dirpath(file_path) || '/*-deletes.parquet'
+    FROM iceberg_metadata(my_datalake.default.rewrite_pd_cleanup)
+    WHERE content = 'DATA' AND status <> 'DELETED' LIMIT 1
+);
+
+statement ok
+SET VARIABLE pd_cleanup_before = (SELECT list(file ORDER BY file) FROM glob(getvariable('pd_cleanup_glob')));
+
+query I
+SELECT len(getvariable('pd_cleanup_before'));
+----
+3
+
+# A rolled back rewrite leaves only the original delete files.
+statement ok
+BEGIN;
+
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_cleanup', min_input_files => 2);
+----
+3	1
+
+query I
+SELECT count(*) FROM glob(getvariable('pd_cleanup_glob'));
+----
+4
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT list(file ORDER BY file) = getvariable('pd_cleanup_before') FROM glob(getvariable('pd_cleanup_glob'));
+----
+true
+
+# A rewrite whose commit fails on a concurrent DELETE leaves the original files and the concurrent one.
+statement ok con1
+BEGIN;
+
+query II con1
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_cleanup', min_input_files => 2);
+----
+3	1
+
+statement ok con2
+DELETE FROM my_datalake.default.rewrite_pd_cleanup WHERE id = 4;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*TransactionContext Error.*Conflict_409.*
+
+query II
+SELECT count(*), list_has_all(list(file), getvariable('pd_cleanup_before')) FROM glob(getvariable('pd_cleanup_glob'));
+----
+4	true
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.rewrite_pd_cleanup;
+----
+[5, 6, 7, 8, 9, 10]
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_pd_cleanup;
