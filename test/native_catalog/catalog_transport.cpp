@@ -75,11 +75,11 @@ public:
 	}
 	unique_ptr<HTTPParams> InitializeParameters(ClientContext &context, const string &url) override {
 		CheckOrigin(url);
-		return HTTPUtil::InitializeParameters(context.GetContext(), nullptr);
+		return InitializeCatalogParameters(context.GetContext());
 	}
 	unique_ptr<HTTPParams> InitializeParameters(DatabaseInstance &db, const string &url) override {
 		CheckOrigin(url);
-		return HTTPUtil::InitializeParameters(db.GetContext(), nullptr);
+		return InitializeCatalogParameters(db.GetContext());
 	}
 	unique_ptr<HTTPParams> InitializeParameters(Context &context, optional_ptr<FileLookupInfo>) override {
 		// HTTPFS casts filesystem-session parameters to its own HTTPFSParams before
@@ -107,6 +107,14 @@ public:
 	}
 
 private:
+	unique_ptr<HTTPParams> InitializeCatalogParameters(Context &context) {
+		auto params = HTTPUtil::InitializeParameters(context, nullptr);
+		context.TryGetCurrentSetting("http_retries", params->retries);
+		context.TryGetCurrentSetting("http_retry_wait_ms", params->retry_wait_ms);
+		context.TryGetCurrentSetting("http_retry_backoff", params->retry_backoff);
+		return params;
+	}
+
 	void CheckOrigin(const string &url) const {
 		string path;
 		string origin;
@@ -216,36 +224,36 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
 	auto &body = arguments[2];
 	if (method == "GET") {
 		GetRequestInfo request(url, headers, params, nullptr, nullptr);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "POST") {
 		PostRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size());
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		auto result = session.Request(request);
 		result->body = request.buffer_out;
 		return result;
 	}
 	if (method == "DELETE") {
 		DeleteRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "HEAD") {
 		HeadRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "PUT") {
 		string content_type = "application/json";
 		PutRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size(),
 		                       content_type);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "OPTIONS") {
 		OptionsRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	throw InvalidInputException("Unsupported native catalog request method '%s'", method);

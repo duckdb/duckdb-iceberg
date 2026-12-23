@@ -275,6 +275,30 @@ true
 statement ok
 DETACH config_credential;
 
+# A returned 401 triggers one token refresh, even if the refreshed token is also rejected.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	'{"method":"GET","path":"/v1/config","status":401,"body":null}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+ATTACH '' AS config_rejected (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	TOKEN 'stale-token', "credential" 'client:secret:with:colons',
+	"oauth2-server-uri" 'http://iceberg-mock.invalid/token');
+----
+non-200 status code
+
+query II
+SELECT request.url, request.headers['Authorization'] FROM duckdb_logs_parsed('HTTP') ORDER BY timestamp;
+----
+http://iceberg-mock.invalid/v1/config	Bearer stale-token
+http://iceberg-mock.invalid/token	Basic Y2xpZW50OnNlY3JldDp3aXRoOmNvbG9ucw==
+http://iceberg-mock.invalid/v1/config	Bearer issued-token
+
 # The negotiated auth manager can change, and properties for other managers are ignored.
 query I
 SELECT * FROM config_response('{"default_schema":"default","rest.signing-region":"unused"}',

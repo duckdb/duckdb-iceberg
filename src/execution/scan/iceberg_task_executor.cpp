@@ -284,8 +284,8 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 		for (auto &entry : schema_filters.ColumnFilters()) {
 			filters->PushFilter(entry.GetIndex(), entry.TakeFilter());
 		}
-		for (auto &filter : schema_filters.GetMultiColumnFilters()) {
-			filters->PushMultiColumnFilter(filter->Cast<ExpressionFilter>().Copy());
+		for (auto filter : schema_filters.GetMultiColumnFilters()) {
+			filters->PushFilter(filter->Cast<ExpressionFilter>().Copy());
 		}
 	}
 	for (auto &column : column_indexes) {

@@ -448,8 +448,7 @@ void TableAlter::SetTableOptions(const SetTableOptionsInfo &set_options_info) {
 
 	for (auto &option : set_options_info.table_options) {
 		auto &key = option.first;
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = property_binder.Bind(expr_copy);
+		auto bound_expr = property_binder.Bind(*option.second);
 		if (bound_expr->HasParameter()) {
 			throw ParameterNotResolvedException();
 		}

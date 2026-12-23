@@ -87,7 +87,7 @@ onlyif refresh=http_500
 statement error writer
 COMMIT;
 ----
-HTTP 500 for HTTP GET
+returned an error response (HTTP 500)
 
 query I writer
 SELECT (count(*) = 0) = {remove_files} FROM glob(getvariable('losing_file'));

@@ -204,24 +204,29 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
 	string request_url = URL();
 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
 	auto &params = session.Parameters();
+	auto perform_request = [&session](BaseRequest &request) {
+		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
+		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
+		return session.Request(request);
+	};
 
 	switch (request_type) {
 	case RequestType::HEAD_REQUEST: {
 		HeadRequestInfo head_request(request_url, res, params);
-		return session.Request(head_request);
+		return perform_request(head_request);
 	}
 	case RequestType::DELETE_REQUEST: {
 		DeleteRequestInfo delete_request(request_url, res, params);
-		return session.Request(delete_request);
+		return perform_request(delete_request);
 	}
 	case RequestType::GET_REQUEST: {
 		GetRequestInfo get_request(request_url, res, params, nullptr, nullptr);
-		return session.Request(get_request);
+		return perform_request(get_request);
 	}
 	case RequestType::POST_REQUEST: {
 		PostRequestInfo post_request(request_url, res, params, reinterpret_cast<const_data_ptr_t>(data.c_str()),
 		                             data.size());
-		auto x = session.Request(post_request);
+		auto x = perform_request(post_request);
 		if (x) {
 			x->body = post_request.buffer_out;
 		}

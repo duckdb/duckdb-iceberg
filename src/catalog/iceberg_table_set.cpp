@@ -343,8 +343,7 @@ void IcebergTableSet::ApplyListResult(vector<IcebergListedEntry> tables) {
 Value IcebergTableSet::ParseTableProperty(TableFunctionBinder &binder, ClientContext &context,
                                           const ParsedExpression &expr_ref, const string &property_name,
                                           const LogicalType &type) {
-	auto expr = expr_ref.Copy();
-	auto bound_expr = binder.Bind(expr);
+	auto bound_expr = binder.Bind(expr_ref);
 	if (bound_expr->HasParameter()) {
 		throw ParameterNotResolvedException();
 	}

@@ -48,6 +48,14 @@ true
 statement ok
 DETACH signing_client;
 
+# Signed requests also return 404 to the catalog's namespace absence handling.
+statement error
+ATTACH '' AS signing_missing (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'sigv4', SECRET config_s3, SIGV4_REGION 'us-east-1', SIGV4_SERVICE 'client',
+	DEFAULT_SCHEMA 'missing');
+----
+default_schema 'missing' does not exist
+
 # Overrides replace native signing options after the initial config request.
 query I
 SELECT * FROM config_response('{"default_schema":"default"}',

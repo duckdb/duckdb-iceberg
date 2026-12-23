@@ -1,5 +1,5 @@
 # name: test/sql/local/native_catalog/namespace_existence.test
-# description: Namespace existence distinguishes permission errors, absence and unsupported HEAD
+# description: Namespace existence distinguishes HEAD failures, absence and unsupported methods
 # group: [native_catalog]
 
 require-env CATALOG_TEST_CONFIG_SETUP mock
@@ -93,6 +93,60 @@ endloop
 
 endloop
 
+# Exhausted HEAD retries must not gain a GET fallback.
+statement ok
+SET http_retry_wait_ms=0;
+
+statement ok
+SET http_retry_throttled_wait_ms=0;
+
+foreach retries 0 1
+
+statement ok
+SET http_retries={retries};
+
+foreach head_status,get_status 429,200 503,404
+
+query I
+SELECT * FROM existence_response('HEAD', {head_status}, NULL);
+----
+204
+
+query I
+SELECT * FROM existence_response('GET', {get_status}, '{"namespace":["existence"],"properties":{}}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+CREATE SCHEMA IF NOT EXISTS my_datalake.existence;
+----
+<REGEX>:.*HEAD request.*HTTP (429|503).*
+
+query II
+SELECT CASE WHEN {retries} = 0 THEN count(*) FILTER (WHERE request.type = 'HEAD') = 1
+	ELSE count(*) FILTER (WHERE request.type = 'HEAD') > 1 END,
+	count(*) FILTER (WHERE request.type = 'GET')
+FROM duckdb_logs_parsed('HTTP')
+WHERE request.url LIKE '%/namespaces/existence';
+----
+true	0
+
+endloop
+
+endloop
+
+statement ok
+RESET http_retries;
+
+statement ok
+RESET http_retry_wait_ms;
+
+statement ok
+RESET http_retry_throttled_wait_ms;
+
 # Both standard success codes establish existence without GET, even if GET would be denied.
 foreach status_code 200 204
 
@@ -145,8 +199,8 @@ FROM duckdb_logs_parsed('HTTP');
 ----
 2	0
 
-# Preserve DuckDB's compatibility fallback for servers that advertise an unsupported HEAD.
-foreach head_status 405 501
+# Preserve DuckDB's compatibility fallback for unexpected HEAD responses without retry exhaustion.
+foreach head_status 400 405 501
 
 query I
 SELECT * FROM existence_response('HEAD', {head_status}, NULL);

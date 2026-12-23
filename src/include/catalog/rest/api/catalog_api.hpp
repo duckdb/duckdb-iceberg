@@ -169,6 +169,8 @@ public:
 class IRCAPI {
 public:
 	static const string API_VERSION_1;
+	//! Report an unsuccessful API response with its HTTP context.
+	[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method);
 	static IRCEndpointBuilder GetTableEndpoint(const IcebergRestBackend &catalog, const vector<string> &namespace_items,
 	                                           const string &table_name);
 	static IRCEndpointBuilder GetViewEndpoint(const IcebergRestBackend &catalog, const vector<string> &namespace_items,

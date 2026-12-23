@@ -71,7 +71,7 @@ onlyif failure=http_500
 statement error writer
 COMMIT;
 ----
-HTTP 500
+InternalServerError_500
 
 onlyif failure=disconnect
 statement error writer

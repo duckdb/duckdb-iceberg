@@ -784,7 +784,7 @@ static void StoreVendedSecret(ClientContext &context, CreateSecretInput &info) {
 	}
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
 	(void)secret_manager.RegisterSecret(transaction, std::move(secret), info.on_conflict, info.persist_type,
-	                                    info.storage_type.GetIdentifierName());
+	                                    info.storage_type.AsSet().GetIdentifierName());
 }
 
 void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,

@@ -1,0 +1,99 @@
+# name: test/sql/local/native_catalog/error_response.test
+# description: Refused table load retries preserve HTTP context and service details
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET http_retries=0;
+
+foreach code 503 "503"
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	'{"method":"GET","path":"/v1/namespaces/default/tables/busy","status":503,
+	  "body":{"error":{"message":"busy","type":"Unavailable","code":{code}}},
+	  "headers":{"X-Request-ID":"iceberg-decoder-503"}}');
+----
+204
+
+statement ok
+SET errors_as_json=true;
+
+# Repeat the same failed table load to check independent fields without relying on JSON key order.
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+"exception_type":"HTTP"
+
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+GET request to endpoint 'http://iceberg-mock.invalid/v1/namespaces/default/tables/busy'
+
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+"status_code":"503"
+
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+"header_X-Request-ID":"iceberg-decoder-503"
+
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+<REGEX>:.*"response_body":"\{\\"error\\":\{\\"code\\":(503|\\"503\\"),\\"message\\":\\"busy\\",\\"type\\":\\"Unavailable\\"\}\}".*
+
+statement ok
+RESET errors_as_json;
+
+endloop
+
+# Exercise the core's quota note with zero-wait retries against the in-process catalog.
+statement ok
+SET http_retries=200;
+SET http_retry_wait_ms=0;
+SET http_retry_throttled_wait_ms=0;
+SET http_retry_quota_throttled=true;
+CALL enable_logging('HTTP');
+CALL truncate_duckdb_logs();
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	'{"method":"GET","path":"/v1/namespaces/default/tables/busy","status":503,
+	  "body":{"error":{"message":"busy","type":"Unavailable","code":503}},
+	  "headers":{"X-Request-ID":"iceberg-decoder-503"}}');
+----
+204
+
+statement error
+SELECT * FROM my_datalake.default.busy;
+----
+Service Unavailable (retry quota for 'http://iceberg-mock.invalid' exhausted: requests to this host keep failing). Unavailable: busy
+
+# The default host quota admits 100 retries, before the configured request limit of 200. The table prefetch and the
+# bind each add one first attempt.
+query II
+SELECT count(*), count(*) FILTER (WHERE request.type = 'GET' AND response.status = 'ServiceUnavailable_503')
+FROM duckdb_logs_parsed('HTTP')
+WHERE request.url = 'http://iceberg-mock.invalid/v1/namespaces/default/tables/busy';
+----
+102	102
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+statement ok
+RESET http_retries;
+RESET http_retry_wait_ms;
+RESET http_retry_throttled_wait_ms;
+RESET http_retry_quota_throttled;
+CALL disable_logging();

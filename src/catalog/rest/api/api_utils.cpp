@@ -40,26 +40,31 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
 
 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
 	auto &params = session.Parameters();
+	auto perform_request = [&session](BaseRequest &request) {
+		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
+		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
+		return session.Request(request);
+	};
 
 	switch (request_type) {
 	case RequestType::GET_REQUEST: {
 		GetRequestInfo get_request(request_url, headers, params, nullptr, nullptr);
-		return session.Request(get_request);
+		return perform_request(get_request);
 	}
 	case RequestType::DELETE_REQUEST: {
 		DeleteRequestInfo delete_request(request_url, headers, params);
-		return session.Request(delete_request);
+		return perform_request(delete_request);
 	}
 	case RequestType::POST_REQUEST: {
 		PostRequestInfo post_request(request_url, headers, params, reinterpret_cast<const_data_ptr_t>(data.data()),
 		                             data.size());
-		auto response = session.Request(post_request);
+		auto response = perform_request(post_request);
 		response->body = post_request.buffer_out;
 		return response;
 	}
 	case RequestType::HEAD_REQUEST: {
 		HeadRequestInfo head_request(request_url, headers, params);
-		return session.Request(head_request);
+		return perform_request(head_request);
 	}
 	default:
 		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));

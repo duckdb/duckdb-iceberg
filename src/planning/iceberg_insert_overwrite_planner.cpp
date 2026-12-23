@@ -139,6 +139,11 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 		return;
 	}
 	auto &table = table_entry->Cast<TableCatalogEntry>();
+	if (!IcebergUtils::IsIcebergCatalog(table.ParentCatalog()) &&
+	    table.ParentCatalog().Supports(RemoteCapability::EXECUTE_QUERY_NODE)) {
+		//! The binder may send the statement to the remote. The post-bind hook rejects it if it does not
+		return;
+	}
 	VerifyIcebergTable(table);
 	auto &table_columns = table.GetColumns();
 
@@ -166,9 +171,8 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 			}
 		}
 
-		auto expression = entry.value->Copy();
 		ConstantBinder value_binder(input.binder, input.context, "PARTITION values");
-		auto bound = value_binder.Bind(expression);
+		auto bound = value_binder.Bind(*entry.value);
 		const auto has_parameter = bound->HasParameter();
 		Value value(column.Type());
 		if (has_parameter) {
@@ -317,6 +321,10 @@ void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &state
 	vector<reference<unique_ptr<LogicalOperator>>> inserts;
 	if (statement.plan) {
 		FindInserts(statement.plan, inserts);
+	}
+	if (inserts.empty()) {
+		//! The binder sent the statement to a remote catalog
+		return;
 	}
 	//! A trigger on a table of another catalog adds inserts of its own
 	for (auto &bound_insert : inserts) {

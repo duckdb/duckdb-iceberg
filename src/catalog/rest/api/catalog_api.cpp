@@ -66,29 +66,37 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
 	return IcebergNamespace::Parse(namespace_name).levels;
 }
 
-[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method) {
-	D_ASSERT(!response.Success());
-
+[[noreturn]] void IRCAPI::ThrowException(const string &url, const HTTPResponse &response, const string &method) {
 	if (response.HasRequestError()) {
 		//! Request error - this means something went wrong performing the request
 		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
 		                  response.GetRequestError().ToString());
 	}
+	auto detail = response.GetError();
 	unique_ptr<JSONDocument> error_doc;
 	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
 	rest_api_objects::IcebergErrorResponse error;
 	if (error_obj.IsValid() && error.TryFromJSON(error_obj).empty()) {
-		throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n). %s: %s",
-		                    method, url, int(response.status), error._error.type, error._error.message);
+		if (!detail.empty()) {
+			detail += ". ";
+		}
+		detail += StringUtil::Format("%s: %s", error._error.type, error._error.message);
 	}
-	if (!response.reason.empty()) {
-		throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n). Reason: %s",
-		                    method, url, int(response.status), response.reason);
-	}
+	throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n)%s", method, url,
+	                    int(response.status), detail.empty() ? "" : ". " + detail);
+}
 
-	//! If this was not a request error this means the server responded - report the response status and response
-	throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n)", method, url,
-	                    int(response.status));
+static rest_api_objects::IcebergErrorResponse ParseErrorResponse(const HTTPResponse &response) {
+	if (response.retry_stop_reason != HTTPRetryStopReason::NONE) {
+		IRCAPI::ThrowException(response.url, response, "GET");
+	}
+	unique_ptr<JSONDocument> error_doc;
+	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
+	rest_api_objects::IcebergErrorResponse error;
+	if (error_obj.IsValid() && error.TryFromJSON(error_obj).empty()) {
+		return error;
+	}
+	IRCAPI::ThrowException(response.url, response, "GET");
 }
 
 static IRCEntryLookupStatus CheckVerificationResponse(ClientContext &context, HTTPStatusCode &status) {
@@ -123,12 +131,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergRestBackend &catalog,
 	if (execute_head) {
 		// First response of Head request
 		response = catalog.auth_handler->Request(RequestType::HEAD_REQUEST, context, url_builder, headers);
+		if (response->retry_stop_reason != HTTPRetryStopReason::NONE) {
+			// Do not start GET with a fresh retry budget after HEAD retries were refused.
+			IRCAPI::ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
+		}
 		if (response->status == HTTPStatusCode::Forbidden_403 || response->status == HTTPStatusCode::Unauthorized_401) {
 			// A denied existence check is authoritative, even if GET would return success or not found.
-			ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
+			IRCAPI::ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
 		}
-		// the httputil currently only sets 200 and 304 response to success
-		// for AWS all responses < 400 are successful
 		entry_status = CheckVerificationResponse(context, response->status);
 		switch (entry_status) {
 		case IRCEntryLookupStatus::EXISTS:
@@ -140,9 +150,8 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergRestBackend &catalog,
 		}
 	}
 	D_ASSERT(entry_status == IRCEntryLookupStatus::API_ERROR);
+	// If HEAD returns an unexpected status, fall back to GET just in case.
 	response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
-	// if execute head has a weird response, fall back to GET just in case.
-	// check response of GET REQUEST
 	entry_status = CheckVerificationResponse(context, response->status);
 	switch (entry_status) {
 	case IRCEntryLookupStatus::EXISTS:
@@ -150,9 +159,7 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergRestBackend &catalog,
 	case IRCEntryLookupStatus::NOT_FOUND:
 		return false;
 	default:
-		// both head and get responses have returned a status that is an
-		// error status
-		ThrowException(url_builder.GetURLEncoded(), *response, "GET");
+		IRCAPI::ThrowException(url_builder.GetURLEncoded(), *response, "GET");
 	}
 }
 
@@ -221,12 +228,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context, 
 		return ret;
 	}
 	if (result->status != HTTPStatusCode::OK_200) {
-		unique_ptr<JSONDocument> out_doc;
-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
-		if (!error_obj.IsValid()) {
-			throw InvalidConfigurationException(result->body);
-		}
-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+		ret.error_ = ParseErrorResponse(*result);
 		return ret;
 	}
 	auto doc = ICUtils::APIResultToDoc(result->body);
@@ -287,13 +289,8 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
 	}
 	auto result = LoadCredentials(context, catalog, namespace_items, table_name);
 	if (result->status != HTTPStatusCode::OK_200) {
-		unique_ptr<JSONDocument> out_doc;
-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
-		if (!error_obj.IsValid()) {
-			throw InvalidConfigurationException(result->body);
-		}
 		ret.status_ = result->status;
-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+		ret.error_ = ParseErrorResponse(*result);
 		return ret;
 	}
 	auto doc = ICUtils::APIResultToDoc(result->body);
@@ -321,13 +318,8 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergRestBackend &catalog, const 
 	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 
 	if (result->status != HTTPStatusCode::OK_200) {
-		unique_ptr<JSONDocument> out_doc;
-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
-		if (!error_obj.IsValid()) {
-			throw InvalidConfigurationException(result->body);
-		}
 		ret.status_ = result->status;
-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+		ret.error_ = ParseErrorResponse(*result);
 		return ret;
 	}
 	auto doc = ICUtils::APIResultToDoc(result->body);
@@ -349,7 +341,7 @@ IcebergListTablesRequest::IcebergListTablesRequest(vector<string> namespace_item
 //! The error a refused listing raises when the caller does not tolerate it
 static ErrorData RefusedListingError(const string &url, const HTTPResponse &response) {
 	try {
-		ThrowException(url, response, "GET");
+		IRCAPI::ThrowException(url, response, "GET");
 	} catch (std::exception &ex) {
 		return ErrorData(ex);
 	}
@@ -388,7 +380,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
 				return refused;
 			}
 			auto url = url_builder.GetURLEncoded();
-			ThrowException(url, *response, "GET");
+			IRCAPI::ThrowException(url, *response, "GET");
 		}
 
 		auto doc = ICUtils::APIResultToDoc(response->body);
@@ -451,7 +443,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
 				return result;
 			}
 			auto url = url_builder.GetURLEncoded();
-			ThrowException(url, *response, "GET");
+			IRCAPI::ThrowException(url, *response, "GET");
 		}
 
 		auto doc = ICUtils::APIResultToDoc(response->body);
@@ -736,7 +728,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context, 
 				return refused;
 			}
 			auto url = url_builder.GetURLEncoded();
-			ThrowException(url, *response, "GET");
+			IRCAPI::ThrowException(url, *response, "GET");
 		}
 
 		auto doc = ICUtils::APIResultToDoc(response->body);
@@ -778,12 +770,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
 	auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
 	ret.status_ = response->status;
 	if (response->status != HTTPStatusCode::OK_200) {
-		unique_ptr<JSONDocument> out_doc;
-		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
-		if (!error_obj.IsValid()) {
-			throw InvalidConfigurationException(response->body);
-		}
-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+		ret.error_ = ParseErrorResponse(*response);
 		return ret;
 	}
 	auto doc = ICUtils::APIResultToDoc(response->body);

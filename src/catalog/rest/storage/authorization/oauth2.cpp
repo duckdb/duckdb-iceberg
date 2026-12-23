@@ -117,7 +117,7 @@ static const ClientCredentials &GetClientCredentials(const OAuth2Credentials &cr
 }
 
 //! Helper function to fetch OAuth2 token and parse full response (RFC 6749).
-//! Relies on DuckDB's built-in HTTP retry infrastructure (RunRequestWithRetry) for transient errors.
+//! Relies on DuckDB's built-in HTTP retry infrastructure (HTTPUtil::Request) for transient errors.
 static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientContext &context,
                                                                      const OAuth2Credentials &credentials,
                                                                      const string &uri, const string &scope) {

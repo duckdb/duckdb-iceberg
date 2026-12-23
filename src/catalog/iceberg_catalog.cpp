@@ -87,7 +87,9 @@ QualifiedName IcebergCatalog::FoldName(const QualifiedName &name) const {
 	}
 	auto path = name.Path();
 	for (idx_t i = name.Catalog().empty() ? 0 : 1; i < path.size(); i++) {
-		path[i] = Identifier(FoldIdentifier(path[i].GetIdentifierName()));
+		if (path[i].IsSet()) {
+			path[i] = Identifier(FoldIdentifier(path[i].GetIdentifierName()));
+		}
 	}
 	return QualifiedName::FromPath(std::move(path));
 }

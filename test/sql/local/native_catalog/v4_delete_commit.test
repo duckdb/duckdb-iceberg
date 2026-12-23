@@ -192,7 +192,7 @@ SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response', json
 statement error
 DELETE FROM my_datalake.default.del_upgrade WHERE id=4;
 ----
-HTTP 500
+InternalServerError_500
 
 query I
 SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
