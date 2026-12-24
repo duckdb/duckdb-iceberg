@@ -24,8 +24,19 @@ duckdb_extension_load(iceberg
 duckdb_extension_statically_link(parquet json iceberg)
 
 if (NOT EMSCRIPTEN)
-  # Use DuckDB's pinned HTTPFS configuration without relying on Make build flags.
-  include("${EXTENSION_CONFIG_BASE_DIR}/httpfs.cmake")
+  # Load httpfs at the commit DuckDB pins, with DuckDB's patches, but without its tests:
+  # httpfs's own S3 tests should not gate this repository's CI. The tag is read from the
+  # pinned configuration so it keeps following the duckdb submodule.
+  file(STRINGS "${EXTENSION_CONFIG_BASE_DIR}/httpfs.cmake" HTTPFS_GIT_TAG_LINE REGEX "GIT_TAG")
+  string(REGEX REPLACE ".*GIT_TAG[ \t]+([0-9a-fA-F]+).*" "\\1" HTTPFS_GIT_TAG "${HTTPFS_GIT_TAG_LINE}")
+  if (NOT HTTPFS_GIT_TAG MATCHES "^[0-9a-fA-F]+$")
+    message(FATAL_ERROR "Could not read the httpfs GIT_TAG from ${EXTENSION_CONFIG_BASE_DIR}/httpfs.cmake")
+  endif()
+  duckdb_extension_load(httpfs
+      GIT_URL https://github.com/duckdb/duckdb-httpfs
+      GIT_TAG ${HTTPFS_GIT_TAG}
+      APPLY_PATCHES
+  )
   duckdb_extension_load(tpch)
   duckdb_extension_load(icu)
   duckdb_extension_statically_link(tpch icu httpfs)

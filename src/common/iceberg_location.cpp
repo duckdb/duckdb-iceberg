@@ -1,6 +1,8 @@
 #include "common/iceberg_location.hpp"
 #include "duckdb/common/string_util.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 string IcebergLocation::ResolveTableRelativeLocation(const string &table_location, const string &location) {
