@@ -382,6 +382,7 @@ void TableAlter::ChangeColumnType(const ChangeColumnTypeInfo &change_type_info) 
 		                                                           column.required, "", Value(), next_field_id,
 		                                                           table.GetMetadataMutable().iceberg_version);
 		auto new_column = IcebergColumnDefinition::ParseStructField(rest_field);
+		new_column->ClearCatalogTypes();
 		column.type = new_column->type;
 		for (auto &child : new_column->GetChildren()) {
 			column.AddChild(child->Copy());
@@ -395,6 +396,9 @@ void TableAlter::ChangeColumnType(const ChangeColumnTypeInfo &change_type_info) 
 		}
 	}
 	column.type = change_type_info.target_type;
+	// The catalog's spelling was for the old type
+	column.catalog_type.reset();
+	column.unsupported.reset();
 	column.RewriteType();
 
 	table.IntroduceNewSchema(context, transaction_data, std::move(new_schema));

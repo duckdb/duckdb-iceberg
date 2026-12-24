@@ -305,7 +305,7 @@ static void AddNamedField(JSONWriter &writer, JSONMutableValue field_obj, const 
 	}
 
 	//! Write of non-struct type
-	field_obj.AddString("type", IcebergTypeHelper::LogicalTypeToIcebergType(column.type));
+	field_obj.AddString("type", column.IcebergPrimitiveTypeString());
 	if (column.initial_default && !column.initial_default->IsNull()) {
 		auto primitive_type_value = IcebergSchemaJSON::PrimitiveTypeFromValue(*column.initial_default);
 		field_obj.Add("initial-default", IcebergSchemaJSON::PrimitiveTypeValueToJSON(writer, primitive_type_value));
@@ -337,7 +337,7 @@ static void AddUnnamedField(JSONWriter &writer, JSONMutableValue field_obj, cons
 		auto list_type = column.GetChild("element");
 		field_obj.Add("element-id", writer.CreateUnsignedInteger(list_type->id));
 		if (list_type->IsIcebergPrimitiveType()) {
-			field_obj.AddString("element", IcebergTypeHelper::LogicalTypeToIcebergType(list_type->type));
+			field_obj.AddString("element", list_type->IcebergPrimitiveTypeString());
 		} else {
 			auto list_type_obj = writer.CreateObject();
 			field_obj.Add("element", list_type_obj);
@@ -351,7 +351,7 @@ static void AddUnnamedField(JSONWriter &writer, JSONMutableValue field_obj, cons
 		D_ASSERT(column.GetChildCount() == 2);
 		auto key_child = column.GetChild("key");
 		if (key_child->IsIcebergPrimitiveType()) {
-			field_obj.AddString("key", IcebergTypeHelper::LogicalTypeToIcebergType(key_child->type));
+			field_obj.AddString("key", key_child->IcebergPrimitiveTypeString());
 		} else {
 			auto key_obj = writer.CreateObject();
 			field_obj.Add("key", key_obj);
@@ -360,7 +360,7 @@ static void AddUnnamedField(JSONWriter &writer, JSONMutableValue field_obj, cons
 		field_obj.Add("key-id", writer.CreateUnsignedInteger(key_child->id));
 		auto val_child = column.GetChild("value");
 		if (val_child->IsIcebergPrimitiveType()) {
-			field_obj.AddString("value", IcebergTypeHelper::LogicalTypeToIcebergType(val_child->type));
+			field_obj.AddString("value", val_child->IcebergPrimitiveTypeString());
 		} else {
 			auto val_obj = writer.CreateObject();
 			field_obj.Add("value", val_obj);
@@ -593,7 +593,10 @@ IcebergColumnDefinition::ParseStructField(const rest_api_objects::StructField &f
 	if (type.variant_type) {
 		res->type = LogicalType::VARIANT();
 	} else if (type.primitive_type) {
-		res->type = ParsePrimitiveType(*type.primitive_type);
+		res->type = ParsePrimitiveType(*type.primitive_type, &res->unsupported);
+		if (IcebergTypeHelper::IsSpatial(res->type)) {
+			res->catalog_type = type.primitive_type->value;
+		}
 		if (field.required && res->type.id() == LogicalTypeId::SQLNULL) {
 			throw InvalidConfigurationException("Iceberg field '%s' of type unknown must be optional", field.name);
 		}
