@@ -156,9 +156,9 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 			auto &data_entry = *live->second.second;
 			auto partition_values = IcebergFilePruner::PartitionValueMap(data_entry.data_file);
 			bool duckdb_applies = pruner.DeleteFileMatchesDataFile(
-			    file.entry->data_file, file.manifest->partition_spec_id, file.entry->TryGetSequenceNumber(*file.manifest),
-			    data_entry.data_file, data_manifest.partition_spec_id, data_entry.TryGetSequenceNumber(data_manifest),
-			    partition_values, nullptr);
+			    file.entry->data_file, file.manifest->partition_spec_id,
+			    file.entry->TryGetSequenceNumber(*file.manifest), data_entry.data_file, data_manifest.partition_spec_id,
+			    data_entry.TryGetSequenceNumber(data_manifest), partition_values, nullptr);
 			auto java_applies = JavaAppliesDeleteFile(metadata, file, data_manifest, data_entry);
 			if (!java_applies || *java_applies != duckdb_applies) {
 				rewrite_file = false;
