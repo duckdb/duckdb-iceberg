@@ -62,6 +62,8 @@ public:
 	const IcebergTable &table_info;
 	ClientContext &context;
 	vector<string> created_metadata_files;
+	//! Newly created manifests superseded before the commit request is built.
+	vector<string> superseded_metadata_files;
 
 	rest_api_objects::CommitTableRequest table_change;
 

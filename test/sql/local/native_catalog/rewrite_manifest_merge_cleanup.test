@@ -1,0 +1,73 @@
+# name: test/sql/local/native_catalog/rewrite_manifest_merge_cleanup.test
+# description: Successful data-file rewrites clean up a merged manifest they supersede in the same commit
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_manifest_merge_cleanup (id INTEGER)
+WITH ('format-version' = 2, 'commit.manifest.min-count-to-merge' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifest_merge_cleanup VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_manifest_merge_cleanup VALUES (2);
+
+# Capture the metadata files before the rewrite. Keep each catalog lookup and file read in one transaction.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE metadata_glob = (
+    SELECT parse_dirpath(manifest_list) || '/*.avro'
+    FROM iceberg_snapshots('my_datalake.default.rewrite_manifest_merge_cleanup')
+    ORDER BY sequence_number DESC
+    LIMIT 1
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE metadata_before AS SELECT file FROM glob(getvariable('metadata_glob'));
+
+statement ok
+COMMIT;
+
+query IIIII
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_manifest_merge_cleanup', rewrite_all => true);
+----
+2	1	<REGEX>:[1-9][0-9]*	0	0
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE metadata_glob = (
+    SELECT parse_dirpath(manifest_list) || '/*.avro'
+    FROM iceberg_snapshots('my_datalake.default.rewrite_manifest_merge_cleanup')
+    ORDER BY sequence_number DESC
+    LIMIT 1
+);
+
+query III
+WITH current_files AS (SELECT file FROM glob(getvariable('metadata_glob'))),
+     added AS (SELECT file FROM current_files EXCEPT SELECT file FROM metadata_before),
+     live_manifests AS (SELECT path FROM iceberg_manifests('my_datalake.default.rewrite_manifest_merge_cleanup'))
+SELECT count(*) FILTER (WHERE ends_with(added.file, '-m0.avro')),
+       count(*) FILTER (WHERE ends_with(added.file, '-m0.avro') AND live_manifests.path IS NULL),
+       count(*) FILTER (WHERE starts_with(parse_filename(added.file), 'snap-'))
+FROM added LEFT JOIN live_manifests ON live_manifests.path = added.file;
+----
+2	0	1
+
+query II
+SELECT count(*), sum(id) FROM my_datalake.default.rewrite_manifest_merge_cleanup;
+----
+2	3
+
+statement ok
+COMMIT;
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_manifest_merge_cleanup;
