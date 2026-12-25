@@ -181,8 +181,7 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	}
 	//! BooleanTypeValue
 	case LogicalTypeId::BOOLEAN: {
-		result.boolean_type_value = rest_api_objects::BooleanTypeValue();
-		result.boolean_type_value->value = value.GetValue<bool>();
+		result.boolean_type_value.emplace().value = value.GetValue<bool>();
 		return result;
 	}
 	case LogicalTypeId::TINYINT:
@@ -190,30 +189,26 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::USMALLINT:
 	case LogicalTypeId::INTEGER: {
-		result.integer_type_value = rest_api_objects::IntegerTypeValue();
-		result.integer_type_value->value = value.GetValue<int32_t>();
+		result.integer_type_value.emplace().value = value.GetValue<int32_t>();
 		return result;
 	}
 	case LogicalTypeId::UINTEGER:
 	case LogicalTypeId::BIGINT: {
-		result.long_type_value = rest_api_objects::LongTypeValue();
-		result.long_type_value->value = value.GetValue<int64_t>();
+		result.long_type_value.emplace().value = value.GetValue<int64_t>();
 		return result;
 	}
 	case LogicalTypeId::FLOAT: {
-		result.float_type_value = rest_api_objects::FloatTypeValue();
-		result.float_type_value->value = value.GetValue<float>();
+		result.float_type_value.emplace().value = value.GetValue<float>();
 		return result;
 	}
 	case LogicalTypeId::DOUBLE: {
-		result.double_type_value = rest_api_objects::DoubleTypeValue();
-		result.double_type_value->value = value.GetValue<double>();
+		result.double_type_value.emplace().value = value.GetValue<double>();
 		return result;
 	}
 	//! DecimalTypeValue
 	case LogicalTypeId::DECIMAL: {
 		//! FIXME: Spec says scientific notation should be used for negative scale decimals
-		result.string_type_value = rest_api_objects::StringTypeValue();
+		result.string_type_value.emplace();
 		result.string_type_value->value = value.ToString();
 		return result;
 	}
@@ -226,7 +221,7 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIME:
 	case LogicalTypeId::VARCHAR: {
-		result.string_type_value = rest_api_objects::StringTypeValue();
+		result.string_type_value.emplace();
 		result.string_type_value->value = value.ToString();
 		return result;
 	}
@@ -244,13 +239,13 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 		auto str = StringUtil::Join(splits, "T");
 
 		if (type.id() == LogicalTypeId::TIMESTAMP || type.id() == LogicalTypeId::TIMESTAMP_NS) {
-			result.string_type_value = rest_api_objects::StringTypeValue();
+			result.string_type_value.emplace();
 			result.string_type_value->value = str;
 			return result;
 		}
 
 		str += ":00";
-		result.string_type_value = rest_api_objects::StringTypeValue();
+		result.string_type_value.emplace();
 		result.string_type_value->value = str;
 		return result;
 	}
@@ -260,11 +255,11 @@ rest_api_objects::PrimitiveTypeValue IcebergTypeHelper::PrimitiveTypeFromValue(c
 		auto blob_str = ConvertBlobDefault(str);
 
 		if (IcebergFixedType::IsFixed(type)) {
-			result.fixed_type_value = rest_api_objects::FixedTypeValue();
+			result.fixed_type_value.emplace();
 			result.fixed_type_value->value = blob_str;
 			return result;
 		}
-		result.binary_type_value = rest_api_objects::BinaryTypeValue();
+		result.binary_type_value.emplace();
 		result.binary_type_value->value = blob_str;
 		return result;
 	}
@@ -324,7 +319,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 
 	switch (type.id()) {
 	case LogicalTypeId::MAP: {
-		rest_type.map_type = rest_api_objects::MapType();
+		rest_type.map_type.emplace();
 		rest_type.map_type->type = "map";
 
 		//! Key
@@ -346,7 +341,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 		return result;
 	}
 	case LogicalTypeId::STRUCT: {
-		rest_type.struct_type = rest_api_objects::StructType();
+		rest_type.struct_type.emplace();
 		rest_type.struct_type->type = "struct";
 		auto &children = StructType::GetChildTypes(type);
 
@@ -362,7 +357,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 		return result;
 	}
 	case LogicalTypeId::LIST: {
-		rest_type.list_type = rest_api_objects::ListType();
+		rest_type.list_type.emplace();
 
 		//! Element
 		const auto &element_type = ListType::GetChildType(type);
@@ -383,7 +378,7 @@ rest_api_objects::StructField IcebergTypeHelper::CreateIcebergRestType(const str
 		rest_type.variant_type->value = "variant";
 		return result;
 	default:
-		rest_type.primitive_type = rest_api_objects::PrimitiveType();
+		rest_type.primitive_type.emplace();
 		rest_type.primitive_type->value = IcebergTypeHelper::LogicalTypeToIcebergType(type);
 		return result;
 	}
