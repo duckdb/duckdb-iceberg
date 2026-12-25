@@ -1,0 +1,129 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_commit_retry.test
+# description: A data-file rewrite can reuse its output across appends but must reject unsafe retries
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_retry;
+
+foreach change append disabled delete replace schema partition sort
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_retry (id INTEGER) WITH (
+    'format-version' = 2,
+    'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry VALUES (2);
+
+onlyif change=disabled
+statement ok
+ALTER TABLE my_datalake.default.rewrite_retry SET ('commit.retry.num-retries' = '0');
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+SET VARIABLE start_seq = (SELECT max(sequence_number) FROM iceberg_snapshots('my_datalake.default.rewrite_retry'));
+
+query II writer
+SELECT rewritten_data_files_count, added_data_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.rewrite_retry', rewrite_all => true);
+----
+2	1
+
+statement ok writer
+SET VARIABLE staged_file = (SELECT DISTINCT filename FROM my_datalake.default.rewrite_retry);
+
+# The other connection wins the commit after the writer has produced its Parquet file.
+onlyif change=append
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry VALUES (3);
+
+onlyif change=disabled
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry VALUES (3);
+
+onlyif change=delete
+statement ok
+DELETE FROM my_datalake.default.rewrite_retry WHERE id = 1;
+
+onlyif change=replace
+statement ok
+CALL iceberg_rewrite_data_files('my_datalake.default.rewrite_retry', rewrite_all => true);
+
+# Layout changes do not move the snapshot reference.
+onlyif change=schema
+statement ok
+ALTER TABLE my_datalake.default.rewrite_retry ADD COLUMN extra INTEGER;
+
+onlyif change=partition
+statement ok
+ALTER TABLE my_datalake.default.rewrite_retry SET PARTITIONED BY (id);
+
+onlyif change=sort
+statement ok
+ALTER TABLE my_datalake.default.rewrite_retry SET SORTED BY (id);
+
+onlyif change=append
+statement ok writer
+COMMIT;
+
+onlyif change=disabled
+statement error writer
+COMMIT;
+----
+409
+
+onlyif change=delete
+statement error writer
+COMMIT;
+----
+intervening history is not append-only
+
+onlyif change=replace
+statement error writer
+COMMIT;
+----
+intervening history is not append-only
+
+skipif change=append
+skipif change=disabled
+skipif change=delete
+skipif change=replace
+statement error writer
+COMMIT;
+----
+changed incompatibly while retrying commit
+
+# Only a successful retry publishes the exact staged file with its original data sequence.
+query II writer
+SELECT count(*) = IF('{change}' = 'append', 1, 0),
+       count(*) FILTER (WHERE data_sequence_number IS DISTINCT FROM getvariable('start_seq')) = 0
+FROM iceberg_metadata('my_datalake.default.rewrite_retry')
+WHERE content = 'DATA' AND status <> 'DELETED' AND file_path = getvariable('staged_file');
+----
+true	true
+
+query I
+SELECT list(id ORDER BY id) = CASE
+    WHEN '{change}' IN ('append', 'disabled') THEN [1, 2, 3]
+    WHEN '{change}' = 'delete' THEN [2]
+    ELSE [1, 2]
+END FROM my_datalake.default.rewrite_retry;
+----
+true
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_retry;
+
+endloop
