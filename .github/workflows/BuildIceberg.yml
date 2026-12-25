@@ -106,7 +106,7 @@ jobs:
             bash duckdb/scripts/prepare_build_artifact.sh relassert
             # Exercise the packaged layout, without requiring a catalog service.
             python3 test/python/test_python_ctas.py check_build build/relassert-artifact/relassert
-          upload-name: duckdb-iceberg
+          upload-name: &artifact-name duckdb-iceberg
           upload-path: build/relassert-artifact.tar.gz
 
   test-mock:
@@ -114,14 +114,14 @@ jobs:
     needs: build_iceberg
     uses: ./.github/workflows/test-mock-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   test-native:
     name: Test against native REST catalog
     needs: build_iceberg
     uses: ./.github/workflows/test-native-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   # Run both fixtures after the build so Iceberg V4 gets early coverage on fixture-latest.
   test-fixture:
@@ -129,7 +129,7 @@ jobs:
     needs: build_iceberg
     uses: ./.github/workflows/test-fixture-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
       build-path: build/relassert
 
   test-fixture-latest:
@@ -137,14 +137,14 @@ jobs:
     needs: build_iceberg
     uses: ./.github/workflows/test-fixture-latest-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   test-fixture-duckdb-tests:
     name: Test duckdb/duckdb tests against fixture catalog
     needs: test-fixture
     uses: ./.github/workflows/test-fixture-catalog-duckdb-tests.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
       build-path: build/relassert
 
   #test-fixture-no-link:
@@ -160,39 +160,37 @@ jobs:
     needs: test-fixture
     uses: ./.github/workflows/test-nessie-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   test-sigv4-mock:
     name: Test against SigV4 mock catalog
     needs: test-fixture
     uses: ./.github/workflows/test-sigv4-mock-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   test-gravitino:
     name: Test against Gravitino Catalog
     needs: test-fixture
     uses: ./.github/workflows/test-gravitino-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
   test-local:
     name: Test against local Catalog
     needs: test-fixture
     uses: ./.github/workflows/test-local-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
 
-  test-polaris:
-    name: Test against Polaris Catalog
+  test-rest-catalog:
+    name: Test against ${{ matrix.catalog }} Catalog
     needs: test-fixture
-    uses: ./.github/workflows/test-polaris-catalog.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        catalog: [Lakekeeper, Polaris]
+    uses: ./.github/workflows/test-rest-catalog.yml
     with:
-      artifact-name: duckdb-iceberg
-
-  test-lakekeeper:
-    name: Test against Lakekeeper Catalog
-    needs: test-fixture
-    uses: ./.github/workflows/test-lakekeeper-catalog.yml
-    with:
-      artifact-name: duckdb-iceberg
+      artifact-name: *artifact-name
+      catalog: ${{ matrix.catalog }}

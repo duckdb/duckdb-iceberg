@@ -1,9 +1,34 @@
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
+#include "core/metadata/partition/iceberg_partition.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/string_util.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
+
+string IcebergPartition::ValuesKey(const vector<IcebergPartitionInfo> &fields) {
+	vector<IcebergPartitionInfo> sorted = fields;
+	std::sort(sorted.begin(), sorted.end(),
+	          [](const IcebergPartitionInfo &a, const IcebergPartitionInfo &b) { return a.field_id < b.field_id; });
+	//! Length-prefix values so partition keys cannot collide on delimiters.
+	string out;
+	for (auto &p : sorted) {
+		out += std::to_string(p.field_id);
+		out += ":";
+		if (p.value.IsNull()) {
+			out += "NULL";
+		} else {
+			auto val_str = p.value.ToString();
+			out += std::to_string(val_str.size());
+			out += ":";
+			out += val_str;
+		}
+		out += ";";
+	}
+	return out;
+}
 
 bool IcebergPartitionSpecField::Equals(const IcebergPartitionSpecField &other) const {
 	return source_id == other.source_id && transform.RawType() == other.transform.RawType();
