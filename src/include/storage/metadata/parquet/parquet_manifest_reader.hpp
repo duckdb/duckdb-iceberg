@@ -21,7 +21,7 @@ public:
 	~ParquetManifestReader();
 	const IcebergTrackedManifestHeader header;
 	//! Append the next physical Parquet chunk. Returns false at EOF.
-	bool ReadEntries(vector<IcebergTrackedDataFile> &entries);
+	bool ReadEntries(vector<IcebergTrackedDataFile> &entries, IcebergMetadataReservation &memory);
 	idx_t RowsRead() const;
 	//! The append writer copies live rows in their physical schema, including nested optional metadata.
 	optional_ptr<DataChunk> ReadRootChunk(vector<IcebergTrackedFile> &entries);

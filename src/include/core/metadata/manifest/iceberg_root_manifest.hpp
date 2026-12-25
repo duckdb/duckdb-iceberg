@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/iceberg_constants.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 #include "core/metadata/manifest/iceberg_avro_manifest.hpp"
 #include <roaring/roaring.hh>
 #include "core/metadata/partition/iceberg_partition.hpp"
@@ -163,6 +164,7 @@ struct IcebergTrackedManifestHeader {
 };
 
 struct IcebergLeafManifest : public IcebergTrackedManifestHeader {
+	unique_ptr<IcebergMetadataReservation> memory;
 	vector<IcebergTrackedDataFile> entries;
 };
 
@@ -204,6 +206,7 @@ struct IcebergDeleteManifestRef : public IcebergManifestRef {
 using IcebergTrackedFile = std::variant<IcebergTrackedDataFile, IcebergDataManifestRef, IcebergDeleteManifestRef>;
 
 struct IcebergRootManifest : public IcebergTrackedManifestHeader {
+	unique_ptr<IcebergMetadataReservation> memory;
 	vector<IcebergTrackedFile> entries;
 };
 
