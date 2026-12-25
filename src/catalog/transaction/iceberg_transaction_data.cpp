@@ -286,9 +286,14 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 		throw InvalidInputException("Cannot change table \"%s\" after rolling it back in the same transaction",
 		                            table_info.name);
 	}
-	if (!alters.empty() && alters.back().get().source == IcebergSnapshotSource::REWRITE_DATA_FILES) {
-		throw InvalidInputException("Cannot change table \"%s\" after rewriting its data files in the same transaction",
-		                            table_info.name);
+	if (!alters.empty()) {
+		auto source = alters.back().get().source;
+		if (source == IcebergSnapshotSource::REWRITE_DATA_FILES ||
+		    source == IcebergSnapshotSource::REWRITE_POSITION_DELETE_FILES) {
+			throw InvalidInputException(
+			    "Cannot change table \"%s\" after rewriting its %s in the same transaction", table_info.name,
+			    source == IcebergSnapshotSource::REWRITE_DATA_FILES ? "data files" : "delete files");
+		}
 	}
 }
 
@@ -371,6 +376,19 @@ void IcebergTransactionData::AddDeleteSnapshot(ClientContext &context, partition
 		snapshot.requires_current_schema = metadata.current_snapshot_id.has_value();
 	};
 	StageSnapshot(context, IcebergSnapshotOperationType::DELETE, std::move(altered_manifests), source, prepare);
+}
+
+void IcebergTransactionData::AddRewriteDeletesSnapshot(ClientContext &context,
+                                                       partitioned_manifest_entry_map_t &&delete_files,
+                                                       IcebergManifestDeletes &&replaced_files) {
+	auto prepare = [&](IcebergAddSnapshot &snapshot, const IcebergTableMetadata &metadata) {
+		if (!delete_files.empty()) {
+			snapshot.AddDeleteFiles(metadata, std::move(delete_files));
+		}
+		snapshot.requires_current_schema = metadata.current_snapshot_id.has_value();
+	};
+	StageSnapshot(context, IcebergSnapshotOperationType::REPLACE, std::move(replaced_files),
+	              IcebergSnapshotSource::REWRITE_POSITION_DELETE_FILES, prepare);
 }
 
 void IcebergTransactionData::AddOverwriteSnapshot(ClientContext &context, vector<IcebergManifestEntry> &&data_files,

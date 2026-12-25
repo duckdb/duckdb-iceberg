@@ -22,11 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HTTP_PROXY_PUBLIC: http://localhost:8878
-      ASAN_SYMBOLIZER_PATH: "/usr/bin/llvm-symbolizer"
-      ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=0:external_symbolizer_path=/usr/bin/llvm-symbolizer"
-      LSAN_OPTIONS: "suppressions=${{ github.workspace }}/.combined-sanitizer-leak-suppressions.txt"
-      UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -34,40 +29,15 @@ jobs:
           fetch-depth: 0
           submodules: 'true'
 
-      - name: Download DuckDB-Iceberg artifact
-        uses: actions/download-artifact@v8
+      - uses: ./.github/actions/setup-catalog-tests
         with:
-          name: ${{ inputs.artifact-name }}
-          path: build
+          artifact-name: ${{ inputs.artifact-name }}
+          build-path: ${{ inputs.build-path }}
+          extra-packages: python3-venv tar pkg-config
 
-      - name: Extract build artifact
-        run: |
-          rm -rf "${{ inputs.build-path }}"
-          tar -xzf "${{ inputs.build-path }}-artifact.tar.gz" -C build
-          ls -lh "${{ inputs.build-path }}"/test/unittest
+      - uses: ./.github/actions/setup-spark-dependencies
 
-      - name: Prepare leak suppressions
-        run: |
-          cp duckdb/.sanitizer-leak-suppressions.txt .combined-sanitizer-leak-suppressions.txt
-          printf '\n' >> .combined-sanitizer-leak-suppressions.txt
-          cat .sanitizer-leak-suppressions.txt >> .combined-sanitizer-leak-suppressions.txt
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Docker Compose
-        uses: docker/setup-compose-action@v1
-
-      - name: Install fixture catalog dependencies
-        run: |
-          python3 duckdb/scripts/ci/retry.py -- sh -c 'sudo apt update -y -qq && sudo apt install -y -qq python3-venv tar pkg-config llvm'
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
+      - uses: docker/setup-compose-action@v1
 
       - name: Setup fixture
         run: |
@@ -108,9 +78,7 @@ jobs:
         if: inputs.local-extension-repo == ''
         env:
           FIXTURE_SERVER_AVAILABLE: 1
-        run: |
-          ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_test_config_setup/*" --list-tests
-          ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture.json
+        run: scripts/run_catalog_sql_tests.sh "$UNITTEST_BINARY"
 
       - name: Run vended credential refresh tests
         if: inputs.local-extension-repo == ''
@@ -127,7 +95,7 @@ jobs:
 
           for i in {1..30}; do
             if curl -fsS --proxy "${VENDED_CREDENTIAL_REFRESH_PROXY}" http://127.0.0.1:8181/v1/config > /dev/null; then
-              ${{ inputs.build-path }}/test/unittest "test/sql/local/catalog_custom_setup/fixture/vended_credentials_*"
+              "$UNITTEST_BINARY" "test/sql/local/catalog_custom_setup/fixture/vended_credentials_*"
               exit 0
             fi
             sleep 1
@@ -141,8 +109,8 @@ jobs:
         env:
           FIXTURE_SERVER_AVAILABLE: 1
         run: |
-          ${{ inputs.build-path }}/test/unittest "test/*" --list-tests
-          ${{ inputs.build-path }}/test/unittest "test/*"
+          "$UNITTEST_BINARY" "test/*" --list-tests
+          "$UNITTEST_BINARY" "test/*"
 
       - name: Test reads with PyIceberg and Spark
         if: inputs.local-extension-repo == ''
@@ -154,13 +122,13 @@ jobs:
           # in its own process via the ICEBERG_RUNTIME selector.
           # test with spark v4 (Scala 2.13 runtimes)
           source .venv-spark4/bin/activate
-          python3 -m pytest -vv test/python --unittest-binary ${{ inputs.build-path }}/test/unittest --test-python-verbosity verbose
+          python3 -m pytest -vv test/python --unittest-binary "$UNITTEST_BINARY" --test-python-verbosity verbose
           deactivate
           # test with spark v3 (Scala 2.12 runtimes)
           python3 -m venv .venv-spark3
           source .venv-spark3/bin/activate
           python3 -m pip install pyspark==3.5.2 pytest pyiceberg==0.9.1 pyarrow pydantic==2.9.0
-          python3 -m pytest -vv test/python --unittest-binary ${{ inputs.build-path }}/test/unittest --test-python-verbosity verbose
+          python3 -m pytest -vv test/python --unittest-binary "$UNITTEST_BINARY" --test-python-verbosity verbose
 
       - name: Print vended credential refresh proxy log
         if: failure() && inputs.local-extension-repo == ''
