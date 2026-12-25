@@ -138,6 +138,12 @@ void IcebergCommitState::WriteExistingManifests(IcebergSnapshotWriter &writer, i
 		if (manifest_deletes) {
 			auto replacement = RewriteManifestFile(manifest, writer, *this, schema_id, *manifest_deletes);
 			if (replacement) {
+				const auto &path = manifest.GetFile().manifest_path;
+				//! A manifest carried by an earlier snapshot in this request remains reachable from its history.
+				if (!written_snapshot && std::find(created_metadata_files.begin(), created_metadata_files.end(),
+				                                   path) != created_metadata_files.end()) {
+					superseded_metadata_files.push_back(path);
+				}
 				writer.AddExistingManifest(std::move(*replacement));
 				continue;
 			}
