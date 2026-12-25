@@ -1,0 +1,173 @@
+# name: test/sql/local/native_catalog/rewrite_retry_delete_applicability.test
+# description: An append may inherit or explicitly override its data sequence when a rewrite is pending
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# The rewrite plans at sequence 10. It removes a fully applied position delete, but retains an equality delete.
+foreach kind position equality
+
+foreach append_seq 3 10 11
+
+statement ok
+CREATE TABLE my_datalake.default.retry_delete_applicability (id INTEGER, p VARCHAR)
+PARTITIONED BY (p) WITH ('format-version' = 2, 'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2);
+
+statement ok
+SET VARIABLE retry_field_ids = (
+    SELECT {id: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'id'),
+            p: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'p')}
+    FROM (SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+          FROM iceberg_load_table_response(my_datalake.default.retry_delete_applicability))
+);
+
+foreach file,first_id a,1 b,3
+
+statement ok
+COPY (SELECT id::INTEGER AS id, 'x' AS p FROM range({first_id}, {first_id} + 2) t(id))
+TO '{TEST_DIR}/retry_{kind}_{append_seq}_{file}.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('retry_field_ids'));
+
+endloop
+
+onlyif kind=position
+statement ok
+COPY (SELECT '{TEST_DIR}/retry_{kind}_{append_seq}_a.parquet' AS file_path, 0::BIGINT AS pos)
+TO '{TEST_DIR}/retry_{kind}_{append_seq}_delete.parquet' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+onlyif kind=equality
+statement ok
+COPY (SELECT id FROM (VALUES (1), (3)) t(id))
+TO '{TEST_DIR}/retry_{kind}_{append_seq}_delete.parquet' (FORMAT PARQUET, FIELD_IDS {id: getvariable('retry_field_ids').id});
+
+statement ok
+COPY (
+    SELECT 1::INTEGER AS status, 10::BIGINT AS snapshot_id, 10::BIGINT AS sequence_number, 10::BIGINT AS file_sequence_number,
+        {content: IF('{kind}' = 'position', 1, 2)::INTEGER, file_path: '{TEST_DIR}/retry_{kind}_{append_seq}_delete.parquet',
+         file_format: 'PARQUET', partition: {p: 'x'}, record_count: IF('{kind}' = 'position', 1, 2)::BIGINT,
+         file_size_in_bytes: 1000::BIGINT,
+         referenced_data_file: CASE WHEN '{kind}' = 'position' THEN '{TEST_DIR}/retry_{kind}_{append_seq}_a.parquet' END,
+         equality_ids: CASE WHEN '{kind}' = 'equality' THEN [getvariable('retry_field_ids').id] END} AS data_file
+) TO '{TEST_DIR}/retry_{kind}_{append_seq}_delete.avro' (
+    FORMAT AVRO, METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+    FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+        data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101, partition: {__duckdb_field_id: 102, p: 1000},
+                    record_count: 103, file_size_in_bytes: 104, referenced_data_file: 143,
+                    equality_ids: {__duckdb_field_id: 135, list: 136}}}
+);
+
+# Snapshot 11 puts existing A and newly appended B in a single manifest. Only B's file sequence advances.
+foreach snapshot 10 11
+
+statement ok
+COPY (
+    SELECT IF(added = {snapshot}, 1, 0)::INTEGER AS status, added::BIGINT AS snapshot_id,
+        CASE WHEN file = 'a' THEN 1 WHEN {append_seq} <> 11 THEN {append_seq} END::BIGINT AS sequence_number,
+        CASE WHEN added < {snapshot} THEN added END::BIGINT AS file_sequence_number,
+        {content: 0::INTEGER, file_path: '{TEST_DIR}/retry_{kind}_{append_seq}_' || file || '.parquet', file_format: 'PARQUET',
+         partition: {p: 'x'}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+    FROM (VALUES ('a', 10), ('b', 11)) t(file, added) WHERE added <= {snapshot}
+) TO '{TEST_DIR}/retry_{kind}_{append_seq}_data_{snapshot}.avro' (
+    FORMAT AVRO, METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+    FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+        data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101, partition: {__duckdb_field_id: 102, p: 1000},
+                    record_count: 103, file_size_in_bytes: 104}}
+);
+
+statement ok
+COPY (
+    SELECT '{TEST_DIR}/retry_{kind}_{append_seq}_' || filename || '.avro' AS manifest_path,
+        1000::BIGINT AS manifest_length, 0::INTEGER AS partition_spec_id, content::INTEGER AS content,
+        added::BIGINT AS sequence_number, IF(content = 0, 1, 10)::BIGINT AS min_sequence_number, added::BIGINT AS added_snapshot_id,
+        1::INTEGER AS added_files_count, IF(content = 0 AND {snapshot} = 11, 1, 0)::INTEGER AS existing_files_count,
+        0::INTEGER AS deleted_files_count, IF(content = 1 AND '{kind}' = 'position', 1, 2)::BIGINT AS added_rows_count,
+        IF(content = 0 AND {snapshot} = 11, 2, 0)::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count
+    FROM (VALUES ('data_{snapshot}', 0, {snapshot}), ('delete', 1, 10)) t(filename, content, added)
+) TO '{TEST_DIR}/retry_{kind}_{append_seq}_list_{snapshot}.avro' (
+    FORMAT AVRO, FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517,
+        sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504,
+        existing_files_count: 505, deleted_files_count: 506, added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514}
+);
+
+endloop
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/retry_delete_applicability',
+    json_object('requirements', json_array(), 'updates', json_array(
+        json_object('action', 'add-snapshot', 'snapshot', json_object('snapshot-id', 10, 'sequence-number', 10,
+            'schema-id', 0, 'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/retry_{kind}_{append_seq}_list_10.avro',
+            'summary', json_object('operation', 'overwrite'))),
+        json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 10))));
+----
+200
+
+statement ok con1
+SET VARIABLE retry_can_commit = '{kind}' = 'equality' OR {append_seq} > 10;
+
+statement ok con1
+BEGIN;
+
+query II con1
+SELECT rewritten_data_files_count, removed_delete_files_count = IF('{kind}' = 'position', 1, 0)
+FROM iceberg_rewrite_data_files('my_datalake.default.retry_delete_applicability', rewrite_all => true);
+----
+1	true
+
+statement ok con1
+SET VARIABLE retry_output = (SELECT DISTINCT filename FROM my_datalake.default.retry_delete_applicability);
+
+query I con2
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/retry_delete_applicability',
+    json_object('requirements', json_array(), 'updates', json_array(
+        json_object('action', 'add-snapshot', 'snapshot', json_object('snapshot-id', 11, 'parent-snapshot-id', 10, 'sequence-number', 11,
+            'schema-id', 0, 'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/retry_{kind}_{append_seq}_list_11.avro',
+            'summary', json_object('operation', 'append'))),
+        json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 11))));
+----
+200
+
+# Even when the position delete names only A, an explicit old sequence on B makes this rewrite replan.
+onlyif kind=position
+skipif append_seq=11
+statement error con1
+COMMIT;
+----
+cannot retry removing delete files: newly appended data file
+
+onlyif kind=equality
+statement ok con1
+COMMIT;
+
+onlyif kind=position
+onlyif append_seq=11
+statement ok con1
+COMMIT;
+
+# Equality deletes filter B only when its data sequence is strictly lower than 10.
+query I
+SELECT list(id ORDER BY id) = CASE WHEN '{kind}' = 'equality' AND {append_seq} < 10 THEN [2, 4] ELSE [2, 3, 4] END
+FROM my_datalake.default.retry_delete_applicability;
+----
+true
+
+query III con1
+SELECT count(*) FILTER (WHERE content = 'DATA'), count(*) FILTER (WHERE file_path = getvariable('retry_output')) = getvariable('retry_can_commit')::INTEGER,
+       count(*) FILTER (WHERE content <> 'DATA') = IF('{kind}' = 'position' AND getvariable('retry_can_commit'), 0, 1)
+FROM iceberg_metadata('my_datalake.default.retry_delete_applicability') WHERE status <> 'DELETED';
+----
+2	true	true
+
+query I con1
+SELECT count(*) = getvariable('retry_can_commit')::INTEGER FROM glob(getvariable('retry_output'));
+----
+true
+
+statement ok
+DROP TABLE my_datalake.default.retry_delete_applicability;
+
+endloop
+
+endloop

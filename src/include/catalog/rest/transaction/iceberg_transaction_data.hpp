@@ -152,6 +152,8 @@ public:
 		string location;
 		string data_path;
 		string metadata_path;
+		//! When removing delete files, newer files must carry data newer than this snapshot.
+		optional<sequence_number_t> delete_sequence_bound;
 	};
 	unique_ptr<DataFileRewrite> data_file_rewrite;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.

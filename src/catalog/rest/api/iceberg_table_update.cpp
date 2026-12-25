@@ -6,6 +6,7 @@
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/snapshot/iceberg_snapshot_writer.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "planning/metadata_io/avro/avro_scan.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_reader.hpp"
 
@@ -101,8 +102,22 @@ static optional<IcebergManifestListEntry> RewriteManifestFile(const IcebergManif
 	const auto &file = loaded_manifest.GetFile();
 
 	auto rewritten_entries = file.PrepareEntriesForRewrite(loaded_manifest.TakeManifestEntries());
+	optional<sequence_number_t> delete_bound;
+	auto &data = commit_state.table_info.transaction_data;
+	if (file.content == IcebergManifestContentType::DATA && data && data->data_file_rewrite &&
+	    data->base_snapshot_id != commit_state.GetTableMetadata().current_snapshot_id) {
+		delete_bound = data->data_file_rewrite->delete_sequence_bound;
+	}
 	bool removed_any_entries = false;
 	for (auto &manifest_entry : rewritten_entries) {
+		//! File sequence identifies new appends. Their data sequence determines which deletes still apply.
+		if (delete_bound && manifest_entry.GetFileSequenceNumber(file) > *delete_bound &&
+		    manifest_entry.GetSequenceNumber(file) <= *delete_bound) {
+			throw TransactionException("iceberg_rewrite_data_files cannot retry removing delete files: newly appended "
+			                           "data file '%s' has data sequence %lld at or before the planned sequence %lld",
+			                           manifest_entry.data_file.file_path, manifest_entry.GetSequenceNumber(file),
+			                           *delete_bound);
+		}
 		if (!deletes.IsInvalidated({manifest_entry.data_file.file_path, manifest_entry.data_file.content_offset})) {
 			continue;
 		}

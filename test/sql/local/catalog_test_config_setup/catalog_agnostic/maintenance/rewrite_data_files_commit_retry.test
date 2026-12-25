@@ -127,3 +127,64 @@ statement ok
 DROP TABLE my_datalake.default.rewrite_retry;
 
 endloop
+
+# Removing applied position deletes is also safe after appends. Exercise both
+# retained rows and a rewrite whose selected inputs have no surviving rows.
+foreach deleted 2 6
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_retry_applied_deletes;
+
+statement ok
+CREATE TABLE my_datalake.default.rewrite_retry_applied_deletes (id INTEGER) WITH (
+    'format-version' = 2, 'write.delete.mode' = 'merge-on-read',
+    'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+loop i 1 7
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES ({i});
+
+endloop
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_retry_applied_deletes WHERE id <= {deleted};
+
+statement ok con1
+BEGIN;
+
+query III con1
+SELECT rewritten_data_files_count = 6, removed_delete_files_count = {deleted}, failed_data_files_count = 0
+FROM iceberg_rewrite_data_files('my_datalake.default.rewrite_retry_applied_deletes', rewrite_all => true);
+----
+true	true	true
+
+# Two separate APPEND snapshots exercise traversal of the entire parent chain.
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES (99);
+
+statement ok con2
+INSERT INTO my_datalake.default.rewrite_retry_applied_deletes VALUES (100);
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) = 8 - {deleted} FROM my_datalake.default.rewrite_retry_applied_deletes;
+----
+true
+
+query II
+SELECT
+    count(*) FILTER (WHERE content = 'DATA') = CASE WHEN {deleted} = 6 THEN 2 ELSE 3 END,
+    count(*) FILTER (WHERE content <> 'DATA') = 0
+FROM iceberg_metadata('my_datalake.default.rewrite_retry_applied_deletes')
+WHERE status <> 'DELETED';
+----
+true	true
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_retry_applied_deletes;
+
+endloop
