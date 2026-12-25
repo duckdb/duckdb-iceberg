@@ -13,7 +13,7 @@
 namespace duckdb {
 
 struct IcebergTable;
-struct IcebergManifestList;
+struct IcebergLoadedManifestList;
 
 constexpr const char *REWRITE_POSITION_DELETE_FILES_NAME = "iceberg_rewrite_position_delete_files";
 
@@ -56,7 +56,7 @@ struct RewritePositionDeleteFilesPlan {
 	IcebergDeleteGranularity granularity = IcebergDeleteGranularity::FILE;
 	//! Keep the loaded metadata and manifests alive until the rewrite is staged.
 	shared_ptr<IcebergTable> table_info;
-	shared_ptr<IcebergManifestList> manifest_list;
+	shared_ptr<IcebergLoadedManifestList> manifest_list;
 	vector<PositionDeleteRewriteGroup> groups;
 };
 

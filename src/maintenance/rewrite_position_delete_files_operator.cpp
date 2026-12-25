@@ -7,20 +7,21 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/logging/logger.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
-#include "catalog/rest/transaction/iceberg_transaction.hpp"
-#include "catalog/rest/transaction/iceberg_transaction_data.hpp"
-#include "core/deletes/iceberg_positional_delete.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
+#include "catalog/transaction/iceberg_transaction.hpp"
+#include "catalog/transaction/iceberg_transaction_data.hpp"
+#include "execution/scan/deletes/iceberg_positional_delete.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
-#include "execution/helpers/iceberg_position_delete_writer.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
+#include "execution/operator/copy/iceberg_position_delete_writer.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
 #include "maintenance/delete_file_matching.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
 #include "maintenance/rewrite_data_files_executor.hpp"
-#include "planning/deletes/iceberg_delete_file_scanner.hpp"
+#include "execution/scan/deletes/iceberg_delete_file_scanner.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 
 #include <algorithm>
@@ -154,8 +155,10 @@ GroupDeletes ReadGroupDeletes(const IcebergDeleteExecutionContext &delete_contex
 			auto &data_manifest = *live->second.first;
 			auto &data_entry = *live->second.second;
 			auto partition_values = IcebergFilePruner::PartitionValueMap(data_entry.data_file);
-			bool duckdb_applies = pruner.DeleteFileMatchesDataFile(*file.manifest, *file.entry, data_manifest,
-			                                                       data_entry, partition_values, nullptr);
+			bool duckdb_applies = pruner.DeleteFileMatchesDataFile(
+			    file.entry->data_file, file.manifest->partition_spec_id, file.entry->TryGetSequenceNumber(*file.manifest),
+			    data_entry.data_file, data_manifest.partition_spec_id, data_entry.TryGetSequenceNumber(data_manifest),
+			    partition_values, nullptr);
 			auto java_applies = JavaAppliesDeleteFile(metadata, file, data_manifest, data_entry);
 			if (!java_applies || *java_applies != duckdb_applies) {
 				rewrite_file = false;
@@ -290,13 +293,12 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 	table_info->LoadCredentials(context);
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	IcebergOptions options;
-	IcebergDeleteExecutionContext delete_context {context, fs, metadata.location, options, metadata};
+	IcebergDeleteExecutionContext delete_context {context, fs, metadata.location, false, metadata, {}, false};
 	IcebergTableFilters no_filters;
 	IcebergFilePruner pruner(context, metadata, metadata.GetLatestSchema(), no_filters);
 	auto live_data = CollectLiveDataFiles(plan.manifest_list->GetManifestFilesConst());
 
-	WrittenDeleteFiles written(context, table_info->catalog.attach_options.remove_files_on_delete);
+	WrittenDeleteFiles written(context, table_info->catalog.GetBackend().Capabilities().delete_written_files);
 	partitioned_manifest_entry_map_t new_entries;
 	IcebergManifestDeletes replaced_files;
 	uint64_t total_dropped = 0;
@@ -368,7 +370,7 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 
 	auto &transaction = IcebergTransaction::Get(context, table_info->catalog);
 	//! ApplyTableUpdate runs the table changes of one statement one at a time
-	ApplyTableUpdate(*table_info, transaction, [&](IcebergTable &table) {
+	ApplyTableUpdate(context, *table_info, transaction, [&](IcebergTable &table) {
 		auto &transaction_data = table.GetOrCreateTransactionData(transaction);
 		ValidateRewriteSnapshot(plan.starting_snapshot_id, transaction_data.table_info, "transaction commit",
 		                        REWRITE_POSITION_DELETE_FILES_NAME);
@@ -379,10 +381,8 @@ RewritePositionDeleteFilesResult ExecuteRewritePositionDeleteFiles(ClientContext
 			//! Recheck at execution: other operators in this statement may have staged changes since binding.
 			ValidateRewriteTransaction(transaction_data, REWRITE_POSITION_DELETE_FILES_NAME, false);
 		}
-		transaction_data.AddRewriteDeletesSnapshot(std::move(new_entries), std::move(replaced_files));
-		//! This is a maintenance restriction, not an implicit side effect of writing a REPLACE snapshot.
-		lock_guard<mutex> guard(transaction_data.lock);
-		transaction_data.maintenance_rewrite = "delete files";
+		//! The snapshot source records the maintenance restriction on later changes (VerifyCanAddSnapshot).
+		transaction_data.AddRewriteDeletesSnapshot(context, std::move(new_entries), std::move(replaced_files));
 	});
 	written.staged = true;
 	return result;
