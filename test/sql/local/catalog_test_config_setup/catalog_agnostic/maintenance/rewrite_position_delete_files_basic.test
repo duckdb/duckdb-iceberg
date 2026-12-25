@@ -1,0 +1,249 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_basic.test
+# description: iceberg_rewrite_position_delete_files merges the file-scoped delete files of a data file
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_basic;
+
+statement ok
+create table my_datalake.default.rewrite_pd_basic (id INTEGER, payload VARCHAR) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_basic
+select i, 'v' || i from range(1, 11) t(i);
+
+# Each DELETE writes one file-scoped position delete file for the single data file.
+foreach k 1 2 3 4 5
+
+statement ok
+delete from my_datalake.default.rewrite_pd_basic where id = {k};
+
+endloop
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_basic;
+----
+5	40
+
+query II
+select count(*), count(distinct data_sequence_number)
+from iceberg_metadata('my_datalake.default.rewrite_pd_basic')
+where content = 'POSITION_DELETES' and status <> 'DELETED';
+----
+5	5
+
+statement ok
+set variable max_delete_seq = (
+    select max(data_sequence_number)
+    from iceberg_metadata('my_datalake.default.rewrite_pd_basic')
+    where content = 'POSITION_DELETES' and status <> 'DELETED'
+);
+
+statement ok
+set variable input_bytes = (
+    select sum(file_size_in_bytes)
+    from iceberg_files(my_datalake.default.rewrite_pd_basic)
+    where content = 1
+);
+
+statement ok
+set variable data_path = (
+    select file_path from iceberg_files(my_datalake.default.rewrite_pd_basic) where content = 0
+);
+
+# With the default options: 5 files reach min_input_files.
+statement ok
+set variable pd_result = (
+    select {rewritten_files: rewritten_delete_files_count, added_files: added_delete_files_count,
+            rewritten_bytes: rewritten_bytes_count, added_bytes: added_bytes_count}
+    from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_basic')
+);
+
+query IIII
+select getvariable('pd_result').rewritten_files, getvariable('pd_result').added_files,
+       getvariable('pd_result').rewritten_bytes = getvariable('input_bytes'),
+       getvariable('pd_result').added_bytes = (
+           select sum(file_size_in_bytes) from iceberg_files(my_datalake.default.rewrite_pd_basic) where content = 1);
+----
+5	1	true	true
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_basic;
+----
+5	40
+
+query I
+select id from my_datalake.default.rewrite_pd_basic order by id;
+----
+6
+7
+8
+9
+10
+
+# One file-scoped output with the five positions and the newest data sequence number of its inputs.
+query IIIII
+select count(*), sum(record_count), bool_and(referenced_data_file = getvariable('data_path')),
+       bool_and(lower_bounds[2147483546] = upper_bounds[2147483546]),
+       bool_and(spec_id = 0)
+from iceberg_files(my_datalake.default.rewrite_pd_basic)
+where content = 1;
+----
+1	5	true	true	true
+
+query II
+select data_sequence_number = getvariable('max_delete_seq'), file_sequence_number > data_sequence_number
+from iceberg_metadata('my_datalake.default.rewrite_pd_basic')
+where content = 'POSITION_DELETES' and status <> 'DELETED';
+----
+true	true
+
+# The data file is untouched.
+query I
+select count(*) from iceberg_files(my_datalake.default.rewrite_pd_basic) where content = 0;
+----
+1
+
+query IIIIIII
+select summary->>'operation',
+       (summary->>'removed-delete-files')::BIGINT,
+       (summary->>'removed-position-delete-files')::BIGINT,
+       (summary->>'added-position-delete-files')::BIGINT,
+       (summary->>'removed-position-deletes')::BIGINT,
+       (summary->>'added-position-deletes')::BIGINT,
+       (summary->>'total-position-deletes')::BIGINT
+from (
+    select unnest(metadata::JSON->'snapshots'->'$[*]')->'summary' as summary
+    from iceberg_load_table_response(my_datalake.default.rewrite_pd_basic)
+)
+where summary->>'operation' = 'replace';
+----
+replace	5	5	1	5	5	5
+
+query I
+select (summary->>'removed-files-size')::BIGINT = getvariable('input_bytes')
+from (
+    select unnest(metadata::JSON->'snapshots'->'$[*]')->'summary' as summary
+    from iceberg_load_table_response(my_datalake.default.rewrite_pd_basic)
+)
+where summary->>'operation' = 'replace';
+----
+true
+
+statement ok
+set variable snapshot_count = (select count(*) from iceberg_snapshots(my_datalake.default.rewrite_pd_basic));
+
+# A lone file below the minimum size is not rewritten, and nothing is committed.
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_basic');
+----
+0	0	0	0
+
+query I
+select count(*) = getvariable('snapshot_count') from iceberg_snapshots(my_datalake.default.rewrite_pd_basic);
+----
+true
+
+# Deletes written after the rewrite still apply next to the rewritten file.
+statement ok
+delete from my_datalake.default.rewrite_pd_basic where id = 10;
+
+query I
+select id from my_datalake.default.rewrite_pd_basic order by id;
+----
+6
+7
+8
+9
+
+# Named parameters also work with '=' and in a FROM clause.
+query IIII
+select * from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_basic', min_input_files = 2);
+----
+2	1	<REGEX>:[1-9][0-9]*	<REGEX>:[1-9][0-9]*
+
+query II
+select count(*), sum(record_count) from iceberg_files(my_datalake.default.rewrite_pd_basic) where content = 1;
+----
+1	6
+
+query I
+select id from my_datalake.default.rewrite_pd_basic order by id;
+----
+6
+7
+8
+9
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_basic;
+
+# Four delete files are below the default min_input_files of 5.
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_four;
+
+statement ok
+create table my_datalake.default.rewrite_pd_four (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_four select i from range(1, 11) t(i);
+
+foreach k 1 2 3 4
+
+statement ok
+delete from my_datalake.default.rewrite_pd_four where id = {k};
+
+endloop
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_four');
+----
+0	0	0	0
+
+query IIII
+select rewritten_delete_files_count, added_delete_files_count, rewritten_bytes_count > 0, added_bytes_count > 0
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_four', min_input_files => 2);
+----
+4	1	true	true
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_four;
+----
+6	45
+
+# An empty table and a table without delete files are no-ops.
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_empty;
+
+statement ok
+create table my_datalake.default.rewrite_pd_empty (id INTEGER) with ('format-version' = 2);
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_empty', rewrite_all => true);
+----
+0	0	0	0
+
+statement ok
+insert into my_datalake.default.rewrite_pd_empty values (1), (2);
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_empty', rewrite_all => true);
+----
+0	0	0	0
+
+query I
+select count(*) from iceberg_snapshots(my_datalake.default.rewrite_pd_empty);
+----
+1
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_four;
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_empty;

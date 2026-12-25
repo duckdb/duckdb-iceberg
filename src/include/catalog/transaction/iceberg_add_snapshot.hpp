@@ -18,7 +18,15 @@ namespace duckdb {
 
 struct IcebergTableMetadata;
 
-enum class IcebergSnapshotSource : uint8_t { INSERT, DELETE, UPDATE, MERGE, INSERT_OVERWRITE, REWRITE_DATA_FILES };
+enum class IcebergSnapshotSource : uint8_t {
+	INSERT,
+	DELETE,
+	UPDATE,
+	MERGE,
+	INSERT_OVERWRITE,
+	REWRITE_DATA_FILES,
+	REWRITE_POSITION_DELETE_FILES
+};
 
 struct IcebergAddSnapshot : public IcebergTableUpdate {
 	static constexpr const IcebergTableUpdateType TYPE = IcebergTableUpdateType::ADD_SNAPSHOT;
