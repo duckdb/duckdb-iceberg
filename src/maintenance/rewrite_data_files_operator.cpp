@@ -136,6 +136,16 @@ void PhysicalRewriteDataFiles::StageRewrite(IcebergTransactionData &transaction_
 	//! This is a maintenance restriction, not an implicit side effect of writing a REPLACE snapshot.
 	lock_guard<mutex> guard(transaction_data.lock);
 	transaction_data.maintenance_rewrite = "data files";
+	auto &metadata = this->plan.table_info->GetMetadata();
+	auto &fs = FileSystem::GetFileSystem(transaction_data.context);
+	auto rewrite = make_uniq<IcebergTransactionData::DataFileRewrite>();
+	rewrite->location = metadata.location;
+	rewrite->data_path = metadata.GetDataPath(fs);
+	rewrite->metadata_path = metadata.GetMetadataPath(fs);
+	if (!plan.delete_files_to_remove.empty()) {
+		rewrite->delete_sequence_bound = plan.starting_sequence_number;
+	}
+	transaction_data.data_file_rewrite = std::move(rewrite);
 }
 
 unique_ptr<GlobalSourceState> PhysicalRewriteDataFiles::GetGlobalSourceState(ClientContext &context) const {

@@ -193,7 +193,8 @@ static void CreateTableRequirements(DatabaseInstance &db, ClientContext &context
 		requirement.CreateRequirement(db, context, commit_state);
 	}
 	// A concurrent layout change can invalidate the layout IDs chosen for replacement files.
-	const bool assert_both_layouts = transaction_data.drops_field || transaction_data.replaces_table;
+	const bool assert_both_layouts =
+	    transaction_data.drops_field || transaction_data.replaces_table || transaction_data.data_file_rewrite;
 	if (!has_assert_create &&
 	    (assert_both_layouts || transaction_data.HasUpdate(IcebergTableUpdateType::SET_DEFAULT_SPEC))) {
 		AssertDefaultSpecIdRequirement requirement(transaction_data.initial_default_spec_id);
@@ -589,6 +590,24 @@ void IcebergTransaction::CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpda
 	}
 }
 
+//! Only append snapshots may intervene between a data-file rewrite and its retry.
+static bool CanRetryDataFileRewrite(const IcebergTableMetadata &metadata, int64_t base_snapshot_id) {
+	auto current = metadata.GetLatestSnapshot();
+	while (current && current->snapshot_id != base_snapshot_id) {
+		if (current->operation != IcebergSnapshotOperationType::APPEND || !current->parent_snapshot_id) {
+			return false;
+		}
+		auto parent = metadata.FindSnapshotByIdInternal(*current->parent_snapshot_id);
+		//! Strictly decreasing sequence numbers also rule out cycles.
+		if (!parent || !parent->sequence_number || !current->sequence_number ||
+		    *parent->sequence_number >= *current->sequence_number) {
+			return false;
+		}
+		current = parent;
+	}
+	return current != nullptr;
+}
+
 void IcebergTransaction::RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update,
                                             const unordered_set<IcebergEntryId, IcebergEntryIdHash> &table_ids,
                                             ClientContext &context) {
@@ -601,12 +620,18 @@ void IcebergTransaction::RefreshRetryTables(IcebergTransactionAlterUpdate &alter
 		if (!table_info.transaction_data) {
 			continue;
 		}
-		if (!table_info.transaction_data->RetryStateMatches(table_info)) {
+		auto &data = *table_info.transaction_data;
+		if (!data.RetryStateMatches(table_info)) {
 			throw TransactionException("Table %s changed incompatibly while retrying commit", table_id.ToString());
 		}
 		table_info.RefreshFromCatalog(context);
-		if (!table_info.transaction_data->RetryStateMatches(table_info)) {
+		if (!data.RetryStateMatches(table_info)) {
 			throw TransactionException("Table %s changed incompatibly while retrying commit", table_id.ToString());
+		}
+		if (data.data_file_rewrite && !CanRetryDataFileRewrite(table_info.GetMetadata(), *data.base_snapshot_id)) {
+			throw TransactionException("iceberg_rewrite_data_files cannot retry on table %s because the intervening "
+			                           "history is not append-only",
+			                           table_id.ToString());
 		}
 	}
 }

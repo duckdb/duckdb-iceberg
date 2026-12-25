@@ -1,0 +1,94 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_commit_retry_multi_table.test
+# description: An atomic retry must validate every table before publishing either rewrite
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env MULTI_TABLE_COMMIT_SUPPORT
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT
+
+include test/sql/init_requires
+
+foreach change append delete
+
+foreach table rewrite_retry_left rewrite_retry_right
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.{table};
+
+statement ok
+CREATE TABLE my_datalake.default.{table} (id INTEGER) WITH (
+    'format-version' = 2, 'commit.retry.min-wait-ms' = 1, 'commit.retry.max-wait-ms' = 2
+);
+
+statement ok
+INSERT INTO my_datalake.default.{table} VALUES (1);
+
+statement ok
+INSERT INTO my_datalake.default.{table} VALUES (2);
+
+endloop
+
+statement ok writer
+BEGIN;
+
+foreach table rewrite_retry_left rewrite_retry_right
+
+query II writer
+SELECT rewritten_data_files_count, added_data_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.{table}', rewrite_all => true);
+----
+2	1
+
+endloop
+
+statement ok
+BEGIN;
+
+onlyif change=append
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry_left VALUES (3);
+
+onlyif change=delete
+statement ok
+DELETE FROM my_datalake.default.rewrite_retry_left WHERE id = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rewrite_retry_right VALUES (3);
+
+statement ok
+COMMIT;
+
+onlyif change=append
+statement ok writer
+COMMIT;
+
+onlyif change=delete
+statement error writer
+COMMIT;
+----
+intervening history is not append-only
+
+query II
+SELECT list(id ORDER BY id) = IF('{change}' = 'append', [1, 2, 3], [2]),
+       count(DISTINCT filename) = IF('{change}' = 'append', 2, 1)
+FROM my_datalake.default.rewrite_retry_left;
+----
+true	true
+
+# The right-hand rewrite is safe in both cases but must never publish on its own.
+query II
+SELECT list(id ORDER BY id), count(DISTINCT filename) = IF('{change}' = 'append', 2, 3)
+FROM my_datalake.default.rewrite_retry_right;
+----
+[1, 2, 3]	true
+
+foreach table rewrite_retry_left rewrite_retry_right
+
+statement ok
+DROP TABLE my_datalake.default.{table};
+
+endloop
+
+endloop

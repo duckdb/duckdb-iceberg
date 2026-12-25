@@ -128,7 +128,7 @@ public:
 	//! A pending V3 snapshot assigns lineage at commit, including to retained files from before an upgrade.
 	bool has_pending_v3_snapshot = false;
 	//! Snapshot this transaction is based on (the tip when the manifest list was first cached).
-	//! Drives the delete commit-retry safety check.
+	//! DELETE and data-file rewrites validate retries against this snapshot.
 	optional<int64_t> base_snapshot_id;
 	//! Starting sequence for transaction-local delete applicability, captured with the base manifest list.
 	//! This is not an assigned row lineage value.
@@ -147,6 +147,15 @@ public:
 	//! Set explicitly by maintenance; its committed-table plan cannot be combined with later row changes.
 	//! What a maintenance rewrite staged in this transaction rewrote ("data files", "delete files"); empty if none
 	string maintenance_rewrite;
+	//! Only data-file rewrites may reuse their output. Position-delete rewrites also stage REPLACE.
+	struct DataFileRewrite {
+		string location;
+		string data_path;
+		string metadata_path;
+		//! When removing delete files, newer files must carry data newer than this snapshot.
+		optional<sequence_number_t> delete_sequence_bound;
+	};
+	unique_ptr<DataFileRewrite> data_file_rewrite;
 	//! A MERGE chose its actions against the snapshot it read, so its commit can't be re-applied to a newer one.
 	bool contains_merge = false;
 	//! An INSERT OVERWRITE chose the files it replaces against the snapshot it read: its commit can't be re-applied.
