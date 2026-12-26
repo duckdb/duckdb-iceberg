@@ -36,9 +36,7 @@ const char *MethodName(RequestType request_type) {
 	}
 }
 
-//! Aws::Http::URI::AddPathSegment stripped leading and trailing slashes from every segment it
-//! was given, and kept interior ones (which is why the canonical path needs the %2F rewrite
-//! below). Segments are stored raw here, so do it on the way out.
+//! Strip leading and trailing slashes like the SDK. Preserve interior slashes as encoded data within a segment.
 string NormalizeSegment(const string &segment) {
 	auto begin = segment.find_first_not_of('/');
 	if (begin == string::npos) {
@@ -97,11 +95,9 @@ string AWSInput::CanonicalPath() const {
 	if (path_segments.empty()) {
 		return "/";
 	}
-	string result;
-	for (auto &segment : path_segments) {
-		result += "/" + StringUtil::URLEncode(NormalizeSegment(segment));
-	}
-	return result;
+	// Encode percent escapes as well (e.g. %E5 becomes %25E5), but keep path separators.
+	const string wire_path = WirePath();
+	return StringUtil::URLEncode(wire_path, false);
 }
 
 string AWSInput::WirePath() const {
@@ -171,9 +167,7 @@ HTTPHeaders AWSInput::SignRequest(RequestType request_type, ClientContext &conte
 		result[header.first] = header.second;
 	}
 
-	// it's unclear to be why we need to transform %2F into %252F, see
-	// https://en.wikipedia.org/wiki/Percent-encoding#Percent_character
-	auto canonical_path = StringUtil::Replace(CanonicalPath(), "%2F", "%252F");
+	const string canonical_path = CanonicalPath();
 	auto query_string = QueryString();
 	auto canonical_query_string = query_string.empty() ? string() : query_string.substr(1);
 
