@@ -74,32 +74,26 @@ static string XWWWFormUrlEncode(const string &input) {
 }
 
 static unique_ptr<OAuth2Credentials> ExtractOAuth2CredentialsFromSecret(const KeyValueSecret &secret) {
-	// Extra headers are forwarded to the OAuth2 token endpoint as well, not just to catalog requests (issue #978).
-	unordered_map<string, string> extra_http_headers;
-	IcebergAuthorization::ParseExtraHttpHeaders(secret.TryGetValue("extra_http_headers"), extra_http_headers);
-
 	auto client_id = secret.TryGetValue("client_id");
 	auto client_secret = secret.TryGetValue("client_secret");
 	unique_ptr<ClientCredentials> client;
 	if (!client_id.IsNull() && !client_secret.IsNull()) {
 		client = make_uniq<ClientCredentials>(client_id.ToString(), client_secret.ToString());
+		// Extra headers are forwarded to the OAuth2 token endpoint as well, not just to catalog requests (issue #978).
+		IcebergAuthorization::ParseExtraHttpHeaders(secret.TryGetValue("extra_http_headers"),
+		                                            client->extra_http_headers);
 	}
 	auto refresh_token = secret.TryGetValue("refresh_token");
 	if (!refresh_token.IsNull()) {
 		if (!client) {
 			throw InvalidInputException("Refresh-token credentials require both 'client_id' and 'client_secret'");
 		}
-		auto refresh_credentials = make_uniq<RefreshTokenCredentials>(*client, refresh_token.ToString());
-		refresh_credentials->extra_http_headers = extra_http_headers;
-		return std::move(refresh_credentials);
+		return make_uniq<RefreshTokenCredentials>(*client, refresh_token.ToString());
 	}
 	auto grant_type = secret.TryGetValue("oauth2_grant_type");
 	if (!grant_type.IsNull() && !grant_type.ToString().empty() &&
 	    !StringUtil::CIEquals(grant_type.ToString(), "client_credentials")) {
 		throw InvalidInputException("Unsupported OAuth2 grant type '%s'", grant_type.ToString());
-	}
-	if (client) {
-		client->extra_http_headers = extra_http_headers;
 	}
 	return std::move(client);
 }
@@ -115,6 +109,13 @@ static const ClientCredentials &GetClientCredentials(const OAuth2Credentials &cr
 	}
 }
 
+//! The token endpoint refused the grant with the error code `invalid_grant` (RFC 6749 Section 5.2)
+class OAuth2InvalidGrantException : public InvalidConfigurationException {
+public:
+	explicit OAuth2InvalidGrantException(const string &msg) : InvalidConfigurationException(msg) {
+	}
+};
+
 //! Helper function to fetch OAuth2 token and parse full response (RFC 6749).
 //! Relies on DuckDB's built-in HTTP retry infrastructure (RunRequestWithRetry) for transient errors.
 static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientContext &context,
@@ -124,10 +125,10 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 	HTTPHeaders headers(*context.db);
 	// Forward user-supplied headers (e.g. `Polaris-Realm` for multi-tenant Polaris catalogs, see
 	// issue #978) before the service headers so the latter always take precedence.
-	for (auto &entry : credentials.extra_http_headers) {
+	for (auto &entry : GetClientCredentials(credentials).extra_http_headers) {
 		headers.Insert(entry.first, entry.second);
 	}
-	headers.Insert("Content-Type", "application/x-www-form-urlencoded");
+	headers["Content-Type"] = "application/x-www-form-urlencoded";
 
 	switch (credentials.grant_type) {
 	case OAuth2GrantType::CLIENT_CREDENTIALS: {
@@ -136,7 +137,7 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 		parameters.push_back(StringUtil::Format("scope=%s", XWWWFormUrlEncode(scope)));
 		auto basic_auth = StringUtil::Format("%s:%s", client.client_id, client.client_secret);
 		string_t credentials_blob(basic_auth.data(), basic_auth.size());
-		headers.Insert("Authorization", StringUtil::Format("Basic %s", Blob::ToBase64(credentials_blob)));
+		headers["Authorization"] = StringUtil::Format("Basic %s", Blob::ToBase64(credentials_blob));
 		break;
 	}
 	case OAuth2GrantType::REFRESH_TOKEN: {
@@ -191,29 +192,34 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 		return token_response;
 	} else if (response->status >= HTTPStatusCode::BadRequest_400 &&
 	           response->status < HTTPStatusCode::InternalServerError_500) {
+		auto error_msg = StringUtil::Format("Could not get token from %s: HTTP %s - %s", uri,
+		                                    EnumUtil::ToString(response->status), response->body);
+		bool invalid_grant = false;
 		// Client error: Try to parse OAuth2 error response (RFC 6749 Section 5.2)
 		JSONParseError parse_error;
 		auto doc = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error);
 		if (doc) {
 			auto root = doc->GetRoot();
+			auto error = root.GetMember("error");
+			invalid_grant = error.IsString() && error.GetString() == "invalid_grant";
 			try {
 				auto oauth_error = rest_api_objects::OAuthError::FromJSON(root);
-				string error_msg = StringUtil::Format("OAuth2 token request failed (%s): %s",
-				                                      EnumUtil::ToString(response->status), oauth_error._error);
+				error_msg = StringUtil::Format("OAuth2 token request failed (%s): %s",
+				                               EnumUtil::ToString(response->status), oauth_error._error);
 				if (oauth_error.error_description) {
 					error_msg += StringUtil::Format(" - %s", *oauth_error.error_description);
 				}
 				if (oauth_error.error_uri) {
 					error_msg += StringUtil::Format(" (see %s)", *oauth_error.error_uri);
 				}
-				throw InvalidConfigurationException(error_msg);
 			} catch (InvalidInputException &) {
-				// Not a valid OAuth error response, fall through to generic error
+				// Not a valid OAuth error response, keep the generic error
 			}
 		}
-		// Generic client error
-		throw InvalidConfigurationException("Could not get token from %s: HTTP %s - %s", uri,
-		                                    EnumUtil::ToString(response->status), response->body);
+		if (invalid_grant) {
+			throw OAuth2InvalidGrantException(error_msg);
+		}
+		throw InvalidConfigurationException(error_msg);
 	} else {
 		// Server error or other status
 		throw InvalidConfigurationException("Could not get token from %s: HTTP %s - %s", uri,
@@ -620,11 +626,14 @@ void OAuth2Authorization::RefreshAccessTokenUnlocked(ClientContext &context) {
 	if (credentials->grant_type == OAuth2GrantType::REFRESH_TOKEN) {
 		try {
 			token_response = FetchOAuth2TokenResponse(context, *credentials, uri, scope);
-		} catch (std::exception &) {
-			// A failed refresh-token grant can fall back to client credentials.
-			const auto &client = GetClientCredentials(*credentials);
-			credentials = make_uniq<ClientCredentials>(client.client_id, client.client_secret);
-			token_response = FetchOAuth2TokenResponse(context, *credentials, uri, scope);
+		} catch (OAuth2InvalidGrantException &ex) {
+			// The server refused the refresh token, so fall back to client credentials. After any other failure (e.g.
+			// a network error) the refresh token may still be valid, and the next attempt uses it again.
+			DUCKDB_LOG_WARNING(context, "OAuth2 token refresh failed, falling back to client_credentials: %s",
+			                   ErrorData(ex).RawMessage());
+			auto client = make_uniq<ClientCredentials>(GetClientCredentials(*credentials));
+			token_response = FetchOAuth2TokenResponse(context, *client, uri, scope);
+			credentials = std::move(client);
 		}
 	} else {
 		token_response = FetchOAuth2TokenResponse(context, *credentials, uri, scope);
