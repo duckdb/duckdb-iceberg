@@ -365,31 +365,41 @@ static bool TableStatisticsEnabled(ClientContext &context) {
 	return DEFAULT_ENABLE_TABLE_STATISTICS;
 }
 
-unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(column_t column_index) const {
-	//! Changes made earlier in this transaction are not in any statistics file
-	if (!HasScanInfo() || HasTransactionData() || !TableStatisticsEnabled(context)) {
-		return nullptr;
+unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(const ColumnIndex &index,
+                                                                   unique_ptr<BaseStatistics> stats) const {
+	if (!index.HasPrimaryIndex() || index.IsVirtualColumn() || index.HasChildren()) {
+		return stats;
 	}
-	auto snapshot = GetSnapshot().snapshot;
-	if (!snapshot) {
-		return nullptr;
-	}
-	auto statistics_file = GetMetadata().FindStatisticsFile(snapshot->snapshot_id);
-	if (!statistics_file) {
-		return nullptr;
+	if (!HasScanInfo() || HasTransactionData() || !GetSnapshot().snapshot) {
+		return stats;
 	}
 	auto &columns = GetSchema().columns;
+	const auto column_index = index.GetPrimaryIndex();
 	if (column_index >= columns.size()) {
-		return nullptr;
+		return stats;
 	}
 	auto &column = *columns[column_index];
-	auto distinct_count = statistics_file->GetDistinctCount(column.id);
-	if (!distinct_count || *distinct_count == 0) {
-		return nullptr;
+	// Unmapped fields and variant nulls can both be read as SQL NULL.
+	const bool not_null =
+	    column.required && GetMetadata().mappings.empty() && column.type.id() != LogicalTypeId::VARIANT;
+	if (!stats) {
+		int64_t distinct_count = 0;
+		if (TableStatisticsEnabled(context)) {
+			auto file = GetMetadata().FindStatisticsFile(GetSnapshot().snapshot->snapshot_id);
+			if (file) {
+				distinct_count = file->GetDistinctCount(column.id).value_or(0);
+			}
+		}
+		if (!not_null && distinct_count == 0) {
+			return nullptr;
+		}
+		stats = BaseStatistics::CreateUnknown(column.type).ToUnique();
+		stats->SetDistinctCount(NumericCast<idx_t>(distinct_count));
 	}
-	auto result = BaseStatistics::CreateUnknown(column.type);
-	result.SetDistinctCount(NumericCast<idx_t>(*distinct_count));
-	return result.ToUnique();
+	if (not_null && stats->CanHaveNoNull()) {
+		stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
+	return stats;
 }
 
 void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) const {

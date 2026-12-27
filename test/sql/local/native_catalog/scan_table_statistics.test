@@ -9,7 +9,7 @@ include test/sql/init_requires
 require json
 
 statement ok
-CREATE TABLE my_datalake.default.table_statistics (id INTEGER, category VARCHAR, payload STRUCT(a INTEGER));
+CREATE TABLE my_datalake.default.table_statistics (id INTEGER NOT NULL, category VARCHAR, payload STRUCT(a INTEGER));
 
 statement ok
 INSERT INTO my_datalake.default.table_statistics SELECT range, 'c' || (range % 3), {'a': range} FROM range(10);
@@ -25,6 +25,12 @@ SET VARIABLE category_field = (SELECT field_id FROM iceberg_schemas(my_datalake.
 
 statement ok
 SET VARIABLE payload_field = (SELECT field_id FROM iceberg_schemas(my_datalake.default.table_statistics) WHERE name = 'payload' AND is_current);
+
+# A required field cannot be NULL even without a statistics file.
+query II
+EXPLAIN SELECT * FROM my_datalake.default.table_statistics WHERE id IS NULL;
+----
+physical_plan	<REGEX>:.*Empty Result.*
 
 # Without a statistics file the optimizer has no distinct count
 query I
@@ -56,11 +62,11 @@ SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/
 ----
 200
 
-query II
-SELECT s.approx_unique::BIGINT, t.approx_unique::BIGINT
+query III
+SELECT s.approx_unique::BIGINT, t.approx_unique::BIGINT, s.has_null
 FROM (SELECT stats(id) s, stats(category) t FROM my_datalake.default.table_statistics LIMIT 1);
 ----
-10	3
+10	3	false
 
 query I
 SELECT stats(payload)::VARCHAR NOT LIKE '%approx_unique%' FROM my_datalake.default.table_statistics LIMIT 1;
@@ -89,6 +95,17 @@ RESET iceberg_enable_table_statistics;
 # of that previous snapshot still gets its counts
 statement ok
 INSERT INTO my_datalake.default.table_statistics VALUES (10, 'c3', {'a': 10});
+
+# Only the second file can contain 'c3'.
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.table_statistics WHERE category = 'c3' OR id IS NULL;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+query I
+SELECT id FROM my_datalake.default.table_statistics WHERE category = 'c3' OR id IS NULL;
+----
+10
 
 query I
 SELECT stats(id)::VARCHAR NOT LIKE '%approx_unique%' FROM my_datalake.default.table_statistics LIMIT 1;

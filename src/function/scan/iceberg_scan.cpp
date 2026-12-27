@@ -296,23 +296,13 @@ static vector<column_t> IcebergGetRowIdColumns(ClientContext &, optional_ptr<Fun
 //! the column_statistics option
 static table_statistics_extended_t multi_file_scan_statistics = nullptr;
 
-//! Column statistics for the optimizer: those given with column_statistics, else the distinct count from the table
-//! statistics file of the scanned snapshot
+//! Explicit column_statistics take precedence over snapshot estimates.
 static unique_ptr<BaseStatistics> IcebergScanColumnStatistics(ClientContext &context,
                                                               TableFunctionGetStatisticsInput &input) {
-	if (multi_file_scan_statistics) {
-		auto given = multi_file_scan_statistics(context, input);
-		if (given) {
-			return given;
-		}
-	}
-	auto &column_index = input.column_index;
-	if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
-		return nullptr;
-	}
+	auto given = multi_file_scan_statistics ? multi_file_scan_statistics(context, input) : nullptr;
 	auto &multi_file_data = input.bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<IcebergMultiFileList>();
-	return file_list.GetScanPlanner().GetColumnStatistics(column_index.GetPrimaryIndex());
+	return file_list.GetScanPlanner().GetColumnStatistics(input.column_index, std::move(given));
 }
 
 //! FIXME: needs v1.5.1, causes a crash on v1.5.0
