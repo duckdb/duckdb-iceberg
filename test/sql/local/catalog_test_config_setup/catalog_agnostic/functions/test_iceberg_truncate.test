@@ -6,6 +6,7 @@
 
 include test/sql/init_requires
 
+
 # ---- NULL handling ----
 # Iceberg spec: all transforms return null for null input
 
