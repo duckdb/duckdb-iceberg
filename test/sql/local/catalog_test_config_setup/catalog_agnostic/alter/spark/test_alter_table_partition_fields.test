@@ -301,31 +301,6 @@ SELECT count(*) FROM my_datalake.default.atpf_delafter WHERE id >= 1;
 ----
 0
 
-# TestAlterTablePartitionFields.testReaddColumnAfterIdentityPartitionDrop: add back a column after its identity partition was dropped
-
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.atpf_readd;
-
-statement ok
-CREATE TABLE my_datalake.default.atpf_readd (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) PARTITIONED BY (category) WITH ('format-version' = '2');
-
-statement ok
-ALTER TABLE my_datalake.default.atpf_readd RESET PARTITIONED BY;
-
-statement ok
-ALTER TABLE my_datalake.default.atpf_readd DROP COLUMN category;
-
-statement ok
-ALTER TABLE my_datalake.default.atpf_readd ADD COLUMN category VARCHAR;
-
-statement ok
-INSERT INTO my_datalake.default.atpf_readd (id, category, data) VALUES (1, 'books', 'a');
-
-query ITT
-SELECT id, category, data FROM my_datalake.default.atpf_readd ORDER BY id;
-----
-1	books	a
-
 # TestAlterTablePartitionFields.testDropPartitionAndSourceColumnLong: drop a timestamp partition field and its source column, then filter on another column
 foreach partition_field col_ts year(col_ts) month(col_ts) day(col_ts)
 

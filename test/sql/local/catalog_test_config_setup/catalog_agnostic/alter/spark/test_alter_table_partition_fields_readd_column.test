@@ -1,0 +1,32 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_alter_table_partition_fields_readd_column.test
+# description: Spark TestAlterTablePartitionFields case: add back a column after its identity partition was dropped
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestAlterTablePartitionFields.testReaddColumnAfterIdentityPartitionDrop: add back a column after its identity partition was dropped
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_readd;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_readd (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) PARTITIONED BY (category) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_readd RESET PARTITIONED BY;
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_readd DROP COLUMN category;
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_readd ADD COLUMN category VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.atpf_readd (id, category, data) VALUES (1, 'books', 'a');
+
+query ITT
+SELECT id, category, data FROM my_datalake.default.atpf_readd ORDER BY id;
+----
+1	books	a
