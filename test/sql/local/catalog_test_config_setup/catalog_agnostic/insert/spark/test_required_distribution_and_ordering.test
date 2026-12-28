@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_required_distribution_and_ordering.test
-# description: Spark TestRequiredDistributionAndOrdering cases: writes into sorted and partitioned tables, rows only
+# description: Spark TestRequiredDistributionAndOrdering cases (spark-extensions, org.apache.iceberg.spark.extensions): writes into sorted and partitioned tables, rows only
 # group: [spark]
 
 require-env CATALOG_TEST_CONFIG_SETUP
