@@ -79,3 +79,208 @@ drop table my_datalake.default.partitions_evolved;
 
 statement ok
 drop table my_datalake.default.partitions_unpartitioned;
+
+# TestMetadataTablesWithPartitionEvolution.testPartitionsTableAddRemoveFields: iceberg_partitions after adding and removing partition fields
+statement ok
+CREATE TABLE my_datalake.default.pe_parts (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (2, 'c2', 'd2');
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM iceberg_partitions(my_datalake.default.pe_parts)) WHERE column_name = 'partition';
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.pe_parts SET PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (2, 'c2', 'd2');
+
+query T
+SELECT partition.data FROM iceberg_partitions(my_datalake.default.pe_parts) ORDER BY partition.data NULLS FIRST;
+----
+NULL
+d1
+d2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_parts SET PARTITIONED BY (data, category);
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (2, 'c2', 'd2');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_parts) ORDER BY partition.data NULLS FIRST, partition.category NULLS FIRST;
+----
+NULL	NULL
+d1	NULL
+d1	c1
+d2	NULL
+d2	c2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_parts SET PARTITIONED BY (category);
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_parts VALUES (2, 'c2', 'd2');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_parts) ORDER BY partition.data NULLS FIRST, partition.category NULLS FIRST;
+----
+NULL	NULL
+NULL	c1
+NULL	c2
+d1	NULL
+d1	c1
+d2	NULL
+d2	c2
+
+statement ok
+DROP TABLE my_datalake.default.pe_parts;
+
+# TestMetadataTablesWithPartitionEvolution.testPartitionsTableSwitchFields: iceberg_partitions after switching partition fields
+statement ok
+CREATE TABLE my_datalake.default.pe_switch (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) PARTITIONED BY (data, category) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (2, 'c2', 'd2');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_switch) ORDER BY partition.data NULLS FIRST, partition.category NULLS FIRST;
+----
+d1	c1
+d2	c2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_switch SET PARTITIONED BY (category);
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (2, 'c2', 'd2');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_switch) ORDER BY partition.data NULLS FIRST, partition.category NULLS FIRST;
+----
+NULL	c1
+NULL	c2
+d1	c1
+d2	c2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_switch SET PARTITIONED BY (category, data);
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (2, 'c2', 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_switch VALUES (3, 'c3', 'd3');
+
+query T
+SELECT typeof(partition) FROM iceberg_partitions(my_datalake.default.pe_switch) LIMIT 1;
+----
+STRUCT("data" VARCHAR, category VARCHAR)
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_switch) ORDER BY partition.data NULLS FIRST, partition.category NULLS FIRST;
+----
+NULL	c1
+NULL	c2
+d1	c1
+d2	c2
+d3	c3
+
+statement ok
+DROP TABLE my_datalake.default.pe_switch;
+
+# TestMetadataTablesWithPartitionEvolution.testPartitionTableFilterAddRemoveFields: filtered iceberg_partitions after partition changes
+statement ok
+CREATE TABLE my_datalake.default.pe_pfilter (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (2, 'c2', 'd2');
+
+statement ok
+ALTER TABLE my_datalake.default.pe_pfilter SET PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (2, 'c2', 'd2');
+
+query T
+SELECT partition.data FROM iceberg_partitions(my_datalake.default.pe_pfilter) WHERE partition.data = 'd2';
+----
+d2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_pfilter SET PARTITIONED BY (data, category);
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (1, 'c1', 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (2, 'c2', 'd2');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_pfilter) WHERE partition.data = 'd2' ORDER BY partition.category NULLS FIRST;
+----
+d2	NULL
+d2	c2
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_pfilter) WHERE partition.category = 'c2';
+----
+d2	c2
+
+statement ok
+ALTER TABLE my_datalake.default.pe_pfilter SET PARTITIONED BY (category);
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (3, 'c3', 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (4, 'c4', 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.pe_pfilter VALUES (5, 'c2', 'd5');
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_pfilter) WHERE partition.data = 'd2' ORDER BY partition.category NULLS FIRST;
+----
+d2	NULL
+d2	c2
+
+query TT
+SELECT partition.data, partition.category FROM iceberg_partitions(my_datalake.default.pe_pfilter) WHERE partition.category = 'c2' ORDER BY partition.data NULLS FIRST;
+----
+NULL	c2
+d2	c2
+
+statement ok
+DROP TABLE my_datalake.default.pe_pfilter;

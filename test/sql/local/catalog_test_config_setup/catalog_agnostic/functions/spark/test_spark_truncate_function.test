@@ -1,0 +1,340 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/spark/test_spark_truncate_function.test
+# description: Spark TestSparkTruncateFunction cases for iceberg_truncate
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSparkTruncateFunction.testTruncateInt: truncate of INTEGER values
+query I
+SELECT iceberg_truncate(10, (0)::INTEGER);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (1)::INTEGER);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (5)::INTEGER);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (9)::INTEGER);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (10)::INTEGER);
+----
+10
+
+query I
+SELECT iceberg_truncate(10, (11)::INTEGER);
+----
+10
+
+query I
+SELECT iceberg_truncate(10, (-1)::INTEGER);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-5)::INTEGER);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-10)::INTEGER);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-11)::INTEGER);
+----
+-20
+
+query I
+SELECT iceberg_truncate(2, (-1)::INTEGER);
+----
+-2
+
+query I
+SELECT iceberg_truncate(300, 1);
+----
+0
+
+query I
+SELECT iceberg_truncate(2, CAST(null AS INTEGER));
+----
+NULL
+
+query T
+SELECT typeof(iceberg_truncate(10, 1::INTEGER));
+----
+INTEGER
+
+# TestSparkTruncateFunction.testTruncateBigInt: truncate of BIGINT values
+query I
+SELECT iceberg_truncate(10, (0)::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (1)::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (5)::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (9)::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_truncate(10, (10)::BIGINT);
+----
+10
+
+query I
+SELECT iceberg_truncate(10, (11)::BIGINT);
+----
+10
+
+query I
+SELECT iceberg_truncate(10, (-1)::BIGINT);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-5)::BIGINT);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-10)::BIGINT);
+----
+-10
+
+query I
+SELECT iceberg_truncate(10, (-11)::BIGINT);
+----
+-20
+
+query I
+SELECT iceberg_truncate(2, (-1)::BIGINT);
+----
+-2
+
+query I
+SELECT iceberg_truncate(2, CAST(null AS BIGINT));
+----
+NULL
+
+query T
+SELECT typeof(iceberg_truncate(10, 1::BIGINT));
+----
+BIGINT
+
+# TestSparkTruncateFunction.testTruncateDecimal: truncate of DECIMAL values
+query T
+SELECT iceberg_truncate(10, CAST('12.34' AS DECIMAL(9, 2)))::VARCHAR;
+----
+12.30
+
+query T
+SELECT iceberg_truncate(10, CAST('12.30' AS DECIMAL(9, 2)))::VARCHAR;
+----
+12.30
+
+query T
+SELECT iceberg_truncate(10, CAST('12.299' AS DECIMAL(9, 3)))::VARCHAR;
+----
+12.290
+
+query T
+SELECT iceberg_truncate(3, CAST('0.05' AS DECIMAL(5, 2)))::VARCHAR;
+----
+0.03
+
+query T
+SELECT iceberg_truncate(10, CAST('0.05' AS DECIMAL(9, 2)))::VARCHAR;
+----
+0.00
+
+query T
+SELECT iceberg_truncate(10, CAST('-0.05' AS DECIMAL(9, 2)))::VARCHAR;
+----
+-0.10
+
+query T
+SELECT iceberg_truncate(10, 12345.3482)::VARCHAR;
+----
+12345.3480
+
+query T
+SELECT iceberg_truncate(10, CAST('-0.05' AS DECIMAL(6, 4)))::VARCHAR;
+----
+-0.0500
+
+query I
+SELECT iceberg_truncate(2, CAST(null AS DECIMAL));
+----
+NULL
+
+# TestSparkTruncateFunction.testTruncateString: truncate of VARCHAR values
+query T
+SELECT iceberg_truncate(5, 'abcdefg');
+----
+abcde
+
+query T
+SELECT iceberg_truncate(5, 'abc');
+----
+abc
+
+query T
+SELECT iceberg_truncate(5, 'abcde');
+----
+abcde
+
+query T
+SELECT iceberg_truncate(2, 'イロハニホヘト');
+----
+イロ
+
+query T
+SELECT iceberg_truncate(3, 'イロハニホヘト');
+----
+イロハ
+
+query T
+SELECT iceberg_truncate(7, 'イロハニホヘト');
+----
+イロハニホヘト
+
+query T
+SELECT iceberg_truncate(1, '𐀀𐀀');
+----
+𐀀
+
+query T
+SELECT iceberg_truncate(1, '测试');
+----
+测
+
+query T
+SELECT iceberg_truncate(4, '测试raul试测');
+----
+测试ra
+
+query T
+SELECT iceberg_truncate(10, '');
+----
+(empty)
+
+query T
+SELECT iceberg_truncate(3, CAST(null AS VARCHAR));
+----
+NULL
+
+query T
+SELECT iceberg_truncate(4, CAST('测试raul试测' AS VARCHAR));
+----
+测试ra
+
+# TestSparkTruncateFunction.testTruncateBinary: truncate of BLOB values
+query T
+SELECT hex(iceberg_truncate(10, unhex('0102030405060708090a0b0c0d0e0f')));
+----
+0102030405060708090A
+
+query T
+SELECT hex(iceberg_truncate(3, encode('abcdefg')));
+----
+616263
+
+query T
+SELECT hex(iceberg_truncate(10, 'abc\x00\x00'::BLOB));
+----
+6162630000
+
+query T
+SELECT hex(iceberg_truncate(3, encode('abc')));
+----
+616263
+
+query T
+SELECT hex(iceberg_truncate(6, encode('测试_')));
+----
+E6B58BE8AF95
+
+query I
+SELECT iceberg_truncate(3, CAST(null AS BLOB));
+----
+NULL
+
+# TestSparkTruncateFunction.testTruncateUsingDataframeForWidthWithVaryingWidth: width from a column
+query I
+SELECT count(*) FROM (SELECT iceberg_truncate(CAST(value + 1 AS INT), value) AS t FROM range(10) r(value)) WHERE t = 0;
+----
+10
+
+# TestSparkTruncateFunction.testWidthAcceptsShortAndByte: width as TINYINT and SMALLINT
+query I
+SELECT iceberg_truncate(5::SMALLINT, 1::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_truncate(5::TINYINT, 1);
+----
+0
+
+# TestSparkTruncateFunction.testWrongNumberOfArguments: wrong number of arguments is refused
+statement error
+SELECT iceberg_truncate();
+----
+No function matches
+
+statement error
+SELECT iceberg_truncate(1);
+----
+No function matches
+
+statement error
+SELECT iceberg_truncate(1, 1::BIGINT, 1);
+----
+No function matches
+
+# TestSparkTruncateFunction.testInvalidTypesForTruncationColumn: unsupported value types are refused
+statement error
+SELECT iceberg_truncate(10, cast(12.3456 as float));
+----
+
+statement error
+SELECT iceberg_truncate(10, cast(12.3456 as double));
+----
+
+statement error
+SELECT iceberg_truncate(10, true);
+----
+
+statement error
+SELECT iceberg_truncate(10, MAP {1: 1});
+----
+
+statement error
+SELECT iceberg_truncate(10, [1::BIGINT]);
+----
+
+statement error
+SELECT iceberg_truncate(10, INTERVAL '100' YEAR);
+----

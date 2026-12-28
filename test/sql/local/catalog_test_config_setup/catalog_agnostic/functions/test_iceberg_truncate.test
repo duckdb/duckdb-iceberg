@@ -6,7 +6,6 @@
 
 include test/sql/init_requires
 
-
 # ---- NULL handling ----
 # Iceberg spec: all transforms return null for null input
 
@@ -256,3 +255,9 @@ statement error
 SELECT iceberg_truncate(w, 14.20::DECIMAL(9,2)) FROM (VALUES (0)) t(w);
 ----
 <REGEX>:.*width must be a positive integer, got 0.*
+
+# TestIcebergSpark.testRegisterDecimalTruncateUDF: truncate of a DECIMAL value
+query I
+SELECT iceberg_truncate(4, 11.11::DECIMAL(4,2));
+----
+11.08

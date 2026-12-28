@@ -1,0 +1,178 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/spark/test_metadata_tables.test
+# description: Spark TestMetadataTables cases for the metadata functions
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach fv 2 3
+
+# TestMetadataTables.testUnpartitionedTable: metadata functions of an unpartitioned table with deletes
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mt_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.mt_unpart (id BIGINT, data VARCHAR) WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.mt_unpart VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+
+statement ok
+DELETE FROM my_datalake.default.mt_unpart WHERE id = 1;
+
+query II
+SELECT count(*) FILTER (WHERE content = 0), count(*) FILTER (WHERE content = 1) FROM iceberg_manifests(my_datalake.default.mt_unpart);
+----
+1	1
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_unpart) WHERE content > 0;
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_unpart) WHERE content = 0;
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_unpart);
+----
+2
+
+# each file row matches its live manifest entry
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_unpart) f
+JOIN iceberg_metadata(my_datalake.default.mt_unpart) e
+ON f.file_path = e.file_path AND f.record_count = e.record_count AND lower(f.file_format) = lower(e.file_format)
+WHERE e.status != 'DELETED';
+----
+2
+
+endloop
+
+foreach fv 2 3
+
+# TestMetadataTables.testAllManifestsTableWithNegatedContentFilters: manifest content filters
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mt_negated;
+
+statement ok
+CREATE TABLE my_datalake.default.mt_negated (id BIGINT, data VARCHAR) WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.mt_negated VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+DELETE FROM my_datalake.default.mt_negated WHERE id = 1;
+
+query I
+SELECT count(*) > 0 FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1;
+----
+true
+
+query I
+SELECT count(*) FROM (
+  (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1
+   EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content != 0)
+  UNION ALL
+  (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content <> 0
+   EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1)
+  UNION ALL
+  (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE NOT (content = 0)
+   EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1)
+);
+----
+0
+
+endloop
+
+foreach fv 2 3
+
+# TestMetadataTables.testPartitionedTable: metadata functions of a partitioned table with deletes
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mt_part;
+
+statement ok
+CREATE TABLE my_datalake.default.mt_part (id BIGINT, data VARCHAR) PARTITIONED BY (data) WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.mt_part VALUES (1, 'a'), (2, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.mt_part VALUES (1, 'b'), (2, 'b');
+
+statement ok
+DELETE FROM my_datalake.default.mt_part WHERE id = 1 AND data = 'a';
+
+statement ok
+DELETE FROM my_datalake.default.mt_part WHERE id = 1 AND data = 'b';
+
+query II
+SELECT count(*) FILTER (WHERE content = 0), count(*) FILTER (WHERE content = 1) FROM iceberg_manifests(my_datalake.default.mt_part);
+----
+2	2
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_part) WHERE content > 0 AND partition.data = 'a';
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_part) WHERE content = 0 AND partition.data = 'a';
+----
+1
+
+query I
+SELECT file_count FROM iceberg_partitions(my_datalake.default.mt_part) ORDER BY partition.data;
+----
+1
+1
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_part) f
+JOIN iceberg_metadata(my_datalake.default.mt_part) e
+ON f.file_path = e.file_path AND f.record_count = e.record_count
+WHERE e.status != 'DELETED' AND f.partition.data = 'a';
+----
+2
+
+endloop
+
+foreach fv 2 3
+
+# TestMetadataTables.testFilesTableTimeTravelWithSchemaEvolution: iceberg_files at an older snapshot after a schema change
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mt_tt;
+
+statement ok
+CREATE TABLE my_datalake.default.mt_tt (id BIGINT, data VARCHAR) PARTITIONED BY (data) WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.mt_tt VALUES (1, 'a'), (2, 'a');
+
+statement ok
+ALTER TABLE my_datalake.default.mt_tt ADD COLUMN category VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.mt_tt VALUES (3, 'b', 'c'), (4, 'b', 'c');
+
+statement ok
+SET VARIABLE mt_tt_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.mt_tt) ORDER BY sequence_number DESC LIMIT 1);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_tt, snapshot_from_id => getvariable('mt_tt_snap'));
+----
+2
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.mt_tt, snapshot_from_id => getvariable('mt_tt_snap')) f
+JOIN iceberg_metadata(my_datalake.default.mt_tt) e ON f.file_path = e.file_path AND f.record_count = e.record_count
+WHERE e.content = 'DATA' AND e.status != 'DELETED';
+----
+2
+
+endloop

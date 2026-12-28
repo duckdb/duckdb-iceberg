@@ -1,0 +1,303 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/spark/test_system_function_push_down_in_row_level_operations.test
+# description: Spark TestSystemFunctionPushDownInRowLevelOperations cases: DELETE, UPDATE and MERGE with iceberg_bucket and iceberg_truncate predicates
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteDeleteBucketTransformInPredicate: DELETE with an iceberg_bucket IN predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_1;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_1_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_1 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_1 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_1_changes AS SELECT id FROM my_datalake.default.sfp_delete_1 WHERE iceberg_bucket(4, dep) IN (2, 3) ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_1 t WHERE iceberg_bucket(4, dep) IN (2, 3) AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_1_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_1 WHERE iceberg_bucket(4, dep) IN (2, 3) AND id IN (SELECT * FROM my_datalake.default.sfp_delete_1_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadDeleteBucketTransformInPredicate: DELETE with an iceberg_bucket IN predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_2;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_2_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_2 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_2 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_2_changes AS SELECT id FROM my_datalake.default.sfp_delete_2 WHERE iceberg_bucket(4, dep) IN (2, 3) ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_2 t WHERE iceberg_bucket(4, dep) IN (2, 3) AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_2_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_2 WHERE iceberg_bucket(4, dep) IN (2, 3) AND id IN (SELECT * FROM my_datalake.default.sfp_delete_2_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteDeleteBucketTransformEqPredicate: DELETE with an iceberg_bucket equality predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_3;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_3_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_3 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_3 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_3_changes AS SELECT id FROM my_datalake.default.sfp_delete_3 WHERE iceberg_bucket(4, dep) = 2 ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_3 t WHERE iceberg_bucket(4, dep) = 2 AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_3_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_3 WHERE iceberg_bucket(4, dep) = 2 AND id IN (SELECT * FROM my_datalake.default.sfp_delete_3_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadDeleteBucketTransformEqPredicate: DELETE with an iceberg_bucket equality predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_4;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_4_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_4 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_4 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_4_changes AS SELECT id FROM my_datalake.default.sfp_delete_4 WHERE iceberg_bucket(4, dep) = 2 ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_4 t WHERE iceberg_bucket(4, dep) = 2 AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_4_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_4 WHERE iceberg_bucket(4, dep) = 2 AND id IN (SELECT * FROM my_datalake.default.sfp_delete_4_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteDeleteTruncateTransform: DELETE with an iceberg_truncate predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_5;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_5_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_5 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (truncate(1, dep)) WITH ('write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_5 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_5_changes AS SELECT id FROM my_datalake.default.sfp_delete_5 WHERE iceberg_truncate(1, dep) = 'i' ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_5 t WHERE iceberg_truncate(1, dep) = 'i' AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_5_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_5 WHERE iceberg_truncate(1, dep) = 'i' AND id IN (SELECT * FROM my_datalake.default.sfp_delete_5_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadDeleteTruncateTransform: DELETE with an iceberg_truncate predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_6;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_delete_6_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_6 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (truncate(1, dep)) WITH ('write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_delete_6 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_delete_6_changes AS SELECT id FROM my_datalake.default.sfp_delete_6 WHERE iceberg_truncate(1, dep) = 'i' ORDER BY id LIMIT 2;
+
+statement ok
+DELETE FROM my_datalake.default.sfp_delete_6 t WHERE iceberg_truncate(1, dep) = 'i' AND t.id IN (SELECT id FROM my_datalake.default.sfp_delete_6_changes);
+
+query IIII
+SELECT * FROM my_datalake.default.sfp_delete_6 WHERE iceberg_truncate(1, dep) = 'i' AND id IN (SELECT * FROM my_datalake.default.sfp_delete_6_changes);
+----
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteUpdateBucketTransform: UPDATE with an iceberg_bucket predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_update_7;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_update_7_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_update_7 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.update.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_update_7 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_update_7_changes AS SELECT id FROM my_datalake.default.sfp_update_7 WHERE iceberg_bucket(4, dep) IN (2, 3) ORDER BY id LIMIT 2;
+
+statement ok
+UPDATE my_datalake.default.sfp_update_7 t SET salary = -1 WHERE iceberg_bucket(4, dep) IN (2, 3) AND t.id IN (SELECT id FROM my_datalake.default.sfp_update_7_changes);
+
+query I
+SELECT id FROM my_datalake.default.sfp_update_7 WHERE iceberg_bucket(4, dep) IN (2, 3) AND salary = -1 ORDER BY id;
+----
+4
+5
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadUpdateBucketTransform: UPDATE with an iceberg_bucket predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_update_8;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_update_8_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_update_8 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_update_8 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_update_8_changes AS SELECT id FROM my_datalake.default.sfp_update_8 WHERE iceberg_bucket(4, dep) = 2 ORDER BY id LIMIT 2;
+
+statement ok
+UPDATE my_datalake.default.sfp_update_8 t SET salary = -1 WHERE iceberg_bucket(4, dep) = 2 AND t.id IN (SELECT id FROM my_datalake.default.sfp_update_8_changes);
+
+query I
+SELECT id FROM my_datalake.default.sfp_update_8 WHERE iceberg_bucket(4, dep) = 2 AND salary = -1 ORDER BY id;
+----
+4
+5
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteMergeBucketTransform: MERGE with an iceberg_bucket condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_9;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_9_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_9 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_merge_9 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_9_changes AS SELECT id + 1 AS id FROM (SELECT id FROM my_datalake.default.sfp_merge_9 WHERE iceberg_bucket(4, dep) IN (2, 3) ORDER BY id LIMIT 2);
+
+statement ok
+MERGE INTO my_datalake.default.sfp_merge_9 t USING my_datalake.default.sfp_merge_9_changes s ON t.id = s.id AND iceberg_bucket(4, t.dep) IN (2, 3)
+WHEN MATCHED THEN UPDATE SET salary = -1
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT (id, salary, dep, ts) VALUES (100, -1, 'hr', NULL);
+
+query I
+SELECT id FROM my_datalake.default.sfp_merge_9 WHERE iceberg_bucket(4, dep) IN (2, 3) AND salary = -1 ORDER BY id;
+----
+5
+6
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadMergeBucketTransform: MERGE with an iceberg_bucket condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_10;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_10_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_10 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(4, dep)) WITH ('write.merge.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_merge_10 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_10_changes AS SELECT id + 1 AS id FROM (SELECT id FROM my_datalake.default.sfp_merge_10 WHERE iceberg_bucket(4, dep) = 2 ORDER BY id LIMIT 2);
+
+statement ok
+MERGE INTO my_datalake.default.sfp_merge_10 t USING my_datalake.default.sfp_merge_10_changes s ON t.id = s.id AND iceberg_bucket(4, t.dep) = 2
+WHEN MATCHED THEN UPDATE SET salary = -1
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT (id, salary, dep, ts) VALUES (100, -1, 'hr', NULL);
+
+query I
+SELECT id FROM my_datalake.default.sfp_merge_10 WHERE iceberg_bucket(4, dep) = 2 AND salary = -1 ORDER BY id;
+----
+5
+6
+
+# TestSystemFunctionPushDownInRowLevelOperations.testCopyOnWriteMergeTruncateTransform: MERGE with an iceberg_truncate condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_11;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_11_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_11 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (truncate(1, dep)) WITH ('write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_merge_11 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_11_changes AS SELECT id + 1 AS id FROM (SELECT id FROM my_datalake.default.sfp_merge_11 WHERE iceberg_truncate(1, dep) = 'i' ORDER BY id LIMIT 2);
+
+statement ok
+MERGE INTO my_datalake.default.sfp_merge_11 t USING my_datalake.default.sfp_merge_11_changes s ON t.id = s.id AND iceberg_truncate(1, t.dep) = 'i'
+WHEN MATCHED THEN UPDATE SET salary = -1
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT (id, salary, dep, ts) VALUES (100, -1, 'hr', NULL);
+
+query I
+SELECT id FROM my_datalake.default.sfp_merge_11 WHERE iceberg_truncate(1, dep) = 'i' AND salary = -1 ORDER BY id;
+----
+5
+6
+
+# TestSystemFunctionPushDownInRowLevelOperations.testMergeOnReadMergeTruncateTransform: MERGE with an iceberg_truncate condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_12;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sfp_merge_12_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_12 (id BIGINT, salary INT, dep VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (truncate(1, dep)) WITH ('write.merge.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sfp_merge_12 VALUES (1, 100, 'hr', '1975-01-01 06:00:00+00'), (2, 200, 'hr', '1975-01-01 06:00:00+00'), (3, 300, 'hr', '1975-01-01 06:00:00+00'), (4, 400, 'it', '2020-01-01 10:00:00+00'), (5, 500, 'it', '2020-01-01 10:00:00+00'), (6, 600, 'it', '2020-01-01 10:00:00+00');
+
+statement ok
+CREATE TABLE my_datalake.default.sfp_merge_12_changes AS SELECT id + 1 AS id FROM (SELECT id FROM my_datalake.default.sfp_merge_12 WHERE iceberg_truncate(1, dep) = 'i' ORDER BY id LIMIT 2);
+
+statement ok
+MERGE INTO my_datalake.default.sfp_merge_12 t USING my_datalake.default.sfp_merge_12_changes s ON t.id = s.id AND iceberg_truncate(1, t.dep) = 'i'
+WHEN MATCHED THEN UPDATE SET salary = -1
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT (id, salary, dep, ts) VALUES (100, -1, 'hr', NULL);
+
+query I
+SELECT id FROM my_datalake.default.sfp_merge_12 WHERE iceberg_truncate(1, dep) = 'i' AND salary = -1 ORDER BY id;
+----
+5
+6
