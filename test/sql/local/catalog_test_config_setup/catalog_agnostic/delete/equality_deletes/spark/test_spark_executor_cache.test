@@ -10,6 +10,7 @@ foreach mode copy-on-write merge-on-read
 
 # TestSparkExecutorCache.testCopyOnWriteDelete and testMergeOnReadDelete: DELETE over position and equality deletes
 # Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.sec_delete;
 
@@ -52,6 +53,7 @@ SELECT * FROM my_datalake.default.sec_delete ORDER BY id ASC;
 
 # TestSparkExecutorCache.testCopyOnWriteUpdate and testMergeOnReadUpdate: UPDATE over position and equality deletes
 # Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.sec_update;
 
@@ -96,6 +98,7 @@ SELECT * FROM my_datalake.default.sec_update ORDER BY id ASC;
 
 # TestSparkExecutorCache.testCopyOnWriteMerge and testMergeOnReadMerge: MERGE over position and equality deletes
 # Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.sec_merge;
 

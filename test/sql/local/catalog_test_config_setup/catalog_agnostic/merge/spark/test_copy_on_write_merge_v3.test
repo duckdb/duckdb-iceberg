@@ -1,0 +1,45 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_copy_on_write_merge_v3.test
+# description: Spark TestCopyOnWriteMerge cases on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestCopyOnWriteMerge.testCopyOnWriteMergeSetsSortOrderIdOnRewrittenDataFiles: files rewritten by a copy-on-write MERGE carry the current sort order id
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_sort_order_id_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_sort_order_id_v3 (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '3', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_sort_order_id_v3 VALUES (1, 'hr'), (2, 'hr');
+
+statement ok
+ALTER TABLE my_datalake.default.cow_merge_sort_order_id_v3 SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE sort_order_id = (
+	SELECT metadata."default-sort-order-id"::INTEGER
+	FROM iceberg_load_table_response(my_datalake.default.cow_merge_sort_order_id_v3)
+);
+
+query I
+SELECT getvariable('sort_order_id') > 0;
+----
+true
+
+statement ok
+MERGE INTO my_datalake.default.cow_merge_sort_order_id_v3 AS t USING (VALUES (1)) AS s(value) ON t.id = s.value
+WHEN MATCHED THEN UPDATE SET dep = 'changed'
+WHEN NOT MATCHED THEN INSERT (id, dep) VALUES (s.value, 'new');
+
+query I
+SELECT count(*) > 0 AND bool_and(sort_order_id = getvariable('sort_order_id'))
+FROM iceberg_files(my_datalake.default.cow_merge_sort_order_id_v3) WHERE content = 0;
+----
+true

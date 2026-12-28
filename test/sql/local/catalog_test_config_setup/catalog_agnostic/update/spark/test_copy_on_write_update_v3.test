@@ -1,0 +1,43 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/update/spark/test_copy_on_write_update_v3.test
+# description: Spark TestCopyOnWriteUpdate cases on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestCopyOnWriteUpdate.testCopyOnWriteUpdateSetsSortOrderIdOnRewrittenDataFiles: files rewritten by a copy-on-write UPDATE carry the current sort order id
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_update_sort_order_id_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_update_sort_order_id_v3 (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '3', 'write.update.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_update_sort_order_id_v3 VALUES (1, 'hr'), (2, 'hr');
+
+statement ok
+ALTER TABLE my_datalake.default.cow_update_sort_order_id_v3 SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE sort_order_id = (
+	SELECT metadata."default-sort-order-id"::INTEGER
+	FROM iceberg_load_table_response(my_datalake.default.cow_update_sort_order_id_v3)
+);
+
+query I
+SELECT getvariable('sort_order_id') > 0;
+----
+true
+
+statement ok
+UPDATE my_datalake.default.cow_update_sort_order_id_v3 SET dep = 'changed' WHERE id = 1;
+
+query I
+SELECT count(*) > 0 AND bool_and(sort_order_id = getvariable('sort_order_id'))
+FROM iceberg_files(my_datalake.default.cow_update_sort_order_id_v3) WHERE content = 0;
+----
+true

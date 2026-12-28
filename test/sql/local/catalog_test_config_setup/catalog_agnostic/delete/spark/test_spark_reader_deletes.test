@@ -11,7 +11,9 @@ include test/sql/init_requires
 foreach fv 2 3
 
 # TestSparkReaderDeletes.testEqualityDeleteWithFilter: equality deletes with a filter on a deleted value
-# Unpartitioned, because DuckDB writes equality deletes only for unpartitioned tables.
+# Spark also counts the deleted rows in its scan metrics; that check is not ported.
+# Spark's table is partitioned by bucket(16, data); this one is unpartitioned, because DuckDB writes
+# equality deletes only for unpartitioned tables.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rd_eq_filter_v{fv};
 
@@ -41,11 +43,13 @@ SELECT * FROM my_datalake.default.rd_eq_filter_v{fv} WHERE data = 'a';
 ----
 
 # TestSparkReaderDeletes.testPosDeletesAllRowsInBatch: position deletes on the first rows
+# Spark also counts the deleted rows in its scan metrics; that check is not ported.
+# All rows are in one data file, as in Spark, so the first four rows of that file are deleted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rd_pos_batch_v{fv};
 
 statement ok
-CREATE TABLE my_datalake.default.rd_pos_batch_v{fv} (id INTEGER NOT NULL, data VARCHAR) PARTITIONED BY (bucket(16, data))
+CREATE TABLE my_datalake.default.rd_pos_batch_v{fv} (id INTEGER NOT NULL, data VARCHAR)
 WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
 
 statement ok
@@ -53,6 +57,11 @@ INSERT INTO my_datalake.default.rd_pos_batch_v{fv} VALUES (29, 'a'), (43, 'b'), 
 
 statement ok
 DELETE FROM my_datalake.default.rd_pos_batch_v{fv} WHERE id IN (29, 43, 61, 89);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rd_pos_batch_v{fv}) WHERE content = 0;
+----
+1
 
 query I
 SELECT count(*) > 0 FROM iceberg_files(my_datalake.default.rd_pos_batch_v{fv}) WHERE content = 1;
@@ -67,6 +76,7 @@ SELECT * FROM my_datalake.default.rd_pos_batch_v{fv} ORDER BY id;
 122	g
 
 # TestSparkReaderDeletes.posDeletesOnStructColumn: position deletes on a table with NULL structs
+# Spark also counts the deleted rows in its scan metrics; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rd_struct_v{fv};
 
@@ -91,6 +101,7 @@ SELECT * FROM my_datalake.default.rd_struct_v{fv} ORDER BY id;
 6	NULL
 
 # TestSparkReaderDeletes.testPosDeletesOnParquetFileWithMultipleRowGroups: position deletes in a file with many row groups
+# Spark also counts the deleted rows in its scan metrics; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rd_rowgroups_v{fv};
 

@@ -1,0 +1,91 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/spark/test_delete_snapshot_history.test
+# description: Spark TestDelete cases that count snapshots, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestDelete.testExplain: EXPLAIN does not write a snapshot
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_explain;
+
+statement ok
+CREATE TABLE my_datalake.default.del_explain (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_explain VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+EXPLAIN DELETE FROM my_datalake.default.del_explain WHERE id IS NOT DISTINCT FROM 1;
+
+statement ok
+EXPLAIN DELETE FROM my_datalake.default.del_explain WHERE true;
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.del_explain');
+----
+1
+
+query IT
+SELECT * FROM my_datalake.default.del_explain ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+# TestDelete.testDeleteWithFoldableConditions: constant conditions
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_foldable;
+
+statement ok
+CREATE TABLE my_datalake.default.del_foldable (id INT, dep VARCHAR) PARTITIONED BY (dep) WITH ('format-version' = '2', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_foldable VALUES (1, 'hr'), (2, 'hardware');
+
+statement ok
+DELETE FROM my_datalake.default.del_foldable WHERE false;
+
+query IT
+SELECT * FROM my_datalake.default.del_foldable ORDER BY id;
+----
+1	hr
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_foldable WHERE 50 <> 50;
+
+query IT
+SELECT * FROM my_datalake.default.del_foldable ORDER BY id;
+----
+1	hr
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_foldable WHERE 1 > NULL;
+
+query IT
+SELECT * FROM my_datalake.default.del_foldable ORDER BY id;
+----
+1	hr
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_foldable WHERE 21 = 21;
+
+query I
+SELECT count(*) FROM my_datalake.default.del_foldable;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.del_foldable');
+----
+2
+
+endloop

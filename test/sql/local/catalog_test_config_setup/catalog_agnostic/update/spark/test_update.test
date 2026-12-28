@@ -8,60 +8,6 @@ include test/sql/init_requires
 
 foreach mode copy-on-write merge-on-read
 
-# TestUpdate.testExplain: EXPLAIN does not write a snapshot
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.upd_explain;
-
-statement ok
-CREATE TABLE my_datalake.default.upd_explain (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
-
-statement ok
-INSERT INTO my_datalake.default.upd_explain VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
-
-statement ok
-EXPLAIN UPDATE my_datalake.default.upd_explain SET dep = 'invalid' WHERE id IS NOT DISTINCT FROM 1;
-
-statement ok
-EXPLAIN UPDATE my_datalake.default.upd_explain SET dep = 'invalid' WHERE true;
-
-query I
-SELECT count(*) FROM iceberg_snapshots(my_datalake.default.upd_explain);
-----
-1
-
-query IT
-SELECT * FROM my_datalake.default.upd_explain ORDER BY id ASC NULLS LAST;
-----
-1	hr
-2	hardware
-NULL	hr
-
-# TestUpdate.testUpdateWithAlias: target table alias
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.upd_alias;
-
-statement ok
-CREATE TABLE my_datalake.default.upd_alias (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
-
-statement ok
-INSERT INTO my_datalake.default.upd_alias VALUES (1, 'a');
-
-statement ok
-ALTER TABLE my_datalake.default.upd_alias SET PARTITIONED BY (dep);
-
-statement ok
-UPDATE my_datalake.default.upd_alias AS t SET dep = 'invalid';
-
-query I
-SELECT count(*) FROM iceberg_snapshots(my_datalake.default.upd_alias);
-----
-2
-
-query IT
-SELECT * FROM my_datalake.default.upd_alias;
-----
-1	invalid
-
 # TestUpdate.testUpdateAlignsAssignments: assignments in another order than the table
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.upd_align;
@@ -212,7 +158,13 @@ SELECT count(*) FROM my_datalake.default.upd_rowgroups;
 ----
 200
 
+query II
+SELECT count(*) FILTER (WHERE id = -1), count(*) FILTER (WHERE id = 200) FROM my_datalake.default.upd_rowgroups;
+----
+1	0
+
 # TestUpdate.testUpdateNestedStructFields: UPDATE of nested struct fields
+# Spark assigns single fields (s.c1, s.c2.a, s.c2.m); DuckDB assigns the whole struct.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.upd_nested;
 
@@ -247,6 +199,7 @@ SELECT * FROM my_datalake.default.upd_nested;
 1	{'c1': 1, 'c2': {'a': [1], 'm': NULL}}
 
 # TestUpdate.testUpdateWithUserDefinedDistribution: UPDATE of a bucketed table whose sort order changes
+# Spark's last step also sets WRITE DISTRIBUTED BY PARTITION; that step is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.upd_dist;
 
@@ -314,6 +267,7 @@ SELECT * FROM my_datalake.default.upd_cast;
 1	-1
 
 # TestUpdate.testUpdateModifiesNullStruct: UPDATE of a field in a NULL struct
+# Spark assigns the single field s.n1; DuckDB assigns the whole struct.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.upd_nullstruct;
 
@@ -683,6 +637,8 @@ SELECT count(*) FROM my_datalake.default.upd_partsrc WHERE id = -1;
 30
 
 # TestUpdate.testUpdateWithConflictingAssignments: two assignments to the same column are refused
+# Spark also checks conflicting assignments to nested fields (c.n1); DuckDB has no assignment to a
+# single struct field, so only the top-level case is ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.upd_conflict;
 

@@ -1,0 +1,420 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/spark/test_delete_v3.test
+# description: Spark TestDelete cases on format v3, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestDelete.testDeleteWithAlias: target table alias
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_alias_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_alias_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_alias_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_alias_v3 AS t WHERE t.id IS NULL;
+
+query IT
+SELECT * FROM my_datalake.default.del_alias_v3 ORDER BY id;
+----
+1	hr
+2	hardware
+
+# TestDelete.testDeleteWithInAndNotInConditions: IN and NOT IN conditions with NULLs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_innotin_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_innotin_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_innotin_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_innotin_v3 WHERE id IN (1, NULL);
+
+query IT
+SELECT * FROM my_datalake.default.del_innotin_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_innotin_v3 WHERE id NOT IN (NULL, 1);
+
+query IT
+SELECT * FROM my_datalake.default.del_innotin_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_innotin_v3 WHERE id NOT IN (1, 10);
+
+query IT
+SELECT * FROM my_datalake.default.del_innotin_v3 ORDER BY id ASC NULLS LAST;
+----
+NULL	hr
+
+# TestDelete.testDeleteWithMultipleRowGroupsParquet: data file with many row groups
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_rowgroups_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_rowgroups_v3 (id INT, dep VARCHAR) PARTITIONED BY (dep) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.del_rowgroups_v3 SET ('write.parquet.row-group-size-bytes' = '100', 'read.split.target-size' = '100');
+
+statement ok
+INSERT INTO my_datalake.default.del_rowgroups_v3 SELECT i::INT, 'hr' FROM range(1, 201) r(i);
+
+query I
+SELECT count(*) FROM my_datalake.default.del_rowgroups_v3;
+----
+200
+
+statement ok
+DELETE FROM my_datalake.default.del_rowgroups_v3 WHERE id IN (200, 201);
+
+query I
+SELECT count(*) FROM my_datalake.default.del_rowgroups_v3;
+----
+199
+
+# TestDelete.testDeleteWithConditionOnNestedColumn: condition on a struct field
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_nestedcond_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_nestedcond_v3 (id INT, complex STRUCT(c1 INT, c2 VARCHAR)) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_nestedcond_v3 VALUES (1, {'c1': 3, 'c2': 'v1'});
+
+statement ok
+INSERT INTO my_datalake.default.del_nestedcond_v3 VALUES (2, {'c1': 2, 'c2': 'v2'});
+
+statement ok
+DELETE FROM my_datalake.default.del_nestedcond_v3 WHERE complex.c1 = id + 2;
+
+query I
+SELECT id FROM my_datalake.default.del_nestedcond_v3;
+----
+2
+
+statement ok
+DELETE FROM my_datalake.default.del_nestedcond_v3 t WHERE t.complex.c1 = id;
+
+query I
+SELECT count(*) FROM my_datalake.default.del_nestedcond_v3;
+----
+0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE deleted_id_a(value INT);
+
+statement ok
+INSERT INTO deleted_id_a VALUES (0), (1), (NULL);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE deleted_dep(value VARCHAR);
+
+statement ok
+INSERT INTO deleted_dep VALUES ('software'), ('hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE deleted_id_b(value INT);
+
+statement ok
+INSERT INTO deleted_id_b VALUES (-1), (-2), (NULL);
+
+# TestDelete.testDeleteWithInSubquery: IN subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_insub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_insub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_insub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_insub_v3 WHERE id IN (SELECT * FROM deleted_id_a) AND dep IN (SELECT * FROM deleted_dep);
+
+query IT
+SELECT * FROM my_datalake.default.del_insub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+statement ok
+INSERT INTO my_datalake.default.del_insub_v3 VALUES (1, 'hr'), (-1, 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.del_insub_v3 ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+1	hr
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_insub_v3 WHERE id IS NULL OR id IN (SELECT value + 2 FROM deleted_id_a);
+
+query IT
+SELECT * FROM my_datalake.default.del_insub_v3 ORDER BY id;
+----
+-1	hr
+1	hr
+
+statement ok
+INSERT INTO my_datalake.default.del_insub_v3 VALUES (NULL, 'hr'), (2, 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.del_insub_v3 ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+1	hr
+2	hr
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_insub_v3 WHERE id IN (SELECT value + 2 FROM deleted_id_a) AND dep = 'hr';
+
+query IT
+SELECT * FROM my_datalake.default.del_insub_v3 ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+1	hr
+NULL	hr
+
+# TestDelete.testDeleteWithMultiColumnInSubquery: multi-column IN subquery
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_multicolsub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_multicolsub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_multicolsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_multicolsub_v3 WHERE (id, dep) IN (SELECT id, dep FROM (VALUES (NULL::INT, 'hr'), (1, 'hr')) e(id, dep));
+
+query IT
+SELECT * FROM my_datalake.default.del_multicolsub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+# TestDelete.testDeleteWithNotInSubquery: NOT IN subquery with NULLs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_notinsub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_notinsub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_notinsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_notinsub_v3 WHERE id NOT IN (SELECT * FROM deleted_id_b);
+
+query IT
+SELECT * FROM my_datalake.default.del_notinsub_v3 ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_notinsub_v3 WHERE id NOT IN (SELECT * FROM deleted_id_b WHERE value IS NOT NULL);
+
+query IT
+SELECT * FROM my_datalake.default.del_notinsub_v3 ORDER BY id ASC NULLS LAST;
+----
+NULL	hr
+
+statement ok
+INSERT INTO my_datalake.default.del_notinsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.del_notinsub_v3 ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_notinsub_v3 WHERE id NOT IN (SELECT * FROM deleted_id_b) OR dep IN ('software', 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.del_notinsub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_notinsub_v3 t WHERE id NOT IN (SELECT * FROM deleted_id_b WHERE value IS NOT NULL) AND EXISTS (SELECT 1 FROM deleted_dep WHERE t.dep = deleted_dep.value);
+
+query IT
+SELECT * FROM my_datalake.default.del_notinsub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_notinsub_v3 t WHERE id NOT IN (SELECT * FROM deleted_id_b WHERE value IS NOT NULL) OR EXISTS (SELECT 1 FROM deleted_dep WHERE t.dep = deleted_dep.value);
+
+query I
+SELECT count(*) FROM my_datalake.default.del_notinsub_v3;
+----
+0
+
+# TestDelete.testDeleteWithExistSubquery: EXISTS subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_existsub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_existsub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_existsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_existsub_v3 t WHERE EXISTS (SELECT 1 FROM deleted_id_b d WHERE t.id = d.value);
+
+query IT
+SELECT * FROM my_datalake.default.del_existsub_v3 ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_existsub_v3 t WHERE EXISTS (SELECT 1 FROM deleted_id_b d WHERE t.id = d.value + 2);
+
+query IT
+SELECT * FROM my_datalake.default.del_existsub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_existsub_v3 t WHERE EXISTS (SELECT 1 FROM deleted_id_b d WHERE t.id = d.value) OR t.id IS NULL;
+
+query IT
+SELECT * FROM my_datalake.default.del_existsub_v3;
+----
+2	hardware
+
+statement ok
+DELETE FROM my_datalake.default.del_existsub_v3 t WHERE EXISTS (SELECT 1 FROM deleted_id_b di WHERE t.id = di.value) AND EXISTS (SELECT 1 FROM deleted_dep dd WHERE t.dep = dd.value);
+
+query IT
+SELECT * FROM my_datalake.default.del_existsub_v3;
+----
+2	hardware
+
+# TestDelete.testDeleteWithNotExistsSubquery: NOT EXISTS subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_notexistsub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_notexistsub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_notexistsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_notexistsub_v3 t WHERE NOT EXISTS (SELECT 1 FROM deleted_id_b di WHERE t.id = di.value + 2) AND NOT EXISTS (SELECT 1 FROM deleted_dep dd WHERE t.dep = dd.value);
+
+query IT
+SELECT * FROM my_datalake.default.del_notexistsub_v3 ORDER BY id ASC NULLS LAST;
+----
+1	hr
+NULL	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_notexistsub_v3 t WHERE NOT EXISTS (SELECT 1 FROM deleted_id_b d WHERE t.id = d.value + 2);
+
+query IT
+SELECT * FROM my_datalake.default.del_notexistsub_v3 ORDER BY id ASC NULLS LAST;
+----
+1	hr
+
+statement ok
+DELETE FROM my_datalake.default.del_notexistsub_v3 t WHERE NOT EXISTS (SELECT 1 FROM deleted_id_b d WHERE t.id = d.value + 2) OR t.id = 1;
+
+query I
+SELECT count(*) FROM my_datalake.default.del_notexistsub_v3;
+----
+0
+
+# TestDelete.testDeleteWithScalarSubquery: scalar subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_scalarsub_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_scalarsub_v3 (id INT, dep VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_scalarsub_v3 VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.del_scalarsub_v3 t WHERE id <= (SELECT min(value) FROM (VALUES (1), (100), (NULL)) d(value));
+
+query IT
+SELECT * FROM my_datalake.default.del_scalarsub_v3 ORDER BY id ASC NULLS LAST;
+----
+2	hardware
+NULL	hr
+
+# TestDelete.testDeleteWithFilterOnNestedColumn: filter on a nested field
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.del_nestedfilter_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.del_nestedfilter_v3 (id INT, complex STRUCT(c1 INT, c2 VARCHAR)) WITH ('format-version' = '3', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.del_nestedfilter_v3 VALUES (1, {'c1': 3, 'c2': 'v1'});
+
+statement ok
+INSERT INTO my_datalake.default.del_nestedfilter_v3 VALUES (2, {'c1': 2, 'c2': 'v2'});
+
+statement ok
+DELETE FROM my_datalake.default.del_nestedfilter_v3 WHERE complex.c1 > 3;
+
+query I
+SELECT id FROM my_datalake.default.del_nestedfilter_v3 ORDER BY id;
+----
+1
+2
+
+statement ok
+DELETE FROM my_datalake.default.del_nestedfilter_v3 WHERE complex.c1 = 3;
+
+query I
+SELECT id FROM my_datalake.default.del_nestedfilter_v3;
+----
+2
+
+statement ok
+DELETE FROM my_datalake.default.del_nestedfilter_v3 t WHERE t.complex.c1 = 2;
+
+query I
+SELECT count(*) FROM my_datalake.default.del_nestedfilter_v3;
+----
+0
+
+endloop

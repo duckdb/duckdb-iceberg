@@ -113,6 +113,8 @@ endloop
 # TestMergeOnReadMerge.testMergeWithDVAndHistoricalPositionDeletes and
 # TestMergeOnReadUpdate.testUpdateWithDVAndHistoricalPositionDeletes:
 # two v2 position delete steps on the second data file, then one more row after the upgrade to v3.
+# Spark writes its first step as one partition-scoped delete file shared by both data files; DuckDB
+# writes one file-scoped delete file per data file.
 # The table ends with one live deletion vector that holds all three positions of that file.
 foreach dml delete merge update
 

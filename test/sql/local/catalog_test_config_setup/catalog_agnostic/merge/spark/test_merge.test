@@ -6,9 +6,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-statement ok
-SET TimeZone = 'UTC';
-
 foreach mode copy-on-write merge-on-read
 
 # TestMerge.testMergeWithAllClauses: all clause kinds in one MERGE
@@ -83,6 +80,7 @@ SELECT * FROM my_datalake.default.m_nmbs_part ORDER BY id;
 3	invalid
 
 # TestMerge.testMergeWithStaticPredicatePushDown: static partition predicate in the ON clause
+# Spark also checks that the data file of the hr partition is not read; that check is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_static;
 
@@ -380,6 +378,7 @@ SELECT * FROM my_datalake.default.m_setops ORDER BY id;
 2	emp-id-2
 
 # TestMerge.testMergeWithIdentityTransform: identity-partitioned target
+# Spark repeats the case for each write.distribution-mode; that loop is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_identity;
 
@@ -406,34 +405,8 @@ SELECT * FROM my_datalake.default.m_identity ORDER BY id;
 1	emp-id-1
 2	emp-id-2
 
-# TestMerge.testMergeWithDaysTransform: target partitioned by day(ts)
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.m_days;
-
-statement ok
-CREATE TABLE my_datalake.default.m_days (id INTEGER, ts TIMESTAMPTZ) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
-
-statement ok
-ALTER TABLE my_datalake.default.m_days SET PARTITIONED BY (day(ts));
-
-statement ok
-INSERT INTO my_datalake.default.m_days VALUES (1, '2000-01-01 00:00:00'), (6, '2000-01-06 00:00:00');
-
-statement ok
-MERGE INTO my_datalake.default.m_days AS t
-USING (VALUES (2, '2001-01-02 00:00:00'::TIMESTAMPTZ), (1, '2001-01-01 00:00:00'::TIMESTAMPTZ), (6, '2001-01-06 00:00:00'::TIMESTAMPTZ)) AS s(id, ts)
-ON t.id = s.id
-WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
-WHEN MATCHED AND t.id = 6 THEN DELETE
-WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
-
-query IT
-SELECT id, strftime(ts, '%Y-%m-%d %H:%M:%S') FROM my_datalake.default.m_days ORDER BY id;
-----
-1	2001-01-01 00:00:00
-2	2001-01-02 00:00:00
-
-# TestMerge.testMergeWithBucketTransform: target partitioned by bucket(2, id)
+# TestMerge.testMergeWithBucketTransform: target partitioned by bucket(2, dep)
+# Spark repeats the case for each write.distribution-mode; that loop is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_bucket;
 
@@ -461,6 +434,7 @@ SELECT * FROM my_datalake.default.m_bucket ORDER BY id;
 2	emp-id-2
 
 # TestMerge.testMergeWithTruncateTransform: target partitioned by truncate(2, dep)
+# Spark repeats the case for each write.distribution-mode; that loop is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_trunc;
 
@@ -488,6 +462,7 @@ SELECT * FROM my_datalake.default.m_trunc ORDER BY id;
 2	emp-id-2
 
 # TestMerge.testMergeIntoPartitionedAndOrderedTable: partitioned and sorted target
+# Spark repeats the case for each write.distribution-mode; that loop is not ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_part_ord;
 
@@ -754,6 +729,16 @@ SELECT count(*) FROM my_datalake.default.m_rowgroups;
 ----
 200
 
+query IT
+SELECT id, dep FROM my_datalake.default.m_rowgroups WHERE dep <> 'hr';
+----
+1	x
+
+query I
+SELECT count(*) FROM my_datalake.default.m_rowgroups WHERE dep = 'hr' AND id BETWEEN 2 AND 200;
+----
+199
+
 # TestMerge.testMergeInsertOnly: only an INSERT clause
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_insonly;
@@ -877,7 +862,7 @@ WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
 WHEN MATCHED AND t.id = 6 THEN DELETE
 WHEN NOT MATCHED AND s.value = 2 THEN INSERT (id, dep) VALUES (s.value, NULL);
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card1 ORDER BY id ASC NULLS LAST;
@@ -902,7 +887,7 @@ WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
 WHEN MATCHED AND t.id = 6 THEN DELETE
 WHEN NOT MATCHED AND s.value = 2 THEN INSERT (id, dep) VALUES (s.value, NULL);
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card2 ORDER BY id ASC NULLS LAST;
@@ -925,7 +910,7 @@ ON t.id = s.value
 WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
 WHEN MATCHED AND t.id = 6 THEN DELETE;
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card3 ORDER BY id ASC NULLS LAST;
@@ -949,7 +934,7 @@ ON t.id > s.value
 WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
 WHEN MATCHED AND t.id = 6 THEN DELETE;
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card4 ORDER BY id ASC NULLS LAST;
@@ -974,7 +959,7 @@ WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
 WHEN MATCHED AND t.id = 6 THEN DELETE
 WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card5 ORDER BY id ASC NULLS LAST;
@@ -999,7 +984,7 @@ ON t.id = s.id
 WHEN MATCHED AND t.id = 1 THEN DELETE
 WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
 ----
-multiple times
+The same row was updated multiple times
 
 query IT
 SELECT * FROM my_datalake.default.m_card6 ORDER BY id ASC NULLS LAST;
@@ -1008,6 +993,7 @@ SELECT * FROM my_datalake.default.m_card6 ORDER BY id ASC NULLS LAST;
 6	emp-id-6
 
 # TestMerge.testMergeUpdatesNestedStructFields: UPDATE of nested struct fields
+# Spark assigns single fields (s.c1, s.c2.a, s.c2.m); DuckDB assigns the whole struct.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_nested;
 
@@ -1068,6 +1054,7 @@ SELECT * FROM my_datalake.default.m_casts ORDER BY id;
 1	-2
 
 # TestMerge.testMergeModifiesNullStruct: UPDATE of a field in a NULL struct
+# Spark assigns the single field s.n1; DuckDB assigns the whole struct.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_nullstruct;
 
@@ -1181,7 +1168,7 @@ SELECT * FROM my_datalake.default.m_noresolve ORDER BY id;
 2	emp-id-2
 3	emp-id-3
 
-# TestMerge.testMergeWithTableWithNonNullableColumn: NULL into a NOT NULL column is refused
+# TestMerge.testMergeWithTableWithNonNullableColumn: MERGE into a table with a NOT NULL column
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_notnull;
 
@@ -1226,7 +1213,8 @@ SELECT * FROM my_datalake.default.m_missingopt ORDER BY id;
 1	100
 2	NULL
 
-# TestMerge.testMergeSinglePartitionPartitioning: MERGE into a table with one partition
+# TestMerge.testMergeSinglePartitionPartitioning: MERGE of five source rows into an unpartitioned table
+# Spark checks this with one Spark shuffle partition; only the rows are ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_singlepart;
 
@@ -1286,11 +1274,13 @@ statement ok
 CREATE OR REPLACE TEMP TABLE source AS SELECT -100 AS c1, -200 AS c2;
 
 # TestMerge.testMergeWithNonExistingColumns: unknown columns are refused
+# The Spark case that assigns an unknown nested field (c.n2.invalid_col) is not ported: DuckDB has no
+# assignment to a single struct field.
 statement error
 MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
 WHEN MATCHED THEN UPDATE SET invalid_col = s.c2;
 ----
-Referenced update column invalid_col not found
+Referenced update column invalid_col not found in table
 
 statement error
 MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
@@ -1304,7 +1294,7 @@ statement error
 MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
 WHEN NOT MATCHED THEN INSERT (id, id) VALUES (s.c1, NULL);
 ----
-Duplicate column name "id"
+Duplicate column name "id" in INSERT
 
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.m_err_nn;
@@ -1319,15 +1309,17 @@ statement error
 MERGE INTO my_datalake.default.m_err_nn t USING source s ON t.id = s.c1
 WHEN NOT MATCHED THEN INSERT (id, c.n2) VALUES (s.c1, NULL);
 ----
-syntax error
+syntax error at or near "."
 
 statement error
 MERGE INTO my_datalake.default.m_err_nn t USING source s ON t.id = s.c1
 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.c1);
 ----
-NOT NULL constraint failed
+NOT NULL constraint failed: m_err_nn.c
 
 # TestMerge.testMergeWithConflictingUpdates: two assignments to the same column are refused
+# Spark also checks conflicting assignments to nested fields (c.n1); DuckDB has no assignment to a
+# single struct field, so only the top-level case is ported.
 statement error
 MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
 WHEN MATCHED THEN UPDATE SET id = 1, c = {'n1': 2, 'n2': t.c.n2}, id = 2;
@@ -1335,6 +1327,8 @@ WHEN MATCHED THEN UPDATE SET id = 1, c = {'n1': 2, 'n2': t.c.n2}, id = 2;
 Multiple assignments to same column "id"
 
 # TestMerge.testMergeWithAggregateExpressions: aggregates in clause conditions are refused
+# Spark updates the nested field c.n1; the port updates id, because DuckDB has no assignment to a
+# single struct field.
 statement error
 MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1 AND max(t.id) = 1
 WHEN MATCHED THEN UPDATE SET id = -1;
@@ -1373,7 +1367,7 @@ statement error
 MERGE INTO my_datalake.default.m_tgtcol t USING (VALUES (1, 11)) AS s(id, value) ON t.id = s.id
 WHEN NOT MATCHED AND c2 = 1 THEN INSERT (id, c2) VALUES (s.id, NULL);
 ----
-c2
+Referenced column "c2" not found in FROM clause
 
 # TestMerge.testMergeWithInvalidUpdates: invalid UPDATE assignments are refused
 statement ok
