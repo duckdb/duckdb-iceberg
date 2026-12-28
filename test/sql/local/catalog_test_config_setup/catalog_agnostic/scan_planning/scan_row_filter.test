@@ -159,3 +159,110 @@ exactly one Boolean expression
 
 statement ok
 drop table my_datalake.default.scan_row_filter;
+
+# Null checks on a column prune planning by partition values and null counts.
+statement ok
+drop table if exists my_datalake.default.scan_row_filter_nulls;
+
+statement ok
+create table my_datalake.default.scan_row_filter_nulls(id integer, part integer, note varchar)
+partitioned by (part) with ('format-version' = 2);
+
+# One file per partition: NULL holds ids 0-9 and only NULL notes, 1 holds ids 10-19 with NULL notes for 12 and 16,
+# 2 holds ids 20-29 and no NULL note.
+statement ok
+insert into my_datalake.default.scan_row_filter_nulls
+select i, case when i >= 10 then i // 10 end, case when i >= 10 and i not in (12, 16) then 'n' || i end
+from range(30) t(i);
+
+statement ok
+set iceberg_use_server_side_scan_planning=false;
+
+query I
+select count(*) from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls');
+----
+3
+
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls', row_filter='part IS NULL')) task);
+
+query IIII
+select len(getvariable('null_scan_tasks')), count(*), min(id), max(id)
+from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+1	10	0	9
+
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls', row_filter='part IS NOT NULL')) task);
+
+query IIII
+select len(getvariable('null_scan_tasks')), count(*), min(id), max(id)
+from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+2	20	10	29
+
+# A kept file can also hold rows that do not match; the residual removes them.
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls', row_filter='note IS NULL')) task);
+
+query IIII
+select len(getvariable('null_scan_tasks')), count(*), min(id), max(id)
+from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+2	12	0	16
+
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls', row_filter='note IS NOT NULL')) task);
+
+query IIII
+select len(getvariable('null_scan_tasks')), count(*), min(id), max(id)
+from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+2	18	10	29
+
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls',
+ row_filter='part IS NOT NULL AND note IS NULL AND id > 12')) task);
+
+query IIII
+select len(getvariable('null_scan_tasks')), count(*), min(id), max(id)
+from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+1	1	16	16
+
+# iceberg_scan_tasks converts a task's row filter the same way, so it skips the files of the other partitions.
+statement ok
+set variable null_scan_tasks = (select list(task) from (
+ select * replace ('part IS NULL' as row_filter)
+ from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls')) task);
+
+statement ok
+call enable_logging('Iceberg');
+
+statement ok
+call truncate_duckdb_logs();
+
+query III
+select count(*), min(id), max(id) from iceberg_scan_tasks(getvariable('null_scan_tasks'));
+----
+10	0	9
+
+query I
+select count(*) > 0 from duckdb_logs()
+where type = 'Iceberg' and message = 'Iceberg scan tasks filter pushdown kept 1 of 3 data files';
+----
+true
+
+statement ok
+call disable_logging();
+
+statement ok
+reset iceberg_use_server_side_scan_planning;
+
+statement ok
+drop table my_datalake.default.scan_row_filter_nulls;

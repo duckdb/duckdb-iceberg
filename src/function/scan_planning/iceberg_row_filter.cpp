@@ -4,6 +4,10 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 
@@ -63,7 +67,27 @@ TableFilterSet IcebergRowFilter::TableFilters(ClientContext &context, const Expr
 		}
 	}
 	vector<FilterPushdownResult> results;
-	return combiner.GenerateTableScanFilters(columns, results);
+	auto filters = combiner.GenerateTableScanFilters(columns, results);
+	//! The optimizer pushes a direct NULL check through FilterCombiner::TryPushdownGenericExpression, which needs a
+	//! LogicalGet. Bind the remaining NULL checks to the same single-column filters.
+	combiner.GenerateFilters([&](unique_ptr<Expression> remaining) {
+		auto op = remaining->GetExpressionType();
+		if (op != ExpressionType::OPERATOR_IS_NULL && op != ExpressionType::OPERATOR_IS_NOT_NULL) {
+			return;
+		}
+		auto &child = remaining->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return;
+		}
+		auto &column = child->Cast<BoundColumnRefExpression>();
+		if (column.Depth() != 0) {
+			return;
+		}
+		auto index = column.Binding().column_index;
+		child = make_uniq<BoundReferenceExpression>(child->GetReturnType(), 0ULL);
+		filters.PushFilter(index, make_uniq<ExpressionFilter>(std::move(remaining)));
+	});
+	return filters;
 }
 
 } // namespace duckdb
