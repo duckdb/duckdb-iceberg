@@ -1,0 +1,88 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/drop/spark/test_drop_table.test
+# description: Spark TestDropTable cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestDropTable.testDropTable: DROP TABLE removes the table
+statement ok
+CREATE TABLE my_datalake.default.dt_plain (id INT, name VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.dt_plain VALUES (1, 'test');
+
+query IT
+SELECT * FROM my_datalake.default.dt_plain;
+----
+1	test
+
+statement ok
+SET VARIABLE dt_plain_files = (SELECT list(p) FROM (SELECT file_path AS p FROM iceberg_files(my_datalake.default.dt_plain) UNION ALL SELECT path FROM iceberg_manifests(my_datalake.default.dt_plain)));
+
+query I
+SELECT len(getvariable('dt_plain_files'));
+----
+2
+
+query I
+SELECT count(*) FROM read_blob(getvariable('dt_plain_files'));
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.dt_plain;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND table_name = 'dt_plain';
+----
+0
+
+# files must still exist after DROP without PURGE
+query I
+SELECT count(*) FROM read_blob(getvariable('dt_plain_files'));
+----
+2
+
+# TestDropTable.testDropTableGCDisabled: DROP TABLE with gc.enabled false
+statement ok
+CREATE TABLE my_datalake.default.dt_gc_off (id INT, name VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.dt_gc_off VALUES (1, 'test');
+
+statement ok
+ALTER TABLE my_datalake.default.dt_gc_off SET ('gc.enabled' = 'false');
+
+query IT
+SELECT * FROM my_datalake.default.dt_gc_off;
+----
+1	test
+
+statement ok
+SET VARIABLE dt_gc_off_files = (SELECT list(p) FROM (SELECT file_path AS p FROM iceberg_files(my_datalake.default.dt_gc_off) UNION ALL SELECT path FROM iceberg_manifests(my_datalake.default.dt_gc_off)));
+
+query I
+SELECT len(getvariable('dt_gc_off_files'));
+----
+2
+
+query I
+SELECT count(*) FROM read_blob(getvariable('dt_gc_off_files'));
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.dt_gc_off;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND table_name = 'dt_gc_off';
+----
+0
+
+# files must still exist after DROP without PURGE
+query I
+SELECT count(*) FROM read_blob(getvariable('dt_gc_off_files'));
+----
+2

@@ -1,0 +1,96 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/sorting/spark/test_required_distribution_and_ordering.test
+# description: Spark TestRequiredDistributionAndOrdering cases: sort orders and partitioning, rows only
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE rdo_src AS SELECT * FROM (VALUES
+	(1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'),
+	(5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A')) v(c1, c2, c3);
+
+# TestRequiredDistributionAndOrdering.testDefaultLocalSort: rows are written in the table's sort order
+statement ok
+CREATE TABLE my_datalake.default.rdo_default (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c3);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_default SELECT * FROM rdo_src ORDER BY c1;
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_default;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: sort order with a bucket transform and columns
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_sort_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_sort_part SET SORTED BY (bucket(2, c3) ASC NULLS FIRST, c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_sort_part VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_sort_part;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testSortBucketTransformsWithoutExtensions: sort order on a bucket transform
+statement ok
+CREATE TABLE my_datalake.default.rdo_bucket (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_bucket VALUES (1, NULL, 'A'), (2, 'BBBB', 'B'), (3, 'BBBB', 'B'), (4, 'BBBB', 'B');
+
+query ITT
+SELECT * FROM my_datalake.default.rdo_bucket ORDER BY c1;
+----
+1	NULL	A
+2	BBBB	B
+3	BBBB	B
+4	BBBB	B
+
+# TestRequiredDistributionAndOrdering.testRangeDistributionWithQuotedColumnsNames: sort order on quoted column names
+statement ok
+CREATE TABLE my_datalake.default.rdo_range_quoted (c1 INTEGER, c2 VARCHAR, "c.3" VARCHAR) PARTITIONED BY ("c.3")
+WITH ('write.distribution-mode' = 'range');
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_range_quoted SET SORTED BY (c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_range_quoted SELECT c1, c2, c3 AS "c.3" FROM rdo_src ORDER BY c1;
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_range_quoted;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testHashDistributionWithQuotedColumnsNames: partitioning on quoted column names
+statement ok
+CREATE TABLE my_datalake.default.rdo_hash_quoted (c1 INTEGER, c2 VARCHAR, "c`3" VARCHAR) PARTITIONED BY ("c`3")
+WITH ('write.distribution-mode' = 'hash');
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_hash_quoted SET SORTED BY (c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_hash_quoted SELECT c1, c2, c3 AS "c`3" FROM rdo_src ORDER BY c1;
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_hash_quoted;
+----
+7
+
+foreach t rdo_default rdo_sort_part rdo_bucket rdo_range_quoted rdo_hash_quoted
+
+statement ok
+DROP TABLE my_datalake.default.{t};
+
+endloop

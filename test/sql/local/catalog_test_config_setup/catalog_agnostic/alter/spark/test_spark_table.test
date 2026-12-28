@@ -1,0 +1,155 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_spark_table.test
+# description: Spark TestSparkTable cases: schema changes that are allowed or refused
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestSparkTable.addColumnsRespectFormatVersion: VARIANT and unknown columns need format v3
+foreach fv 2 3
+
+statement ok
+CREATE TABLE my_datalake.default.st_variant_v{fv} (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '{fv}');
+
+endloop
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT;
+----
+requires Iceberg format-version 3
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col "NULL";
+----
+requires Iceberg format-version 3
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col STRUCT(v VARIANT);
+----
+requires Iceberg format-version 3
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col MAP(VARCHAR, VARIANT);
+----
+requires Iceberg format-version 3
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT[];
+----
+requires Iceberg format-version 3
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c1 VARIANT;
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c2 "NULL";
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c3 STRUCT(v VARIANT);
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c4 MAP(VARCHAR, VARIANT);
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c5 VARIANT[];
+
+# TestSparkTable.variantTypeUpdatesAreNotSupported: a VARIANT column can't change type
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ALTER COLUMN data TYPE VARIANT;
+----
+can't be altered to type 'VARIANT'
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v3 ALTER COLUMN data TYPE VARIANT;
+----
+can't be altered to type 'VARIANT'
+
+# TestSparkTable.missingColumnCannotBecomeNullable: DROP NOT NULL on a missing column is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN missing DROP NOT NULL;
+----
+does not have a column with name "missing"
+
+# TestSparkTable.collectionElementsCannotBeDeleted: list elements and map keys and values can't be dropped
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN items STRUCT(x INTEGER, y INTEGER)[];
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN m MAP(INTEGER, VARCHAR);
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element;
+----
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.key;
+----
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.value;
+----
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element.x;
+
+# TestSparkTable.testMapKeySchemaEvolutionChanges: map key changes are refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN m MAP(INTEGER, VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN value_map MAP(INTEGER, INTEGER);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_key_map MAP(STRUCT(key_field INTEGER), VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map MAP(INTEGER, STRUCT(value_field INTEGER));
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN m.key TYPE BIGINT;
+----
+map keys can't be changed
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN struct_key_map.key.key_field TYPE BIGINT;
+----
+map keys can't be changed
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_key_map.key.new_field INTEGER;
+----
+map keys can't be changed
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN value_map.value TYPE BIGINT;
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map.value.new_field INTEGER;
+
+foreach t st_changes st_variant_v2 st_variant_v3
+
+statement ok
+DROP TABLE my_datalake.default.{t};
+
+endloop

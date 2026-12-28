@@ -67,3 +67,86 @@ FROM my_datalake.default.alter_add_column_time_travel;
 7	NULL
 8	NULL
 9	NULL
+
+# TestIcebergSourceTablesBase.testSnapshotReadAfterDropColumn: time travel before and after a dropped column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_drop_col;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_drop_col (id INTEGER, data VARCHAR, category VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_drop_col VALUES (1, 'x', 'A'), (2, 'y', 'A'), (3, 'z', 'B');
+
+statement ok
+SET VARIABLE dc_ts_before = (SELECT max(timestamp_ms)::TIMESTAMPTZ + INTERVAL 1 MILLISECOND FROM iceberg_snapshots('my_datalake.default.ts_drop_col'));
+
+statement ok
+ALTER TABLE my_datalake.default.ts_drop_col DROP COLUMN data;
+
+statement ok
+SET VARIABLE dc_ts_after = now();
+
+statement ok
+INSERT INTO my_datalake.default.ts_drop_col VALUES (4, 'B'), (5, 'C');
+
+query IT
+SELECT * FROM my_datalake.default.ts_drop_col ORDER BY id;
+----
+1	A
+2	A
+3	B
+4	B
+5	C
+
+query ITT
+SELECT * FROM my_datalake.default.ts_drop_col AT (TIMESTAMP => getvariable('dc_ts_before')) ORDER BY id;
+----
+1	x	A
+2	y	A
+3	z	B
+
+query ITT
+SELECT * FROM my_datalake.default.ts_drop_col AT (TIMESTAMP => getvariable('dc_ts_after')) ORDER BY id;
+----
+1	x	A
+2	y	A
+3	z	B
+
+# TestIcebergSourceTablesBase.testSnapshotReadAfterAddAndDropColumn: time travel after adding and dropping columns
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_add_drop_col;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_add_drop_col (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_drop_col VALUES (1, 'x'), (2, 'y'), (3, 'z');
+
+statement ok
+SET VARIABLE adc_before = (SELECT max(snapshot_id) FROM iceberg_snapshots('my_datalake.default.ts_add_drop_col'));
+
+statement ok
+ALTER TABLE my_datalake.default.ts_add_drop_col ADD COLUMN category VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_drop_col VALUES (4, 'xy', 'B'), (5, 'xyz', 'C');
+
+statement ok
+ALTER TABLE my_datalake.default.ts_add_drop_col DROP COLUMN data;
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_drop_col ORDER BY id;
+----
+1	NULL
+2	NULL
+3	NULL
+4	B
+5	C
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_drop_col AT (VERSION => getvariable('adc_before')) ORDER BY id;
+----
+1	x
+2	y
+3	z

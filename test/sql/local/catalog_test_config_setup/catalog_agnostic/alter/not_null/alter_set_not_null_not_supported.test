@@ -5,7 +5,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-
 statement ok
 CREATE SCHEMA IF NOT EXISTS my_datalake.default;
 
@@ -31,5 +30,14 @@ FROM my_datalake.default.my_table;
 
 statement error
 ALTER TABLE my_datalake.default.my_table ALTER COLUMN a SET NOT NULL;
+----
+Cannot change nullable column to non-nullable
+
+# TestAlterTable.testAddColumnNotNull: ADD COLUMN ... NOT NULL is refused
+statement ok
+CREATE TABLE my_datalake.default.at_add_nn (id BIGINT NOT NULL, data VARCHAR);
+
+statement error
+ALTER TABLE my_datalake.default.at_add_nn ADD COLUMN c3 INT NOT NULL;
 ----
 Cannot change nullable column to non-nullable

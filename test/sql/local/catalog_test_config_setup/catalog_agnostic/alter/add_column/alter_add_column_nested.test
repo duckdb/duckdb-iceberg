@@ -131,3 +131,20 @@ s	STRUCT(a INTEGER, b STRUCT(c VARCHAR))
 
 statement ok
 DROP TABLE my_datalake.default.add_column_nested;
+
+# TestAlterTable.testAddColumnWithArray: add a field to the struct in a list
+statement ok
+CREATE TABLE my_datalake.default.at_add_arr (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.at_add_arr ADD COLUMN data2 STRUCT(a INT, b INT, c INT)[];
+
+statement ok
+ALTER TABLE my_datalake.default.at_add_arr ADD COLUMN data2.element.d INT;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.at_add_arr) WHERE is_current;
+----
+id	1	BIGINT	true
+data	2	VARCHAR	false
+data2	3	STRUCT(a INTEGER, b INTEGER, c INTEGER, d INTEGER)[]	false

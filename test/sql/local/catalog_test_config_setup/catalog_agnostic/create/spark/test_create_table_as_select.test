@@ -1,0 +1,204 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table_as_select.test
+# description: Spark TestCreateTableAsSelect cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ctas_source (id BIGINT NOT NULL, data VARCHAR) PARTITIONED BY (truncate(3, id));
+
+statement ok
+INSERT INTO my_datalake.default.ctas_source VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');
+
+# TestCreateTableAsSelect.testPartitionedCTAS: partitioned CTAS
+statement ok
+CREATE TABLE my_datalake.default.ctas_part PARTITIONED BY (id) AS SELECT * FROM my_datalake.default.ctas_source ORDER BY id;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_part) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+
+query ITT
+SELECT spec_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_part) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+0	id	identity
+
+query IT
+SELECT * FROM my_datalake.default.ctas_part ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+# TestCreateTableAsSelect.testCTASWriteDistributionModeRespected: partitioned CTAS with a sort order
+statement ok
+CREATE TABLE my_datalake.default.ctas_bucket PARTITIONED BY (bucket(2, id)) AS SELECT * FROM my_datalake.default.ctas_source;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_bucket) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+
+query ITT
+SELECT spec_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_bucket) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+0	id	bucket[2]
+
+query IT
+SELECT * FROM my_datalake.default.ctas_bucket ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+# TestCreateTableAsSelect.testRTAS: CREATE OR REPLACE TABLE AS keeps the table
+statement ok
+CREATE TABLE my_datalake.default.ctas_rtas WITH ('prop1' = 'val1', 'prop2' = 'val2') AS SELECT * FROM my_datalake.default.ctas_source;
+
+query IT
+SELECT * FROM my_datalake.default.ctas_rtas ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.ctas_rtas PARTITIONED BY (part) WITH ('prop1' = 'newval1', 'prop3' = 'val3') AS SELECT id, data, CASE WHEN (id % 2) = 0 THEN 'even' ELSE 'odd' END AS part FROM my_datalake.default.ctas_source ORDER BY 3, 1;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_rtas) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+part	3	VARCHAR	false
+
+query ITT
+SELECT spec_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_rtas) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+1	part	identity
+
+query ITT
+SELECT * FROM my_datalake.default.ctas_rtas ORDER BY id;
+----
+1	a	odd
+2	b	even
+3	c	odd
+4	d	even
+5	e	odd
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ctas_rtas);
+----
+2
+
+query TT
+SELECT key, value FROM iceberg_table_properties(my_datalake.default.ctas_rtas) WHERE key LIKE 'prop%' ORDER BY key;
+----
+prop1	newval1
+prop2	val2
+prop3	val3
+
+# TestCreateTableAsSelect.testCreateRTAS: CREATE OR REPLACE TABLE AS on a new table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_crtas;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_crtas PARTITIONED BY (part) AS SELECT id, data, CASE WHEN (id % 2) = 0 THEN 'even' ELSE 'odd' END AS part FROM my_datalake.default.ctas_source ORDER BY 3, 1;
+
+query ITT
+SELECT * FROM my_datalake.default.ctas_crtas ORDER BY id;
+----
+1	a	odd
+2	b	even
+3	c	odd
+4	d	even
+5	e	odd
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.ctas_crtas PARTITIONED BY (part) AS SELECT 2 * id AS id, data, CASE WHEN ((2 * id) % 2) = 0 THEN 'even' ELSE 'odd' END AS part FROM my_datalake.default.ctas_source ORDER BY 3, 1;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_crtas) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+part	3	VARCHAR	false
+
+query ITT
+SELECT spec_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_crtas) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+0	part	identity
+
+query ITT
+SELECT * FROM my_datalake.default.ctas_crtas ORDER BY id;
+----
+2	a	even
+4	b	even
+6	c	even
+8	d	even
+10	e	even
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ctas_crtas);
+----
+2
+
+# TestCreateTableAsSelect.testCreateRTASWithPartitionSpecChanging: CREATE OR REPLACE TABLE AS after a partition change
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_spec;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_spec PARTITIONED BY (part) AS SELECT id, data, CASE WHEN (id % 2) = 0 THEN 'even' ELSE 'odd' END AS part FROM my_datalake.default.ctas_source ORDER BY 3, 1;
+
+query ITT
+SELECT * FROM my_datalake.default.ctas_spec ORDER BY id;
+----
+1	a	odd
+2	b	even
+3	c	odd
+4	d	even
+5	e	odd
+
+statement ok
+ALTER TABLE my_datalake.default.ctas_spec RESET PARTITIONED BY;
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.ctas_spec PARTITIONED BY (part, id) AS SELECT 2 * id AS id, data, CASE WHEN ((2 * id) % 2) = 0 THEN 'even' ELSE 'odd' END AS part FROM my_datalake.default.ctas_source ORDER BY 3, 1;
+
+query ITT
+SELECT spec_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_spec) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+2	part	identity
+2	id	identity
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_spec) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+part	3	VARCHAR	false
+
+query ITT
+SELECT * FROM my_datalake.default.ctas_spec ORDER BY id;
+----
+2	a	even
+4	b	even
+6	c	even
+8	d	even
+10	e	even
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ctas_spec);
+----
+2

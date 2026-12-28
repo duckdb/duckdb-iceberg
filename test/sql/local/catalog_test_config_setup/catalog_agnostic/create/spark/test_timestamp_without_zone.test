@@ -1,0 +1,82 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_timestamp_without_zone.test
+# description: Spark TestTimestampWithoutZone cases: TIMESTAMP and TIMESTAMPTZ columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestTimestampWithoutZone.testAppendTimestampWithoutZone: insert TIMESTAMP values
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_tswz_append_ntz;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_tswz_append_ntz (id BIGINT NOT NULL, ts TIMESTAMP NOT NULL, tsz TIMESTAMPTZ NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.c5_tswz_append_ntz VALUES (1, TIMESTAMP '2021-01-01 00:00:00', TIMESTAMP '2021-02-01 00:00:00');
+
+query III
+SELECT * FROM my_datalake.default.c5_tswz_append_ntz;
+----
+1	2021-01-01 00:00:00	2021-02-01 00:00:00+00
+
+# TestTimestampWithoutZone.testAppendTimestampWithZone: insert TIMESTAMPTZ values
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_tswz_append_tz;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_tswz_append_tz (id BIGINT NOT NULL, ts TIMESTAMP NOT NULL, tsz TIMESTAMPTZ NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.c5_tswz_append_tz VALUES (1, TIMESTAMPTZ '2021-01-01 00:00:00', TIMESTAMPTZ '2021-02-01 00:00:00');
+
+query III
+SELECT * FROM my_datalake.default.c5_tswz_append_tz;
+----
+1	2021-01-01 00:00:00	2021-02-01 00:00:00+00
+
+# TestTimestampWithoutZone.testCreateAsSelectWithTimestampWithoutZone and testCreateNewTablePreservesTimestampTypes: CTAS keeps TIMESTAMP and TIMESTAMPTZ types
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_tswz_base;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_tswz_created;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_tswz_base (id BIGINT NOT NULL, ts TIMESTAMP NOT NULL, tsz TIMESTAMPTZ NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.c5_tswz_base VALUES
+ (1, TIMESTAMP '2021-01-01 00:00:00', TIMESTAMPTZ '2021-02-01 00:00:00'),
+ (2, TIMESTAMP '2021-01-01 00:00:00', TIMESTAMPTZ '2021-02-01 00:00:00'),
+ (3, TIMESTAMP '2021-01-01 00:00:00', TIMESTAMPTZ '2021-02-01 00:00:00');
+
+statement ok
+CREATE TABLE my_datalake.default.c5_tswz_created AS SELECT * FROM my_datalake.default.c5_tswz_base;
+
+query I
+SELECT count(*) FROM my_datalake.default.c5_tswz_created;
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM my_datalake.default.c5_tswz_base EXCEPT ALL SELECT * FROM my_datalake.default.c5_tswz_created);
+----
+0
+
+query III
+SELECT * FROM my_datalake.default.c5_tswz_created ORDER BY id;
+----
+1	2021-01-01 00:00:00	2021-02-01 00:00:00+00
+2	2021-01-01 00:00:00	2021-02-01 00:00:00+00
+3	2021-01-01 00:00:00	2021-02-01 00:00:00+00
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE my_datalake.default.c5_tswz_created) WHERE column_name IN ('ts', 'tsz') ORDER BY column_name;
+----
+ts	TIMESTAMP
+tsz	TIMESTAMP WITH TIME ZONE

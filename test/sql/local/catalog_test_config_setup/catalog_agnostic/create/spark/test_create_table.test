@@ -1,0 +1,58 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table.test
+# description: Spark TestCreateTable cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestCreateTable.testTransformIgnoreCase: transform names in upper and lower case
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+0
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (HOUR(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1
+
+# TestCreateTable.testCreateTableColumnComments: column comments
+statement ok
+CREATE TABLE my_datalake.default.ct_col_comments (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.ct_col_comments.id IS 'Unique identifier';
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.ct_col_comments.data IS 'Data value';
+
+query TITT
+SELECT name, field_id, required, doc FROM iceberg_schemas(my_datalake.default.ct_col_comments) WHERE is_current;
+----
+id	1	true	Unique identifier
+data	2	false	Data value
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_col_comments) WHERE field_id IS NOT NULL;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_col_comments) WHERE key = 'write.format.default';
+----
+0

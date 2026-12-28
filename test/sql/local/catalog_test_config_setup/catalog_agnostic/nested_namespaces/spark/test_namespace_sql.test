@@ -1,0 +1,105 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/spark/test_namespace_sql.test
+# description: Spark TestNamespaceSQL cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestNamespaceSQL.testDropNonEmptyNamespace: dropping a schema with tables is refused
+statement ok
+CREATE SCHEMA my_datalake.ns_drop_nonempty;
+
+statement ok
+CREATE TABLE my_datalake.ns_drop_nonempty.tbl (id BIGINT);
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_nonempty';
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_nonempty' AND table_name = 'tbl';
+----
+1
+
+statement error
+DROP SCHEMA my_datalake.ns_drop_nonempty;
+----
+Namespace is not empty
+
+statement ok
+DROP TABLE my_datalake.ns_drop_nonempty.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_drop_nonempty;
+
+# TestNamespaceSQL.testListTables: list the tables of a schema
+statement ok
+CREATE SCHEMA my_datalake.ns_list_tables;
+
+query T
+SHOW TABLES FROM my_datalake.ns_list_tables;
+----
+
+statement ok
+CREATE TABLE my_datalake.ns_list_tables.tbl (id BIGINT);
+
+query T
+SHOW TABLES FROM my_datalake.ns_list_tables;
+----
+tbl
+
+statement ok
+DROP TABLE my_datalake.ns_list_tables.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list_tables;
+
+# TestNamespaceSQL.testListNamespace: list the schemas
+statement ok
+CREATE SCHEMA my_datalake.ns_list;
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name IN ('default', 'ns_list') ORDER BY 1;
+----
+default
+ns_list
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name LIKE 'ns_list.%';
+----
+0
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list;
+
+# TestNamespaceSQL.testCreateNamespaceWithMetadata: schema properties
+statement ok
+CREATE SCHEMA my_datalake.ns_meta;
+
+statement ok
+FROM set_iceberg_schema_properties(my_datalake.ns_meta, {'prop': 'value'});
+
+query T
+SELECT value FROM iceberg_schema_properties(my_datalake.ns_meta) WHERE key = 'prop';
+----
+value
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_meta;
+
+# TestNamespaceSQL.testCreateNamespaceWithComment: schema comment
+statement ok
+CREATE SCHEMA my_datalake.ns_comment;
+
+statement ok
+FROM set_iceberg_schema_properties(my_datalake.ns_comment, {'comment': 'namespace doc'});
+
+query T
+SELECT value FROM iceberg_schema_properties(my_datalake.ns_comment) WHERE key = 'comment';
+----
+namespace doc
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_comment;

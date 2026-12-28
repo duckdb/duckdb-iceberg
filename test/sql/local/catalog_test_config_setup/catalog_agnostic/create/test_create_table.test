@@ -8,7 +8,6 @@ require-env STAGED_CREATE_SUPPORT
 
 include test/sql/init_requires
 
-
 statement ok
 CALL enable_logging('HTTP');
 
@@ -145,3 +144,31 @@ select * from create_table_t4 order by all;
 query II nosort res_2
 select range d, range::VARCHAR e from range(0,1500) order by all;
 ----
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestCreateTable.testCreateTable: CREATE TABLE schema
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_basic';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_basic (id BIGINT NOT NULL, data VARCHAR);
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_basic) WHERE is_current;
+----
+id	1	BIGINT	true
+data	2	VARCHAR	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_basic) WHERE field_id IS NOT NULL;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_basic) WHERE key = 'write.format.default';
+----
+0
