@@ -54,8 +54,7 @@ select count(*) from my_datalake.default.test_v3_partitioned_reads where categor
 ----
 1000
 
-# Iceberg V3 late materialization is not enabled or validated yet. The selected
-# category is a delayable payload while id is only needed by TopN.
+# TopN late materialization: category is only read for the selected rows, id is needed by TopN.
 statement ok
 SET late_materialization_max_rows = 100;
 
@@ -68,7 +67,7 @@ FROM my_datalake.default.test_v3_partitioned_reads
 ORDER BY id
 LIMIT 10;
 ----
-logical_opt	<!REGEX>:(?s).*COMPARISON_JOIN.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
 
 statement ok
 RESET explain_output;
