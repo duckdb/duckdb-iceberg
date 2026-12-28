@@ -53,10 +53,19 @@ statement ok
 SET VARIABLE rpdfa_unpart_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_unpart);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_unpart_dels_before AS
 SELECT d.file_path, d.pos
 FROM read_parquet(getvariable('rpdfa_unpart_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_unpart) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_unpart_rows_before;
@@ -90,6 +99,12 @@ SELECT count(*) FROM rpdfa_unpart_df_after;
 statement ok
 SET VARIABLE rpdfa_unpart_new_paths = (SELECT list(file_path) FROM rpdfa_unpart_df_after);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_unpart);
+
 query I
 SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_unpart_df_after) AND bool_and(sorted)
 FROM (
@@ -99,6 +114,9 @@ FROM (
 );
 ----
 true
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_unpart_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_unpart_df_before);
@@ -124,10 +142,19 @@ statement ok
 SET VARIABLE rpdfa_unpart_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_unpart);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_unpart_dels_after AS
 SELECT d.file_path, d.pos
 FROM read_parquet(getvariable('rpdfa_unpart_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_unpart) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM ((FROM rpdfa_unpart_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_unpart)
@@ -185,10 +212,19 @@ statement ok
 SET VARIABLE rpdfa_all_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_all);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_all_dels_before AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_all_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_all) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_all_rows_before;
@@ -227,6 +263,12 @@ SELECT count(*) FROM rpdfa_all_df_after WHERE file_path IN (SELECT file_path FRO
 statement ok
 SET VARIABLE rpdfa_all_new_paths = (SELECT list(file_path) FROM rpdfa_all_df_after);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_all);
+
 query I
 SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_all_df_after) AND bool_and(sorted)
 FROM (
@@ -236,6 +278,9 @@ FROM (
 );
 ----
 true
+
+statement ok
+COMMIT;
 
 query IIII
 SELECT getvariable('rpdfa_all_out').r = (SELECT count(*) FROM rpdfa_all_df_before),
@@ -256,10 +301,19 @@ statement ok
 SET VARIABLE rpdfa_all_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_all);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_all_dels_after AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_all_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_all) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM ((FROM rpdfa_all_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_all)
@@ -342,10 +396,19 @@ statement ok
 SET VARIABLE rpdfa_evo_add_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_add);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_dels_before AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_evo_add_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_evo_add) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_evo_add_dels_before;
@@ -384,6 +447,12 @@ SELECT count(*) FROM rpdfa_evo_add_df_after WHERE file_path IN (SELECT file_path
 statement ok
 SET VARIABLE rpdfa_evo_add_new_paths = (SELECT list(file_path) FROM rpdfa_evo_add_df_after);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_add);
+
 query I
 SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_evo_add_df_after) AND bool_and(sorted)
 FROM (
@@ -393,6 +462,9 @@ FROM (
 );
 ----
 true
+
+statement ok
+COMMIT;
 
 query IIII
 SELECT getvariable('rpdfa_evo_add_out').r = (SELECT count(*) FROM rpdfa_evo_add_df_before),
@@ -413,10 +485,19 @@ statement ok
 SET VARIABLE rpdfa_evo_add_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_add);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_dels_after AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_evo_add_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_evo_add) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM ((FROM rpdfa_evo_add_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_evo_add)
@@ -492,10 +573,19 @@ statement ok
 SET VARIABLE rpdfa_evo_remove_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_remove);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_dels_before AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_evo_remove_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_evo_remove) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_evo_remove_dels_before;
@@ -534,6 +624,12 @@ SELECT count(*) FROM rpdfa_evo_remove_df_after WHERE file_path IN (SELECT file_p
 statement ok
 SET VARIABLE rpdfa_evo_remove_new_paths = (SELECT list(file_path) FROM rpdfa_evo_remove_df_after);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_remove);
+
 query I
 SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_evo_remove_df_after) AND bool_and(sorted)
 FROM (
@@ -543,6 +639,9 @@ FROM (
 );
 ----
 true
+
+statement ok
+COMMIT;
 
 query IIII
 SELECT getvariable('rpdfa_evo_remove_out').r = (SELECT count(*) FROM rpdfa_evo_remove_df_before),
@@ -563,10 +662,19 @@ statement ok
 SET VARIABLE rpdfa_evo_remove_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_evo_remove);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_dels_after AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_evo_remove_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_evo_remove) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM ((FROM rpdfa_evo_remove_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_evo_remove)
@@ -637,10 +745,19 @@ statement ok
 SET VARIABLE rpdfa_schema_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_schema) WHERE content = 1);
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_schema);
+
+statement ok
 CREATE OR REPLACE TEMP TABLE rpdfa_schema_dels_before AS
 SELECT d.file_path, d.pos, f.spec_id, f.partition
 FROM read_parquet(getvariable('rpdfa_schema_paths'), filename = true) d
 JOIN iceberg_files(my_datalake.default.rpdfa_schema) f ON f.file_path = d.filename;
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM rpdfa_schema_dels_before;
@@ -679,6 +796,12 @@ SELECT count(*) FROM rpdfa_schema_df_after WHERE file_path IN (SELECT file_path 
 statement ok
 SET VARIABLE rpdfa_schema_new_paths = (SELECT list(file_path) FROM rpdfa_schema_df_after);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.rpdfa_schema);
+
 query I
 SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_schema_df_after) AND bool_and(sorted)
 FROM (
@@ -688,6 +811,9 @@ FROM (
 );
 ----
 true
+
+statement ok
+COMMIT;
 
 query IIII
 SELECT getvariable('rpdfa_schema_out').r = (SELECT count(*) FROM rpdfa_schema_df_before),

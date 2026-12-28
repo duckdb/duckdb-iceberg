@@ -25,6 +25,19 @@ DROP TABLE IF EXISTS my_datalake.default.ro_all_valid_kept;
 statement ok
 CREATE TABLE my_datalake.default.ro_all_valid_kept (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3);
 
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_all_valid_kept = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_all_valid_kept));
+
+statement ok
+SET VARIABLE pre_ro_all_valid_kept = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_all_valid_kept') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_all_valid_kept') || '/data/c2_trunc_2=AA/c3=AAAA/orphan-3') AND NOT starts_with(file, getvariable('loc_ro_all_valid_kept') || '/data/c2_trunc_2=AA/orphan-2') AND NOT starts_with(file, getvariable('loc_ro_all_valid_kept') || '/data/invalid/orphan-4') AND NOT starts_with(file, getvariable('loc_ro_all_valid_kept') || '/data/orphan-1.parquet'));
+
+statement ok
+COMMIT;
+
 statement ok
 SET VARIABLE loc_ro_all_valid_kept = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_all_valid_kept));
 
@@ -49,6 +62,12 @@ SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_all_valid_kept);
 3
 
 statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_all_valid_kept);
+
+statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/orphan-1.parquet') (FORMAT parquet);
 
 statement ok
@@ -60,18 +79,21 @@ COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/invalid') (FORMAT parquet, per_thread_output true, filename_pattern 'orphan-4{i}', overwrite_or_ignore true);
 
+statement ok
+COMMIT;
+
 query IT
-SELECT len(orphan_file_locations), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_all_valid_kept'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
 ----
 4	SUCCESS
 
 query T
-SELECT list(parse_filename(f) ORDER BY parse_filename(f)) FROM (SELECT unnest(orphan_file_locations) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true));
+SELECT list(parse_filename(f) ORDER BY parse_filename(f)) FROM (SELECT unnest(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_all_valid_kept'), x))) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true));
 ----
 [orphan-1.parquet, orphan-20.parquet, orphan-30.parquet, orphan-40.parquet]
 
 query I
-SELECT count(*) FROM (SELECT unnest(orphan_file_locations) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true))
+SELECT count(*) FROM (SELECT unnest(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_all_valid_kept'), x))) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true))
 WHERE parse_filename(f) IN (SELECT parse_filename(file_path) FROM iceberg_metadata(my_datalake.default.ro_all_valid_kept));
 ----
 0

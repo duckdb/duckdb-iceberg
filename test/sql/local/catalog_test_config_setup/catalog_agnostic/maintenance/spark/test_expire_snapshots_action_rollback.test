@@ -23,6 +23,19 @@ DROP TABLE IF EXISTS my_datalake.default.es_with_rollback;
 statement ok
 CREATE TABLE my_datalake.default.es_with_rollback (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write', 'commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1');
 
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_with_rollback = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_with_rollback));
+
+statement ok
+SET VARIABLE pre_es_with_rollback = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_with_rollback') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
 statement ok
 SET VARIABLE loc_es_with_rollback = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_with_rollback));
 
@@ -57,22 +70,31 @@ SELECT snapshot_id = getvariable('first_es_with_rollback') FROM iceberg_snapshot
 ----
 true
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_with_rollback);
+
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/data/**/*.parquet');
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_with_rollback') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_with_rollback'), file));
 ----
 2
 
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/metadata/snap-*.avro');
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_with_rollback') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_with_rollback'), file));
 ----
 1
 
 # no manifest is left that the remaining snapshot doesn't use
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/metadata/*-m*.avro') g
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_with_rollback') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_with_rollback'), file)) g
 WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_with_rollback));
 ----
 0
+
+statement ok
+COMMIT;
 
 # TestExpireSnapshotsAction.testExpireOlderThanWithRollbackAndMergedManifests: expire after a rollback removes the rolled-back file
 
@@ -81,6 +103,19 @@ DROP TABLE IF EXISTS my_datalake.default.es_rollback_merged;
 
 statement ok
 CREATE TABLE my_datalake.default.es_rollback_merged (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1', 'write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_rollback_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged));
+
+statement ok
+SET VARIABLE pre_es_rollback_merged = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_rollback_merged') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
 
 statement ok
 SET VARIABLE loc_es_rollback_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged));
@@ -116,24 +151,33 @@ SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_rollback_merged);
 ----
 1
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged);
+
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/data/c1=1/*.parquet');
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_rollback_merged') || '/data/c1=1/*.parquet') WHERE NOT list_contains(getvariable('pre_es_rollback_merged'), file));
 ----
 0
 
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/data/**/*.parquet');
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_rollback_merged') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_rollback_merged'), file));
 ----
 1
 
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/snap-*.avro');
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_rollback_merged'), file));
 ----
 1
 
 # no manifest is left that the remaining snapshot doesn't use
 query I
-SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/*-m*.avro') g
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_rollback_merged'), file)) g
 WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_rollback_merged));
 ----
 0
+
+statement ok
+COMMIT;
