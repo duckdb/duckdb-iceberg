@@ -29,7 +29,18 @@ SELECT len(getvariable('dt_plain_files'));
 ----
 2
 
-query I
+# the table files are read in a transaction that loaded the table, so catalogs that hand out credentials per
+# table give them; con2 keeps its transaction open over the DROP to read the files afterwards
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.dt_plain);
+
+statement ok con2
+SET VARIABLE dt_plain_files = (SELECT list(p) FROM (SELECT file_path AS p FROM iceberg_files(my_datalake.default.dt_plain) UNION ALL SELECT path FROM iceberg_manifests(my_datalake.default.dt_plain)));
+
+query I con2
 SELECT count(*) FROM read_blob(getvariable('dt_plain_files'));
 ----
 2
@@ -43,10 +54,13 @@ SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND tab
 0
 
 # files must still exist after DROP without PURGE
-query I
+query I con2
 SELECT count(*) FROM read_blob(getvariable('dt_plain_files'));
 ----
 2
+
+statement ok con2
+COMMIT;
 
 # TestDropTable.testDropTableGCDisabled: DROP TABLE with gc.enabled false
 statement ok
@@ -74,7 +88,18 @@ SELECT len(getvariable('dt_gc_off_files'));
 ----
 2
 
-query I
+# the table files are read in a transaction that loaded the table, so catalogs that hand out credentials per
+# table give them; con2 keeps its transaction open over the DROP to read the files afterwards
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.dt_gc_off);
+
+statement ok con2
+SET VARIABLE dt_gc_off_files = (SELECT list(p) FROM (SELECT file_path AS p FROM iceberg_files(my_datalake.default.dt_gc_off) UNION ALL SELECT path FROM iceberg_manifests(my_datalake.default.dt_gc_off)));
+
+query I con2
 SELECT count(*) FROM read_blob(getvariable('dt_gc_off_files'));
 ----
 2
@@ -88,7 +113,10 @@ SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND tab
 0
 
 # files must still exist after DROP without PURGE
-query I
+query I con2
 SELECT count(*) FROM read_blob(getvariable('dt_gc_off_files'));
 ----
 2
+
+statement ok con2
+COMMIT;
