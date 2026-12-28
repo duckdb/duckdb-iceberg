@@ -79,13 +79,13 @@ statement ok
 INSERT INTO my_datalake.default.ts_drop_col VALUES (1, 'x', 'A'), (2, 'y', 'A'), (3, 'z', 'B');
 
 statement ok
-SET VARIABLE dc_ts_before = (SELECT max(timestamp_ms)::TIMESTAMPTZ + INTERVAL 1 MILLISECOND FROM iceberg_snapshots('my_datalake.default.ts_drop_col'));
+SET VARIABLE dc_ts_before = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 MILLISECOND FROM iceberg_snapshots('my_datalake.default.ts_drop_col'));
 
 statement ok
 ALTER TABLE my_datalake.default.ts_drop_col DROP COLUMN data;
 
 statement ok
-SET VARIABLE dc_ts_after = now();
+SET VARIABLE dc_ts_after = epoch_ms(epoch_ms(now()));
 
 statement ok
 INSERT INTO my_datalake.default.ts_drop_col VALUES (4, 'B'), (5, 'C');

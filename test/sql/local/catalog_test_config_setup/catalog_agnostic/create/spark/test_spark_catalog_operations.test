@@ -38,6 +38,8 @@ SELECT key, value FROM iceberg_table_properties(my_datalake.default.sco_alter) W
 note	jazz
 
 # TestSparkCatalogOperations.testCTASUseNullableQuerySchema: CTAS columns are nullable
+# Spark runs this with spark.sql.iceberg.use-nullable-query-schema true or false; DuckDB has no such
+# setting and behaves like true (the default), so only that run is ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.sco_ctas_src;
 
@@ -60,6 +62,8 @@ id	1	BIGINT	0
 data	2	VARCHAR	0
 
 # TestSparkCatalogOperations.testRTASUseNullableQuerySchema: CREATE OR REPLACE AS columns are nullable
+# Spark runs this with spark.sql.iceberg.use-nullable-query-schema true or false; DuckDB has no such
+# setting and behaves like true (the default), so only that run is ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.sco_rtas_src;
 

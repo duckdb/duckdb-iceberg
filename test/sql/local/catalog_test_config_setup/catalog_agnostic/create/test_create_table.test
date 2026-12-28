@@ -8,6 +8,7 @@ require-env STAGED_CREATE_SUPPORT
 
 include test/sql/init_requires
 
+
 statement ok
 CALL enable_logging('HTTP');
 
@@ -145,14 +146,14 @@ query II nosort res_2
 select range d, range::VARCHAR e from range(0,1500) order by all;
 ----
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestCreateTable.testCreateTable: CREATE TABLE schema
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_basic';
 ----
 0
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_basic;
 
 statement ok
 CREATE TABLE my_datalake.default.ct_basic (id BIGINT NOT NULL, data VARCHAR);

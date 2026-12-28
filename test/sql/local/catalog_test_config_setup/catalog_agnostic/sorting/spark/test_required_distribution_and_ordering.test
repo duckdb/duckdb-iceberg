@@ -11,7 +11,11 @@ CREATE TABLE rdo_src AS SELECT * FROM (VALUES
 	(1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'),
 	(5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A')) v(c1, c2, c3);
 
-# TestRequiredDistributionAndOrdering.testDefaultLocalSort: rows are written in the table's sort order
+# TestRequiredDistributionAndOrdering.testDefaultLocalSort: write into a partitioned table without a sort order
+# Spark checks the distribution and ordering in its write plan; only the rows are ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_default;
+
 statement ok
 CREATE TABLE my_datalake.default.rdo_default (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c3);
 
@@ -24,6 +28,7 @@ SELECT count(*) FROM my_datalake.default.rdo_default;
 7
 
 # TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: sort order with a bucket transform and columns
+# Spark checks the distribution and ordering in its write plan; only the rows are ported.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part;
 
@@ -41,7 +46,11 @@ SELECT count(*) FROM my_datalake.default.rdo_sort_part;
 ----
 7
 
-# TestRequiredDistributionAndOrdering.testSortBucketTransformsWithoutExtensions: sort order on a bucket transform
+# TestRequiredDistributionAndOrdering.testSortBucketTransformsWithoutExtensions: write into a bucket-partitioned table
+# Spark checks the distribution and ordering in its write plan; only the rows are ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_bucket;
+
 statement ok
 CREATE TABLE my_datalake.default.rdo_bucket (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
 
@@ -56,7 +65,11 @@ SELECT * FROM my_datalake.default.rdo_bucket ORDER BY c1;
 3	BBBB	B
 4	BBBB	B
 
-# TestRequiredDistributionAndOrdering.testRangeDistributionWithQuotedColumnsNames: sort order on quoted column names
+# TestRequiredDistributionAndOrdering.testRangeDistributionWithQuotedColumnsNames: write into a table partitioned by a quoted column name, sorted by c1 and c2
+# Spark checks the distribution and ordering in its write plan; only the rows are ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_range_quoted;
+
 statement ok
 CREATE TABLE my_datalake.default.rdo_range_quoted (c1 INTEGER, c2 VARCHAR, "c.3" VARCHAR) PARTITIONED BY ("c.3")
 WITH ('write.distribution-mode' = 'range');
@@ -73,6 +86,10 @@ SELECT count(*) FROM my_datalake.default.rdo_range_quoted;
 7
 
 # TestRequiredDistributionAndOrdering.testHashDistributionWithQuotedColumnsNames: partitioning on quoted column names
+# Spark checks the distribution and ordering in its write plan; only the rows are ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_hash_quoted;
+
 statement ok
 CREATE TABLE my_datalake.default.rdo_hash_quoted (c1 INTEGER, c2 VARCHAR, "c`3" VARCHAR) PARTITIONED BY ("c`3")
 WITH ('write.distribution-mode' = 'hash');

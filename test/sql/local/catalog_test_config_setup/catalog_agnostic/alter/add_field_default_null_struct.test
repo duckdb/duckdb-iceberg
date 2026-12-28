@@ -306,10 +306,10 @@ select id, [v.x for v in map_values(m)] from my_datalake.default.add_field_defau
 1	[7, NULL]
 2	NULL
 
-statement ok
-SET TimeZone = 'UTC';
-
 # AvroDataTestBase.testNestedDefaultValue: default of a struct field added later
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.nested_default;
+
 statement ok
 CREATE TABLE my_datalake.default.nested_default (id BIGINT NOT NULL, data VARCHAR DEFAULT 'wrong!',
   nested STRUCT("inner" VARCHAR), nested_map MAP(VARCHAR, STRUCT(value_str VARCHAR)),

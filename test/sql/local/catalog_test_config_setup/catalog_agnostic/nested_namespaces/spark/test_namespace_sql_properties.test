@@ -1,0 +1,49 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/spark/test_namespace_sql_properties.test
+# description: Spark TestNamespaceSQL cases with namespace properties
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env NAMESPACE_PROPERTIES_SUPPORT
+
+include test/sql/init_requires
+
+# TestNamespaceSQL.testCreateNamespaceWithMetadata: schema properties
+# Spark sets the properties in CREATE NAMESPACE ... WITH PROPERTIES; DuckDB sets them after creating
+# the schema.
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_meta;
+
+statement ok
+CREATE SCHEMA my_datalake.ns_meta;
+
+statement ok
+FROM set_iceberg_schema_properties(my_datalake.ns_meta, {'prop': 'value'});
+
+query T
+SELECT value FROM iceberg_schema_properties(my_datalake.ns_meta) WHERE key = 'prop';
+----
+value
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_meta;
+
+# TestNamespaceSQL.testCreateNamespaceWithComment: schema comment
+# Spark sets the comment in CREATE NAMESPACE ... COMMENT; DuckDB sets the comment property after
+# creating the schema.
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_comment;
+
+statement ok
+CREATE SCHEMA my_datalake.ns_comment;
+
+statement ok
+FROM set_iceberg_schema_properties(my_datalake.ns_comment, {'comment': 'namespace doc'});
+
+query T
+SELECT value FROM iceberg_schema_properties(my_datalake.ns_comment) WHERE key = 'comment';
+----
+namespace doc
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_comment;

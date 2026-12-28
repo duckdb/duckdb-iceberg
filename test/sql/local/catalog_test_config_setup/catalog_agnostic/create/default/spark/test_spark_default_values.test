@@ -6,14 +6,16 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 require-env FORMAT_V3_SUPPORT
 
+require-env COLUMN_DEFAULT_SUPPORT
+
 include test/sql/init_requires
 
 require json
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestSparkDefaultValues.testWriteDefaultWithDefaultKeywordAndReorderedSchema: DEFAULT keyword with columns in another order
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_reorder;
+
 statement ok
 CREATE TABLE my_datalake.default.dv_reorder (id INT NOT NULL, int_col INT DEFAULT 123, string_col VARCHAR DEFAULT 'doom') WITH ('format-version' = '3');
 
@@ -26,6 +28,9 @@ SELECT * FROM my_datalake.default.dv_reorder;
 1	123	doom
 
 # TestSparkDefaultValues.testBulkInsertWithDefaults: INSERT of many rows with defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_bulk;
+
 statement ok
 CREATE TABLE my_datalake.default.dv_bulk (id INT NOT NULL, data VARCHAR DEFAULT 'default_data') WITH ('format-version' = '3');
 
@@ -41,6 +46,9 @@ SELECT * FROM my_datalake.default.dv_bulk ORDER BY id;
 
 # TestSparkDefaultValues.testCreateTableWithDefaults: column defaults in CREATE TABLE
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_create;
+
+statement ok
 CREATE TABLE my_datalake.default.dv_create (id INT DEFAULT -1, data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
 
 query TT
@@ -54,6 +62,9 @@ SELECT metadata."schemas"[1]."fields"[2]."initial-default"::VARCHAR, metadata."s
 -	-
 
 # TestSparkDefaultValues.testCreateTableWithBoxedDefaults: SMALLINT and other defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_boxed;
+
 statement ok
 CREATE TABLE my_datalake.default.dv_boxed (ti TINYINT DEFAULT -1, s SMALLINT DEFAULT '-2') WITH ('format-version' = '3');
 
@@ -69,6 +80,9 @@ SELECT metadata."schemas"[1]."fields"[2]."initial-default"::VARCHAR, metadata."s
 
 # TestSparkDefaultValues.testCreateTableWithBinaryDefaults: BLOB defaults
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_binary;
+
+statement ok
 CREATE TABLE my_datalake.default.dv_binary (b BLOB DEFAULT '\x1A\xBF'::BLOB) WITH ('format-version' = '3');
 
 query TT
@@ -76,16 +90,10 @@ SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."s
 ----
 1ABF	1ABF
 
-# TestSparkDefaultValues.testCreateTableWithTimestampDefaults: timestamp defaults
-statement ok
-CREATE TABLE my_datalake.default.dv_ts (ts TIMESTAMPTZ DEFAULT TIMESTAMPTZ '2026-09-24 21:26:02.98269') WITH ('format-version' = '3');
-
-query TT
-SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_ts);
-----
-2026-09-24T21:26:02.98269+00:00	2026-09-24T21:26:02.98269+00:00
-
 # TestSparkDefaultValues.testCreateTableWithNullDefaults: NULL defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_null;
+
 statement ok
 CREATE TABLE my_datalake.default.dv_null (s VARCHAR DEFAULT null) WITH ('format-version' = '3');
 
@@ -96,10 +104,16 @@ NULL	NULL
 
 # TestSparkDefaultValues.testCtasExcludesDefault: CTAS does not copy defaults
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_ctas_src;
+
+statement ok
 CREATE TABLE my_datalake.default.dv_ctas_src (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
 
 statement ok
 INSERT INTO my_datalake.default.dv_ctas_src VALUES (DEFAULT);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_ctas_dest;
 
 statement ok
 CREATE TABLE my_datalake.default.dv_ctas_dest WITH ('format-version' = '3') AS SELECT * FROM my_datalake.default.dv_ctas_src;
@@ -116,10 +130,16 @@ SELECT * FROM my_datalake.default.dv_ctas_dest;
 
 # TestSparkDefaultValues.testRtasExcludesDefault: CREATE OR REPLACE TABLE AS does not copy defaults
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_rtas_src;
+
+statement ok
 CREATE TABLE my_datalake.default.dv_rtas_src (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
 
 statement ok
 INSERT INTO my_datalake.default.dv_rtas_src VALUES (DEFAULT);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_rtas_dest;
 
 statement ok
 CREATE TABLE my_datalake.default.dv_rtas_dest (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');

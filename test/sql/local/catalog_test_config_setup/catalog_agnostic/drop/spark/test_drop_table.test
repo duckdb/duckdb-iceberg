@@ -8,6 +8,9 @@ include test/sql/init_requires
 
 # TestDropTable.testDropTable: DROP TABLE removes the table
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.dt_plain;
+
+statement ok
 CREATE TABLE my_datalake.default.dt_plain (id INT, name VARCHAR);
 
 statement ok
@@ -46,6 +49,9 @@ SELECT count(*) FROM read_blob(getvariable('dt_plain_files'));
 2
 
 # TestDropTable.testDropTableGCDisabled: DROP TABLE with gc.enabled false
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dt_gc_off;
+
 statement ok
 CREATE TABLE my_datalake.default.dt_gc_off (id INT, name VARCHAR);
 

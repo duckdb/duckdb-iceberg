@@ -1,0 +1,40 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table_timestamp.test
+# description: Spark TestCreateTable case with timestamp partition transforms
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require icu
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestCreateTable.testTransformIgnoreCase: transform names in upper and lower case
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+0
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
+
+statement ok
+CREATE TABLE my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (HOUR(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
+
+statement ok
+CREATE TABLE my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1

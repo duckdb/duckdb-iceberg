@@ -7,6 +7,10 @@ require-env CATALOG_TEST_CONFIG_SETUP
 include test/sql/init_requires
 
 # TestSetWriteDistributionAndOrdering.testSetWriteOrderByColumn: sort order on columns
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_col;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_col (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -28,6 +32,12 @@ WHERE try_cast(so."order-id" AS INTEGER) = metadata."default-sort-order-id";
 1	identity:2:asc:nulls-first,identity:1:asc:nulls-first
 
 # TestSetWriteDistributionAndOrdering.testSetWriteOrderWithCaseSensitiveColumnNames: sort order with column names in another case
+# Spark also refuses the wrong case with spark.sql.caseSensitive=true; DuckDB has no case-sensitive
+# mode, so only the case-insensitive half is ported.
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_case;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_case (Id BIGINT NOT NULL, Category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -44,6 +54,10 @@ WHERE try_cast(so."order-id" AS INTEGER) = metadata."default-sort-order-id";
 1	identity:2:asc:nulls-first,identity:1:asc:nulls-first
 
 # TestSetWriteDistributionAndOrdering.testSetWriteOrderByColumnWithDirection: sort order with directions
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_dir;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_dir (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -60,6 +74,10 @@ WHERE try_cast(so."order-id" AS INTEGER) = metadata."default-sort-order-id";
 1	identity:2:asc:nulls-first,identity:1:desc:nulls-last
 
 # TestSetWriteDistributionAndOrdering.testSetWriteOrderByColumnWithDirectionAndNullOrder: sort order with directions and null order
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_null;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_null (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -76,6 +94,10 @@ WHERE try_cast(so."order-id" AS INTEGER) = metadata."default-sort-order-id";
 1	identity:2:asc:nulls-last,identity:1:desc:nulls-first
 
 # TestSetWriteDistributionAndOrdering.testSetWriteOrderByTransform: sort order on transforms
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_tr;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_tr (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -92,6 +114,10 @@ WHERE try_cast(so."order-id" AS INTEGER) = metadata."default-sort-order-id";
 1	identity:2:desc:nulls-last,bucket[16]:1:asc:nulls-first,identity:1:asc:nulls-first
 
 # TestSetWriteDistributionAndOrdering.testSetWriteUnordered: remove the sort order
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_unord;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_unord (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -112,6 +138,10 @@ SELECT metadata."default-sort-order-id" FROM iceberg_load_table_response(my_data
 0
 
 # TestSetWriteDistributionAndOrdering.testSetWriteLocallyOrdered: local sort order
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_local;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_local (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR);
 
@@ -133,6 +163,10 @@ SELECT count(*) FROM iceberg_table_properties(my_datalake.default.wo_local) WHER
 0
 
 # TestSetWriteDistributionAndOrdering.testSetWriteLocallyOrderedToPartitionedTable: local sort order on a partitioned table
+# Spark also checks write.distribution-mode; DuckDB has no distribution modes, so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wo_local_part;
+
 statement ok
 CREATE TABLE my_datalake.default.wo_local_part (id BIGINT NOT NULL, category VARCHAR) PARTITIONED BY (id);
 

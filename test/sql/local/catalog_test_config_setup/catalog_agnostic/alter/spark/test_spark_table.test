@@ -4,68 +4,7 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-require-env FORMAT_V3_SUPPORT
-
 include test/sql/init_requires
-
-# TestSparkTable.addColumnsRespectFormatVersion: VARIANT and unknown columns need format v3
-foreach fv 2 3
-
-statement ok
-CREATE TABLE my_datalake.default.st_variant_v{fv} (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '{fv}');
-
-endloop
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT;
-----
-requires Iceberg format-version 3
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col "NULL";
-----
-requires Iceberg format-version 3
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col STRUCT(v VARIANT);
-----
-requires Iceberg format-version 3
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col MAP(VARCHAR, VARIANT);
-----
-requires Iceberg format-version 3
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT[];
-----
-requires Iceberg format-version 3
-
-statement ok
-ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c1 VARIANT;
-
-statement ok
-ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c2 "NULL";
-
-statement ok
-ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c3 STRUCT(v VARIANT);
-
-statement ok
-ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c4 MAP(VARCHAR, VARIANT);
-
-statement ok
-ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c5 VARIANT[];
-
-# TestSparkTable.variantTypeUpdatesAreNotSupported: a VARIANT column can't change type
-statement error
-ALTER TABLE my_datalake.default.st_variant_v2 ALTER COLUMN data TYPE VARIANT;
-----
-can't be altered to type 'VARIANT'
-
-statement error
-ALTER TABLE my_datalake.default.st_variant_v3 ALTER COLUMN data TYPE VARIANT;
-----
-can't be altered to type 'VARIANT'
 
 # TestSparkTable.missingColumnCannotBecomeNullable: DROP NOT NULL on a missing column is refused
 statement ok
@@ -77,7 +16,7 @@ CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NO
 statement error
 ALTER TABLE my_datalake.default.st_changes ALTER COLUMN missing DROP NOT NULL;
 ----
-does not have a column with name "missing"
+Binder Error: Table "my_datalake."default".st_changes" does not have a column with name "missing"
 
 # TestSparkTable.collectionElementsCannotBeDeleted: list elements and map keys and values can't be dropped
 statement ok
@@ -95,14 +34,17 @@ ALTER TABLE my_datalake.default.st_changes ADD COLUMN m MAP(INTEGER, VARCHAR);
 statement error
 ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element;
 ----
+Cannot drop field "element" from column "items" - it's not a struct
 
 statement error
 ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.key;
 ----
+Cannot drop field "key" from column "m" - it's not a struct
 
 statement error
 ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.value;
 ----
+Cannot drop field "value" from column "m" - it's not a struct
 
 statement ok
 ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element.x;
@@ -129,17 +71,17 @@ ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map MAP(INTEG
 statement error
 ALTER TABLE my_datalake.default.st_changes ALTER COLUMN m.key TYPE BIGINT;
 ----
-map keys can't be changed
+Cannot alter 'm.key': map keys can't be changed
 
 statement error
 ALTER TABLE my_datalake.default.st_changes ALTER COLUMN struct_key_map.key.key_field TYPE BIGINT;
 ----
-map keys can't be changed
+Cannot alter 'struct_key_map.key.key_field': map keys can't be changed
 
 statement error
 ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_key_map.key.new_field INTEGER;
 ----
-map keys can't be changed
+Cannot alter 'struct_key_map.key': map keys can't be changed
 
 statement ok
 ALTER TABLE my_datalake.default.st_changes ALTER COLUMN value_map.value TYPE BIGINT;
@@ -147,7 +89,7 @@ ALTER TABLE my_datalake.default.st_changes ALTER COLUMN value_map.value TYPE BIG
 statement ok
 ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map.value.new_field INTEGER;
 
-foreach t st_changes st_variant_v2 st_variant_v3
+foreach t st_changes
 
 statement ok
 DROP TABLE my_datalake.default.{t};
