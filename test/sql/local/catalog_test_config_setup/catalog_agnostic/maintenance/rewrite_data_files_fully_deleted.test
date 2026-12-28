@@ -133,3 +133,38 @@ statement ok
 DROP TABLE my_datalake.default.rewrite_fully_deleted;
 
 endloop
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+foreach fv 2 3
+
+# TestRewriteDataFilesAction.testBinPackWithDeleteAllData: rewrite of a file whose rows are all deleted
+
+statement ok
+CREATE TABLE my_datalake.default.rw_delete_all_v{fv} (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_delete_all_v{fv} VALUES (0, 'foo0', 'bar0');
+
+statement ok
+DELETE FROM my_datalake.default.rw_delete_all_v{fv} WHERE c3 = 'bar0';
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_delete_all_v{fv}', delete_file_threshold => 1);
+----
+1
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_delete_all_v{fv};
+----
+0
+
+query II
+SELECT sum(existing_data_files_count), sum(deleted_data_files_count) FROM iceberg_manifests(my_datalake.default.rw_delete_all_v{fv}) WHERE content = 0;
+----
+0	1
+
+endloop

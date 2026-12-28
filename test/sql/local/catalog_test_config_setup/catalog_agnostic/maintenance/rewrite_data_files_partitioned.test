@@ -103,3 +103,83 @@ call iceberg_rewrite_data_files('my_datalake.default.rewrite_partitioned');
 
 statement ok
 drop table if exists my_datalake.default.rewrite_partitioned;
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+# TestRewriteDataFilesAction.testBinPackPartitionedTable: 8 files in 4 partitions into 4
+
+statement ok
+CREATE TABLE my_datalake.default.rw_binpack_part (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+----
+8
+
+statement ok
+CREATE TEMP TABLE before_rw_binpack_part AS SELECT * FROM my_datalake.default.rw_binpack_part;
+
+statement ok
+SET VARIABLE size_rw_binpack_part = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, rewritten_bytes_count = getvariable('size_rw_binpack_part') FROM iceberg_rewrite_data_files('my_datalake.default.rw_binpack_part', min_input_files => 1);
+----
+8	4	true
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_binpack_part EXCEPT ALL SELECT * FROM before_rw_binpack_part)) + (SELECT count(*) FROM (SELECT * FROM before_rw_binpack_part EXCEPT ALL SELECT * FROM my_datalake.default.rw_binpack_part));
+----
+0
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesOnPartitionTable: rewrite of a partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c2) WITH ('write.distribution-mode' = 'none');
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.rdf_part VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_part VALUES (2, 'bar', NULL);
+
+endloop
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_part_before AS FROM my_datalake.default.rdf_part;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_part_out AS FROM iceberg_rewrite_data_files('my_datalake.default.rdf_part');
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM rdf_part_out;
+----
+10	2
+
+query I
+SELECT (SELECT rewritten_bytes_count FROM rdf_part_out) = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rdf_part) ORDER BY sequence_number DESC LIMIT 1);
+----
+true
+
+query I
+SELECT count(*) FROM ((FROM rdf_part_before EXCEPT ALL FROM my_datalake.default.rdf_part) UNION ALL (FROM my_datalake.default.rdf_part EXCEPT ALL FROM rdf_part_before));
+----
+0

@@ -215,3 +215,124 @@ DATA	1
 
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rewrite_v3_upgraded;
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+# TestRewriteDataFilesAction.testBinPackWithDVs: delete_file_threshold picks files with deletion vectors
+
+statement ok
+CREATE TABLE my_datalake.default.rw_dvs (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_dvs SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE c3 IN ('bar0','bar1','bar2','bar3','bar4','bar5','bar6','bar7','bar8','bar9');
+
+statement ok
+INSERT INTO my_datalake.default.rw_dvs SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE c3 NOT IN ('bar0','bar1','bar2','bar3','bar4','bar5','bar6','bar7','bar8','bar9');
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_dvs) WHERE content = 0);
+----
+8
+
+query II
+SELECT count(DISTINCT _row_id), max(_row_id) FROM my_datalake.default.rw_dvs;
+----
+400	399
+
+statement ok
+DELETE FROM my_datalake.default.rw_dvs WHERE (c2, c3) IN (('foo0','bar0'), ('foo1','bar0'), ('foo2','bar0'), ('foo3','bar0'), ('foo3','bar1'), ('foo0','bar10'), ('foo0','bar11'));
+
+statement ok
+CREATE TEMP TABLE before_rw_dvs AS SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_dvs;
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_dvs', min_file_size_bytes => 0, target_file_size_bytes => 9223372036854775806, max_file_size_bytes => 9223372036854775807, delete_file_threshold => 1);
+----
+5
+
+query I
+SELECT count(*) FROM (SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_dvs EXCEPT ALL SELECT * FROM before_rw_dvs);
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_dvs;
+----
+393
+
+# TestRewriteDataFilesAction.testUnpartitionedRewriteDataFilesPreservesLineage: rewrite keeps row ids and sequence numbers, unpartitioned
+
+statement ok
+CREATE TABLE my_datalake.default.rw_lineage_unpart (c1 INT, c2 VARCHAR, c3 VARCHAR)  WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 3;
+
+query II
+SELECT count(DISTINCT _row_id), max(_row_id) FROM my_datalake.default.rw_lineage_unpart;
+----
+400	399
+
+statement ok
+CREATE TEMP TABLE before_rw_lineage_unpart AS SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_lineage_unpart;
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_lineage_unpart', min_input_files => 1);
+----
+4	1
+
+query I
+SELECT count(*) FROM (SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_lineage_unpart EXCEPT ALL SELECT * FROM before_rw_lineage_unpart);
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_lineage_unpart;
+----
+400
+
+# TestRewriteDataFilesAction.testRewriteDataFilesPreservesLineage: rewrite keeps row ids and sequence numbers, partitioned
+
+statement ok
+CREATE TABLE my_datalake.default.rw_lineage_part (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_lineage_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+query II
+SELECT count(DISTINCT _row_id), max(_row_id) FROM my_datalake.default.rw_lineage_part;
+----
+400	399
+
+statement ok
+CREATE TEMP TABLE before_rw_lineage_part AS SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_lineage_part;
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_lineage_part', min_input_files => 1);
+----
+8	4
+
+query I
+SELECT count(*) FROM (SELECT _row_id, _last_updated_sequence_number, c1, c2, c3 FROM my_datalake.default.rw_lineage_part EXCEPT ALL SELECT * FROM before_rw_lineage_part);
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_lineage_part;
+----
+400

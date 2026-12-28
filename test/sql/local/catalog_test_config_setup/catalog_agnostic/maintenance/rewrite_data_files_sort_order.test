@@ -6,7 +6,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-
 statement ok
 set threads=1;
 
@@ -126,3 +125,236 @@ drop table my_datalake.default.rewrite_sort_order;
 
 statement ok
 commit
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+# TestRewriteDataFilesAction.testSimpleSort: rewrite in the table's sort order
+
+statement ok
+CREATE TABLE my_datalake.default.rw_simple_sort (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 4;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 5;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 6;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 7;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 8;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 9;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 10;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 11;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 12;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 13;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 14;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 15;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 16;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 17;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 18;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 19;
+
+statement ok
+CREATE TEMP TABLE before_rw_simple_sort AS SELECT * FROM my_datalake.default.rw_simple_sort;
+
+statement ok
+ALTER TABLE my_datalake.default.rw_simple_sort SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE tgt_rw_simple_sort = (SELECT avg(file_size_in_bytes)::BIGINT FROM iceberg_files(my_datalake.default.rw_simple_sort));
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_simple_sort', min_input_files => 1, rewrite_all => true, target_file_size_bytes => getvariable('tgt_rw_simple_sort'));
+----
+20
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_simple_sort EXCEPT ALL SELECT * FROM before_rw_simple_sort)) + (SELECT count(*) FROM (SELECT * FROM before_rw_simple_sort EXCEPT ALL SELECT * FROM my_datalake.default.rw_simple_sort));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_simple_sort) WHERE content = 0) > 1;
+----
+true
+
+query I
+SELECT bool_and(sort_order_id = (SELECT metadata."default-sort-order-id"::INT FROM iceberg_load_table_response(my_datalake.default.rw_simple_sort))) FROM iceberg_files(my_datalake.default.rw_simple_sort);
+----
+true
+
+# TestRewriteDataFilesAction.testSortAfterPartitionChange: sorted rewrite into a new partition spec
+
+statement ok
+CREATE TABLE my_datalake.default.rw_sort_after_part (c1 INT, c2 VARCHAR, c3 VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 4;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 5;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 6;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 7;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 8;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 9;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 10;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 11;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 12;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 13;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 14;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 15;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 16;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 17;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 18;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 19;
+
+statement ok
+CREATE TEMP TABLE before_rw_sort_after_part AS SELECT * FROM my_datalake.default.rw_sort_after_part;
+
+statement ok
+ALTER TABLE my_datalake.default.rw_sort_after_part SET PARTITIONED BY (bucket(4, c1));
+
+statement ok
+ALTER TABLE my_datalake.default.rw_sort_after_part SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE tgt_rw_sort_after_part = (SELECT avg(file_size_in_bytes)::BIGINT FROM iceberg_files(my_datalake.default.rw_sort_after_part));
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_sort_after_part', min_input_files => 1, rewrite_all => true, target_file_size_bytes => getvariable('tgt_rw_sort_after_part'));
+----
+20
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_sort_after_part EXCEPT ALL SELECT * FROM before_rw_sort_after_part)) + (SELECT count(*) FROM (SELECT * FROM before_rw_sort_after_part EXCEPT ALL SELECT * FROM my_datalake.default.rw_sort_after_part));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_sort_after_part) WHERE content = 0) > 1;
+----
+true
+
+query I
+SELECT bool_and(spec_id = (SELECT metadata."default-spec-id"::INT FROM iceberg_load_table_response(my_datalake.default.rw_sort_after_part))) FROM iceberg_files(my_datalake.default.rw_sort_after_part);
+----
+true
+
+# TestRewriteDataFilesProcedure.testDefaultSortOrder: rewrite uses the table's sort order
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_sort;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_sort (c1 INTEGER, c2 VARCHAR, c3 VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.rdf_sort SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_sort SELECT * FROM (VALUES (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL));
+
+statement ok
+INSERT INTO my_datalake.default.rdf_sort SELECT * FROM (VALUES (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL));
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_sort_before AS FROM my_datalake.default.rdf_sort;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_sort_out AS FROM iceberg_rewrite_data_files('my_datalake.default.rdf_sort', min_input_files := 2);
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM rdf_sort_out;
+----
+2	1
+
+query I
+SELECT (SELECT rewritten_bytes_count FROM rdf_sort_out) = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rdf_sort) ORDER BY sequence_number DESC LIMIT 1);
+----
+true
+
+query I
+SELECT count(*) FROM ((FROM rdf_sort_before EXCEPT ALL FROM my_datalake.default.rdf_sort) UNION ALL (FROM my_datalake.default.rdf_sort EXCEPT ALL FROM rdf_sort_before));
+----
+0

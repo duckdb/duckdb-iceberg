@@ -1,0 +1,24 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_procedure.test
+# description: Spark TestRemoveOrphanFilesProcedure cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRemoveOrphanFilesProcedure.testRemoveOrphanFilesInEmptyTable: no orphans in an empty table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rof_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.rof_empty (id BIGINT NOT NULL, data VARCHAR);
+
+query TII
+SELECT error_code, len(orphan_file_locations), deleted_file_count FROM iceberg_remove_orphan_files('my_datalake.default.rof_empty');
+----
+SUCCESS	0	0
+
+query I
+SELECT count(*) FROM my_datalake.default.rof_empty;
+----
+0

@@ -87,3 +87,50 @@ where content = 'DATA' and status <> 'DELETED'
 
 statement ok
 drop table if exists my_datalake.default.rewrite_seq_pin;
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+# TestRewriteDataFilesAction.testBinPackWithStartingSequenceNumber: rewritten files keep the data sequence number
+
+statement ok
+CREATE TABLE my_datalake.default.rw_starting_seq (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+statement ok
+CREATE TEMP TABLE before_rw_starting_seq AS SELECT * FROM my_datalake.default.rw_starting_seq;
+
+statement ok
+SET VARIABLE seq_rw_starting_seq = (SELECT max(sequence_number) FROM iceberg_snapshots(my_datalake.default.rw_starting_seq));
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_starting_seq', min_input_files => 1);
+----
+8	4
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_starting_seq) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_starting_seq EXCEPT ALL SELECT * FROM before_rw_starting_seq)) + (SELECT count(*) FROM (SELECT * FROM before_rw_starting_seq EXCEPT ALL SELECT * FROM my_datalake.default.rw_starting_seq));
+----
+0
+
+query I
+SELECT max(sequence_number) > getvariable('seq_rw_starting_seq') FROM iceberg_snapshots(my_datalake.default.rw_starting_seq);
+----
+true
+
+query I
+SELECT bool_and(data_sequence_number = getvariable('seq_rw_starting_seq')) FROM iceberg_metadata(my_datalake.default.rw_starting_seq) WHERE status = 'ADDED' AND content = 'DATA';
+----
+true

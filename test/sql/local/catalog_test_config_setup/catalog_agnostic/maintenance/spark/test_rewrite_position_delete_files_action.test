@@ -1,0 +1,787 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_position_delete_files_action.test
+# description: Spark TestRewritePositionDeleteFilesAction cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRewritePositionDeleteFilesAction.testFileGranularity: file-scoped delete files on an unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_gran_file;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_gran_file (c1 INTEGER, c2 VARCHAR, c3 VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_gran_file SELECT i, i::VARCHAR, i::VARCHAR FROM range(0, 2000) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_gran_file SELECT i, i::VARCHAR, i::VARCHAR FROM range(2000, 4000) r(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_gran_file) WHERE content = 0;
+----
+2
+
+# 1000 deletes for each data file, in one delete file per data file.
+statement ok
+DELETE FROM my_datalake.default.rpdfa_gran_file WHERE c1 < 1000 OR c1 BETWEEN 2000 AND 2999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_gran_file) WHERE content = 1;
+----
+2
+
+statement ok
+CALL set_iceberg_table_properties(my_datalake.default.rpdfa_gran_file, {'write.delete.granularity': 'file'});
+
+query I
+SELECT added_delete_files_count FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_gran_file', rewrite_all => true);
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_gran_file;
+
+# TestRewritePositionDeleteFilesAction.testPartitionGranularity: partition-scoped delete files on an unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_gran_partition;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_gran_partition (c1 INTEGER, c2 VARCHAR, c3 VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_gran_partition SELECT i, i::VARCHAR, i::VARCHAR FROM range(0, 2000) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_gran_partition SELECT i, i::VARCHAR, i::VARCHAR FROM range(2000, 4000) r(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_gran_partition) WHERE content = 0;
+----
+2
+
+# 1000 deletes for each data file, in one delete file per data file.
+statement ok
+DELETE FROM my_datalake.default.rpdfa_gran_partition WHERE c1 < 1000 OR c1 BETWEEN 2000 AND 2999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_gran_partition) WHERE content = 1;
+----
+2
+
+statement ok
+CALL set_iceberg_table_properties(my_datalake.default.rpdfa_gran_partition, {'write.delete.granularity': 'partition'});
+
+query I
+SELECT added_delete_files_count FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_gran_partition', rewrite_all => true);
+----
+1
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_gran_partition;
+
+# TestRewritePositionDeleteFilesAction.testUnpartitioned: two delete files into one
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_unpart (c1 INTEGER, c2 VARCHAR, c3 VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_unpart SELECT i, i::VARCHAR, i::VARCHAR FROM range(0, 2000) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_unpart SELECT i, i::VARCHAR, i::VARCHAR FROM range(2000, 4000) r(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 0;
+----
+2
+
+# 1000 deletes for each data file, in one delete file per data file.
+statement ok
+DELETE FROM my_datalake.default.rpdfa_unpart WHERE c1 < 1000 OR c1 BETWEEN 2000 AND 2999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 1;
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_unpart_df_before AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_unpart) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_unpart') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_unpart_rows_before AS FROM my_datalake.default.rpdfa_unpart;
+
+statement ok
+SET VARIABLE rpdfa_unpart_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_unpart_dels_before AS
+SELECT d.file_path, d.pos
+FROM read_parquet(getvariable('rpdfa_unpart_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_unpart) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM rpdfa_unpart_rows_before;
+----
+2000
+
+query I
+SELECT count(*) FROM rpdfa_unpart_dels_before;
+----
+2000
+
+statement ok
+SET VARIABLE rpdfa_unpart_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_unpart', rewrite_all => true)
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_unpart_df_after AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_unpart) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_unpart') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+query I
+SELECT count(*) FROM rpdfa_unpart_df_after;
+----
+1
+
+statement ok
+SET VARIABLE rpdfa_unpart_new_paths = (SELECT list(file_path) FROM rpdfa_unpart_df_after);
+
+query I
+SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_unpart_df_after) AND bool_and(sorted)
+FROM (
+    SELECT coalesce((file_path, pos) >= lag((file_path, pos)) OVER (PARTITION BY filename ORDER BY file_row_number),
+                    true) AS sorted, filename
+    FROM read_parquet(getvariable('rpdfa_unpart_new_paths'), filename = true, file_row_number = true)
+);
+----
+true
+
+query I
+SELECT count(*) FROM rpdfa_unpart_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_unpart_df_before);
+----
+0
+
+query IIII
+SELECT getvariable('rpdfa_unpart_out').r = (SELECT count(*) FROM rpdfa_unpart_df_before),
+       getvariable('rpdfa_unpart_out').a = (SELECT count(*) FROM rpdfa_unpart_df_after),
+       getvariable('rpdfa_unpart_out').rb = (SELECT sum(file_size_in_bytes) FROM rpdfa_unpart_df_before),
+       getvariable('rpdfa_unpart_out').ab = (SELECT coalesce(sum(file_size_in_bytes), 0) FROM rpdfa_unpart_df_after);
+----
+true	true	true	true
+
+query I
+SELECT count(*) FROM rpdfa_unpart_df_after a
+JOIN (SELECT spec_id, max(seq) AS max_seq FROM rpdfa_unpart_df_before GROUP BY ALL) b ON a.spec_id = b.spec_id
+WHERE a.seq <> b.max_seq;
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_unpart_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_unpart) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_unpart_dels_after AS
+SELECT d.file_path, d.pos
+FROM read_parquet(getvariable('rpdfa_unpart_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_unpart) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_unpart_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_unpart)
+    UNION ALL (FROM my_datalake.default.rpdfa_unpart EXCEPT ALL FROM rpdfa_unpart_rows_before));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM rpdfa_unpart_dels_before EXCEPT ALL FROM rpdfa_unpart_dels_after)
+    UNION ALL (FROM rpdfa_unpart_dels_after EXCEPT ALL SELECT * FROM rpdfa_unpart_dels_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_unpart;
+
+# TestRewritePositionDeleteFilesAction.testRewriteAll: rewrite_all on 4 partitions
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_all;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_all (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_all SELECT p, i::VARCHAR, i::VARCHAR FROM range(4) a(p), range(4000) b(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 0;
+----
+4
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_all WHERE c2::INTEGER < 500;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_all WHERE c2::INTEGER BETWEEN 500 AND 999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 1;
+----
+8
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_all_df_before AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_all) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_all') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_all_rows_before AS FROM my_datalake.default.rpdfa_all;
+
+statement ok
+SET VARIABLE rpdfa_all_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_all_dels_before AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_all_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_all) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM rpdfa_all_rows_before;
+----
+12000
+
+query I
+SELECT count(*) FROM rpdfa_all_dels_before;
+----
+4000
+
+statement ok
+SET VARIABLE rpdfa_all_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_all', rewrite_all => true, target_file_size_bytes => 9223372036854775806)
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_all_df_after AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_all) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_all') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+query I
+SELECT count(*) FROM rpdfa_all_df_after;
+----
+4
+
+query I
+SELECT count(*) FROM rpdfa_all_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_all_df_before);
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_all_new_paths = (SELECT list(file_path) FROM rpdfa_all_df_after);
+
+query I
+SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_all_df_after) AND bool_and(sorted)
+FROM (
+    SELECT coalesce((file_path, pos) >= lag((file_path, pos)) OVER (PARTITION BY filename ORDER BY file_row_number),
+                    true) AS sorted, filename
+    FROM read_parquet(getvariable('rpdfa_all_new_paths'), filename = true, file_row_number = true)
+);
+----
+true
+
+query IIII
+SELECT getvariable('rpdfa_all_out').r = (SELECT count(*) FROM rpdfa_all_df_before),
+       getvariable('rpdfa_all_out').a = (SELECT count(*) FROM rpdfa_all_df_after),
+       getvariable('rpdfa_all_out').rb = (SELECT sum(file_size_in_bytes) FROM rpdfa_all_df_before),
+       getvariable('rpdfa_all_out').ab = (SELECT coalesce(sum(file_size_in_bytes), 0) FROM rpdfa_all_df_after);
+----
+true	true	true	true
+
+query I
+SELECT count(*) FROM rpdfa_all_df_after a
+JOIN (SELECT spec_id, "partition", max(seq) AS max_seq FROM rpdfa_all_df_before GROUP BY ALL) b ON a.spec_id = b.spec_id AND a."partition" IS NOT DISTINCT FROM b."partition"
+WHERE a.seq <> b.max_seq;
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_all_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_all) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_all_dels_after AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_all_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_all) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_all_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_all)
+    UNION ALL (FROM my_datalake.default.rpdfa_all EXCEPT ALL FROM rpdfa_all_rows_before));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM rpdfa_all_dels_before EXCEPT ALL FROM rpdfa_all_dels_after)
+    UNION ALL (FROM rpdfa_all_dels_after EXCEPT ALL SELECT * FROM rpdfa_all_dels_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_all;
+
+# TestRewritePositionDeleteFilesAction.testPartitionEvolutionAdd: unpartitioned table that gets a partition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_evo_add;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_evo_add (c1 INTEGER, c2 VARCHAR, c3 VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_add SELECT i, i::VARCHAR, i::VARCHAR FROM range(0, 2000) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_add SELECT i, i::VARCHAR, i::VARCHAR FROM range(2000, 4000) r(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 0;
+----
+2
+
+# 1000 deletes for each data file, in one delete file per data file.
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_add WHERE c1 < 1000 OR c1 BETWEEN 2000 AND 2999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1;
+----
+2
+
+statement ok
+ALTER TABLE my_datalake.default.rpdfa_evo_add SET PARTITIONED BY (c1);
+
+# Two partitions, 0 and 1, with one data file each.
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_add SELECT p, i::VARCHAR, i::VARCHAR FROM range(2) a(p), range(4000) b(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 0 AND spec_id > 0;
+----
+2
+
+# The rows of partitions 0 and 1 in the unpartitioned files are deleted already.
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_add WHERE c1 IN (0, 1) AND c2::INTEGER < 500;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_add WHERE c1 IN (0, 1) AND c2::INTEGER BETWEEN 500 AND 999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1 AND spec_id > 0;
+----
+4
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_df_before AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_evo_add) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_evo_add') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_rows_before AS FROM my_datalake.default.rpdfa_evo_add;
+
+statement ok
+SET VARIABLE rpdfa_evo_add_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_dels_before AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_evo_add_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_evo_add) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM rpdfa_evo_add_dels_before;
+----
+4000
+
+query I
+SELECT count(*) FROM rpdfa_evo_add_rows_before;
+----
+8000
+
+statement ok
+SET VARIABLE rpdfa_evo_add_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_evo_add', rewrite_all => true)
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_df_after AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_evo_add) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_evo_add') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+query I
+SELECT count(*) FROM rpdfa_evo_add_df_after;
+----
+3
+
+query I
+SELECT count(*) FROM rpdfa_evo_add_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_evo_add_df_before);
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_evo_add_new_paths = (SELECT list(file_path) FROM rpdfa_evo_add_df_after);
+
+query I
+SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_evo_add_df_after) AND bool_and(sorted)
+FROM (
+    SELECT coalesce((file_path, pos) >= lag((file_path, pos)) OVER (PARTITION BY filename ORDER BY file_row_number),
+                    true) AS sorted, filename
+    FROM read_parquet(getvariable('rpdfa_evo_add_new_paths'), filename = true, file_row_number = true)
+);
+----
+true
+
+query IIII
+SELECT getvariable('rpdfa_evo_add_out').r = (SELECT count(*) FROM rpdfa_evo_add_df_before),
+       getvariable('rpdfa_evo_add_out').a = (SELECT count(*) FROM rpdfa_evo_add_df_after),
+       getvariable('rpdfa_evo_add_out').rb = (SELECT sum(file_size_in_bytes) FROM rpdfa_evo_add_df_before),
+       getvariable('rpdfa_evo_add_out').ab = (SELECT coalesce(sum(file_size_in_bytes), 0) FROM rpdfa_evo_add_df_after);
+----
+true	true	true	true
+
+query I
+SELECT count(*) FROM rpdfa_evo_add_df_after a
+JOIN (SELECT spec_id, "partition", max(seq) AS max_seq FROM rpdfa_evo_add_df_before GROUP BY ALL) b ON a.spec_id = b.spec_id AND a."partition" IS NOT DISTINCT FROM b."partition"
+WHERE a.seq <> b.max_seq;
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_evo_add_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_add) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_add_dels_after AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_evo_add_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_evo_add) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_evo_add_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_evo_add)
+    UNION ALL (FROM my_datalake.default.rpdfa_evo_add EXCEPT ALL FROM rpdfa_evo_add_rows_before));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM rpdfa_evo_add_dels_before EXCEPT ALL FROM rpdfa_evo_add_dels_after)
+    UNION ALL (FROM rpdfa_evo_add_dels_after EXCEPT ALL SELECT * FROM rpdfa_evo_add_dels_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_evo_add;
+
+# TestRewritePositionDeleteFilesAction.testPartitionEvolutionRemove: partitioned table that loses its partition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_evo_remove;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_evo_remove (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_remove SELECT p, i::VARCHAR, i::VARCHAR FROM range(2) a(p), range(4000) b(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 0;
+----
+2
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_remove WHERE c2::INTEGER < 500;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_remove WHERE c2::INTEGER BETWEEN 500 AND 999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1;
+----
+4
+
+statement ok
+ALTER TABLE my_datalake.default.rpdfa_evo_remove RESET PARTITIONED BY;
+
+# Two data files with c1 = 0.
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_remove SELECT 0, i::VARCHAR, 'new' || i FROM range(0, 2000) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_evo_remove SELECT 0, i::VARCHAR, 'new' || i FROM range(2000, 4000) r(i);
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_evo_remove WHERE c3 LIKE 'new%' AND (c2::INTEGER < 1000 OR c2::INTEGER BETWEEN 2000 AND 2999);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1;
+----
+6
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_df_before AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_evo_remove') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_rows_before AS FROM my_datalake.default.rpdfa_evo_remove;
+
+statement ok
+SET VARIABLE rpdfa_evo_remove_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_dels_before AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_evo_remove_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_evo_remove) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM rpdfa_evo_remove_dels_before;
+----
+4000
+
+query I
+SELECT count(*) FROM rpdfa_evo_remove_rows_before;
+----
+8000
+
+statement ok
+SET VARIABLE rpdfa_evo_remove_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_evo_remove', rewrite_all => true)
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_df_after AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_evo_remove') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+query I
+SELECT count(*) FROM rpdfa_evo_remove_df_after;
+----
+3
+
+query I
+SELECT count(*) FROM rpdfa_evo_remove_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_evo_remove_df_before);
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_evo_remove_new_paths = (SELECT list(file_path) FROM rpdfa_evo_remove_df_after);
+
+query I
+SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_evo_remove_df_after) AND bool_and(sorted)
+FROM (
+    SELECT coalesce((file_path, pos) >= lag((file_path, pos)) OVER (PARTITION BY filename ORDER BY file_row_number),
+                    true) AS sorted, filename
+    FROM read_parquet(getvariable('rpdfa_evo_remove_new_paths'), filename = true, file_row_number = true)
+);
+----
+true
+
+query IIII
+SELECT getvariable('rpdfa_evo_remove_out').r = (SELECT count(*) FROM rpdfa_evo_remove_df_before),
+       getvariable('rpdfa_evo_remove_out').a = (SELECT count(*) FROM rpdfa_evo_remove_df_after),
+       getvariable('rpdfa_evo_remove_out').rb = (SELECT sum(file_size_in_bytes) FROM rpdfa_evo_remove_df_before),
+       getvariable('rpdfa_evo_remove_out').ab = (SELECT coalesce(sum(file_size_in_bytes), 0) FROM rpdfa_evo_remove_df_after);
+----
+true	true	true	true
+
+query I
+SELECT count(*) FROM rpdfa_evo_remove_df_after a
+JOIN (SELECT spec_id, "partition", max(seq) AS max_seq FROM rpdfa_evo_remove_df_before GROUP BY ALL) b ON a.spec_id = b.spec_id AND a."partition" IS NOT DISTINCT FROM b."partition"
+WHERE a.seq <> b.max_seq;
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_evo_remove_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_evo_remove) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_evo_remove_dels_after AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_evo_remove_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_evo_remove) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_evo_remove_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_evo_remove)
+    UNION ALL (FROM my_datalake.default.rpdfa_evo_remove EXCEPT ALL FROM rpdfa_evo_remove_rows_before));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM rpdfa_evo_remove_dels_before EXCEPT ALL FROM rpdfa_evo_remove_dels_after)
+    UNION ALL (FROM rpdfa_evo_remove_dels_after EXCEPT ALL SELECT * FROM rpdfa_evo_remove_dels_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_evo_remove;
+
+# TestRewritePositionDeleteFilesAction.testSchemaEvolution: delete files before and after an added column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_schema;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_schema (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_schema SELECT p, i::VARCHAR, i::VARCHAR FROM range(2) a(p), range(4000) b(i);
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_schema WHERE c2::INTEGER < 500;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_schema WHERE c2::INTEGER BETWEEN 500 AND 999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_schema) WHERE content = 1;
+----
+4
+
+statement ok
+ALTER TABLE my_datalake.default.rpdfa_schema ADD COLUMN c4 VARCHAR;
+
+# Rows with the new column in partitions 2 and 3.
+statement ok
+INSERT INTO my_datalake.default.rpdfa_schema SELECT p, i::VARCHAR, i::VARCHAR, i::VARCHAR FROM range(2, 4) a(p), range(4000) b(i);
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_schema WHERE c1 IN (2, 3) AND c2::INTEGER < 500;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_schema WHERE c1 IN (2, 3) AND c2::INTEGER BETWEEN 500 AND 999;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_schema) WHERE content = 1;
+----
+8
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_schema_df_before AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_schema) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_schema') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_schema_rows_before AS FROM my_datalake.default.rpdfa_schema;
+
+statement ok
+SET VARIABLE rpdfa_schema_paths = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.rpdfa_schema) WHERE content = 1);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_schema_dels_before AS
+SELECT d.file_path, d.pos, f.spec_id, f.partition
+FROM read_parquet(getvariable('rpdfa_schema_paths'), filename = true) d
+JOIN iceberg_files(my_datalake.default.rpdfa_schema) f ON f.file_path = d.filename;
+
+query I
+SELECT count(*) FROM rpdfa_schema_dels_before;
+----
+4000
+
+query I
+SELECT count(*) FROM rpdfa_schema_rows_before;
+----
+12000
+
+statement ok
+SET VARIABLE rpdfa_schema_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_schema', rewrite_all => true)
+);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_schema_df_after AS
+SELECT f.file_path, f.file_size_in_bytes, f.spec_id, f.partition, m.data_sequence_number AS seq
+FROM iceberg_files(my_datalake.default.rpdfa_schema) f
+JOIN iceberg_metadata('my_datalake.default.rpdfa_schema') m ON m.file_path = f.file_path AND m.status <> 'DELETED'
+WHERE f.content = 1;
+
+query I
+SELECT count(*) FROM rpdfa_schema_df_after;
+----
+4
+
+query I
+SELECT count(*) FROM rpdfa_schema_df_after WHERE file_path IN (SELECT file_path FROM rpdfa_schema_df_before);
+----
+0
+
+statement ok
+SET VARIABLE rpdfa_schema_new_paths = (SELECT list(file_path) FROM rpdfa_schema_df_after);
+
+query I
+SELECT count(DISTINCT filename) = (SELECT count(*) FROM rpdfa_schema_df_after) AND bool_and(sorted)
+FROM (
+    SELECT coalesce((file_path, pos) >= lag((file_path, pos)) OVER (PARTITION BY filename ORDER BY file_row_number),
+                    true) AS sorted, filename
+    FROM read_parquet(getvariable('rpdfa_schema_new_paths'), filename = true, file_row_number = true)
+);
+----
+true
+
+query IIII
+SELECT getvariable('rpdfa_schema_out').r = (SELECT count(*) FROM rpdfa_schema_df_before),
+       getvariable('rpdfa_schema_out').a = (SELECT count(*) FROM rpdfa_schema_df_after),
+       getvariable('rpdfa_schema_out').rb = (SELECT sum(file_size_in_bytes) FROM rpdfa_schema_df_before),
+       getvariable('rpdfa_schema_out').ab = (SELECT coalesce(sum(file_size_in_bytes), 0) FROM rpdfa_schema_df_after);
+----
+true	true	true	true
+
+query I
+SELECT count(*) FROM rpdfa_schema_df_after a
+JOIN (SELECT spec_id, "partition", max(seq) AS max_seq FROM rpdfa_schema_df_before GROUP BY ALL) b ON a.spec_id = b.spec_id AND a."partition" IS NOT DISTINCT FROM b."partition"
+WHERE a.seq <> b.max_seq;
+----
+0
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_schema_rows_before EXCEPT ALL FROM my_datalake.default.rpdfa_schema)
+    UNION ALL (FROM my_datalake.default.rpdfa_schema EXCEPT ALL FROM rpdfa_schema_rows_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_schema;

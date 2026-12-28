@@ -154,3 +154,43 @@ from iceberg_remove_orphan_files('my_datalake.default.remove_orphan_basic', dry_
 
 statement ok
 drop table if exists my_datalake.default.remove_orphan_basic;
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+# TestRemoveOrphanFilesAction.testDryRun: dry run lists exactly the orphan file and keeps it
+
+statement ok
+CREATE TABLE my_datalake.default.ro_dry_run (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
+
+statement ok
+SET VARIABLE loc_ro_dry_run = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_dry_run));
+
+statement ok
+INSERT INTO my_datalake.default.ro_dry_run VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+INSERT INTO my_datalake.default.ro_dry_run VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet') (FORMAT parquet);
+
+query I
+SELECT len(orphan_file_locations) FROM iceberg_remove_orphan_files('my_datalake.default.ro_dry_run', dry_run => true);
+----
+0
+
+query IT
+SELECT len(orphan_file_locations), parse_filename(orphan_file_locations[1]) FROM iceberg_remove_orphan_files('my_datalake.default.ro_dry_run', older_than => now()::TIMESTAMP + INTERVAL 1 second, dry_run => true);
+----
+1	orphan-dry-run.parquet
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet');
+----
+1
+
+query I
+SELECT count(*) FROM my_datalake.default.ro_dry_run;
+----
+2

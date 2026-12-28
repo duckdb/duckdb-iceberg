@@ -1,0 +1,55 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure.test
+# description: Spark TestRewriteDataFilesProcedure cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesInEmptyTable: rewrite of an empty table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_empty (c1 INTEGER, c2 VARCHAR, c3 VARCHAR);
+
+query IIIII
+FROM iceberg_rewrite_data_files('my_datalake.default.rdf_empty');
+----
+0	0	0	0	0
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesWithOptions: rewrite with min_input_files
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_opts;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_opts (c1 INTEGER, c2 VARCHAR, c3 VARCHAR);
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.rdf_opts VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_opts VALUES (2, 'bar', NULL);
+
+endloop
+
+query IIIII
+FROM iceberg_rewrite_data_files('my_datalake.default.rdf_opts', min_input_files := 12);
+----
+0	0	0	0	0
+
+query ITT
+SELECT * FROM my_datalake.default.rdf_opts ORDER BY c1, c2, c3;
+----
+1	foo	NULL
+1	foo	NULL
+1	foo	NULL
+1	foo	NULL
+1	foo	NULL
+2	bar	NULL
+2	bar	NULL
+2	bar	NULL
+2	bar	NULL
+2	bar	NULL

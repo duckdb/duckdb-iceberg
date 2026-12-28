@@ -119,3 +119,43 @@ select count(*) from my_datalake.default.rewrite_min_max_size;
 
 statement ok
 drop table if exists my_datalake.default.rewrite_min_max_size;
+
+statement ok
+CREATE MACRO spark_grid(n, parts) AS TABLE
+SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
+FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+
+# TestRewriteDataFilesAction.testBinPackCombineMixedFiles: small files are combined and a large file is split
+
+statement ok
+CREATE TABLE my_datalake.default.rw_combine_mixed (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.rw_combine_mixed SELECT c1, c2, c3 FROM spark_grid(400000, 0) WHERE idx % 1 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_combine_mixed SELECT c1, c2, c3 FROM spark_grid(400000, 0) WHERE idx % 1 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_combine_mixed SELECT c1, c2, c3 FROM spark_grid(1200000, 0) WHERE idx % 1 = 0;
+
+statement ok
+CREATE TEMP TABLE before_rw_combine_mixed AS SELECT * FROM my_datalake.default.rw_combine_mixed;
+
+statement ok
+SET VARIABLE tgt_rw_combine_mixed = (SELECT avg(file_size_in_bytes)::BIGINT FROM iceberg_files(my_datalake.default.rw_combine_mixed));
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_combine_mixed', min_input_files => 1, target_file_size_bytes => getvariable('tgt_rw_combine_mixed') + 1000, max_file_size_bytes => getvariable('tgt_rw_combine_mixed') + 80000, min_file_size_bytes => getvariable('tgt_rw_combine_mixed') - 1000);
+----
+3	3
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_combine_mixed EXCEPT ALL SELECT * FROM before_rw_combine_mixed)) + (SELECT count(*) FROM (SELECT * FROM before_rw_combine_mixed EXCEPT ALL SELECT * FROM my_datalake.default.rw_combine_mixed));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_combine_mixed) WHERE content = 0);
+----
+3
