@@ -130,6 +130,7 @@ DROP TABLE my_datalake.default.planned_ctas;
 endloop
 
 # DataFrameWriteTestBase.testAlternateLocation: all data files are written under write.data.path
+# Spark runs this test for Avro, ORC and Parquet data files; DuckDB writes Parquet only.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.alternate_data_location;
 

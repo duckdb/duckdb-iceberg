@@ -10,6 +10,8 @@ statement ok
 SET active_grammar_extensions = ['iceberg_insert_overwrite'];
 
 # TestSparkDataWrite.testAppend: append rows
+# Spark also runs this test with writes to a branch; DuckDB can't write to a branch, so only the main
+# branch is tested.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.dw_append;
 
@@ -101,6 +103,8 @@ SELECT * FROM my_datalake.default.dw_unpart_ow ORDER BY id;
 3	c
 
 # TestSparkDataWrite.testWriteProjection: write only some columns
+# Spark also runs this test with writes to a branch; DuckDB can't write to a branch, so only the main
+# branch is tested.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.dw_proj;
 
@@ -118,6 +122,8 @@ SELECT * FROM my_datalake.default.dw_proj ORDER BY id;
 3	NULL
 
 # TestSparkDataWrite.testWriteProjectionWithMiddle: write the first and last column
+# Spark also runs this test with writes to a branch; DuckDB can't write to a branch, so only the main
+# branch is tested.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.dw_proj_mid;
 
@@ -175,10 +181,19 @@ ALTER TABLE my_datalake.default.dw_sorted SET SORTED BY (id ASC NULLS FIRST);
 statement ok
 INSERT INTO my_datalake.default.dw_sorted SELECT range, 'a' FROM range(10);
 
-query I
-SELECT count(*) FROM my_datalake.default.dw_sorted;
+query IT
+SELECT * FROM my_datalake.default.dw_sorted ORDER BY id;
 ----
-10
+0	a
+1	a
+2	a
+3	a
+4	a
+5	a
+6	a
+7	a
+8	a
+9	a
 
 # the table sort order gets id 1 (0 is reserved for unsorted)
 query I

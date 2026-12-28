@@ -6,6 +6,7 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
+
 statement ok
 drop table if exists my_datalake.default.metrics_mode_test;
 
@@ -170,6 +171,9 @@ truncate length must be a positive integer
 
 # TestWriteMetricsConfig.testFullMetricsCollectionForParquet: metrics mode full
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_full;
+
+statement ok
 CREATE TABLE my_datalake.default.wmc_full (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'full');
 
 statement ok
@@ -181,6 +185,9 @@ SELECT count(null_value_count), count(value_count), count(lower_bound), count(up
 2	2	2	2
 
 # TestWriteMetricsConfig.testCountMetricsCollectionForParquet: metrics mode counts
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_counts;
+
 statement ok
 CREATE TABLE my_datalake.default.wmc_counts (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'counts');
 
@@ -194,6 +201,9 @@ SELECT count(null_value_count), count(value_count), count(lower_bound), count(up
 
 # TestWriteMetricsConfig.testNoMetricsCollectionForParquet: metrics mode none
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_none;
+
+statement ok
 CREATE TABLE my_datalake.default.wmc_none (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'none');
 
 statement ok
@@ -205,6 +215,9 @@ SELECT count(null_value_count), count(value_count), count(lower_bound), count(up
 0	0	0	0
 
 # TestWriteMetricsConfig.testCustomMetricCollectionForParquet: metrics mode counts with full for one column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_custom;
+
 statement ok
 CREATE TABLE my_datalake.default.wmc_custom (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'counts', 'write.metadata.metrics.column.id' = 'full');
 
@@ -222,6 +235,9 @@ SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_custom) WHE
 id
 
 # TestWriteMetricsConfig.testCustomMetricCollectionForNestedParquet: metrics modes on nested fields
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_nested;
+
 statement ok
 CREATE TABLE my_datalake.default.wmc_nested (longCol INT NOT NULL, strCol VARCHAR, record STRUCT(id INT, data VARCHAR) NOT NULL) WITH (
  'write.metadata.metrics.default' = 'none',
@@ -243,6 +259,13 @@ SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_nested) WHE
 data
 id
 longCol
+
+# only record.id and record.data have bounds, longCol has counts only
+query T
+SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_nested) WHERE lower_bound IS NOT NULL AND upper_bound IS NOT NULL ORDER BY 1;
+----
+data
+id
 
 # record.data bounds truncated to 2 characters
 query II

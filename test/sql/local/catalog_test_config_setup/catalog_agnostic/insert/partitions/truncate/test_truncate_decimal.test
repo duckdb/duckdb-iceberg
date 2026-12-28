@@ -6,6 +6,7 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
+
 statement ok
 create schema if not exists my_datalake.default;
 

@@ -6,10 +6,8 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestPartitionValues.testReorderedColumns and testReorderedColumnsNoNullability: write columns in another order
+# Spark's check-nullability write option has no DuckDB equivalent, so both tests run the same SQL.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.pv_reorder;
 
@@ -43,6 +41,7 @@ SELECT * FROM my_datalake.default.pv_reorder_nonull ORDER BY id;
 3	c
 
 # TestPartitionValues.testPartitionValueTypes: identity partition on each primitive type
+# Spark compares the rows in write order; here they are compared as a set.
 statement ok
 CREATE TABLE pv_source AS SELECT * FROM (VALUES
 	(1::BIGINT, 'd1', true, 1, 10::BIGINT, 1.5::FLOAT, 2.25::DOUBLE, DATE '2020-01-01', TIMESTAMPTZ '2020-01-01 10:00:00+00', 's1', '\x01\x02'::BLOB, 123456789::DECIMAL(9,0), 123456789.12::DECIMAL(11,2), 1234567890123456789012345678.0123456789::DECIMAL(38,10)),
@@ -80,6 +79,8 @@ DROP TABLE my_datalake.default.pv_types_{col};
 endloop
 
 # TestPartitionValues.testNestedPartitionValues: identity partition on a nested field
+# Spark compares the rows in write order; here they are compared as a set. Spark's nested required
+# fields are optional here, since DuckDB can't declare NOT NULL inside a STRUCT.
 foreach col b i l f d date ts s bytes dec_9_0 dec_11_2 dec_38_10
 
 statement ok

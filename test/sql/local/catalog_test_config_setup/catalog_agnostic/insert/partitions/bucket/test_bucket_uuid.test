@@ -6,6 +6,7 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
+
 statement ok
 create schema if not exists my_datalake.default;
 
@@ -49,10 +50,10 @@ select count(*) from my_datalake.default.test_bucket_uuid;
 ----
 10
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestCreateTable.testCreateTablePartitionedByUUID: bucket partition on a UUID column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_uuid;
+
 statement ok
 CREATE TABLE my_datalake.default.ct_uuid (uuid UUID) PARTITIONED BY (bucket(16, uuid));
 
