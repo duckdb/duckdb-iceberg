@@ -147,13 +147,13 @@ select range d, range::VARCHAR e from range(0,1500) order by all;
 ----
 
 # TestCreateTable.testCreateTable: CREATE TABLE schema
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_basic;
+
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_basic';
 ----
 0
-
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.ct_basic;
 
 statement ok
 CREATE TABLE my_datalake.default.ct_basic (id BIGINT NOT NULL, data VARCHAR);

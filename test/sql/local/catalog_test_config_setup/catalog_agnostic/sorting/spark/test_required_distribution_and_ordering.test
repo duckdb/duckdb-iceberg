@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/sorting/spark/test_required_distribution_and_ordering.test
-# description: Spark TestRequiredDistributionAndOrdering cases: sort orders and partitioning, rows only
+# description: Spark TestRequiredDistributionAndOrdering cases (spark/source, org.apache.iceberg.spark.source): sort orders and partitioning, rows only
 # group: [spark]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -27,22 +27,23 @@ SELECT count(*) FROM my_datalake.default.rdo_default;
 ----
 7
 
-# TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: sort order with a bucket transform and columns
+# TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: write into a table partitioned by c3 and sorted by c3, c1, c2
+# Spark sets the sort order with the Java API (replaceSortOrder); here it is ALTER TABLE ... SET SORTED BY.
 # Spark checks the distribution and ordering in its write plan; only the rows are ported.
 statement ok
-DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part;
+DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part_cols;
 
 statement ok
-CREATE TABLE my_datalake.default.rdo_sort_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
+CREATE TABLE my_datalake.default.rdo_sort_part_cols (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c3);
 
 statement ok
-ALTER TABLE my_datalake.default.rdo_sort_part SET SORTED BY (bucket(2, c3) ASC NULLS FIRST, c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+ALTER TABLE my_datalake.default.rdo_sort_part_cols SET SORTED BY (c3 ASC NULLS FIRST, c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
 
 statement ok
-INSERT INTO my_datalake.default.rdo_sort_part VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+INSERT INTO my_datalake.default.rdo_sort_part_cols SELECT * FROM rdo_src ORDER BY c1;
 
 query I
-SELECT count(*) FROM my_datalake.default.rdo_sort_part;
+SELECT count(*) FROM my_datalake.default.rdo_sort_part_cols;
 ----
 7
 
@@ -105,7 +106,7 @@ SELECT count(*) FROM my_datalake.default.rdo_hash_quoted;
 ----
 7
 
-foreach t rdo_default rdo_sort_part rdo_bucket rdo_range_quoted rdo_hash_quoted
+foreach t rdo_default rdo_sort_part_cols rdo_bucket rdo_range_quoted rdo_hash_quoted
 
 statement ok
 DROP TABLE my_datalake.default.{t};

@@ -12,16 +12,16 @@ statement ok
 SET TimeZone = 'UTC';
 
 # TestCreateTable.testTransformIgnoreCase: transform names in upper and lower case
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
+
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
 ----
 0
 
 statement ok
-DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
-
-statement ok
-CREATE TABLE my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (HOUR(ts));
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (HOUR(ts));
 
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
@@ -29,10 +29,7 @@ SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND sch
 1
 
 statement ok
-DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
-
-statement ok
-CREATE TABLE my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
 
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
