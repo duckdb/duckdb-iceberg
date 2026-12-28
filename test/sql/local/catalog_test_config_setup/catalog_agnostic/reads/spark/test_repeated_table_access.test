@@ -1,0 +1,128 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_repeated_table_access.test
+# description: Spark TestRepeatedTableAccess cases: a second read sees the writes and schema changes of another connection
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# Spark's external Java writer is a second connection (con2) on the same catalog. Spark runs each test with and
+# without its caching catalog; DuckDB has no table cache across statements, so only the expectations without
+# the cache are ported.
+
+# TestRepeatedTableAccess.testRepeatedAccessWithExternalWrite: an append
+statement ok con1
+DROP TABLE IF EXISTS my_datalake.default.rta_write;
+
+statement ok con1
+CREATE TABLE my_datalake.default.rta_write (id INTEGER, salary INTEGER);
+
+statement ok con1
+INSERT INTO my_datalake.default.rta_write VALUES (1, 100);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_write ORDER BY id;
+----
+1	100
+
+statement ok con2
+INSERT INTO my_datalake.default.rta_write VALUES (2, 200);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_write ORDER BY id;
+----
+1	100
+2	200
+
+statement ok con1
+DROP TABLE my_datalake.default.rta_write;
+
+# TestRepeatedTableAccess.testRepeatedAccessWithExternalSchemaChangeAddColumn: a new column and an append
+statement ok con1
+DROP TABLE IF EXISTS my_datalake.default.rta_add_column;
+
+statement ok con1
+CREATE TABLE my_datalake.default.rta_add_column (id INTEGER, salary INTEGER);
+
+statement ok con1
+INSERT INTO my_datalake.default.rta_add_column VALUES (1, 100);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_add_column ORDER BY id;
+----
+1	100
+
+statement ok con2
+ALTER TABLE my_datalake.default.rta_add_column ADD COLUMN new_column INTEGER;
+
+statement ok con2
+INSERT INTO my_datalake.default.rta_add_column VALUES (2, 200, -1);
+
+query III con1
+SELECT * FROM my_datalake.default.rta_add_column ORDER BY id;
+----
+1	100	NULL
+2	200	-1
+
+statement ok con1
+DROP TABLE my_datalake.default.rta_add_column;
+
+# TestRepeatedTableAccess.testRepeatedAccessWithExternalSchemaChangeDropColumn: a dropped column and an append
+statement ok con1
+DROP TABLE IF EXISTS my_datalake.default.rta_drop_column;
+
+statement ok con1
+CREATE TABLE my_datalake.default.rta_drop_column (id INTEGER, salary INTEGER, extra INTEGER);
+
+statement ok con1
+INSERT INTO my_datalake.default.rta_drop_column VALUES (1, 100, 10);
+
+query III con1
+SELECT * FROM my_datalake.default.rta_drop_column ORDER BY id;
+----
+1	100	10
+
+statement ok con2
+ALTER TABLE my_datalake.default.rta_drop_column DROP COLUMN extra;
+
+statement ok con2
+INSERT INTO my_datalake.default.rta_drop_column VALUES (2, 200);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_drop_column ORDER BY id;
+----
+1	100
+2	200
+
+statement ok con1
+DROP TABLE my_datalake.default.rta_drop_column;
+
+# TestRepeatedTableAccess.testRepeatedAccessWithExternalDropAndRecreateTable: the table is dropped and created again
+# Spark drops the table without purging its files; DROP TABLE in DuckDB has no such option.
+statement ok con1
+DROP TABLE IF EXISTS my_datalake.default.rta_recreate;
+
+statement ok con1
+CREATE TABLE my_datalake.default.rta_recreate (id INTEGER, salary INTEGER);
+
+statement ok con1
+INSERT INTO my_datalake.default.rta_recreate VALUES (1, 100);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_recreate ORDER BY id;
+----
+1	100
+
+statement ok con2
+DROP TABLE my_datalake.default.rta_recreate;
+
+statement ok con2
+CREATE TABLE my_datalake.default.rta_recreate (id INTEGER, salary INTEGER);
+
+query II con1
+SELECT * FROM my_datalake.default.rta_recreate ORDER BY id;
+----
+
+
+statement ok con1
+DROP TABLE my_datalake.default.rta_recreate;

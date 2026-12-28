@@ -1,0 +1,213 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/spark/test_row_level_isolation.test
+# description: Spark TestDelete, TestMerge and TestUpdate isolation cases: a row-level write and a concurrent append
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT true
+
+include test/sql/init_requires
+
+# Spark runs the row-level write in one thread and appends from another in a loop until the write fails. Here
+# con1 runs the write in a transaction, con2 commits Spark's five appends of (1, 'hr'), and then con1 commits once.
+# Spark also runs these classes on branches and with format v3; only the main branch on format v2 is tested.
+
+statement ok
+CREATE TABLE deleted_id AS SELECT 1 AS value;
+
+foreach mode copy-on-write merge-on-read
+
+# TestDelete.testDeleteWithSerializableIsolation: the DELETE fails, the appends are kept
+statement ok
+DROP TABLE IF EXISTS my_datalake.default."iso_delete_ser_{mode}";
+
+statement ok
+CREATE TABLE my_datalake.default."iso_delete_ser_{mode}" (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = '{mode}', 'write.delete.isolation-level' = 'serializable');
+
+statement ok
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM my_datalake.default."iso_delete_ser_{mode}" WHERE id IN (SELECT * FROM deleted_id);
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_ser_{mode}" VALUES (1, 'hr');
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*DELETE on "iso_delete_ser_.*" conflicts with a concurrent commit .*; re-run the DELETE.*
+
+query IT
+SELECT * FROM my_datalake.default."iso_delete_ser_{mode}" ORDER BY ALL;
+----
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+
+statement ok
+DROP TABLE my_datalake.default."iso_delete_ser_{mode}";
+
+# TestDelete.testDeleteWithSnapshotIsolation: the DELETE commits over the appends and removes only the row it read
+statement ok
+DROP TABLE IF EXISTS my_datalake.default."iso_delete_snap_{mode}";
+
+statement ok
+CREATE TABLE my_datalake.default."iso_delete_snap_{mode}" (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = '{mode}', 'write.delete.isolation-level' = 'snapshot');
+
+statement ok
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM my_datalake.default."iso_delete_snap_{mode}" WHERE id IN (SELECT * FROM deleted_id);
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_delete_snap_{mode}" VALUES (1, 'hr');
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default."iso_delete_snap_{mode}" ORDER BY ALL;
+----
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+
+statement ok
+DROP TABLE my_datalake.default."iso_delete_snap_{mode}";
+
+# TestMerge.testMergeWithSerializableIsolation: the MERGE fails, the appends are kept
+statement ok
+DROP TABLE IF EXISTS my_datalake.default."iso_merge_ser_{mode}";
+
+statement ok
+CREATE TABLE my_datalake.default."iso_merge_ser_{mode}" (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}', 'write.merge.isolation-level' = 'serializable');
+
+statement ok
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+MERGE INTO my_datalake.default."iso_merge_ser_{mode}" t USING (SELECT value FROM deleted_id) s ON t.id = s.value WHEN MATCHED THEN UPDATE SET dep = 'x';
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_merge_ser_{mode}" VALUES (1, 'hr');
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+query IT
+SELECT * FROM my_datalake.default."iso_merge_ser_{mode}" ORDER BY ALL;
+----
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+
+statement ok
+DROP TABLE my_datalake.default."iso_merge_ser_{mode}";
+
+# TestUpdate.testUpdateWithSerializableIsolation: the UPDATE fails, the appends are kept
+statement ok
+DROP TABLE IF EXISTS my_datalake.default."iso_update_ser_{mode}";
+
+statement ok
+CREATE TABLE my_datalake.default."iso_update_ser_{mode}" (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}', 'write.update.isolation-level' = 'serializable');
+
+statement ok
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE my_datalake.default."iso_update_ser_{mode}" SET id = -1 WHERE id = 1;
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement ok con2
+INSERT INTO my_datalake.default."iso_update_ser_{mode}" VALUES (1, 'hr');
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+query IT
+SELECT * FROM my_datalake.default."iso_update_ser_{mode}" ORDER BY ALL;
+----
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+1	hr
+
+statement ok
+DROP TABLE my_datalake.default."iso_update_ser_{mode}";
+
+endloop
