@@ -31,6 +31,9 @@ statement ok
 SET VARIABLE loc_es_no_files_deleted = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_files_deleted_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_files_deleted_v3);
+
+statement ok
 SET VARIABLE pre_es_no_files_deleted = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_no_files_deleted') || '/' || '**') WHERE true);
 
 statement ok
@@ -56,7 +59,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_no_files_deleted_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_files_deleted_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_files_deleted') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_no_files_deleted'), file));
@@ -94,6 +97,9 @@ statement ok
 SET VARIABLE loc_es_two_by_id = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_two_by_id_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_two_by_id_v3);
+
+statement ok
 SET VARIABLE pre_es_two_by_id = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_two_by_id') || '/' || '**') WHERE true);
 
 statement ok
@@ -128,7 +134,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_two_by_id_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_two_by_id_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_two_by_id') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_two_by_id'), file));
@@ -166,6 +172,9 @@ statement ok
 SET VARIABLE loc_es_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_v3);
+
+statement ok
 SET VARIABLE pre_es_older_than = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than') || '/' || '**') WHERE true);
 
 statement ok
@@ -200,7 +209,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_older_than_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_older_than'), file));
@@ -238,6 +247,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_repeated_overwrites = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_repeated_overwrites_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites_v3);
 
 statement ok
 SET VARIABLE pre_es_repeated_overwrites = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_repeated_overwrites') || '/' || '**') WHERE true);
@@ -278,7 +290,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_repeated_overwrites_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_repeated_overwrites') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_repeated_overwrites'), file));
@@ -307,6 +319,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_too_few = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_too_few_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_too_few_v3);
 
 statement ok
 SET VARIABLE pre_es_too_few = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_too_few') || '/' || '**') WHERE true);
@@ -340,7 +355,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_too_few_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_too_few_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_too_few') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_too_few'), file));
@@ -364,6 +379,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_keeps_expiring = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_keeps_expiring_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring_v3);
 
 statement ok
 SET VARIABLE pre_es_keeps_expiring = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_keeps_expiring') || '/' || '**') WHERE true);
@@ -411,7 +429,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_keeps_expiring_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_keeps_expiring') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_keeps_expiring'), file));
@@ -437,6 +455,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_older_than_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_multi_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_multi_v3);
 
 statement ok
 SET VARIABLE pre_es_older_than_multi = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than_multi') || '/' || '**') WHERE true);
@@ -473,7 +494,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_older_than_multi_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_multi_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_multi') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than_multi'), file));
@@ -506,6 +527,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_retain_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_retain_multi_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_multi_v3);
 
 statement ok
 SET VARIABLE pre_es_retain_multi = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_retain_multi') || '/' || '**') WHERE true);
@@ -542,7 +566,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_retain_multi_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_multi_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_retain_multi') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_retain_multi'), file));
@@ -575,6 +599,9 @@ statement ok
 SET VARIABLE loc_es_scan_expired_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_append_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_append_v3);
+
+statement ok
 SET VARIABLE pre_es_scan_expired_append = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_scan_expired_append') || '/' || '**') WHERE true);
 
 statement ok
@@ -604,7 +631,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_append_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_append_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_append') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_append'), file));
@@ -647,6 +674,9 @@ statement ok
 SET VARIABLE loc_es_scan_expired_fast_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_fast_append_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_fast_append_v3);
+
+statement ok
 SET VARIABLE pre_es_scan_expired_fast_append = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/' || '**') WHERE true);
 
 statement ok
@@ -676,7 +706,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_fast_append_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_fast_append_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_fast_append'), file));
@@ -719,6 +749,9 @@ statement ok
 SET VARIABLE loc_es_older_than_delete = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_delete_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete_v3);
+
+statement ok
 SET VARIABLE pre_es_older_than_delete = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than_delete') || '/' || '**') WHERE true);
 
 statement ok
@@ -756,7 +789,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_older_than_delete_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_delete') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_older_than_delete'), file));
@@ -797,6 +830,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_delete_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_merged_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_merged_v3);
 
 statement ok
 SET VARIABLE pre_es_delete_merged = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_delete_merged') || '/' || '**') WHERE true);
@@ -840,7 +876,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_delete_merged_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_merged_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file));
@@ -891,6 +927,9 @@ statement ok
 SET VARIABLE loc_es_delete_file = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_file_v3));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file_v3);
+
+statement ok
 SET VARIABLE pre_es_delete_file = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_delete_file') || '/' || '**') WHERE true);
 
 statement ok
@@ -921,7 +960,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_delete_file_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_file') || '/data/c1=0/*') WHERE NOT list_contains(getvariable('pre_es_delete_file'), file));
@@ -940,7 +979,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_delete_file_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_file') || '/data/c1=0/*') WHERE NOT list_contains(getvariable('pre_es_delete_file'), file));
@@ -969,6 +1008,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_most_expired = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_expired_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_expired_v3);
 
 statement ok
 SET VARIABLE pre_es_most_expired = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_most_expired') || '/' || '**') WHERE true);
@@ -1011,7 +1053,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_most_expired_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_expired_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_expired') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_most_expired'), file));
@@ -1040,6 +1082,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_most_retained = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_retained_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_retained_v3);
 
 statement ok
 SET VARIABLE pre_es_most_retained = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_most_retained') || '/' || '**') WHERE true);
@@ -1082,7 +1127,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_most_retained_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_retained_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_retained') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_most_retained'), file));
@@ -1111,6 +1156,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_some_files = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_some_files_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_some_files_v3);
 
 statement ok
 SET VARIABLE pre_es_some_files = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_some_files') || '/' || '**') WHERE true);
@@ -1151,7 +1199,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_some_files_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_some_files_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_some_files') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_some_files'), file));
@@ -1190,6 +1238,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_no_metadata_cleanup = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_metadata_cleanup_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_metadata_cleanup_v3);
 
 statement ok
 SET VARIABLE pre_es_no_metadata_cleanup = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_no_metadata_cleanup') || '/' || '**') WHERE true);
@@ -1234,7 +1285,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_no_metadata_cleanup_v3);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_metadata_cleanup_v3);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_metadata_cleanup') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_no_metadata_cleanup'), file));

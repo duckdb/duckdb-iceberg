@@ -31,6 +31,9 @@ statement ok
 SET VARIABLE loc_es_with_rollback = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_with_rollback));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_with_rollback);
+
+statement ok
 SET VARIABLE pre_es_with_rollback = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_with_rollback') || '/' || '**') WHERE true);
 
 statement ok
@@ -74,7 +77,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_with_rollback);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_with_rollback);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_with_rollback') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_with_rollback'), file));
@@ -110,6 +113,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_es_rollback_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_rollback_merged);
 
 statement ok
 SET VARIABLE pre_es_rollback_merged = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_rollback_merged') || '/' || '**') WHERE true);
@@ -155,7 +161,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_rollback_merged);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_rollback_merged') || '/data/c1=1/*.parquet') WHERE NOT list_contains(getvariable('pre_es_rollback_merged'), file));

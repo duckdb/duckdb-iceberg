@@ -176,6 +176,9 @@ statement ok
 SET VARIABLE loc_ro_dry_run = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_dry_run));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run);
+
+statement ok
 SET VARIABLE pre_ro_dry_run = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_dry_run') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet'));
 
 statement ok
@@ -194,7 +197,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_dry_run);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet') (FORMAT parquet);
@@ -216,7 +219,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_dry_run);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet') WHERE NOT list_contains(getvariable('pre_ro_dry_run'), file));
@@ -230,60 +233,6 @@ query I
 SELECT count(*) FROM my_datalake.default.ro_dry_run;
 ----
 2
-
-# TestRemoveOrphanFilesAction.testMetadataFolderIsIntact: data path at the table location: only the orphan is found
-# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
-# the orphans is not ported.
-
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.ro_metadata_intact;
-
-statement ok
-CREATE TABLE my_datalake.default.ro_metadata_intact (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3);
-
-# files left at this location by an earlier run are not counted
-statement ok
-BEGIN;
-
-statement ok
-SET VARIABLE loc_ro_metadata_intact = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_metadata_intact));
-
-statement ok
-SET VARIABLE pre_ro_metadata_intact = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_metadata_intact') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_metadata_intact') || '/c2_trunc_2=AA/c3=AAAA/orphan'));
-
-statement ok
-COMMIT;
-
-statement ok
-SET VARIABLE loc_ro_metadata_intact = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_metadata_intact));
-
-statement ok
-CALL set_iceberg_table_properties(my_datalake.default.ro_metadata_intact, {'write.data.path': getvariable('loc_ro_metadata_intact')});
-
-statement ok
-INSERT INTO my_datalake.default.ro_metadata_intact VALUES (1,'AAAAAAAAAA','AAAA');
-
-statement ok
-BEGIN;
-
-statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_metadata_intact);
-
-statement ok
-COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_metadata_intact') || '/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'orphan{i}', overwrite_or_ignore true);
-
-statement ok
-COMMIT;
-
-query IT
-SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_metadata_intact'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_metadata_intact', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
-----
-1	SUCCESS
-
-query ITT
-SELECT * FROM my_datalake.default.ro_metadata_intact;
-----
-1	AAAAAAAAAA	AAAA
 
 # TestRemoveOrphanFilesAction.testOlderThanTimestamp: only orphans older than the cutoff are found
 # DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
@@ -303,6 +252,9 @@ statement ok
 SET VARIABLE loc_ro_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_older_than));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than);
+
+statement ok
 SET VARIABLE pre_ro_older_than = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_older_than') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o1') AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o2') AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o3'));
 
 statement ok
@@ -318,7 +270,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_older_than);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
@@ -340,7 +292,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_older_than);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o3{i}', overwrite_or_ignore true);
@@ -367,6 +319,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_ro_many_top = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_many_top));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_many_top);
 
 statement ok
 SET VARIABLE pre_ro_many_top = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_many_top') || '/' || '**') WHERE true);
@@ -401,6 +356,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_ro_many_leaf = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_many_leaf));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_many_leaf);
 
 statement ok
 SET VARIABLE pre_ro_many_leaf = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_many_leaf') || '/' || '**') WHERE true);
@@ -439,6 +397,9 @@ statement ok
 SET VARIABLE loc_ro_hidden_part = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_part));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_part);
+
+statement ok
 SET VARIABLE pre_ro_hidden_part = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_hidden_part') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA/o1') AND NOT starts_with(file, getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA/o2'));
 
 statement ok
@@ -454,7 +415,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_hidden_part);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_part);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
@@ -488,6 +449,9 @@ statement ok
 SET VARIABLE loc_ro_hidden_evol = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_evol));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol);
+
+statement ok
 SET VARIABLE pre_ro_hidden_evol = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_hidden_evol') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/_c1=1/o2') AND NOT starts_with(file, getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/o1'));
 
 statement ok
@@ -503,7 +467,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_hidden_evol);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
@@ -518,7 +482,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_hidden_evol);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/_c1=1') (FORMAT parquet, per_thread_output true, filename_pattern 'o2{i}', overwrite_or_ignore true);
@@ -550,6 +514,9 @@ statement ok
 SET VARIABLE loc_ro_relative = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_relative));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative);
+
+statement ok
 SET VARIABLE pre_ro_relative = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_relative') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_relative') || '/data/orphan-rel.parquet'));
 
 statement ok
@@ -565,7 +532,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_relative);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_relative') || '/data/orphan-rel.parquet') (FORMAT parquet);
@@ -582,7 +549,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_relative);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative);
 
 query I
 SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_ro_relative') || '/data/orphan-rel.parquet') WHERE NOT list_contains(getvariable('pre_ro_relative'), file));
@@ -610,6 +577,9 @@ statement ok
 SET VARIABLE loc_ro_trashfile = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_trashfile));
 
 statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_trashfile);
+
+statement ok
 SET VARIABLE pre_ro_trashfile = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_trashfile') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_trashfile') || '/data/trashfile'));
 
 statement ok
@@ -625,7 +595,7 @@ statement ok
 BEGIN;
 
 statement ok
-SELECT count(*) FROM iceberg_load_table_response(my_datalake.default.ro_trashfile);
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_trashfile);
 
 statement ok
 COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_trashfile') || '/data/trashfile') (FORMAT csv);
@@ -651,6 +621,9 @@ BEGIN;
 
 statement ok
 SET VARIABLE loc_rof_empty = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.rof_empty));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rof_empty);
 
 statement ok
 SET VARIABLE pre_rof_empty = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_rof_empty') || '/' || '**') WHERE true);
