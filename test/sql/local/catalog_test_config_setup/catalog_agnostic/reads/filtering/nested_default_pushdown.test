@@ -122,3 +122,47 @@ DROP TABLE my_datalake.default.nested_default_pushdown;
 
 statement ok
 RESET threads;
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestFilterPushDown.testFilterPushdownOnInitialDefaultColumnAbsentFromFile: filter pushdown on initial default column absent from file
+statement ok
+CREATE TABLE my_datalake.default.fp_default (id BIGINT, name VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.fp_default VALUES (1, 'Alice');
+
+statement ok
+ALTER TABLE my_datalake.default.fp_default ADD COLUMN c VARCHAR DEFAULT 'US';
+
+statement ok
+INSERT INTO my_datalake.default.fp_default VALUES (2, 'Bob', 'US'), (3, 'Eve', 'CA');
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c = 'US' ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE upper(c) = 'US' ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c IS NOT NULL ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+3	Eve	CA
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c = 'CA' ORDER BY id;
+----
+3	Eve	CA
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c IS NULL ORDER BY id;
+----

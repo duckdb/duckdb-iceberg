@@ -1,0 +1,247 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_read_projection.test
+# description: Spark TestReadProjection cases: projections after schema changes
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestReadProjection.testFullProjection: full projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_full;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_full (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rp_full VALUES (34, 'test');
+
+query IT
+SELECT id, data FROM my_datalake.default.rp_full;
+----
+34	test
+
+# TestReadProjection.testReorderedFullProjection: reordered full projection
+query TI
+SELECT data, id FROM my_datalake.default.rp_full;
+----
+test	34
+
+# TestReadProjection.testReorderedProjection: reordered projection
+statement ok
+ALTER TABLE my_datalake.default.rp_full ADD COLUMN missing_1 VARCHAR;
+
+statement ok
+ALTER TABLE my_datalake.default.rp_full ADD COLUMN missing_2 BIGINT;
+
+query TTI
+SELECT missing_1, data, missing_2 FROM my_datalake.default.rp_full;
+----
+NULL	test	NULL
+
+# TestReadProjection.testEmptyProjection: empty projection
+query I
+SELECT count(*) FROM my_datalake.default.rp_full;
+----
+1
+
+# TestReadProjection.testBasicProjection: basic projection
+query I
+SELECT id FROM my_datalake.default.rp_full;
+----
+34
+
+query T
+SELECT data FROM my_datalake.default.rp_full;
+----
+test
+
+# TestReadProjection.testRename: rename a column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_rename;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_rename (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rp_rename VALUES (34, 'test');
+
+statement ok
+ALTER TABLE my_datalake.default.rp_rename RENAME COLUMN data TO renamed;
+
+query IT
+SELECT id, renamed FROM my_datalake.default.rp_rename;
+----
+34	test
+
+# TestReadProjection.requiredInnerStructUnderPresentParentReadsPresent: inner struct reads as present after its only field is replaced
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_inner;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_inner ("outer" STRUCT("real" BIGINT, "inner" STRUCT(orig BIGINT)));
+
+statement ok
+INSERT INTO my_datalake.default.rp_inner VALUES ({'real': 100, 'inner': {'orig': 200}});
+
+statement ok
+ALTER TABLE my_datalake.default.rp_inner ADD COLUMN "outer"."inner".added INTEGER;
+
+statement ok
+ALTER TABLE my_datalake.default.rp_inner DROP COLUMN "outer"."inner".orig;
+
+query IIII
+SELECT "outer" IS NOT NULL, "outer"."real", "outer"."inner" IS NOT NULL, "outer"."inner".added FROM my_datalake.default.rp_inner;
+----
+true	100	true	NULL
+
+# TestReadProjection.testNestedStructProjection: nested struct projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_nested (id BIGINT NOT NULL, location STRUCT(lat FLOAT, long FLOAT));
+
+statement ok
+INSERT INTO my_datalake.default.rp_nested VALUES (34, {'lat': 52.995143, 'long': -1.539054});
+
+query I
+SELECT id FROM my_datalake.default.rp_nested;
+----
+34
+
+query R
+SELECT location.lat FROM my_datalake.default.rp_nested;
+----
+52.995143
+
+query R
+SELECT location.long FROM my_datalake.default.rp_nested;
+----
+-1.539054
+
+query RR
+SELECT location.lat, location.long FROM my_datalake.default.rp_nested;
+----
+52.995143	-1.539054
+
+# TestReadProjection.testMapProjection: map projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_map;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_map (id BIGINT NOT NULL, properties MAP(VARCHAR, VARCHAR));
+
+statement ok
+INSERT INTO my_datalake.default.rp_map VALUES (34, MAP {'a': 'A', 'b': 'B'});
+
+query I
+SELECT id FROM my_datalake.default.rp_map;
+----
+34
+
+query T
+SELECT properties FROM my_datalake.default.rp_map;
+----
+{a=A, b=B}
+
+query TT
+SELECT map_keys(properties), map_values(properties) FROM my_datalake.default.rp_map;
+----
+[a, b]	[A, B]
+
+# TestReadProjection.testMapOfStructsProjection: map of structs projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_map_structs;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_map_structs (id BIGINT NOT NULL, locations MAP(VARCHAR, STRUCT(lat FLOAT, long FLOAT)));
+
+statement ok
+INSERT INTO my_datalake.default.rp_map_structs VALUES (34, MAP {'L1': {'lat': 53.992811, 'long': -1.542616}, 'L2': {'lat': 52.995143, 'long': -1.539054}});
+
+query RR
+SELECT locations['L1'].lat, locations['L2'].lat FROM my_datalake.default.rp_map_structs;
+----
+53.992811	52.995143
+
+query RR
+SELECT locations['L1'].long, locations['L2'].long FROM my_datalake.default.rp_map_structs;
+----
+-1.542616	-1.539054
+
+# read schema with lat renamed to latitude and long dropped
+statement ok
+ALTER TABLE my_datalake.default.rp_map_structs RENAME COLUMN locations.value.lat TO latitude;
+
+statement ok
+ALTER TABLE my_datalake.default.rp_map_structs DROP COLUMN locations.value.long;
+
+query RRT
+SELECT locations['L1'].latitude, locations['L2'].latitude, struct_keys(locations['L1']) FROM my_datalake.default.rp_map_structs;
+----
+53.992811	52.995143	[latitude]
+
+# TestReadProjection.testListProjection: list projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_list;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_list (id BIGINT NOT NULL, "values" BIGINT[]);
+
+statement ok
+INSERT INTO my_datalake.default.rp_list VALUES (34, [56, 57, 58]);
+
+query I
+SELECT id FROM my_datalake.default.rp_list;
+----
+34
+
+query T
+SELECT "values" FROM my_datalake.default.rp_list;
+----
+[56, 57, 58]
+
+# TestReadProjection.testListOfStructsProjection: list of structs projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_list_structs;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_list_structs (id BIGINT NOT NULL, points STRUCT(x INTEGER, y INTEGER)[]);
+
+statement ok
+INSERT INTO my_datalake.default.rp_list_structs VALUES (34, [{'x': 1, 'y': 2}, {'x': 3, 'y': NULL}]);
+
+query T
+SELECT points FROM my_datalake.default.rp_list_structs;
+----
+[{'x': 1, 'y': 2}, {'x': 3, 'y': NULL}]
+
+query T
+SELECT [p.x FOR p IN points] FROM my_datalake.default.rp_list_structs;
+----
+[1, 3]
+
+query T
+SELECT [p.y FOR p IN points] FROM my_datalake.default.rp_list_structs;
+----
+[2, NULL]
+
+# read schema: y renamed to z, x dropped
+statement ok
+ALTER TABLE my_datalake.default.rp_list_structs RENAME COLUMN points.element.y TO z;
+
+statement ok
+ALTER TABLE my_datalake.default.rp_list_structs DROP COLUMN points.element.x;
+
+query T
+SELECT points FROM my_datalake.default.rp_list_structs;
+----
+[{'z': 2}, {'z': NULL}]
+
+foreach t rp_full rp_rename rp_inner rp_nested rp_map rp_map_structs rp_list rp_list_structs
+
+statement ok
+DROP TABLE my_datalake.default.{t};
+
+endloop

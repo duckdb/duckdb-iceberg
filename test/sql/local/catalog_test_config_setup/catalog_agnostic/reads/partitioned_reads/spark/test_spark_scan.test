@@ -1,0 +1,117 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/spark/test_spark_scan.test
+# description: Spark TestSparkScan cases: iceberg_bucket and iceberg_truncate filters
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# Tables of the iceberg_bucket and iceberg_truncate filter cases: 10 rows, one data file each
+
+foreach part unpart bucket_id bucket_data trunc_data
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_{part};
+
+statement ok
+CREATE TABLE my_datalake.default.ss_{part} (id BIGINT, ts TIMESTAMPTZ, data VARCHAR);
+
+endloop
+
+statement ok
+ALTER TABLE my_datalake.default.ss_bucket_id SET PARTITIONED BY (bucket(5, id));
+
+statement ok
+ALTER TABLE my_datalake.default.ss_bucket_data SET PARTITIONED BY (bucket(5, data));
+
+statement ok
+ALTER TABLE my_datalake.default.ss_trunc_data SET PARTITIONED BY (truncate(4, data));
+
+foreach part unpart bucket_id bucket_data trunc_data
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (0, '2017-11-22T09:20:44.294658+00:00', 'data-0');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (1, '2017-11-22T07:15:34.582910+00:00', 'data-1');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (2, '2017-11-22T06:02:09.243857+00:00', 'data-2');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (3, '2017-11-22T03:10:11.134509+00:00', 'data-3');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (4, '2017-11-22T00:34:00.184671+00:00', 'data-4');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (5, '2018-12-21T22:20:08.935889+00:00', 'material-5');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (6, '2018-12-21T21:55:30.589712+00:00', 'material-6');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (7, '2018-12-21T17:31:14.532797+00:00', 'material-7');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (8, '2018-12-21T15:21:51.237521+00:00', 'material-8');
+
+statement ok
+INSERT INTO my_datalake.default.ss_{part} VALUES (9, '2018-12-21T15:02:15.230570+00:00', 'material-9');
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.ss_{part});
+----
+10
+
+endloop
+
+# TestSparkScan.testUnpartitionedBucketLong: iceberg_bucket filter on a BIGINT column
+query I
+SELECT count(*) FROM my_datalake.default.ss_unpart WHERE iceberg_bucket(5, id) >= 2;
+----
+6
+
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.ss_unpart WHERE iceberg_bucket(5, id) >= 2;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 10\s+.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.ss_unpart WHERE NOT (iceberg_bucket(5, id) >= 2);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 10\s+.*
+
+# TestSparkScan.testUnpartitionedBucketString: iceberg_bucket filter on a VARCHAR column
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.ss_unpart WHERE iceberg_bucket(5, data) <= 2;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 10\s+.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.ss_unpart WHERE NOT (iceberg_bucket(5, data) <= 2);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 10\s+.*
+
+# TestSparkScan.unionOfScansWithFiltersThatHashAlike: UNION of scans whose filter values hash alike
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_union;
+
+statement ok
+CREATE TABLE my_datalake.default.ss_union (id BIGINT, data VARCHAR) PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.ss_union VALUES (1, 'Aa'), (2, 'BB');
+
+query I rowsort
+SELECT sum(id) FROM my_datalake.default.ss_union WHERE data = 'Aa' UNION ALL SELECT sum(id) FROM my_datalake.default.ss_union WHERE data = 'BB';
+----
+1
+2
+
+foreach part unpart bucket_id bucket_data trunc_data union
+
+statement ok
+DROP TABLE my_datalake.default.ss_{part};
+
+endloop

@@ -1,0 +1,173 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/variant/spark/test_variant_shredding.test
+# description: Spark TestVariantShredding cases, rows only
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestVariantShredding.testVariantShreddingDisabled: variant shredding disabled
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_off;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_off (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_off VALUES (1, '{"city": "NYC", "zip": 10001}'::JSON::VARIANT), (2, NULL);
+
+statement ok
+SET VARIABLE c5_vs_off_file = (SELECT file_path FROM iceberg_files('my_datalake.default.c5_vs_off'));
+
+query T
+SELECT list(name ORDER BY name) FROM parquet_schema(getvariable('c5_vs_off_file')) WHERE name <> 'duckdb_schema';
+----
+[address, id, metadata, value]
+
+# TestVariantShredding.inconsistentTypeNotShredded: inconsistent type not shredded
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_incons;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_incons (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_incons VALUES (1, '{"age": "25"}'::JSON::VARIANT), (2, '{"age": 30}'::JSON::VARIANT), (3, '{"age": "35"}'::JSON::VARIANT);
+
+query I
+SELECT address.age::INT FROM my_datalake.default.c5_vs_incons WHERE id = 2;
+----
+30
+
+# TestVariantShredding.testDataRoundTripWithShredding: data round trip with shredding
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_rt;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_rt (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_rt VALUES (1, '{"name": "Alice", "age": 30}'::JSON::VARIANT), (2, '{"name": "Bob", "age": 25}'::JSON::VARIANT), (3, '{"name": "Charlie", "age": 35}'::JSON::VARIANT);
+
+query ITI
+SELECT id, address.name::VARCHAR, address.age::INT FROM my_datalake.default.c5_vs_rt ORDER BY id;
+----
+1	Alice	30
+2	Bob	25
+3	Charlie	35
+
+# TestVariantShredding.mixedTypeFieldNotShredded: mixed type field not shredded
+
+# TestVariantShredding.mixedTypeFieldNotShredded: mixed type field not shredded
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_mixed;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_mixed (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_mixed VALUES (1, '{"val": 1}'::JSON::VARIANT), (2, '{"val": "text2"}'::JSON::VARIANT), (3, '{"val": 3}'::JSON::VARIANT), (4, '{"val": "text4"}'::JSON::VARIANT), (5, '{"val": 5}'::JSON::VARIANT), (6, '{"val": "text6"}'::JSON::VARIANT), (7, '{"val": 7}'::JSON::VARIANT), (8, '{"val": "text8"}'::JSON::VARIANT), (9, '{"val": 9}'::JSON::VARIANT), (10, '{"val": "text10"}'::JSON::VARIANT);
+
+query IT
+SELECT id, address.val::VARCHAR FROM my_datalake.default.c5_vs_mixed WHERE id IN (1, 6) ORDER BY id;
+----
+1	1
+6	text6
+
+# TestVariantShredding.testFieldOnlyAfterBuffer: field only after buffer
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_after;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_after (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_after VALUES (1, '{"name": "Alice"}'::JSON::VARIANT), (2, '{"name": "Bob"}'::JSON::VARIANT), (3, '{"name": "Charlie"}'::JSON::VARIANT), (4, '{"name": "David", "score": 95}'::JSON::VARIANT), (5, '{"name": "Eve", "score": 88}'::JSON::VARIANT), (6, '{"name": "Frank", "score": 72}'::JSON::VARIANT), (7, '{"name": "Grace", "score": 91}'::JSON::VARIANT);
+
+query ITI
+SELECT id, address.name::VARCHAR, address.score::INT FROM my_datalake.default.c5_vs_after WHERE id IN (1, 4, 7) ORDER BY id;
+----
+1	Alice	NULL
+4	David	95
+7	Grace	91
+
+# TestVariantShredding.testCrossFileDifferentShreddedType: cross file different shredded type
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_cross;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_cross (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_cross VALUES (1, '{"score": 95}'::JSON::VARIANT), (2, '{"score": 88}'::JSON::VARIANT), (3, '{"score": 72}'::JSON::VARIANT);
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_cross VALUES (4, '{"score": "high"}'::JSON::VARIANT), (5, '{"score": "medium"}'::JSON::VARIANT), (6, '{"score": "low"}'::JSON::VARIANT);
+
+query IT
+SELECT id, address.score::VARCHAR FROM my_datalake.default.c5_vs_cross ORDER BY id;
+----
+1	95
+2	88
+3	72
+4	high
+5	medium
+6	low
+
+# TestVariantShredding.testAllNullVariantColumn: all null variant column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_allnull;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_allnull (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_allnull VALUES (1, NULL), (2, NULL), (3, NULL);
+
+query IT
+SELECT id, address FROM my_datalake.default.c5_vs_allnull ORDER BY id;
+----
+1	NULL
+2	NULL
+3	NULL
+
+# TestVariantShredding.testBufferSizeOne: buffer size one
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_buf1;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_buf1 (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_buf1 VALUES (1, '{"name": "Alice", "age": 30}'::JSON::VARIANT), (2, '{"name": "Bob", "age": 25}'::JSON::VARIANT), (3, '{"name": "Charlie", "age": 35}'::JSON::VARIANT);
+
+query IT
+SELECT id, address.name::VARCHAR FROM my_datalake.default.c5_vs_buf1 WHERE id IN (1, 3) ORDER BY id;
+----
+1	Alice
+3	Charlie
+
+# TestVariantShredding.testDecimalFallbackAfterBuffer: decimal fallback after buffer
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_vs_decfb;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_vs_decfb (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.c5_vs_decfb VALUES (1, '{"val": 123.45}'::JSON::VARIANT), (2, '{"val": 678.90}'::JSON::VARIANT), (3, '{"val": 999.99}'::JSON::VARIANT), (4, '{"val": 123456.78}'::JSON::VARIANT), (5, '{"val": 1.2345}'::JSON::VARIANT), (6, '{"val": 12.3}'::JSON::VARIANT);
+
+query IT
+SELECT id, address.val::DECIMAL(10,4) FROM my_datalake.default.c5_vs_decfb WHERE id IN (1, 4, 5, 6) ORDER BY id;
+----
+1	123.4500
+4	123456.7800
+5	1.2345
+6	12.3000

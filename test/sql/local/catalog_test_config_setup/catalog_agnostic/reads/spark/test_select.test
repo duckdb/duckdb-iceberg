@@ -1,0 +1,395 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_select.test
+# description: Spark TestSelect cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestSelect.testSelectRewrite: select rewrite
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_nan;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_nan (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_nan VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_nan WHERE float = 'NaN'::FLOAT;
+----
+3	c	nan
+
+# TestSelect.selectWithLimit: select with limit
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_limit;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_limit (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_limit VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 1;
+----
+1	a	1.0
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 2;
+----
+1	a	1.0
+2	b	2.0
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 3;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testProjection: projection
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_proj;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_proj (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_proj VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query I
+SELECT id FROM my_datalake.default.sel_proj ORDER BY id;
+----
+1
+2
+3
+
+# TestSelect.testExpressionPushdown: expression pushdown
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_expr;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_expr (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_expr VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query T
+SELECT data FROM my_datalake.default.sel_expr WHERE id = 2;
+----
+b
+
+# TestSelect.testMetadataTables: metadata tables
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_meta;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_meta (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_meta VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query IT
+SELECT parent_id, operation FROM iceberg_snapshots(my_datalake.default.sel_meta);
+----
+NULL	append
+
+# TestSelect.testSnapshotInTableName: time travel to a snapshot id
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_snap_name;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_snap_name (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_snap_name VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+statement ok
+SET VARIABLE sel_snap_name_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.sel_snap_name) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.sel_snap_name VALUES (4, 'd', 4.0), (5, 'e', 5.0);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_snap_name AT (VERSION => getvariable('sel_snap_name_snap')) ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testTimestampInTableName: time travel to a timestamp
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_ts_name;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_ts_name (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_ts_name VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+statement ok
+SET VARIABLE sel_ts_name_ts = (SELECT timestamp_ms FROM iceberg_snapshots(my_datalake.default.sel_ts_name) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.sel_ts_name VALUES (4, 'd', 4.0), (5, 'e', 5.0);
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.sel_ts_name) WHERE timestamp_ms > getvariable('sel_ts_name_ts');
+----
+1
+
+query ITR
+SELECT * FROM my_datalake.default.sel_ts_name AT (TIMESTAMP => getvariable('sel_ts_name_ts')::TIMESTAMPTZ) ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testVersionAsOf: version as of
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_version;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_version (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_version VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+statement ok
+SET VARIABLE sel_version_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.sel_version) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.sel_version VALUES (4, 'd', 4.0), (5, 'e', 5.0);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_version AT (VERSION => getvariable('sel_version_snap')) ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testTimestampAsOf: timestamp as of
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_ts_asof;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_ts_asof (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_ts_asof VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+statement ok
+SET VARIABLE sel_ts_asof_ts = (SELECT timestamp_ms FROM iceberg_snapshots(my_datalake.default.sel_ts_asof) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.sel_ts_asof VALUES (4, 'd', 4.0), (5, 'e', 5.0);
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.sel_ts_asof) WHERE timestamp_ms > getvariable('sel_ts_asof_ts');
+----
+1
+
+query ITR
+SELECT * FROM my_datalake.default.sel_ts_asof AT (TIMESTAMP => getvariable('sel_ts_asof_ts')::TIMESTAMPTZ) ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testBinaryInFilter: binary in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_binary;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_binary (id BIGINT, "binary" BLOB);
+
+statement ok
+INSERT INTO my_datalake.default.sel_binary VALUES (1, ''::BLOB), (2, unhex('1111')), (3, unhex('11'));
+
+query IT
+SELECT id, hex("binary") FROM my_datalake.default.sel_binary WHERE "binary" > unhex('11');
+----
+2	1111
+
+# TestSelect.testFixedInFilter: fixed in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_fixed;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_fixed (id BIGINT NOT NULL, fixed ICEBERG_FIXED(2) NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.sel_fixed VALUES (1, unhex('0000')), (2, unhex('1111')), (3, unhex('0011'));
+
+query IT
+SELECT id, hex(fixed::BLOB) FROM my_datalake.default.sel_fixed WHERE fixed > unhex('0011');
+----
+2	1111
+
+# TestSelect.testComplexTypeFilter: complex type filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_complex;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_complex (id INT, complex STRUCT(c1 INT, c2 VARCHAR));
+
+statement ok
+INSERT INTO my_datalake.default.sel_complex VALUES (1, {'c1': 3, 'c2': 'v1'});
+
+statement ok
+INSERT INTO my_datalake.default.sel_complex VALUES (2, {'c1': 2, 'c2': 'v2'});
+
+query I
+SELECT id FROM my_datalake.default.sel_complex WHERE complex = {'c1': 3, 'c2': 'v1'};
+----
+1
+
+# TestSelect.simpleTypesInFilter: simple types in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_simple;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_simple (id BIGINT, boolean BOOLEAN, integer INTEGER, long BIGINT, float FLOAT, double DOUBLE, string VARCHAR, date DATE, timestamp TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.sel_simple VALUES (1, true, 1, 1, 1.1, 1.3, '1.5', DATE '2021-01-01', TIMESTAMPTZ '2021-01-01T00:00:00'), (2, false, 2, 2, 2.2, 2.4, '2.6', DATE '2022-02-02', TIMESTAMPTZ '2022-02-02T00:00:00'), (3, true, 3, 3, 3.3, 3.6, '3.9', DATE '2023-03-03', TIMESTAMPTZ '2023-03-03T00:00:00');
+
+query I rowsort
+SELECT id FROM my_datalake.default.sel_simple WHERE id > 1;
+----
+2
+3
+
+query IT rowsort
+SELECT id, boolean FROM my_datalake.default.sel_simple WHERE boolean = true;
+----
+1	true
+3	true
+
+query I rowsort
+SELECT long FROM my_datalake.default.sel_simple WHERE long > 1;
+----
+2
+3
+
+query R rowsort
+SELECT float FROM my_datalake.default.sel_simple WHERE float > 1.1::FLOAT;
+----
+2.2
+3.3
+
+query R rowsort
+SELECT double FROM my_datalake.default.sel_simple WHERE double > 1.3;
+----
+2.4
+3.6
+
+query T rowsort
+SELECT string FROM my_datalake.default.sel_simple WHERE string > '1.5';
+----
+2.6
+3.9
+
+query T rowsort
+SELECT date FROM my_datalake.default.sel_simple WHERE date > DATE '2021-01-01';
+----
+2022-02-02
+2023-03-03
+
+query T rowsort
+SELECT timestamp FROM my_datalake.default.sel_simple WHERE timestamp > TIMESTAMPTZ '2021-01-01';
+----
+2022-02-02 00:00:00+00
+2023-03-03 00:00:00+00
+
+# TestSelect.testTimeTravelFilterOnRenamedColumn: time travel filter on renamed column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_tt_rename;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_tt_rename (id BIGINT, col DOUBLE);
+
+statement ok
+INSERT INTO my_datalake.default.sel_tt_rename VALUES (1, 100.0), (2, 200.0), (3, 0.0);
+
+statement ok
+SET VARIABLE sel_tt_rename_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.sel_tt_rename) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+ALTER TABLE my_datalake.default.sel_tt_rename RENAME COLUMN col TO value;
+
+statement ok
+INSERT INTO my_datalake.default.sel_tt_rename VALUES (4, 400.0);
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM my_datalake.default.sel_tt_rename AT (VERSION => getvariable('sel_tt_rename_snap')));
+----
+id
+col
+
+query IR
+SELECT * FROM my_datalake.default.sel_tt_rename AT (VERSION => getvariable('sel_tt_rename_snap')) WHERE col > 0 ORDER BY id;
+----
+1	100.0
+2	200.0
+
+# TestSelect.testTimeTravelFilterOnRenamedColumnWithDeleteFiles: time travel filter on renamed column with delete files
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_tt_rename_del;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_tt_rename_del (id BIGINT, col DOUBLE) PARTITIONED BY (col) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sel_tt_rename_del VALUES (1, 100.0), (2, 200.0), (3, 0.0);
+
+statement ok
+DELETE FROM my_datalake.default.sel_tt_rename_del WHERE id = 3;
+
+statement ok
+SET VARIABLE sel_tt_rename_del_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.sel_tt_rename_del) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+ALTER TABLE my_datalake.default.sel_tt_rename_del RENAME COLUMN col TO value;
+
+statement ok
+INSERT INTO my_datalake.default.sel_tt_rename_del VALUES (4, 400.0);
+
+query IR
+SELECT * FROM my_datalake.default.sel_tt_rename_del AT (VERSION => getvariable('sel_tt_rename_del_snap')) WHERE col > 0 ORDER BY id;
+----
+1	100.0
+2	200.0
+
+# TestSelect.variantTypeInFilter: variant type in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_variant;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_variant (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.sel_variant SELECT 1, '{"a":5}'::JSON::VARIANT, '{"x":15}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.sel_variant SELECT 2, '{"a":10}'::JSON::VARIANT, '{"x":20}'::JSON::VARIANT;
+
+query II
+SELECT id, TRY_CAST(variant_extract(v1, 'a') AS INT) FROM my_datalake.default.sel_variant WHERE TRY_CAST(variant_extract(v1, 'a') AS INT) > 5;
+----
+2	10
+
+query II rowsort
+SELECT id, TRY_CAST(variant_extract(v2, 'x') AS INT) FROM my_datalake.default.sel_variant WHERE TRY_CAST(variant_extract(v2, 'x') AS INT) < 100;
+----
+1	15
+2	20

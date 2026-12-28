@@ -75,3 +75,49 @@ DROP TABLE my_datalake.default.nan_filter_pruning;
 
 # nan
 endloop
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestFilterPushDown.testFilterPushdownWithSpecialFloatingPointPartitionValues: filter pushdown with special floating point partition values
+statement ok
+CREATE TABLE my_datalake.default.fp_float (id INT, salary DOUBLE) PARTITIONED BY (salary);
+
+statement ok
+INSERT INTO my_datalake.default.fp_float VALUES (1, 100.5);
+
+statement ok
+INSERT INTO my_datalake.default.fp_float VALUES (2, 'NaN'::DOUBLE);
+
+statement ok
+INSERT INTO my_datalake.default.fp_float VALUES (3, 'infinity'::DOUBLE);
+
+statement ok
+INSERT INTO my_datalake.default.fp_float VALUES (4, '-infinity'::DOUBLE);
+
+query IR
+SELECT * FROM my_datalake.default.fp_float WHERE salary = 100.5 ORDER BY id;
+----
+1	100.5
+
+query IR
+SELECT * FROM my_datalake.default.fp_float WHERE salary = 'NaN'::DOUBLE ORDER BY id;
+----
+2	nan
+
+query IR
+SELECT * FROM my_datalake.default.fp_float WHERE salary != 'NaN'::DOUBLE ORDER BY id;
+----
+1	100.5
+3	inf
+4	-inf
+
+query IR
+SELECT * FROM my_datalake.default.fp_float WHERE salary = 'infinity'::DOUBLE ORDER BY id;
+----
+3	inf
+
+query IR
+SELECT * FROM my_datalake.default.fp_float WHERE salary = '-infinity'::DOUBLE ORDER BY id;
+----
+4	-inf

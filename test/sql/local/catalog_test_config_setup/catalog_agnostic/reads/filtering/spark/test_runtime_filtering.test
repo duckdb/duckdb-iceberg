@@ -1,0 +1,250 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/spark/test_runtime_filtering.test
+# description: Spark TestRuntimeFiltering cases: rows and files read with join filters
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE rf_src AS SELECT id, CAST(DATE '1970-01-01' + CAST(id % 4 AS INT) AS VARCHAR) AS data,
+	DATE '1970-01-01' + CAST(id % 4 AS INT) AS date, (DATE '1970-01-01' + CAST(id % 4 AS INT))::TIMESTAMPTZ AS ts
+FROM range(1, 100) t(id);
+
+statement ok
+CREATE TABLE dim9 AS SELECT range AS id, DATE '1970-01-02' AS date FROM range(1, 10);
+
+statement ok
+CREATE TABLE dim1 AS SELECT 1::BIGINT AS id, DATE '1970-01-02' AS date, '1970-01-02' AS data;
+
+# TestRuntimeFiltering.testIdentityPartitionedTable: identity partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_ident;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_ident (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (date);
+
+statement ok
+INSERT INTO my_datalake.default.rf_ident SELECT * FROM rf_src;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rf_ident);
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT f.* FROM my_datalake.default.rf_ident f JOIN dim9 d ON f.date = d.date AND d.id = 1
+	EXCEPT ALL SELECT * FROM my_datalake.default.rf_ident WHERE date = DATE '1970-01-02');
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.rf_ident f JOIN dim9 d ON f.date = d.date AND d.id = 1;
+----
+25
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_ident f JOIN dim9 d ON f.date = d.date AND d.id = 1 ORDER BY id;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testBucketedTable: bucketed table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_bucket (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.rf_bucket SELECT * FROM rf_src;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rf_bucket);
+----
+8
+
+query IT
+SELECT f.id, f.date FROM my_datalake.default.rf_bucket f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_bucket f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testRenamedSourceColumnTable: renamed source column table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_renamed;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_renamed (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.rf_renamed SELECT * FROM rf_src;
+
+statement ok
+ALTER TABLE my_datalake.default.rf_renamed RENAME COLUMN id TO row_id;
+
+query IT
+SELECT f.row_id, f.date FROM my_datalake.default.rf_renamed f JOIN dim1 d ON f.row_id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_renamed f JOIN dim1 d ON f.row_id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testMultipleRuntimeFilters: multiple runtime filters
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_multi;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_multi (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (data, bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.rf_multi SELECT * FROM rf_src;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rf_multi);
+----
+32
+
+query IT
+SELECT f.id, f.data FROM my_datalake.default.rf_multi f JOIN dim1 d ON f.id = d.id AND f.data = d.data AND d.date = DATE '1970-01-02';
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_multi f JOIN dim1 d ON f.id = d.id AND f.data = d.data AND d.date = DATE '1970-01-02';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testCaseSensitivityOfRuntimeFilters: case sensitivity of runtime filters
+query IT
+select f.Id, f.DaTa from my_datalake.default.rf_multi F join dim1 d ON f.Id = d.iD and f.DaTa = d.dAtA and d.dAtE = date '1970-01-02';
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE select f.* from my_datalake.default.rf_multi F join dim1 d ON f.Id = d.iD and f.DaTa = d.dAtA and d.dAtE = date '1970-01-02';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testBucketedTableWithMultipleSpecs: bucketed table with multiple specs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_specs;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_specs (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.rf_specs SELECT id, CAST(DATE '1970-01-01' + CAST(id % 2 AS INT) AS VARCHAR),
+	DATE '1970-01-01' + CAST(id % 2 AS INT), (DATE '1970-01-01' + CAST(id % 2 AS INT))::TIMESTAMPTZ FROM range(1, 100) t(id);
+
+statement ok
+ALTER TABLE my_datalake.default.rf_specs SET PARTITIONED BY (bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.rf_specs SELECT * FROM rf_src;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rf_specs);
+----
+9
+
+query IT
+SELECT f.id, f.date FROM my_datalake.default.rf_specs f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_specs f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
+
+# TestRuntimeFiltering.testSourceColumnWithDots: source column with dots
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_dots;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_dots ("i.d" BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (bucket(8, "i.d"));
+
+statement ok
+INSERT INTO my_datalake.default.rf_dots SELECT * FROM rf_src;
+
+query IT
+SELECT f."i.d", f.date FROM my_datalake.default.rf_dots f JOIN dim1 d ON f."i.d" = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_dots f JOIN dim1 d ON f."i.d" = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testSourceColumnWithBackticks: source column with backticks
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_backticks;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_backticks ("i`d" BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ) PARTITIONED BY (bucket(8, "i`d"));
+
+statement ok
+INSERT INTO my_datalake.default.rf_backticks SELECT * FROM rf_src;
+
+query IT
+SELECT f."i`d", f.date FROM my_datalake.default.rf_backticks f JOIN dim1 d ON f."i`d" = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+
+query II
+EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_backticks f JOIN dim1 d ON f."i`d" = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# TestRuntimeFiltering.testUnpartitionedTable: unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_unpart (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.rf_unpart SELECT * FROM rf_src;
+
+query IT
+SELECT f.id, f.date FROM my_datalake.default.rf_unpart f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02
+
+statement ok
+CREATE MACRO my_upper_runtime(v) AS upper(v);
+
+# TestRuntimeFiltering.scalarSubqueryWithSupportedPartitionPredicate: scalar subquery with supported partition predicate
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_sq_supported;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_sq_supported (id INTEGER, part VARCHAR) PARTITIONED BY (part);
+
+statement ok
+INSERT INTO my_datalake.default.rf_sq_supported VALUES (1, 'abc'), (2, 'def');
+
+statement ok
+CREATE TABLE dim_abc AS SELECT 'abc' AS val;
+
+query IT
+SELECT * FROM my_datalake.default.rf_sq_supported WHERE part = (SELECT max(val) FROM dim_abc) ORDER BY id;
+----
+1	abc
+
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.rf_sq_supported WHERE part = (SELECT max(val) FROM dim_abc) ORDER BY id;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
