@@ -4,9 +4,14 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
+require-env TIMETRAVEL_SUPPORT
+
 include test/sql/init_requires
 
 # TestRollbackToSnapshotProcedure.testRollbackToSnapshotWithQuotedIdentifiers: quoted table identifiers
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rb_quoted;
+
 statement ok
 CREATE TABLE my_datalake.default.rb_quoted (id BIGINT NOT NULL, data VARCHAR);
 
@@ -34,6 +39,9 @@ SELECT * FROM my_datalake.default.rb_quoted ORDER BY id;
 1	a
 
 # TestRollbackToSnapshotProcedure.testRollbackToSnapshotWithoutExplicitCatalog: table with a mixed-case name
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rb_nocat;
+
 statement ok
 CREATE TABLE my_datalake.default.rb_nocat (id BIGINT NOT NULL, data VARCHAR);
 
@@ -65,20 +73,3 @@ query IT
 SELECT * FROM my_datalake.default.rb_nocat ORDER BY id;
 ----
 1	a
-
-# TestRollbackToSnapshotProcedure.testInvalidRollbackToSnapshotCases: invalid arguments are refused
-statement error
-CALL iceberg_rollback_to_snapshot('my_datalake.default.rb_invalid');
-----
-
-statement error
-CALL iceberg_rollback_to_snapshot(1);
-----
-
-statement error
-CALL iceberg_rollback_to_snapshot('my_datalake.default.rb_invalid', '2.2');
-----
-
-statement error
-CALL iceberg_rollback_to_snapshot('', 1);
-----

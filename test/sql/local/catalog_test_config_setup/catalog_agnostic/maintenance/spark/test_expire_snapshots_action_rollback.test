@@ -1,0 +1,139 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_expire_snapshots_action_rollback.test
+# description: Spark TestExpireSnapshotsAction cases with a rollback
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env METADATA_FILE_READ_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+# TestExpireSnapshotsAction.testExpireOlderThanWithRollback: expire after a rollback keeps the current snapshot
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_with_rollback;
+
+statement ok
+CREATE TABLE my_datalake.default.es_with_rollback (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write', 'commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1');
+
+statement ok
+SET VARIABLE loc_es_with_rollback = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_with_rollback));
+
+statement ok
+INSERT INTO my_datalake.default.es_with_rollback VALUES (0,'x','x'), (1,'x','x');
+
+# Spark: one manifest
+query I
+SELECT count(*) FROM iceberg_manifests(my_datalake.default.es_with_rollback) WHERE content = 0;
+----
+1
+
+statement ok
+SET VARIABLE first_es_with_rollback = (SELECT arg_max(snapshot_id, sequence_number) FROM iceberg_snapshots(my_datalake.default.es_with_rollback));
+
+statement ok
+DELETE FROM my_datalake.default.es_with_rollback WHERE c1 = 1;
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_with_rollback));
+
+statement ok
+CALL iceberg_rollback_to_snapshot('my_datalake.default.es_with_rollback', getvariable('first_es_with_rollback'));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_with_rollback', older_than => getvariable('t1'));
+----
+1	1
+
+query I
+SELECT snapshot_id = getvariable('first_es_with_rollback') FROM iceberg_snapshots(my_datalake.default.es_with_rollback);
+----
+true
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/data/**/*.parquet');
+----
+2
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/metadata/snap-*.avro');
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_with_rollback') || '/metadata/*-m*.avro') g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_with_rollback));
+----
+0
+
+# TestExpireSnapshotsAction.testExpireOlderThanWithRollbackAndMergedManifests: expire after a rollback removes the rolled-back file
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_rollback_merged;
+
+statement ok
+CREATE TABLE my_datalake.default.es_rollback_merged (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1', 'write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+SET VARIABLE loc_es_rollback_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_rollback_merged));
+
+statement ok
+INSERT INTO my_datalake.default.es_rollback_merged VALUES (0,'x','x');
+
+# Spark: one manifest
+query I
+SELECT count(*) FROM iceberg_manifests(my_datalake.default.es_rollback_merged) WHERE content = 0;
+----
+1
+
+statement ok
+SET VARIABLE first_es_rollback_merged = (SELECT arg_max(snapshot_id, sequence_number) FROM iceberg_snapshots(my_datalake.default.es_rollback_merged));
+
+statement ok
+INSERT INTO my_datalake.default.es_rollback_merged VALUES (1,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_rollback_merged));
+
+statement ok
+CALL iceberg_rollback_to_snapshot('my_datalake.default.es_rollback_merged', getvariable('first_es_rollback_merged'));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_rollback_merged', older_than => getvariable('t1'));
+----
+1	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_rollback_merged);
+----
+1
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/data/c1=1/*.parquet');
+----
+0
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/data/**/*.parquet');
+----
+1
+
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/snap-*.avro');
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM glob(getvariable('loc_es_rollback_merged') || '/metadata/*-m*.avro') g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_rollback_merged));
+----
+0

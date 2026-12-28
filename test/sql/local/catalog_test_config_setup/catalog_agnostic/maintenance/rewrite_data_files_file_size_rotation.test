@@ -59,37 +59,3 @@ true
 
 statement ok
 drop table if exists my_datalake.default.rewrite_file_size_rotation;
-
-statement ok
-CREATE MACRO spark_grid(n, parts) AS TABLE
-SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
-FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
-
-# TestRewriteDataFilesAction.testBinPackSplitLargeFile: a large file is split in two
-
-statement ok
-CREATE TABLE my_datalake.default.rw_split_large (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
-
-statement ok
-INSERT INTO my_datalake.default.rw_split_large SELECT c1, c2, c3 FROM spark_grid(400000, 0) WHERE idx % 1 = 0;
-
-statement ok
-CREATE TEMP TABLE before_rw_split_large AS SELECT * FROM my_datalake.default.rw_split_large;
-
-statement ok
-SET VARIABLE tgt_rw_split_large = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_split_large) WHERE content = 0) // 2;
-
-query II
-SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_split_large', min_input_files => 1, target_file_size_bytes => getvariable('tgt_rw_split_large'), max_file_size_bytes => getvariable('tgt_rw_split_large') * 2 - 2000);
-----
-1	2
-
-query I
-SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_split_large) WHERE content = 0);
-----
-2
-
-query I
-SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_split_large EXCEPT ALL SELECT * FROM before_rw_split_large)) + (SELECT count(*) FROM (SELECT * FROM before_rw_split_large EXCEPT ALL SELECT * FROM my_datalake.default.rw_split_large));
-----
-0

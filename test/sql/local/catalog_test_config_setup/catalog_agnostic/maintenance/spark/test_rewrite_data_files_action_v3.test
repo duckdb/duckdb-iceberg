@@ -1,0 +1,618 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_action_v3.test
+# description: Spark TestRewriteDataFilesAction cases on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
+
+# TestRewriteDataFilesAction.testBinPackUnpartitionedTable: 4 files into 1
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_binpack_unpart_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_binpack_unpart_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 3;
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_unpart_v3) WHERE content = 0);
+----
+4
+
+statement ok
+CREATE TEMP TABLE before_rw_binpack_unpart AS SELECT * FROM my_datalake.default.rw_binpack_unpart_v3;
+
+statement ok
+SET VARIABLE size_rw_binpack_unpart = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_binpack_unpart_v3) WHERE content = 0);
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, rewritten_bytes_count = getvariable('size_rw_binpack_unpart') FROM iceberg_rewrite_data_files('my_datalake.default.rw_binpack_unpart_v3', min_input_files => 1);
+----
+4	1	true
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_unpart_v3) WHERE content = 0);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_binpack_unpart_v3 EXCEPT ALL SELECT * FROM before_rw_binpack_unpart)) + (SELECT count(*) FROM (SELECT * FROM before_rw_binpack_unpart EXCEPT ALL SELECT * FROM my_datalake.default.rw_binpack_unpart_v3));
+----
+0
+
+# TestRewriteDataFilesAction.testBinPackWithDeleteAllData: rewrite of a file whose rows are all deleted
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_delete_all_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_delete_all_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_delete_all_v3 VALUES (0, 'foo0', 'bar0');
+
+statement ok
+DELETE FROM my_datalake.default.rw_delete_all_v3 WHERE c3 = 'bar0';
+
+query II
+SELECT rewritten_data_files_count, removed_delete_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_delete_all_v3', delete_file_threshold => 1);
+----
+1	1
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_delete_all_v3;
+----
+0
+
+query II
+SELECT sum(existing_data_files_count), sum(deleted_data_files_count) FROM iceberg_manifests(my_datalake.default.rw_delete_all_v3) WHERE content = 0;
+----
+0	1
+
+# TestRewriteDataFilesAction.testBinPackPartitionedTable: 8 files in 4 partitions into 4
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_binpack_part_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_binpack_part_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part_v3) WHERE content = 0);
+----
+8
+
+statement ok
+CREATE TEMP TABLE before_rw_binpack_part AS SELECT * FROM my_datalake.default.rw_binpack_part_v3;
+
+statement ok
+SET VARIABLE size_rw_binpack_part = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_binpack_part_v3) WHERE content = 0);
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, rewritten_bytes_count = getvariable('size_rw_binpack_part') FROM iceberg_rewrite_data_files('my_datalake.default.rw_binpack_part_v3', min_input_files => 1);
+----
+8	4	true
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part_v3) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_binpack_part_v3 EXCEPT ALL SELECT * FROM before_rw_binpack_part)) + (SELECT count(*) FROM (SELECT * FROM before_rw_binpack_part EXCEPT ALL SELECT * FROM my_datalake.default.rw_binpack_part_v3));
+----
+0
+
+# TestRewriteDataFilesAction.testBinPackWithStartingSequenceNumber: rewritten files keep the data sequence number
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_starting_seq_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_starting_seq_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq_v3 SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq_v3 SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+statement ok
+CREATE TEMP TABLE before_rw_starting_seq AS SELECT * FROM my_datalake.default.rw_starting_seq_v3;
+
+statement ok
+SET VARIABLE seq_rw_starting_seq = (SELECT max(sequence_number) FROM iceberg_snapshots(my_datalake.default.rw_starting_seq_v3));
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_starting_seq_v3', min_input_files => 1);
+----
+8	4
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_starting_seq_v3) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_starting_seq_v3 EXCEPT ALL SELECT * FROM before_rw_starting_seq)) + (SELECT count(*) FROM (SELECT * FROM before_rw_starting_seq EXCEPT ALL SELECT * FROM my_datalake.default.rw_starting_seq_v3));
+----
+0
+
+query I
+SELECT max(sequence_number) > getvariable('seq_rw_starting_seq') FROM iceberg_snapshots(my_datalake.default.rw_starting_seq_v3);
+----
+true
+
+query I
+SELECT bool_and(data_sequence_number = getvariable('seq_rw_starting_seq')) FROM iceberg_metadata(my_datalake.default.rw_starting_seq_v3) WHERE status = 'ADDED' AND content = 'DATA';
+----
+true
+
+# TestRewriteDataFilesAction.testSimpleSort: rewrite in the table's sort order
+# Spark sorts with .sort(); DuckDB's rewrite uses the table's sort order, so c2 is set as that.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_simple_sort_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_simple_sort_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 4;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 5;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 6;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 7;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 8;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 9;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 10;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 11;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 12;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 13;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 14;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 15;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 16;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 17;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 18;
+
+statement ok
+INSERT INTO my_datalake.default.rw_simple_sort_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 19;
+
+statement ok
+CREATE TEMP TABLE before_rw_simple_sort AS SELECT * FROM my_datalake.default.rw_simple_sort_v3;
+
+statement ok
+ALTER TABLE my_datalake.default.rw_simple_sort_v3 SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE tgt_rw_simple_sort = (SELECT avg(file_size_in_bytes)::BIGINT FROM iceberg_files(my_datalake.default.rw_simple_sort_v3));
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_simple_sort_v3', min_input_files => 1, rewrite_all => true, target_file_size_bytes => getvariable('tgt_rw_simple_sort'));
+----
+20
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_simple_sort_v3 EXCEPT ALL SELECT * FROM before_rw_simple_sort)) + (SELECT count(*) FROM (SELECT * FROM before_rw_simple_sort EXCEPT ALL SELECT * FROM my_datalake.default.rw_simple_sort_v3));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_simple_sort_v3) WHERE content = 0) > 1;
+----
+true
+
+query I
+SELECT bool_and(sort_order_id = (SELECT metadata."default-sort-order-id"::INT FROM iceberg_load_table_response(my_datalake.default.rw_simple_sort_v3))) FROM iceberg_files(my_datalake.default.rw_simple_sort_v3);
+----
+true
+
+# Spark's check: within each partition the rewritten files don't overlap on c2
+query I
+SELECT count(*) FROM iceberg_column_stats(my_datalake.default.rw_simple_sort_v3) a JOIN iceberg_column_stats(my_datalake.default.rw_simple_sort_v3) b
+ON a.column_name = 'c2' AND b.column_name = 'c2' AND a.content = 'DATA' AND b.content = 'DATA' AND a.status <> 'DELETED' AND b.status <> 'DELETED' AND a.partition IS NOT DISTINCT FROM b.partition AND a.file_path < b.file_path
+WHERE NOT (b.lower_bound >= a.upper_bound OR a.lower_bound >= b.upper_bound);
+----
+0
+
+query I
+SELECT min(n) > 1 FROM (SELECT count(*) AS n FROM iceberg_column_stats(my_datalake.default.rw_simple_sort_v3) WHERE column_name = 'c2' AND content = 'DATA' AND status <> 'DELETED' GROUP BY partition);
+----
+true
+
+# TestRewriteDataFilesAction.testSortAfterPartitionChange: sorted rewrite into a new partition spec
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_sort_after_part_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_sort_after_part_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 4;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 5;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 6;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 7;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 8;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 9;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 10;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 11;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 12;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 13;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 14;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 15;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 16;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 17;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 18;
+
+statement ok
+INSERT INTO my_datalake.default.rw_sort_after_part_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 19;
+
+statement ok
+CREATE TEMP TABLE before_rw_sort_after_part AS SELECT * FROM my_datalake.default.rw_sort_after_part_v3;
+
+statement ok
+ALTER TABLE my_datalake.default.rw_sort_after_part_v3 SET PARTITIONED BY (bucket(4, c1));
+
+statement ok
+ALTER TABLE my_datalake.default.rw_sort_after_part_v3 SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE tgt_rw_sort_after_part = (SELECT avg(file_size_in_bytes)::BIGINT FROM iceberg_files(my_datalake.default.rw_sort_after_part_v3));
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_sort_after_part_v3', min_input_files => 1, rewrite_all => true, target_file_size_bytes => getvariable('tgt_rw_sort_after_part'));
+----
+20
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_sort_after_part_v3 EXCEPT ALL SELECT * FROM before_rw_sort_after_part)) + (SELECT count(*) FROM (SELECT * FROM before_rw_sort_after_part EXCEPT ALL SELECT * FROM my_datalake.default.rw_sort_after_part_v3));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_sort_after_part_v3) WHERE content = 0) > 1;
+----
+true
+
+query I
+SELECT bool_and(spec_id = (SELECT metadata."default-spec-id"::INT FROM iceberg_load_table_response(my_datalake.default.rw_sort_after_part_v3))) FROM iceberg_files(my_datalake.default.rw_sort_after_part_v3);
+----
+true
+
+# Spark's check: within each partition the rewritten files don't overlap on c2
+query I
+SELECT count(*) FROM iceberg_column_stats(my_datalake.default.rw_sort_after_part_v3) a JOIN iceberg_column_stats(my_datalake.default.rw_sort_after_part_v3) b
+ON a.column_name = 'c2' AND b.column_name = 'c2' AND a.content = 'DATA' AND b.content = 'DATA' AND a.status <> 'DELETED' AND b.status <> 'DELETED' AND a.partition IS NOT DISTINCT FROM b.partition AND a.file_path < b.file_path
+WHERE NOT (b.lower_bound >= a.upper_bound OR a.lower_bound >= b.upper_bound);
+----
+0
+
+query I
+SELECT min(n) > 1 FROM (SELECT count(*) AS n FROM iceberg_column_stats(my_datalake.default.rw_sort_after_part_v3) WHERE column_name = 'c2' AND content = 'DATA' AND status <> 'DELETED' GROUP BY partition);
+----
+true
+
+# TestRewriteDataFilesAction.testEmptyTable: rewrite of an empty table writes no snapshot
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_empty_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_empty_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_empty_v3', min_input_files => 1);
+----
+0	0
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rw_empty_v3);
+----
+0
+
+# TestRewriteDataFilesAction.testBinpackRewriteWithInvalidOutputSpecId: an unknown output spec id is refused
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_invalid_spec_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_invalid_spec_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.rw_invalid_spec_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_invalid_spec_v3 SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 2 = 1;
+
+statement error
+SELECT * FROM iceberg_rewrite_data_files('my_datalake.default.rw_invalid_spec_v3', output_spec_id => 1234);
+----
+<REGEX>:.*output_spec_id.*1234.*
+
+# TestRewriteDataFilesAction.testDataFilesRewrittenWithMaxDeleteRatio: files with all rows deleted are removed
+# Spark writes the deleted positions of each data file into 4 delete files on v2 and one deletion
+# vector on v3; here each DELETE writes one delete file per data file.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 4;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 WHERE file_row_number < 5;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 WHERE file_row_number BETWEEN 5 AND 9;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 WHERE file_row_number BETWEEN 10 AND 14;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3 WHERE file_row_number >= 15;
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3) WHERE content <> 0;
+----
+5
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3', min_input_files => 10, min_file_size_bytes => 0);
+----
+5
+
+query II
+SELECT count(*) FILTER (WHERE content = 0), count(*) FILTER (WHERE content <> 0) FROM iceberg_files(my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3);
+----
+0	0
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesRewrittenWithMaxDeleteRatio_v3;
+----
+0
+
+# TestRewriteDataFilesAction.testDataFilesRewrittenWithHighDeleteRatio: files with 40% of rows deleted are rewritten
+# Spark writes the deleted positions of each data file into 4 delete files on v2 and one deletion
+# vector on v3; here each DELETE writes one delete file per data file.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 4;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 WHERE file_row_number IN (0, 1);
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 WHERE file_row_number IN (2, 3);
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 WHERE file_row_number IN (4, 5);
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3 WHERE file_row_number IN (6, 7);
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3;
+----
+60
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3) WHERE content <> 0;
+----
+5
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3', min_input_files => 10, min_file_size_bytes => 0);
+----
+5
+
+query II
+SELECT count(*) FILTER (WHERE content = 0), count(*) FILTER (WHERE content <> 0) FROM iceberg_files(my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3);
+----
+1	0
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesRewrittenWithHighDeleteRatio_v3;
+----
+60
+
+# TestRewriteDataFilesAction.testDataFilesNotRewrittenWithLowDeleteRatio: files with 25% of rows deleted are kept
+# Spark writes the deleted positions of each data file into 5 delete files on v2 and one deletion
+# vector on v3; here each DELETE writes one delete file per data file.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 3;
+
+statement ok
+INSERT INTO my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 SELECT c1, c2, c3 FROM spark_grid(100, 0) WHERE idx % 5 = 4;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 WHERE file_row_number = 0;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 WHERE file_row_number = 1;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 WHERE file_row_number = 2;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 WHERE file_row_number = 3;
+
+statement ok
+DELETE FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3 WHERE file_row_number = 4;
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3;
+----
+75
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3) WHERE content <> 0;
+----
+5
+
+query I
+SELECT rewritten_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3', min_input_files => 10, min_file_size_bytes => 0);
+----
+0
+
+query II
+SELECT count(*) FILTER (WHERE content = 0), count(*) FILTER (WHERE content <> 0) FROM iceberg_files(my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3);
+----
+5	5
+
+query I
+SELECT count(*) FROM my_datalake.default.rw_testDataFilesNotRewrittenWithLowDeleteRatio_v3;
+----
+75

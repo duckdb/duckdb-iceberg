@@ -126,15 +126,16 @@ drop table my_datalake.default.rewrite_sort_order;
 statement ok
 commit
 
-statement ok
-CREATE MACRO spark_grid(n, parts) AS TABLE
-SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
-FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
 
 # TestRewriteDataFilesAction.testSimpleSort: rewrite in the table's sort order
+# Spark sorts with .sort(); DuckDB's rewrite uses the table's sort order, so c2 is set as that.
 
 statement ok
-CREATE TABLE my_datalake.default.rw_simple_sort (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
+DROP TABLE IF EXISTS my_datalake.default.rw_simple_sort;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_simple_sort (c1 INT, c2 VARCHAR, c3 VARCHAR);
 
 statement ok
 INSERT INTO my_datalake.default.rw_simple_sort SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 20 = 0;
@@ -225,7 +226,23 @@ SELECT bool_and(sort_order_id = (SELECT metadata."default-sort-order-id"::INT FR
 ----
 true
 
+# Spark's check: within each partition the rewritten files don't overlap on c2
+query I
+SELECT count(*) FROM iceberg_column_stats(my_datalake.default.rw_simple_sort) a JOIN iceberg_column_stats(my_datalake.default.rw_simple_sort) b
+ON a.column_name = 'c2' AND b.column_name = 'c2' AND a.content = 'DATA' AND b.content = 'DATA' AND a.status <> 'DELETED' AND b.status <> 'DELETED' AND a.partition IS NOT DISTINCT FROM b.partition AND a.file_path < b.file_path
+WHERE NOT (b.lower_bound >= a.upper_bound OR a.lower_bound >= b.upper_bound);
+----
+0
+
+query I
+SELECT min(n) > 1 FROM (SELECT count(*) AS n FROM iceberg_column_stats(my_datalake.default.rw_simple_sort) WHERE column_name = 'c2' AND content = 'DATA' AND status <> 'DELETED' GROUP BY partition);
+----
+true
+
 # TestRewriteDataFilesAction.testSortAfterPartitionChange: sorted rewrite into a new partition spec
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_sort_after_part;
 
 statement ok
 CREATE TABLE my_datalake.default.rw_sort_after_part (c1 INT, c2 VARCHAR, c3 VARCHAR);
@@ -319,6 +336,19 @@ true
 
 query I
 SELECT bool_and(spec_id = (SELECT metadata."default-spec-id"::INT FROM iceberg_load_table_response(my_datalake.default.rw_sort_after_part))) FROM iceberg_files(my_datalake.default.rw_sort_after_part);
+----
+true
+
+# Spark's check: within each partition the rewritten files don't overlap on c2
+query I
+SELECT count(*) FROM iceberg_column_stats(my_datalake.default.rw_sort_after_part) a JOIN iceberg_column_stats(my_datalake.default.rw_sort_after_part) b
+ON a.column_name = 'c2' AND b.column_name = 'c2' AND a.content = 'DATA' AND b.content = 'DATA' AND a.status <> 'DELETED' AND b.status <> 'DELETED' AND a.partition IS NOT DISTINCT FROM b.partition AND a.file_path < b.file_path
+WHERE NOT (b.lower_bound >= a.upper_bound OR a.lower_bound >= b.upper_bound);
+----
+0
+
+query I
+SELECT min(n) > 1 FROM (SELECT count(*) AS n FROM iceberg_column_stats(my_datalake.default.rw_sort_after_part) WHERE column_name = 'c2' AND content = 'DATA' AND status <> 'DELETED' GROUP BY partition);
 ----
 true
 

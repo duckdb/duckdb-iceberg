@@ -1,0 +1,79 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_action_history_v3.test
+# description: Spark TestRemoveOrphanFilesAction case that counts snapshots, on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env FILE_CLEANUP_SUPPORT
+
+require-env METADATA_FILE_READ_SUPPORT
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+# TestRemoveOrphanFilesAction.testAllValidFilesAreKept: orphans in data and partition folders are found, table files are kept
+# DuckDB only deletes orphans older than 3 days, so this is a dry run. Spark also deletes the orphans
+# and then reads the table; that step is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_all_valid_kept_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_all_valid_kept_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3) WITH ('format-version' = '3');
+
+statement ok
+SET VARIABLE loc_ro_all_valid_kept = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_all_valid_kept_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_all_valid_kept_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok
+INSERT OVERWRITE my_datalake.default.ro_all_valid_kept_v3 VALUES (2,'AAAAAAAAAA','AAAA');
+
+statement ok
+RESET iceberg_partition_overwrite_mode;
+
+statement ok
+INSERT INTO my_datalake.default.ro_all_valid_kept_v3 VALUES (2,'AAAAAAAAAA','AAAA');
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_all_valid_kept_v3);
+----
+3
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/orphan-1.parquet') (FORMAT parquet);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/c2_trunc_2=AA') (FORMAT parquet, per_thread_output true, filename_pattern 'orphan-2{i}', overwrite_or_ignore true);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'orphan-3{i}', overwrite_or_ignore true);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_all_valid_kept') || '/data/invalid') (FORMAT parquet, per_thread_output true, filename_pattern 'orphan-4{i}', overwrite_or_ignore true);
+
+query IT
+SELECT len(orphan_file_locations), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+4	SUCCESS
+
+query T
+SELECT list(parse_filename(f) ORDER BY parse_filename(f)) FROM (SELECT unnest(orphan_file_locations) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true));
+----
+[orphan-1.parquet, orphan-20.parquet, orphan-30.parquet, orphan-40.parquet]
+
+query I
+SELECT count(*) FROM (SELECT unnest(orphan_file_locations) AS f FROM iceberg_remove_orphan_files('my_datalake.default.ro_all_valid_kept_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true))
+WHERE parse_filename(f) IN (SELECT parse_filename(file_path) FROM iceberg_metadata(my_datalake.default.ro_all_valid_kept_v3));
+----
+0

@@ -1,0 +1,48 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_iceberg_source_tables_history.test
+# description: Spark TestIcebergSourceTablesBase case for iceberg_history after a rollback
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+# TestIcebergSourceTablesBase.testHistoryTable: history after a rollback and a new append
+# Spark also checks the exact commit times; the port checks the rows by snapshot.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_history;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_history (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_history VALUES (1, '1');
+
+statement ok
+SET VARIABLE h_first = (SELECT max(snapshot_id) FROM iceberg_snapshots(my_datalake.default.ts_history));
+
+statement ok
+INSERT INTO my_datalake.default.ts_history VALUES (1, '1');
+
+statement ok
+SET VARIABLE h_second = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.ts_history) WHERE snapshot_id <> getvariable('h_first'));
+
+statement ok
+CALL iceberg_rollback_to_snapshot('my_datalake.default.ts_history', getvariable('h_first'));
+
+statement ok
+INSERT INTO my_datalake.default.ts_history VALUES (1, '1');
+
+query TTT
+SELECT CASE snapshot_id WHEN getvariable('h_first') THEN 'first' WHEN getvariable('h_second') THEN 'second' ELSE 'third' END,
+       CASE WHEN parent_id IS NULL THEN 'null' WHEN parent_id = getvariable('h_first') THEN 'first' ELSE 'other' END,
+       is_current_ancestor
+FROM iceberg_history(my_datalake.default.ts_history) ORDER BY made_current_at;
+----
+first	null	true
+second	first	false
+first	null	true
+third	first	true

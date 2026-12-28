@@ -6,15 +6,15 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-statement ok
-CREATE MACRO spark_grid(n, parts) AS TABLE
-SELECT CASE WHEN parts > 0 THEN x % parts ELSE x END::INT AS c1, 'foo' || x AS c2, 'bar' || y AS c3, row_number() OVER (ORDER BY hash(x * 7919 + y)) AS idx
-FROM range(ceil(sqrt(n))::BIGINT) a(x), range(ceil(sqrt(n))::BIGINT) b(y);
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
 
 # TestRewriteDataFilesAction.testEmptyTable: rewrite of an empty table writes no snapshot
 
 statement ok
-CREATE TABLE my_datalake.default.rw_empty (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
+DROP TABLE IF EXISTS my_datalake.default.rw_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_empty (c1 INT, c2 VARCHAR, c3 VARCHAR);
 
 query II
 SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_empty', min_input_files => 1);
@@ -29,7 +29,10 @@ SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rw_empty);
 # TestRewriteDataFilesAction.testBinpackRewriteWithInvalidOutputSpecId: an unknown output spec id is refused
 
 statement ok
-CREATE TABLE my_datalake.default.rw_invalid_spec (c1 INT, c2 VARCHAR, c3 VARCHAR) ;
+DROP TABLE IF EXISTS my_datalake.default.rw_invalid_spec;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_invalid_spec (c1 INT, c2 VARCHAR, c3 VARCHAR);
 
 statement ok
 INSERT INTO my_datalake.default.rw_invalid_spec SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 2 = 0;
@@ -40,4 +43,4 @@ INSERT INTO my_datalake.default.rw_invalid_spec SELECT c1, c2, c3 FROM spark_gri
 statement error
 SELECT * FROM iceberg_rewrite_data_files('my_datalake.default.rw_invalid_spec', output_spec_id => 1234);
 ----
-1234
+iceberg_rewrite_data_files: 'output_spec_id' 1234 does not exist in the table partition specs
