@@ -1,0 +1,43 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_required_distribution_and_ordering.test
+# description: Spark TestRequiredDistributionAndOrdering cases: writes into sorted and partitioned tables, rows only
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: write into a table sorted by a bucket transform and columns
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_sort_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_sort_part SET SORTED BY (bucket(2, c3) ASC NULLS FIRST, c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_sort_part VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_sort_part;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testRangeDistributionWithQuotedColumnNames: write into a table sorted by quoted column names
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_quoted;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_quoted ("c.1" INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, "c.1"));
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_quoted SET SORTED BY ("c.1" ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_quoted VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_quoted;
+----
+7

@@ -21,3 +21,30 @@ statement error
 select _row_id from my_datalake.default.table_unpartitioned order by all;
 ----
 <REGEX>:.*Referenced column "_row_id" not found.*
+
+# TestSparkMetadataColumns.testRowLineageColumnsResolvedInV3OrHigher: _row_id and _last_updated_sequence_number on v3 only
+statement ok
+CREATE TABLE my_datalake.default.mc_lineage_v3 (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '3');
+
+query III
+SELECT _row_id, _last_updated_sequence_number, id FROM my_datalake.default.mc_lineage_v3;
+----
+
+statement ok
+CREATE TABLE my_datalake.default.mc_lineage_v2 (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '2');
+
+statement error
+SELECT _row_id FROM my_datalake.default.mc_lineage_v2;
+----
+_row_id
+
+statement error
+SELECT _last_updated_sequence_number FROM my_datalake.default.mc_lineage_v2;
+----
+_last_updated_sequence_number
+
+statement ok
+DROP TABLE my_datalake.default.mc_lineage_v3;
+
+statement ok
+DROP TABLE my_datalake.default.mc_lineage_v2;

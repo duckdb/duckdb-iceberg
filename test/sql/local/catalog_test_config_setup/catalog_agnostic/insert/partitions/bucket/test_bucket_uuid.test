@@ -6,7 +6,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-
 statement ok
 create schema if not exists my_datalake.default;
 
@@ -49,3 +48,28 @@ query I
 select count(*) from my_datalake.default.test_bucket_uuid;
 ----
 10
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestCreateTable.testCreateTablePartitionedByUUID: bucket partition on a UUID column
+statement ok
+CREATE TABLE my_datalake.default.ct_uuid (uuid UUID) PARTITIONED BY (bucket(16, uuid));
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_uuid) WHERE is_current;
+----
+uuid	1	UUID	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_uuid);
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.ct_uuid VALUES ('0f8fad5b-d9cb-469f-a165-70867728950e');
+
+query T
+SELECT uuid FROM my_datalake.default.ct_uuid;
+----
+0f8fad5b-d9cb-469f-a165-70867728950e

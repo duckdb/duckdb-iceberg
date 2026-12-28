@@ -6,7 +6,6 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 include test/sql/init_requires
 
-
 statement ok
 create schema if not exists my_datalake.default;
 
@@ -62,3 +61,19 @@ select * from my_datalake.default.test_truncate_bigint_negative;
 -11	-11
 -20	-20
 -9	-9
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnLongTruncatedColumn: write into a table truncated on a BIGINT column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_long_trunc;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_long_trunc (c1 INTEGER, c2 BIGINT) PARTITIONED BY (truncate(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_long_trunc VALUES (1, 22222222222222), (2, 444444444444);
+
+query II
+SELECT * FROM my_datalake.default.rdo_long_trunc ORDER BY c1;
+----
+1	22222222222222
+2	444444444444

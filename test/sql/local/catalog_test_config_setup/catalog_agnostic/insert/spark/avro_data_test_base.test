@@ -1,0 +1,350 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/avro_data_test_base.test
+# description: Spark AvroDataTestBase cases: write and read back nested types
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# AvroDataTestBase.testSimpleStruct: struct with primitive fields
+statement ok
+CREATE TABLE ref_simple_struct ("id" BIGINT NOT NULL, "data" VARCHAR, "b" BOOLEAN NOT NULL, "i" INTEGER, "l" BIGINT NOT NULL, "f" FLOAT, "d" DOUBLE NOT NULL, "date" DATE, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" BLOB NOT NULL, "bytes" BLOB, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL, "unk" "NULL");
+
+statement ok
+INSERT INTO ref_simple_struct VALUES (1, 'a', true, 2, 3, 1.5, 2.25, DATE '2020-01-02', TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', TIMESTAMP '2020-01-02 03:04:05.123456', 's', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', '\x01\x02\x03\x04\x05\x06\x07'::BLOB, '\xAB'::BLOB, 123456789, 123456789.12, 123456789012345.12345, 1234567890123456789012345678.0123456789, NULL), (2, NULL, false, NULL, -3, NULL, '-0.0'::DOUBLE, NULL, TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', TIMESTAMP '1969-12-31 23:59:59.999999', '', '00000000-0000-0000-0000-000000000000', '\x00\x00\x00\x00\x00\x00\x00'::BLOB, NULL, -1, -0.01, -0.00001, -0.0000000001, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.simple_struct;
+
+statement ok
+CREATE TABLE my_datalake.default.simple_struct ("id" BIGINT NOT NULL, "data" VARCHAR, "b" BOOLEAN NOT NULL, "i" INTEGER, "l" BIGINT NOT NULL, "f" FLOAT, "d" DOUBLE NOT NULL, "date" DATE, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" ICEBERG_FIXED(7) NOT NULL, "bytes" BLOB, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL, "unk" "NULL") WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.simple_struct SELECT * FROM ref_simple_struct;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.simple_struct x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_simple_struct x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.simple_struct;
+----
+2
+
+# AvroDataTestBase.testStructWithRequiredFields: struct with required fields
+statement ok
+CREATE TABLE ref_struct_required ("id" BIGINT NOT NULL, "data" VARCHAR NOT NULL, "b" BOOLEAN NOT NULL, "i" INTEGER NOT NULL, "l" BIGINT NOT NULL, "f" FLOAT NOT NULL, "d" DOUBLE NOT NULL, "date" DATE NOT NULL, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" BLOB NOT NULL, "bytes" BLOB NOT NULL, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL);
+
+statement ok
+INSERT INTO ref_struct_required VALUES (1, 'a', true, 2, 3, 1.5, 2.25, DATE '2020-01-02', TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', TIMESTAMP '2020-01-02 03:04:05.123456', 's', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', '\x01\x02\x03\x04\x05\x06\x07'::BLOB, '\xAB'::BLOB, 123456789, 123456789.12, 123456789012345.12345, 1234567890123456789012345678.0123456789), (2, '', false, 0, -3, 0.0, '-0.0'::DOUBLE, DATE '1970-01-01', TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', TIMESTAMP '1969-12-31 23:59:59.999999', '', '00000000-0000-0000-0000-000000000000', '\x00\x00\x00\x00\x00\x00\x00'::BLOB, ''::BLOB, -1, -0.01, -0.00001, -0.0000000001);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.struct_required;
+
+statement ok
+CREATE TABLE my_datalake.default.struct_required ("id" BIGINT NOT NULL, "data" VARCHAR NOT NULL, "b" BOOLEAN NOT NULL, "i" INTEGER NOT NULL, "l" BIGINT NOT NULL, "f" FLOAT NOT NULL, "d" DOUBLE NOT NULL, "date" DATE NOT NULL, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" ICEBERG_FIXED(7) NOT NULL, "bytes" BLOB NOT NULL, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.struct_required SELECT * FROM ref_struct_required;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.struct_required x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_struct_required x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.struct_required;
+----
+2
+
+# AvroDataTestBase.testStructWithOptionalFields: struct with optional fields
+statement ok
+CREATE TABLE ref_struct_optional ("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL");
+
+statement ok
+INSERT INTO ref_struct_optional VALUES (1, 'a', true, 2, 3, 1.5, 2.25, DATE '2020-01-02', TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', TIMESTAMP '2020-01-02 03:04:05.123456', 's', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', '\x01\x02\x03\x04\x05\x06\x07'::BLOB, '\xAB'::BLOB, 123456789, 123456789.12, 123456789012345.12345, 1234567890123456789012345678.0123456789, NULL), (2, NULL, false, NULL, -3, NULL, '-0.0'::DOUBLE, NULL, TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', TIMESTAMP '1969-12-31 23:59:59.999999', '', '00000000-0000-0000-0000-000000000000', '\x00\x00\x00\x00\x00\x00\x00'::BLOB, NULL, -1, -0.01, -0.00001, -0.0000000001, NULL), (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.struct_optional;
+
+statement ok
+CREATE TABLE my_datalake.default.struct_optional ("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL") WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.struct_optional SELECT * FROM ref_struct_optional;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.struct_optional x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_struct_optional x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.struct_optional;
+----
+3
+
+# AvroDataTestBase.testNestedStruct: struct in a struct
+statement ok
+CREATE TABLE ref_nested_struct (id BIGINT NOT NULL, "struct" STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"));
+
+statement ok
+INSERT INTO ref_nested_struct VALUES (1, {'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}), (2, {'id': 2, 'data': NULL, 'b': false, 'i': NULL, 'l': -3, 'f': NULL, 'd': '-0.0'::DOUBLE, 'date': NULL, 'ts': TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', 'ts_without_zone': TIMESTAMP '1969-12-31 23:59:59.999999', 's': '', 'uuid': '00000000-0000-0000-0000-000000000000', 'fixed': '\x00\x00\x00\x00\x00\x00\x00'::BLOB, 'bytes': NULL, 'dec_9_0': -1, 'dec_11_2': -0.01, 'dec_20_5': -0.00001, 'dec_38_10': -0.0000000001, 'unk': NULL});
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.nested_struct;
+
+statement ok
+CREATE TABLE my_datalake.default.nested_struct (id BIGINT NOT NULL, "struct" STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.nested_struct SELECT * FROM ref_nested_struct;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.nested_struct x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_nested_struct x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.nested_struct;
+----
+2
+
+# AvroDataTestBase.testArray: list of strings
+statement ok
+CREATE TABLE ref_array_t (id BIGINT NOT NULL, data VARCHAR[]);
+
+statement ok
+INSERT INTO ref_array_t VALUES (1, ['a', NULL, 'c']), (2, []), (3, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.array_t;
+
+statement ok
+CREATE TABLE my_datalake.default.array_t (id BIGINT NOT NULL, data VARCHAR[]) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.array_t SELECT * FROM ref_array_t;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.array_t x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_array_t x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.array_t;
+----
+3
+
+# AvroDataTestBase.testArrayOfStructs: list of structs
+statement ok
+CREATE TABLE ref_array_structs (id BIGINT NOT NULL, data STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[]);
+
+statement ok
+INSERT INTO ref_array_structs VALUES (1, [{'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}, NULL, {'id': 2, 'data': NULL, 'b': false, 'i': NULL, 'l': -3, 'f': NULL, 'd': '-0.0'::DOUBLE, 'date': NULL, 'ts': TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', 'ts_without_zone': TIMESTAMP '1969-12-31 23:59:59.999999', 's': '', 'uuid': '00000000-0000-0000-0000-000000000000', 'fixed': '\x00\x00\x00\x00\x00\x00\x00'::BLOB, 'bytes': NULL, 'dec_9_0': -1, 'dec_11_2': -0.01, 'dec_20_5': -0.00001, 'dec_38_10': -0.0000000001, 'unk': NULL}]), (2, []), (3, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.array_structs;
+
+statement ok
+CREATE TABLE my_datalake.default.array_structs (id BIGINT NOT NULL, data STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[]) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.array_structs SELECT * FROM ref_array_structs;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.array_structs x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_array_structs x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.array_structs;
+----
+3
+
+# AvroDataTestBase.testMap: map of strings
+statement ok
+CREATE TABLE ref_map_t (id BIGINT NOT NULL, data MAP(VARCHAR, VARCHAR));
+
+statement ok
+INSERT INTO ref_map_t VALUES (1, MAP {'a': 'x', 'b': NULL}), (2, MAP {}), (3, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_t;
+
+statement ok
+CREATE TABLE my_datalake.default.map_t (id BIGINT NOT NULL, data MAP(VARCHAR, VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_t SELECT * FROM ref_map_t;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_t x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_t x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_t;
+----
+3
+
+# AvroDataTestBase.testNumericMapKey: map with BIGINT keys
+statement ok
+CREATE TABLE ref_map_num_key (id BIGINT NOT NULL, data MAP(BIGINT, VARCHAR));
+
+statement ok
+INSERT INTO ref_map_num_key VALUES (1, MAP {1: 'x', -2: NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_num_key;
+
+statement ok
+CREATE TABLE my_datalake.default.map_num_key (id BIGINT NOT NULL, data MAP(BIGINT, VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_num_key SELECT * FROM ref_map_num_key;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_num_key x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_num_key x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_num_key;
+----
+2
+
+# AvroDataTestBase.testComplexMapKey: map with struct keys
+statement ok
+CREATE TABLE ref_map_struct_key (id BIGINT NOT NULL, data MAP(STRUCT(i INTEGER, s VARCHAR), VARCHAR));
+
+statement ok
+INSERT INTO ref_map_struct_key VALUES (1, MAP {{'i': 1, 's': 'a'}: 'x', {'i': 2, 's': NULL}: NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_struct_key;
+
+statement ok
+CREATE TABLE my_datalake.default.map_struct_key (id BIGINT NOT NULL, data MAP(STRUCT(i INTEGER, s VARCHAR), VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_struct_key SELECT * FROM ref_map_struct_key;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_struct_key x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_struct_key x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_struct_key;
+----
+2
+
+# AvroDataTestBase.testMapOfStructs: map with struct values
+statement ok
+CREATE TABLE ref_map_structs (id BIGINT NOT NULL, data MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")));
+
+statement ok
+INSERT INTO ref_map_structs VALUES (1, MAP {'a': {'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}, 'b': NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_structs;
+
+statement ok
+CREATE TABLE my_datalake.default.map_structs (id BIGINT NOT NULL, data MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"))) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_structs SELECT * FROM ref_map_structs;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_structs x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_structs x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_structs;
+----
+2
+
+# AvroDataTestBase.testMixedTypes: lists and maps of lists, maps and structs
+statement ok
+CREATE TABLE ref_mixed_types (id BIGINT NOT NULL, list_of_maps MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"))[], map_of_lists MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[]), list_of_lists STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[][] NOT NULL, map_of_maps MAP(VARCHAR, MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"))) NOT NULL, list_of_struct_of_nested_types STRUCT(m1 MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")), l1 STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[], l2 STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[], m2 MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" BLOB, "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")))[] NOT NULL);
+
+statement ok
+INSERT INTO ref_mixed_types VALUES (1, [MAP {'k': {'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}}], MAP {'k': [{'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}, {'id': 2, 'data': NULL, 'b': false, 'i': NULL, 'l': -3, 'f': NULL, 'd': '-0.0'::DOUBLE, 'date': NULL, 'ts': TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', 'ts_without_zone': TIMESTAMP '1969-12-31 23:59:59.999999', 's': '', 'uuid': '00000000-0000-0000-0000-000000000000', 'fixed': '\x00\x00\x00\x00\x00\x00\x00'::BLOB, 'bytes': NULL, 'dec_9_0': -1, 'dec_11_2': -0.01, 'dec_20_5': -0.00001, 'dec_38_10': -0.0000000001, 'unk': NULL}]}, [[{'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}], [], NULL], MAP {'o': MAP {'i': {'id': 2, 'data': NULL, 'b': false, 'i': NULL, 'l': -3, 'f': NULL, 'd': '-0.0'::DOUBLE, 'date': NULL, 'ts': TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', 'ts_without_zone': TIMESTAMP '1969-12-31 23:59:59.999999', 's': '', 'uuid': '00000000-0000-0000-0000-000000000000', 'fixed': '\x00\x00\x00\x00\x00\x00\x00'::BLOB, 'bytes': NULL, 'dec_9_0': -1, 'dec_11_2': -0.01, 'dec_20_5': -0.00001, 'dec_38_10': -0.0000000001, 'unk': NULL}}}, [{'m1': MAP {'k': {'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}}, 'l1': [{'id': 2, 'data': NULL, 'b': false, 'i': NULL, 'l': -3, 'f': NULL, 'd': '-0.0'::DOUBLE, 'date': NULL, 'ts': TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', 'ts_without_zone': TIMESTAMP '1969-12-31 23:59:59.999999', 's': '', 'uuid': '00000000-0000-0000-0000-000000000000', 'fixed': '\x00\x00\x00\x00\x00\x00\x00'::BLOB, 'bytes': NULL, 'dec_9_0': -1, 'dec_11_2': -0.01, 'dec_20_5': -0.00001, 'dec_38_10': -0.0000000001, 'unk': NULL}], 'l2': [{'id': 1, 'data': 'a', 'b': true, 'i': 2, 'l': 3, 'f': 1.5, 'd': 2.25, 'date': DATE '2020-01-02', 'ts': TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', 'ts_without_zone': TIMESTAMP '2020-01-02 03:04:05.123456', 's': 's', 'uuid': 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'fixed': '\x01\x02\x03\x04\x05\x06\x07'::BLOB, 'bytes': '\xAB'::BLOB, 'dec_9_0': 123456789, 'dec_11_2': 123456789.12, 'dec_20_5': 123456789012345.12345, 'dec_38_10': 1234567890123456789012345678.0123456789, 'unk': NULL}], 'm2': NULL}]), (2, NULL, NULL, [], MAP {}, []);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mixed_types;
+
+statement ok
+CREATE TABLE my_datalake.default.mixed_types (id BIGINT NOT NULL, list_of_maps MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"))[], map_of_lists MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[]), list_of_lists STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[][] NOT NULL, map_of_maps MAP(VARCHAR, MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL"))) NOT NULL, list_of_struct_of_nested_types STRUCT(m1 MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")), l1 STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[], l2 STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")[], m2 MAP(VARCHAR, STRUCT("id" BIGINT, "data" VARCHAR, "b" BOOLEAN, "i" INTEGER, "l" BIGINT, "f" FLOAT, "d" DOUBLE, "date" DATE, "ts" TIMESTAMPTZ, "ts_without_zone" TIMESTAMP, "s" VARCHAR, "uuid" UUID, "fixed" ICEBERG_FIXED(7), "bytes" BLOB, "dec_9_0" DECIMAL(9,0), "dec_11_2" DECIMAL(11,2), "dec_20_5" DECIMAL(20,5), "dec_38_10" DECIMAL(38,10), "unk" "NULL")))[] NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.mixed_types SELECT * FROM ref_mixed_types;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.mixed_types x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_mixed_types x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.mixed_types;
+----
+2
+
+# AvroDataTestBase.testMissingRequiredWithoutDefault: a required column without a default can't be added
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.missing_required;
+
+statement ok
+CREATE TABLE my_datalake.default.missing_required (id BIGINT NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.missing_required VALUES (1), (2);
+
+statement error
+ALTER TABLE my_datalake.default.missing_required ADD COLUMN missing_str VARCHAR NOT NULL;
+----
+
+# AvroDataTestBase.testUnknownNestedLevel: struct with an unknown field
+statement ok
+CREATE TABLE ref_unknown_nested (id BIGINT NOT NULL, nested STRUCT("int" INTEGER, unk "NULL"));
+
+statement ok
+INSERT INTO ref_unknown_nested VALUES (1, {'int': 1, 'unk': NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.unknown_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.unknown_nested (id BIGINT NOT NULL, nested STRUCT("int" INTEGER, unk "NULL")) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.unknown_nested SELECT * FROM ref_unknown_nested;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.unknown_nested x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_unknown_nested x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.unknown_nested;
+----
+2

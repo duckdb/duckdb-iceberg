@@ -1,0 +1,127 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/partitions/spark/test_partitioned_writes_as_select.test
+# description: Spark TestPartitionedWritesAsSelect cases: INSERT ... SELECT into partitioned tables
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pwas_source;
+
+statement ok
+CREATE TABLE my_datalake.default.pwas_source (id BIGINT, data VARCHAR, category VARCHAR, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.pwas_source VALUES (13, '1', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10'), (21, '2', 'bgd13', TIMESTAMPTZ '2021-11-10 11:20:10'), (12, '3', 'bgd14', TIMESTAMPTZ '2021-11-10 11:20:10'), (222, '3', 'bgd15', TIMESTAMPTZ '2021-11-10 11:20:10'), (45, '4', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10');
+
+statement ok
+INSERT INTO my_datalake.default.pwas_source VALUES (13, '1', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10'), (21, '2', 'bgd13', TIMESTAMPTZ '2021-11-10 11:20:10'), (12, '3', 'bgd14', TIMESTAMPTZ '2021-11-10 11:20:10'), (222, '3', 'bgd15', TIMESTAMPTZ '2021-11-10 11:20:10'), (45, '4', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10');
+
+statement ok
+INSERT INTO my_datalake.default.pwas_source VALUES (13, '1', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10'), (21, '2', 'bgd13', TIMESTAMPTZ '2021-11-10 11:20:10'), (12, '3', 'bgd14', TIMESTAMPTZ '2021-11-10 11:20:10'), (222, '3', 'bgd15', TIMESTAMPTZ '2021-11-10 11:20:10'), (45, '4', 'bgd16', TIMESTAMPTZ '2021-11-10 11:20:10');
+
+# TestPartitionedWritesAsSelect.testInsertAsSelectAppend: INSERT ... SELECT into a table partitioned by day and category
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pwas_append;
+
+statement ok
+CREATE TABLE my_datalake.default.pwas_append (id BIGINT, data VARCHAR, category VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (day(ts), category);
+
+statement ok
+INSERT INTO my_datalake.default.pwas_append SELECT id, data, category, ts FROM my_datalake.default.pwas_source ORDER BY ts, category;
+
+query I
+SELECT count(*) FROM my_datalake.default.pwas_append;
+----
+15
+
+query ITTT
+SELECT * FROM my_datalake.default.pwas_append ORDER BY id;
+----
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+
+# TestPartitionedWritesAsSelect.testInsertAsSelectWithBucket: INSERT ... SELECT into a bucket-partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pwas_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.pwas_bucket (id BIGINT, data VARCHAR, category VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (bucket(8, data));
+
+statement ok
+INSERT INTO my_datalake.default.pwas_bucket SELECT id, data, category, ts FROM my_datalake.default.pwas_source ORDER BY iceberg_bucket(8, data);
+
+query I
+SELECT count(*) FROM my_datalake.default.pwas_bucket;
+----
+15
+
+query ITTT
+SELECT * FROM my_datalake.default.pwas_bucket ORDER BY id;
+----
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+
+# TestPartitionedWritesAsSelect.testInsertAsSelectWithTruncate: INSERT ... SELECT into a truncate-partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pwas_truncate;
+
+statement ok
+CREATE TABLE my_datalake.default.pwas_truncate (id BIGINT, data VARCHAR, category VARCHAR, ts TIMESTAMPTZ) PARTITIONED BY (truncate(4, data), truncate(4, id));
+
+statement ok
+INSERT INTO my_datalake.default.pwas_truncate SELECT id, data, category, ts FROM my_datalake.default.pwas_source ORDER BY iceberg_truncate(4, data), iceberg_truncate(4, id);
+
+query I
+SELECT count(*) FROM my_datalake.default.pwas_truncate;
+----
+15
+
+query ITTT
+SELECT * FROM my_datalake.default.pwas_truncate ORDER BY id;
+----
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+12	3	bgd14	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+13	1	bgd16	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+21	2	bgd13	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+45	4	bgd16	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00
+222	3	bgd15	2021-11-10 11:20:10+00

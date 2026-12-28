@@ -1,0 +1,161 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/partitions/spark/test_partition_values.test
+# description: Spark TestPartitionValues cases: partition values of each type
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestPartitionValues.testReorderedColumns and testReorderedColumnsNoNullability: write columns in another order
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_reorder;
+
+statement ok
+CREATE TABLE my_datalake.default.pv_reorder (id INTEGER, data VARCHAR) PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.pv_reorder BY NAME SELECT * FROM (VALUES ('a', 1), ('b', 2), ('c', 3)) v(data, id);
+
+query IT
+SELECT * FROM my_datalake.default.pv_reorder ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_reorder_nonull;
+
+statement ok
+CREATE TABLE my_datalake.default.pv_reorder_nonull (id INTEGER, data VARCHAR) PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.pv_reorder_nonull (data, id) VALUES ('a', 1), ('b', 2), ('c', 3);
+
+query IT
+SELECT * FROM my_datalake.default.pv_reorder_nonull ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+# TestPartitionValues.testPartitionValueTypes: identity partition on each primitive type
+statement ok
+CREATE TABLE pv_source AS SELECT * FROM (VALUES
+	(1::BIGINT, 'd1', true, 1, 10::BIGINT, 1.5::FLOAT, 2.25::DOUBLE, DATE '2020-01-01', TIMESTAMPTZ '2020-01-01 10:00:00+00', 's1', '\x01\x02'::BLOB, 123456789::DECIMAL(9,0), 123456789.12::DECIMAL(11,2), 1234567890123456789012345678.0123456789::DECIMAL(38,10)),
+	(2::BIGINT, 'd2', false, -2, -20::BIGINT, -0.5::FLOAT, -1e10::DOUBLE, DATE '1969-12-31', TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', '', ''::BLOB, -1::DECIMAL(9,0), -0.01::DECIMAL(11,2), -0.0000000001::DECIMAL(38,10))
+) v(id, data, b, i, l, f, d, date, ts, s, bytes, dec_9_0, dec_11_2, dec_38_10);
+
+foreach col b i l f d date ts s bytes dec_9_0 dec_11_2 dec_38_10
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_types_{col};
+
+statement ok
+CREATE TABLE my_datalake.default.pv_types_{col} (
+	id BIGINT NOT NULL, data VARCHAR NOT NULL, b BOOLEAN NOT NULL, i INTEGER NOT NULL, l BIGINT NOT NULL,
+	f FLOAT NOT NULL, d DOUBLE NOT NULL, date DATE NOT NULL, ts TIMESTAMPTZ NOT NULL, s VARCHAR NOT NULL,
+	bytes BLOB NOT NULL, dec_9_0 DECIMAL(9,0) NOT NULL, dec_11_2 DECIMAL(11,2) NOT NULL, dec_38_10 DECIMAL(38,10) NOT NULL)
+PARTITIONED BY ("{col}");
+
+statement ok
+INSERT INTO my_datalake.default.pv_types_{col} SELECT * FROM pv_source;
+
+query I
+SELECT count(*) FROM (SELECT * FROM my_datalake.default.pv_types_{col} EXCEPT ALL SELECT * FROM pv_source);
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.pv_types_{col};
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.pv_types_{col};
+
+endloop
+
+# TestPartitionValues.testNestedPartitionValues: identity partition on a nested field
+foreach col b i l f d date ts s bytes dec_9_0 dec_11_2 dec_38_10
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_nested_{col};
+
+statement ok
+CREATE TABLE my_datalake.default.pv_nested_{col} (nested STRUCT(
+	id BIGINT, data VARCHAR, b BOOLEAN, i INTEGER, l BIGINT, f FLOAT, d DOUBLE, date DATE, ts TIMESTAMPTZ, s VARCHAR,
+	bytes BLOB, dec_9_0 DECIMAL(9,0), dec_11_2 DECIMAL(11,2), dec_38_10 DECIMAL(38,10)))
+PARTITIONED BY (nested."{col}");
+
+statement ok
+INSERT INTO my_datalake.default.pv_nested_{col} SELECT pv_source AS nested FROM pv_source;
+
+query I
+SELECT count(*) FROM (SELECT nested FROM my_datalake.default.pv_nested_{col} EXCEPT ALL SELECT pv_source FROM pv_source);
+----
+0
+
+query I
+SELECT count(*) FROM my_datalake.default.pv_nested_{col};
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.pv_nested_{col};
+
+endloop
+
+# TestPartitionValues.testPartitionedByNestedString: partition on a nested string field
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_nested_string;
+
+statement ok
+CREATE TABLE my_datalake.default.pv_nested_string ("struct" STRUCT("string" VARCHAR) NOT NULL) PARTITIONED BY ("struct"."string");
+
+statement ok
+INSERT INTO my_datalake.default.pv_nested_string VALUES ({'string': 'nested_string_value'});
+
+query I
+SELECT count(*) FROM my_datalake.default.pv_nested_string;
+----
+1
+
+# TestPartitionValues.testReadPartitionColumn: read the partition column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_read_part;
+
+statement ok
+CREATE TABLE my_datalake.default.pv_read_part (id BIGINT, "struct" STRUCT("innerId" BIGINT, "innerName" VARCHAR)) PARTITIONED BY ("struct"."innerName");
+
+statement ok
+INSERT INTO my_datalake.default.pv_read_part SELECT range, {'innerId': range, 'innerName': 'name_' || range} FROM range(10);
+
+query T
+SELECT "struct"."innerName" FROM my_datalake.default.pv_read_part ORDER BY 1;
+----
+name_0
+name_1
+name_2
+name_3
+name_4
+name_5
+name_6
+name_7
+name_8
+name_9
+
+statement ok
+DROP TABLE my_datalake.default.pv_reorder;
+
+statement ok
+DROP TABLE my_datalake.default.pv_reorder_nonull;
+
+statement ok
+DROP TABLE my_datalake.default.pv_nested_string;
+
+statement ok
+DROP TABLE my_datalake.default.pv_read_part;

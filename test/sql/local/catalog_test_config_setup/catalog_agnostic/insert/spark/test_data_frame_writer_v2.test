@@ -1,0 +1,33 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_data_frame_writer_v2.test
+# description: Spark TestDataFrameWriterV2 cases: a write with a column the table doesn't have is refused
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestDataFrameWriterV2.testMergeSchemaFailsWithoutWriterOption and testMergeSchemaWithoutAcceptAnySchema: INSERT BY NAME with an extra column fails
+foreach t merge_schema_without_option merge_schema_without_accept_any
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.{t};
+
+statement ok
+CREATE TABLE my_datalake.default.{t} (id BIGINT, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.{t} VALUES (1, 'a'), (2, 'b');
+
+statement error
+INSERT INTO my_datalake.default.{t} BY NAME
+SELECT * FROM (VALUES (3::BIGINT, 'c', 12.06::FLOAT), (4, 'd', 14.41)) v(id, data, new_col);
+----
+new_col
+
+query IT
+SELECT * FROM my_datalake.default.{t} ORDER BY id;
+----
+1	a
+2	b
+
+endloop

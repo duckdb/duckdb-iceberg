@@ -1,0 +1,35 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_unpartitioned_writes.test
+# description: Spark UnpartitionedWritesTestBase cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# UnpartitionedWritesTestBase.testInsertAppendAtSnapshot and testInsertOverwriteAtSnapshot: writes to a time-travel target are refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.c5_uw_snap;
+
+statement ok
+CREATE TABLE my_datalake.default.c5_uw_snap (id BIGINT, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.c5_uw_snap VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+SET VARIABLE c5_snap = (SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.c5_uw_snap'));
+
+statement error
+INSERT INTO my_datalake.default.c5_uw_snap AT (VERSION => getvariable('c5_snap')) VALUES (4, 'd'), (5, 'e');
+----
+Parser Error
+
+statement error
+INSERT OVERWRITE my_datalake.default.c5_uw_snap AT (VERSION => getvariable('c5_snap')) VALUES (4, 'd'), (5, 'e');
+----
+Parser Error
+
+query I
+SELECT count(*) FROM my_datalake.default.c5_uw_snap;
+----
+3

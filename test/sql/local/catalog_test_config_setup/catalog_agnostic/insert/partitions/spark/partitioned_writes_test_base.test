@@ -1,0 +1,34 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/partitions/spark/partitioned_writes_test_base.test
+# description: Spark PartitionedWritesTestBase cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# PartitionedWritesTestBase.testViewsReturnRecentResults: a view sees the next append
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pw_view;
+
+statement ok
+CREATE TABLE my_datalake.default.pw_view (id BIGINT, data VARCHAR) PARTITIONED BY (truncate(3, id));
+
+statement ok
+INSERT INTO my_datalake.default.pw_view VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+CREATE TEMP VIEW pw_tmp AS SELECT * FROM my_datalake.default.pw_view WHERE id = 1;
+
+query IT
+SELECT * FROM pw_tmp;
+----
+1	a
+
+statement ok
+INSERT INTO my_datalake.default.pw_view VALUES (1, 'a');
+
+query IT
+SELECT * FROM pw_tmp;
+----
+1	a
+1	a
