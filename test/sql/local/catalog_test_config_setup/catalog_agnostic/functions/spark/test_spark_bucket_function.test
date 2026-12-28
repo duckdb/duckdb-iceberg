@@ -218,39 +218,45 @@ SELECT iceberg_bucket(5::TINYINT, 1);
 statement error
 SELECT iceberg_bucket();
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_bucket()'
 
 statement error
 SELECT iceberg_bucket(1);
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL)'
 
 statement error
 SELECT iceberg_bucket(1, 1::BIGINT, 1);
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BIGINT, INTEGER_LITERAL)'
 
 # TestSparkBucketFunction.testInvalidTypesForBucketColumn: unsupported value types are refused
 statement error
 SELECT iceberg_bucket(10, cast(12.3456 as float));
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, FLOAT)'
 
 statement error
 SELECT iceberg_bucket(10, cast(12.3456 as double));
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, DOUBLE)'
 
 statement error
 SELECT iceberg_bucket(10, true);
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BOOLEAN)'
 
 statement error
 SELECT iceberg_bucket(10, MAP {1: 1});
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, MAP(INTEGER, INTEGER))'
 
 statement error
 SELECT iceberg_bucket(10, [1::BIGINT]);
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BIGINT[])'
 
 statement error
 SELECT iceberg_bucket(10, INTERVAL '100' YEAR);
 ----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, INTERVAL)'

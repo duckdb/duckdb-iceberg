@@ -7,6 +7,9 @@ require-env CATALOG_TEST_CONFIG_SETUP
 include test/sql/init_requires
 
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.rm_prim;
+
+statement ok
 CREATE TABLE my_datalake.default.rm_prim (
 	"booleanCol" BOOLEAN NOT NULL, "intCol" INTEGER NOT NULL, "longCol" BIGINT NOT NULL,
 	"floatCol" FLOAT NOT NULL, "doubleCol" DOUBLE NOT NULL, "decimalCol" DECIMAL(10,2),
@@ -20,6 +23,8 @@ INSERT INTO my_datalake.default.rm_prim VALUES
 	(false, 2, 2, 'NaN'::FLOAT, 2.0, 2.00, '2', NULL, NULL);
 
 # TestMetadataTableReadableMetrics.testPrimitiveColumns: column metrics of primitive columns
+# Spark also checks the exact column sizes and the entries table; the port checks that the sizes are
+# set, and iceberg_metadata has no readable_metrics.
 query IIIIII
 SELECT readable_metrics."binaryCol".column_size IS NOT NULL, readable_metrics."binaryCol".value_count, readable_metrics."binaryCol".null_value_count,
 	readable_metrics."binaryCol".nan_value_count, hex(readable_metrics."binaryCol".lower_bound), hex(readable_metrics."binaryCol".upper_bound)
@@ -90,6 +95,7 @@ SELECT struct_keys(readable_metrics) FROM iceberg_files(my_datalake.default.rm_p
 [binaryCol, booleanCol, decimalCol, doubleCol, fixedCol, floatCol, intCol, longCol, stringCol]
 
 # TestMetadataTableReadableMetrics.testSelectPrimitiveValues: selected metrics of primitive columns
+# Spark also selects from the entries table; iceberg_metadata has no readable_metrics.
 query II
 SELECT readable_metrics."intCol".lower_bound, readable_metrics."booleanCol".upper_bound FROM iceberg_files(my_datalake.default.rm_prim);
 ----
@@ -110,6 +116,9 @@ DROP TABLE my_datalake.default.rm_prim;
 
 # nested table for testSelectNestedValues and testNestedValues
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.rm_nested;
+
+statement ok
 CREATE TABLE my_datalake.default.rm_nested (
 	"nestedStructCol" STRUCT("leafStructCol" STRUCT("leafLongCol" BIGINT, "leafDoubleCol" DOUBLE)) NOT NULL);
 
@@ -120,6 +129,7 @@ INSERT INTO my_datalake.default.rm_nested VALUES
 	({'leafStructCol': {'leafLongCol': NULL, 'leafDoubleCol': NULL}});
 
 # TestMetadataTableReadableMetrics.testSelectNestedValues: selected metrics of nested columns
+# Spark also selects from the entries table and checks the exact column sizes; neither is ported.
 query II
 SELECT readable_metrics."nestedStructCol.leafStructCol.leafLongCol".lower_bound,
 	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".value_count
@@ -128,6 +138,7 @@ FROM iceberg_files(my_datalake.default.rm_nested);
 0	3
 
 # TestMetadataTableReadableMetrics.testNestedValues: metrics of nested columns
+# Spark also selects from the entries table and checks the exact column sizes; neither is ported.
 query IIIIII
 SELECT readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".column_size IS NOT NULL,
 	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".value_count,

@@ -57,6 +57,7 @@ endloop
 foreach fv 2 3
 
 # TestMetadataTables.testAllManifestsTableWithNegatedContentFilters: manifest content filters
+# Spark reads all_manifests; DuckDB's iceberg_manifests lists the manifests of the current snapshot.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.mt_negated;
 
@@ -84,6 +85,12 @@ SELECT count(*) FROM (
   UNION ALL
   (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE NOT (content = 0)
    EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1)
+  UNION ALL
+  (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1
+   EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content <> 0)
+  UNION ALL
+  (SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE content = 1
+   EXCEPT SELECT content, path, added_snapshot_id FROM iceberg_manifests(my_datalake.default.mt_negated) WHERE NOT (content = 0))
 );
 ----
 0
@@ -144,7 +151,7 @@ endloop
 
 foreach fv 2 3
 
-# TestMetadataTables.testFilesTableTimeTravelWithSchemaEvolution: iceberg_files at an older snapshot after a schema change
+# TestMetadataTables.testFilesTableTimeTravelWithSchemaEvolution: iceberg_files at the current snapshot id after a schema change
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.mt_tt;
 

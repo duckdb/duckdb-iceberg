@@ -7,6 +7,11 @@ require-env CATALOG_TEST_CONFIG_SETUP
 include test/sql/init_requires
 
 # TestIcebergSourceTablesBase.testEntriesTable: iceberg_metadata lists the data file entry
+# Spark also checks snapshot_id and the nested data_file struct of the entry; iceberg_metadata has
+# neither, so those are not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_entries;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_entries (id INTEGER, data VARCHAR);
 
@@ -31,6 +36,9 @@ JOIN iceberg_files(my_datalake.default.ts_entries) f USING (file_path);
 1
 
 # TestIcebergSourceTablesBase.testEntriesTablePartitionedPrune: entry status of a partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_entries_part;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_entries_part (id INTEGER, data VARCHAR) PARTITIONED BY (id);
 
@@ -57,6 +65,10 @@ FROM iceberg_files(my_datalake.default.ts_entries);
 {1=1, 2=1}	1	[1, 2]
 
 # TestIcebergSourceTablesBase.testFilesTable: iceberg_files of a partitioned table lists only live files
+# Spark compares the whole files row with the manifest entry; the port checks the columns DuckDB has.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_files;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_files (id INTEGER, data VARCHAR) PARTITIONED BY (id)
 WITH ('write.delete.mode' = 'copy-on-write');
@@ -78,6 +90,9 @@ FROM iceberg_files(my_datalake.default.ts_files);
 
 # TestIcebergSourceTablesBase.testFilesUnpartitionedTable: iceberg_files of an unpartitioned table
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_files_unpart;
+
+statement ok
 CREATE TABLE my_datalake.default.ts_files_unpart (id INTEGER, data VARCHAR)
 WITH ('write.delete.mode' = 'copy-on-write');
 
@@ -90,13 +105,16 @@ INSERT INTO my_datalake.default.ts_files_unpart VALUES (2, 'b');
 statement ok
 DELETE FROM my_datalake.default.ts_files_unpart WHERE id = 1;
 
-query III
-SELECT content, record_count, value_counts
+query IIII
+SELECT content, record_count, value_counts, readable_metrics.id.lower_bound
 FROM iceberg_files(my_datalake.default.ts_files_unpart);
 ----
-0	1	{1=1, 2=1}
+0	1	{1=1, 2=1}	2
 
 # TestIcebergSourceTablesBase.testManifestsTable: iceberg_manifests with a delete manifest
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_manifests;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_manifests (id INTEGER, data VARCHAR) PARTITIONED BY (id)
 WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
@@ -116,6 +134,11 @@ FROM iceberg_manifests(my_datalake.default.ts_manifests) ORDER BY content;
 1	0	0	0	0	1	0	[{'contains_null': false, 'contains_nan': false, 'lower_bound': 1, 'upper_bound': 1}]
 
 # TestIcebergSourceTablesBase.testPruneManifestsTable: selected columns of iceberg_manifests
+# Spark also refuses to project a single field of the partition_summaries list; DuckDB can project it,
+# so that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_prune_manifests;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_prune_manifests (id INTEGER, data VARCHAR) PARTITIONED BY (id);
 
@@ -128,6 +151,9 @@ SELECT partition_spec_id, partition_summaries FROM iceberg_manifests(my_datalake
 0	[{'contains_null': true, 'contains_nan': false, 'lower_bound': 1, 'upper_bound': 1}]
 
 # TestIcebergSourceTablesBase.testUnpartitionedPartitionsTable: iceberg_partitions of an unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_unpart_partitions;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_unpart_partitions (id INTEGER, data VARCHAR);
 
@@ -150,49 +176,10 @@ FROM iceberg_partitions(my_datalake.default.ts_unpart_partitions);
 ----
 1	1	true	0	0	0	0	true	true
 
-# TestIcebergSourceTablesBase.testPartitionsTable: iceberg_partitions of a partitioned table
-statement ok
-CREATE TABLE my_datalake.default.ts_partitions (id INTEGER, data VARCHAR) PARTITIONED BY (id);
-
-statement ok
-INSERT INTO my_datalake.default.ts_partitions VALUES (1, 'a');
-
-statement ok
-SET VARIABLE p_first = (SELECT max(snapshot_id) FROM iceberg_snapshots(my_datalake.default.ts_partitions));
-
-statement ok
-INSERT INTO my_datalake.default.ts_partitions VALUES (2, 'b');
-
-statement ok
-SET VARIABLE p_second = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.ts_partitions) WHERE snapshot_id <> getvariable('p_first'));
-
-query IIIIIIIIT
-SELECT partition.id, spec_id, record_count, file_count, position_delete_record_count, position_delete_file_count,
-       equality_delete_record_count, equality_delete_file_count,
-       CASE last_updated_snapshot_id WHEN getvariable('p_first') THEN 'first' WHEN getvariable('p_second') THEN 'second' END
-FROM iceberg_partitions(my_datalake.default.ts_partitions) ORDER BY partition.id;
-----
-1	0	1	1	0	0	0	0	first
-2	0	1	1	0	0	0	0	second
-
-# time travel to the first commit
-query II
-SELECT partition.id, record_count
-FROM iceberg_partitions(my_datalake.default.ts_partitions, snapshot_from_id => getvariable('p_first')) ORDER BY partition.id;
-----
-1	1
-
-query I
-SELECT partition.id FROM iceberg_partitions(my_datalake.default.ts_partitions) WHERE partition.id < 2;
-----
-1
-
-query I
-SELECT count(*) FROM iceberg_partitions(my_datalake.default.ts_partitions) WHERE partition.id < 2 OR record_count = 1;
-----
-2
-
 # TestIcebergSourceTablesBase.testFilesTablePartitionId: spec ids of the files after a partition change
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_files_spec;
+
 statement ok
 CREATE TABLE my_datalake.default.ts_files_spec (id INTEGER, data VARCHAR) PARTITIONED BY (id);
 

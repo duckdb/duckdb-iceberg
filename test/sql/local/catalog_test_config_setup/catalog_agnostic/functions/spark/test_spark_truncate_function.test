@@ -302,39 +302,45 @@ SELECT iceberg_truncate(5::TINYINT, 1);
 statement error
 SELECT iceberg_truncate();
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_truncate()'
 
 statement error
 SELECT iceberg_truncate(1);
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL)'
 
 statement error
 SELECT iceberg_truncate(1, 1::BIGINT, 1);
 ----
-No function matches
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, BIGINT, INTEGER_LITERAL)'
 
 # TestSparkTruncateFunction.testInvalidTypesForTruncationColumn: unsupported value types are refused
 statement error
 SELECT iceberg_truncate(10, cast(12.3456 as float));
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, FLOAT)'
 
 statement error
 SELECT iceberg_truncate(10, cast(12.3456 as double));
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, DOUBLE)'
 
 statement error
 SELECT iceberg_truncate(10, true);
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, BOOLEAN)'
 
 statement error
 SELECT iceberg_truncate(10, MAP {1: 1});
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, MAP(INTEGER, INTEGER))'
 
 statement error
 SELECT iceberg_truncate(10, [1::BIGINT]);
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, BIGINT[])'
 
 statement error
 SELECT iceberg_truncate(10, INTERVAL '100' YEAR);
 ----
+No function matches the given name and argument types 'iceberg_truncate(INTEGER_LITERAL, INTERVAL)'

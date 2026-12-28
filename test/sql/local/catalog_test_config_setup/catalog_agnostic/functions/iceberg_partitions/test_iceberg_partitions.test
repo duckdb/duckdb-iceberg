@@ -82,6 +82,9 @@ drop table my_datalake.default.partitions_unpartitioned;
 
 # TestMetadataTablesWithPartitionEvolution.testPartitionsTableAddRemoveFields: iceberg_partitions after adding and removing partition fields
 statement ok
+DROP TABLE IF EXISTS my_datalake.default.pe_parts;
+
+statement ok
 CREATE TABLE my_datalake.default.pe_parts (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '2');
 
 statement ok
@@ -153,6 +156,10 @@ statement ok
 DROP TABLE my_datalake.default.pe_parts;
 
 # TestMetadataTablesWithPartitionEvolution.testPartitionsTableSwitchFields: iceberg_partitions after switching partition fields
+# Spark also runs a format v1 branch; DuckDB doesn't write v1 tables, so only the v2 branch is ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pe_switch;
+
 statement ok
 CREATE TABLE my_datalake.default.pe_switch (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) PARTITIONED BY (data, category) WITH ('format-version' = '2');
 
@@ -215,6 +222,9 @@ statement ok
 DROP TABLE my_datalake.default.pe_switch;
 
 # TestMetadataTablesWithPartitionEvolution.testPartitionTableFilterAddRemoveFields: filtered iceberg_partitions after partition changes
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pe_pfilter;
+
 statement ok
 CREATE TABLE my_datalake.default.pe_pfilter (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) WITH ('format-version' = '2');
 
