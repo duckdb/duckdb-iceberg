@@ -11,6 +11,7 @@ include test/sql/init_requires
 foreach fv 2 3
 
 # TestSparkMetadataColumns.testPositionMetadataColumnWithMultipleRowGroups: position metadata column with multiple row groups
+# Spark's vectorized batch size has no DuckDB equivalent and is left out.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.mc_rowgroups_v{fv};
 
@@ -20,6 +21,15 @@ WITH ('format-version' = '{fv}', 'write.parquet.row-group-size-bytes' = '100');
 
 statement ok
 INSERT INTO my_datalake.default.mc_rowgroups_v{fv} SELECT range, 'hr', 'ABCDEF' FROM range(200);
+
+statement ok
+SET VARIABLE mc_rowgroups_files = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.mc_rowgroups_v{fv}));
+
+# one data file with several row groups
+query II
+SELECT count(DISTINCT file_name), count(DISTINCT row_group_id) > 1 FROM parquet_metadata(getvariable('mc_rowgroups_files'));
+----
+1	true
 
 query I
 SELECT count(*) FROM my_datalake.default.mc_rowgroups_v{fv};
@@ -41,6 +51,7 @@ endloop
 foreach fv 2 3
 
 # TestSparkMetadataColumns.testPositionMetadataColumnWithMultipleBatches: position metadata column with multiple batches
+# Spark's vectorized batch size has no DuckDB equivalent and is left out.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.mc_batches_v{fv};
 

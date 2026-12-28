@@ -123,10 +123,11 @@ DROP TABLE my_datalake.default.nested_default_pushdown;
 statement ok
 RESET threads;
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestFilterPushDown.testFilterPushdownOnInitialDefaultColumnAbsentFromFile: filter pushdown on initial default column absent from file
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_default;
+
 statement ok
 CREATE TABLE my_datalake.default.fp_default (id BIGINT, name VARCHAR) WITH ('format-version' = '3');
 

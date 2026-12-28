@@ -7,6 +7,8 @@ require-env CATALOG_TEST_CONFIG_SETUP
 include test/sql/init_requires
 
 # TestReadProjection.testFullProjection: full projection
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_full;
 
@@ -22,12 +24,16 @@ SELECT id, data FROM my_datalake.default.rp_full;
 34	test
 
 # TestReadProjection.testReorderedFullProjection: reordered full projection
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 query TI
 SELECT data, id FROM my_datalake.default.rp_full;
 ----
 test	34
 
 # TestReadProjection.testReorderedProjection: reordered projection
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 ALTER TABLE my_datalake.default.rp_full ADD COLUMN missing_1 VARCHAR;
 
@@ -40,12 +46,17 @@ SELECT missing_1, data, missing_2 FROM my_datalake.default.rp_full;
 NULL	test	NULL
 
 # TestReadProjection.testEmptyProjection: empty projection
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
+# The query reads no column of the table, but returns its one row.
 query I
-SELECT count(*) FROM my_datalake.default.rp_full;
+SELECT 42 FROM my_datalake.default.rp_full;
 ----
-1
+42
 
 # TestReadProjection.testBasicProjection: basic projection
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 query I
 SELECT id FROM my_datalake.default.rp_full;
 ----
@@ -57,6 +68,8 @@ SELECT data FROM my_datalake.default.rp_full;
 test
 
 # TestReadProjection.testRename: rename a column
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_rename;
 
@@ -75,6 +88,9 @@ SELECT id, renamed FROM my_datalake.default.rp_rename;
 34	test
 
 # TestReadProjection.requiredInnerStructUnderPresentParentReadsPresent: inner struct reads as present after its only field is replaced
+# Spark's nested fields are required; DuckDB can't declare NOT NULL inside a STRUCT.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_inner;
 
@@ -96,6 +112,9 @@ SELECT "outer" IS NOT NULL, "outer"."real", "outer"."inner" IS NOT NULL, "outer"
 true	100	true	NULL
 
 # TestReadProjection.testNestedStructProjection: nested struct projection
+# Spark reads partial structs; here the fields are selected one by one.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_nested;
 
@@ -126,6 +145,9 @@ SELECT location.lat, location.long FROM my_datalake.default.rp_nested;
 52.995143	-1.539054
 
 # TestReadProjection.testMapProjection: map projection
+# Spark reads partial structs; here the fields are selected one by one.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_map;
 
@@ -151,6 +173,9 @@ SELECT map_keys(properties), map_values(properties) FROM my_datalake.default.rp_
 [a, b]	[A, B]
 
 # TestReadProjection.testMapOfStructsProjection: map of structs projection
+# Spark reads partial structs; here the fields are selected one by one.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_map_structs;
 
@@ -183,6 +208,9 @@ SELECT locations['L1'].latitude, locations['L2'].latitude, struct_keys(locations
 53.992811	52.995143	[latitude]
 
 # TestReadProjection.testListProjection: list projection
+# Spark reads partial structs; here the fields are selected one by one.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_list;
 
@@ -203,6 +231,9 @@ SELECT "values" FROM my_datalake.default.rp_list;
 [56, 57, 58]
 
 # TestReadProjection.testListOfStructsProjection: list of structs projection
+# Spark reads partial structs; here the fields are selected one by one.
+# Spark writes a file and reads it with another schema, for Avro and ORC files too; here the table
+# schema is changed with ALTER TABLE, and only Parquet files are written.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rp_list_structs;
 
@@ -239,7 +270,25 @@ SELECT points FROM my_datalake.default.rp_list_structs;
 ----
 [{'z': 2}, {'z': NULL}]
 
-foreach t rp_full rp_rename rp_inner rp_nested rp_map rp_map_structs rp_list rp_list_structs
+# read schema: z added
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rp_list_structs_z;
+
+statement ok
+CREATE TABLE my_datalake.default.rp_list_structs_z (id BIGINT NOT NULL, points STRUCT(x INTEGER, y INTEGER)[]);
+
+statement ok
+INSERT INTO my_datalake.default.rp_list_structs_z VALUES (34, [{'x': 1, 'y': 2}, {'x': 3, 'y': NULL}]);
+
+statement ok
+ALTER TABLE my_datalake.default.rp_list_structs_z ADD COLUMN points.element.z INTEGER;
+
+query T
+SELECT points FROM my_datalake.default.rp_list_structs_z;
+----
+[{'x': 1, 'y': 2, 'z': NULL}, {'x': 3, 'y': NULL, 'z': NULL}]
+
+foreach t rp_full rp_rename rp_inner rp_nested rp_map rp_map_structs rp_list rp_list_structs rp_list_structs_z
 
 statement ok
 DROP TABLE my_datalake.default.{t};

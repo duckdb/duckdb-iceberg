@@ -4,10 +4,9 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-include test/sql/init_requires
+require-env SCAN_PLANNING_MODE client
 
-statement ok
-SET TimeZone = 'UTC';
+include test/sql/init_requires
 
 statement ok
 CREATE TABLE rf_src AS SELECT id, CAST(DATE '1970-01-01' + CAST(id % 4 AS INT) AS VARCHAR) AS data,
@@ -21,6 +20,8 @@ statement ok
 CREATE TABLE dim1 AS SELECT 1::BIGINT AS id, DATE '1970-01-02' AS date, '1970-01-02' AS data;
 
 # TestRuntimeFiltering.testIdentityPartitionedTable: identity partitioned table
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_ident;
 
@@ -52,6 +53,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_ident f JOIN dim9 d ON f.
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testBucketedTable: bucketed table
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_bucket;
 
@@ -77,6 +80,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_bucket f JOIN dim1 d ON f
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testRenamedSourceColumnTable: renamed source column table
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_renamed;
 
@@ -100,6 +105,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_renamed f JOIN dim1 d ON 
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testMultipleRuntimeFilters: multiple runtime filters
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_multi;
 
@@ -125,6 +132,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_multi f JOIN dim1 d ON f.
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testCaseSensitivityOfRuntimeFilters: case sensitivity of runtime filters
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 query IT
 select f.Id, f.DaTa from my_datalake.default.rf_multi F join dim1 d ON f.Id = d.iD and f.DaTa = d.dAtA and d.dAtE = date '1970-01-02';
 ----
@@ -136,6 +145,8 @@ EXPLAIN ANALYZE select f.* from my_datalake.default.rf_multi F join dim1 d ON f.
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testBucketedTableWithMultipleSpecs: bucketed table with multiple specs
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_specs;
 
@@ -169,6 +180,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_specs f JOIN dim1 d ON f.
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
 
 # TestRuntimeFiltering.testSourceColumnWithDots: source column with dots
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_dots;
 
@@ -189,6 +202,8 @@ EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_dots f JOIN dim1 d ON f."
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestRuntimeFiltering.testSourceColumnWithBackticks: source column with backticks
+# Spark deletes the files that the runtime filter must skip and checks the filters in its plan; here
+# the files read are counted instead.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.rf_backticks;
 
@@ -207,24 +222,6 @@ query II
 EXPLAIN ANALYZE SELECT f.* FROM my_datalake.default.rf_backticks f JOIN dim1 d ON f."i`d" = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
-
-# TestRuntimeFiltering.testUnpartitionedTable: unpartitioned table
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.rf_unpart;
-
-statement ok
-CREATE TABLE my_datalake.default.rf_unpart (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ);
-
-statement ok
-INSERT INTO my_datalake.default.rf_unpart SELECT * FROM rf_src;
-
-query IT
-SELECT f.id, f.date FROM my_datalake.default.rf_unpart f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
-----
-1	1970-01-02
-
-statement ok
-CREATE MACRO my_upper_runtime(v) AS upper(v);
 
 # TestRuntimeFiltering.scalarSubqueryWithSupportedPartitionPredicate: scalar subquery with supported partition predicate
 statement ok

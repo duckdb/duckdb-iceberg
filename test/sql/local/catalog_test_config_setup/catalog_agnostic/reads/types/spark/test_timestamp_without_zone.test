@@ -26,6 +26,7 @@ INSERT INTO my_datalake.default.ts_ntz VALUES
  (9, '2017-12-21T15:02:15.230570', 'goldfish');
 
 # TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZone: unpartitioned timestamp without zone
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
 query ITT
 SELECT * FROM my_datalake.default.ts_ntz ORDER BY id;
 ----
@@ -46,6 +47,7 @@ SELECT typeof(ts) FROM my_datalake.default.ts_ntz LIMIT 1;
 TIMESTAMP
 
 # TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZoneProjection: unpartitioned timestamp without zone projection
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
 query IT
 SELECT id, ts FROM my_datalake.default.ts_ntz ORDER BY id;
 ----
@@ -61,6 +63,7 @@ SELECT id, ts FROM my_datalake.default.ts_ntz ORDER BY id;
 9	2017-12-21 15:02:15.23057
 
 # TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZoneAppend: unpartitioned timestamp without zone append
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
 statement ok
 INSERT INTO my_datalake.default.ts_ntz SELECT * FROM my_datalake.default.ts_ntz;
 

@@ -1,0 +1,70 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_select_types.test
+# description: Spark TestSelect case: filters on columns of each simple type
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require icu
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestSelect.simpleTypesInFilter: simple types in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_simple;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_simple (id BIGINT, boolean BOOLEAN, integer INTEGER, long BIGINT, float FLOAT, double DOUBLE, string VARCHAR, date DATE, timestamp TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.sel_simple VALUES (1, true, 1, 1, 1.1, 1.3, '1.5', DATE '2021-01-01', TIMESTAMPTZ '2021-01-01T00:00:00'), (2, false, 2, 2, 2.2, 2.4, '2.6', DATE '2022-02-02', TIMESTAMPTZ '2022-02-02T00:00:00'), (3, true, 3, 3, 3.3, 3.6, '3.9', DATE '2023-03-03', TIMESTAMPTZ '2023-03-03T00:00:00');
+
+query I rowsort
+SELECT id FROM my_datalake.default.sel_simple WHERE id > 1;
+----
+2
+3
+
+query IT rowsort
+SELECT id, boolean FROM my_datalake.default.sel_simple WHERE boolean = true;
+----
+1	true
+3	true
+
+query I rowsort
+SELECT long FROM my_datalake.default.sel_simple WHERE long > 1;
+----
+2
+3
+
+query R rowsort
+SELECT float FROM my_datalake.default.sel_simple WHERE float > 1.1::FLOAT;
+----
+2.2
+3.3
+
+query R rowsort
+SELECT double FROM my_datalake.default.sel_simple WHERE double > 1.3;
+----
+2.4
+3.6
+
+query T rowsort
+SELECT string FROM my_datalake.default.sel_simple WHERE string > '1.5';
+----
+2.6
+3.9
+
+query T rowsort
+SELECT date FROM my_datalake.default.sel_simple WHERE date > DATE '2021-01-01';
+----
+2022-02-02
+2023-03-03
+
+query T rowsort
+SELECT timestamp FROM my_datalake.default.sel_simple WHERE timestamp > TIMESTAMPTZ '2021-01-01';
+----
+2022-02-02 00:00:00+00
+2023-03-03 00:00:00+00

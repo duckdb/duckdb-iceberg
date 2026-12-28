@@ -4,9 +4,14 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
 include test/sql/init_requires
 
 # TestSnapshotSelection.testSnapshotSelectionById: snapshot selection by id
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.ss_by_id;
 
@@ -45,6 +50,7 @@ SELECT * FROM my_datalake.default.ss_by_id AT (VERSION => getvariable('ss_parent
 3	c
 
 # TestSnapshotSelection.testSnapshotSelectionByTimestamp: snapshot selection by timestamp
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.ss_by_ts;
 

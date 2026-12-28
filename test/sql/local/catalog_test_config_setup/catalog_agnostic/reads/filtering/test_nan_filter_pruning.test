@@ -76,10 +76,11 @@ DROP TABLE my_datalake.default.nan_filter_pruning;
 # nan
 endloop
 
-statement ok
-SET TimeZone = 'UTC';
-
 # TestFilterPushDown.testFilterPushdownWithSpecialFloatingPointPartitionValues: filter pushdown with special floating point partition values
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_float;
+
 statement ok
 CREATE TABLE my_datalake.default.fp_float (id INT, salary DOUBLE) PARTITIONED BY (salary);
 

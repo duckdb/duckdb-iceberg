@@ -1,0 +1,39 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_aggregate_push_down_time_travel.test
+# description: Spark TestAggregatePushDown case: aggregates on an older snapshot
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+# TestAggregatePushDown.testAggregatePushDownForTimeTravel: aggregate pushdown for time travel
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_tt;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_tt (id BIGINT, data INT);
+
+statement ok
+INSERT INTO my_datalake.default.agg_tt VALUES (1, 1111), (1, 2222), (2, 3333), (2, 4444), (3, 5555), (3, 6666);
+
+statement ok
+SET VARIABLE agg_tt_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.agg_tt) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.agg_tt VALUES (4, 7777), (5, 8888);
+
+query I
+SELECT count(id) FROM my_datalake.default.agg_tt AT (VERSION => getvariable('agg_tt_snap'));
+----
+6
+
+query I
+SELECT count(id) FROM my_datalake.default.agg_tt;
+----
+8

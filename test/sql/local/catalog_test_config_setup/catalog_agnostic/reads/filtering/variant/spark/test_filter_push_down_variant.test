@@ -1,0 +1,58 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/variant/spark/test_filter_push_down_variant.test
+# description: Spark TestFilterPushDown case: filters on fields extracted from a VARIANT column
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestFilterPushDown.testVariantExtractFiltering: variant extract filtering
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_variant;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_variant (id BIGINT, data VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.fp_variant VALUES (1, '{"field": "foo", "num": 25}'::JSON::VARIANT), (2, '{"field": "bar", "num": 30}'::JSON::VARIANT), (3, '{"field": "baz", "num": 35}'::JSON::VARIANT), (4, null);
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) IS NOT NULL ORDER BY id;
+----
+1	foo	25
+2	bar	30
+3	baz	35
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) IS NULL ORDER BY id;
+----
+4	NULL	NULL
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) > 30 ORDER BY id;
+----
+3	baz	35
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) = 30 ORDER BY id;
+----
+2	bar	30
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) IN (25, 35) ORDER BY id;
+----
+1	foo	25
+3	baz	35
+
+query ITI
+SELECT id, variant_extract(data, 'field')::VARCHAR, variant_extract(data, 'num')::INT FROM my_datalake.default.fp_variant WHERE TRY_CAST(variant_extract(data, 'num') AS INT) != 25 ORDER BY id;
+----
+2	bar	30
+3	baz	35

@@ -1,0 +1,41 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/spark/test_filter_push_down_files_read.test
+# description: Spark TestFilterPushDown case: a partition filter in a macro prunes files
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+# TestFilterPushDown.partitionPredicatePushdownWithUDF: partition predicate pushdown with UDF
+# Spark registers a Java UDF; here it is a macro. Spark's read.split.target-size is set, though DuckDB
+# doesn't split files.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_udf;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_udf (id INT, dep VARCHAR) PARTITIONED BY (dep) WITH ('read.split.target-size' = '2048');
+
+statement ok
+INSERT INTO my_datalake.default.fp_udf VALUES (1, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_udf VALUES (2, 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.fp_udf VALUES (3, 'd3');
+
+statement ok
+CREATE MACRO is_d2(v) AS v IS NOT NULL AND v = 'd2';
+
+query IT
+SELECT * FROM my_datalake.default.fp_udf WHERE is_d2(dep);
+----
+2	d2
+
+# Spark plans one input partition; one file is read
+query II
+EXPLAIN ANALYZE SELECT * FROM my_datalake.default.fp_udf WHERE is_d2(dep);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*

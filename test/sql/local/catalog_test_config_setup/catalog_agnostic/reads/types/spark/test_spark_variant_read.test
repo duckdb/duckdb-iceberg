@@ -6,11 +6,15 @@ require-env CATALOG_TEST_CONFIG_SETUP
 
 require-env FORMAT_V3_SUPPORT
 
+require-env VARIANT_SUPPORT
+
 include test/sql/init_requires
 
 require json
 
 # TestSparkVariantRead.testVariantColumnProjection_singleVariant: variant column projection single variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_proj;
 
@@ -36,6 +40,8 @@ SELECT id, variant_extract(v1, 'a')::BIGINT, variant_extract(v1, 'b')::BIGINT FR
 2	NULL	2
 
 # TestSparkVariantRead.testVariantColumnProjectionNoVariant: variant column projection no variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_proj_novar;
 
@@ -55,6 +61,8 @@ SELECT id FROM my_datalake.default.var_proj_novar ORDER BY id;
 2
 
 # TestSparkVariantRead.testFilterOnVariantColumnOnWholeValue: filter on variant column on whole value
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_filter;
 
@@ -88,6 +96,8 @@ SELECT id, v1::JSON FROM my_datalake.default.var_filter WHERE v1 IS NOT NULL ORD
 2	{"b":2}
 
 # TestSparkVariantRead.testVariantNullValueProjection: variant null value projection
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_nullproj;
 
@@ -109,6 +119,8 @@ SELECT id, v1 FROM my_datalake.default.var_nullproj WHERE id = 10;
 10	NULL
 
 # TestSparkVariantRead.testVariantReadAfterDelete: variant read after delete
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_delete;
 
@@ -127,6 +139,8 @@ SELECT id, variant_extract(v1, 'b')::BIGINT FROM my_datalake.default.var_delete 
 2	2
 
 # TestSparkVariantRead.testMergeIntoWithVariant: merge into with variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_merge;
 
@@ -146,6 +160,8 @@ SELECT id, variant_extract(data, 'name')::VARCHAR, variant_extract(data, 'age'):
 2	bob	25
 
 # TestSparkVariantRead.testReadShreddedAfterPropertyToggled: read shredded after property toggled
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_toggle;
 
@@ -173,6 +189,8 @@ SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'age')::BIGIN
 2	bob	25
 
 # TestSparkVariantRead.readShreddedWithoutProjectingVariant: read shredded without projecting variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_shred_noproj;
 
@@ -199,6 +217,8 @@ SELECT id FROM my_datalake.default.var_shred_noproj ORDER BY id;
 foreach mm none counts
 
 # TestSparkVariantRead.testReadShreddedWithMetricsDisabled: read shredded with metrics disabled
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_nostats_{mm};
 
@@ -225,6 +245,8 @@ SELECT id, variant_extract(v, 'name')::VARCHAR FROM my_datalake.default.var_nost
 endloop
 
 # TestSparkVariantRead.readShreddedArrayEnabledBySessionConf: read a shredded array column
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_shred_arr_opt;
 
@@ -282,6 +304,8 @@ SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_
 2	[3]
 
 # TestSparkVariantRead.readShreddedEnabledByTableProperty: read shredded enabled by table property
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_shred_prop;
 
@@ -306,6 +330,8 @@ SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_
 2	[3]
 
 # TestSparkVariantRead.readMixedObjectShreddedAndUnshreddedFiles: read mixed object shredded and unshredded files
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_mixed_obj;
 
@@ -348,6 +374,8 @@ SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'age')::BIGIN
 4	carol	41
 
 # TestSparkVariantRead.readMixedShreddedAndUnshreddedFiles: read mixed shredded and unshredded files
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_mixed;
 
@@ -385,6 +413,8 @@ SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'a')::BIGINT[
 4	NULL	[3]
 
 # TestSparkVariantRead.readShreddedVariantAcrossRowGroups: read shredded variant across row groups
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_row_groups;
 
@@ -423,6 +453,8 @@ SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_row_gr
 3	[3]
 
 # TestSparkVariantRead.readShreddedVariantAfterDelete: read shredded variant after delete
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.var_shred_delete;
 
@@ -453,3 +485,10 @@ SELECT id FROM my_datalake.default.var_shred_delete ORDER BY id;
 ----
 1
 3
+
+# Spark compares the variant values of its two readers; here they are compared with the inserted values
+query ITI
+SELECT id, v.name::VARCHAR, v.age::INT FROM my_datalake.default.var_shred_delete ORDER BY id;
+----
+1	alice	30
+3	carol	41

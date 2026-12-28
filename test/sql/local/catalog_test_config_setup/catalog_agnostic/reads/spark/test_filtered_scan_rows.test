@@ -1,0 +1,67 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_filtered_scan_rows.test
+# description: Spark TestFilteredScan cases: rows of filters on an unpartitioned table
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE ref AS SELECT * FROM (VALUES
+ (0::BIGINT, TIMESTAMPTZ '2017-12-22 09:20:44.294658+00', 'junction'),
+ (1, TIMESTAMPTZ '2017-12-22 07:15:34.582910+00', 'alligator'),
+ (2, TIMESTAMPTZ '2017-12-22 06:02:09.243857+00', ''),
+ (3, TIMESTAMPTZ '2017-12-22 03:10:11.134509+00', 'clapping'),
+ (4, TIMESTAMPTZ '2017-12-22 00:34:00.184671+00', 'brush'),
+ (5, TIMESTAMPTZ '2017-12-21 22:20:08.935889+00', 'trap'),
+ (6, TIMESTAMPTZ '2017-12-21 21:55:30.589712+00', 'element'),
+ (7, TIMESTAMPTZ '2017-12-21 17:31:14.532797+00', 'limited'),
+ (8, TIMESTAMPTZ '2017-12-21 15:21:51.237521+00', 'global'),
+ (9, TIMESTAMPTZ '2017-12-21 15:02:15.230570+00', 'goldfish')) v(id, ts, data);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fs_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.fs_unpart (id BIGINT NOT NULL, ts TIMESTAMPTZ, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.fs_unpart SELECT * FROM ref;
+
+# TestFilteredScan.testFilterByNonProjectedColumn: filter by non projected column
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+query IT
+SELECT id, data FROM my_datalake.default.fs_unpart WHERE ts < TIMESTAMPTZ '2017-12-22 00:00:00+00:00' ORDER BY id;
+----
+5	trap
+6	element
+7	limited
+8	global
+9	goldfish
+
+query I
+SELECT id FROM my_datalake.default.fs_unpart
+WHERE ts > TIMESTAMPTZ '2017-12-22 06:00:00+00:00' AND ts < TIMESTAMPTZ '2017-12-22 08:00:00+00:00' ORDER BY id;
+----
+1
+2
+
+# TestFilteredScan.testUnpartitionedStartsWith and testUnpartitionedNotStartsWith: unpartitioned starts with
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+query T
+SELECT data FROM my_datalake.default.fs_unpart WHERE data LIKE 'jun%';
+----
+junction
+
+query T
+SELECT data FROM my_datalake.default.fs_unpart WHERE data NOT LIKE 'jun%' ORDER BY data;
+----
+(empty)
+alligator
+brush
+clapping
+element
+global
+goldfish
+limited
+trap

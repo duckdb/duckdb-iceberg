@@ -1,0 +1,26 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_aggregate_push_down_row_lineage.test
+# description: Spark TestAggregatePushDown case: aggregates on the row lineage columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestAggregatePushDown.testAggregatePushDownWithRowLineageMetadataColumn: aggregate pushdown with row lineage metadata column
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_lineage;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_lineage (id INT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.agg_lineage VALUES (1), (2), (3);
+
+query I
+SELECT max(_row_id) FROM my_datalake.default.agg_lineage;
+----
+2

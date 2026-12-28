@@ -4,10 +4,9 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-include test/sql/init_requires
+require-env SCAN_PLANNING_MODE client
 
-statement ok
-SET TimeZone = 'UTC';
+include test/sql/init_requires
 
 statement ok
 CREATE TABLE ref AS SELECT * FROM (VALUES
@@ -32,6 +31,8 @@ statement ok
 INSERT INTO my_datalake.default.fs_unpart SELECT * FROM ref;
 
 # TestFilteredScan.testUnpartitionedIDFilters and testUnpartitionedCaseInsensitiveIDFilters: unpartitioned id filters
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 loop i 0 10
 
 query I
@@ -52,6 +53,8 @@ analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 endloop
 
 # TestFilteredScan.testUnpartitionedTimestampFilter: unpartitioned timestamp filter
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 query I
 SELECT id FROM my_datalake.default.fs_unpart WHERE ts < TIMESTAMPTZ '2017-12-22 00:00:00+00:00' ORDER BY id;
 ----
@@ -61,7 +64,14 @@ SELECT id FROM my_datalake.default.fs_unpart WHERE ts < TIMESTAMPTZ '2017-12-22 
 8
 9
 
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.fs_unpart WHERE ts < TIMESTAMPTZ '2017-12-22 00:00:00+00:00';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
 # TestFilteredScan.testBucketPartitionedIDFilters: bucket partitioned id filters
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.fs_bucket;
 
@@ -91,6 +101,8 @@ analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 endloop
 
 # TestFilteredScan.testDayPartitionedTimestampFilters: day partitioned timestamp filters
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.fs_day;
 
@@ -133,6 +145,8 @@ WHERE ts > TIMESTAMPTZ '2017-12-22 06:00:00+00:00' AND ts < TIMESTAMPTZ '2017-12
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestFilteredScan.testHourPartitionedTimestampFilters: hour partitioned timestamp filters
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.fs_hour;
 
@@ -174,24 +188,9 @@ WHERE ts > TIMESTAMPTZ '2017-12-22 06:00:00+00:00' AND ts < TIMESTAMPTZ '2017-12
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
 
-# TestFilteredScan.testFilterByNonProjectedColumn: filter by non projected column
-query IT
-SELECT id, data FROM my_datalake.default.fs_unpart WHERE ts < TIMESTAMPTZ '2017-12-22 00:00:00+00:00' ORDER BY id;
-----
-5	trap
-6	element
-7	limited
-8	global
-9	goldfish
-
-query I
-SELECT id FROM my_datalake.default.fs_unpart
-WHERE ts > TIMESTAMPTZ '2017-12-22 06:00:00+00:00' AND ts < TIMESTAMPTZ '2017-12-22 08:00:00+00:00' ORDER BY id;
-----
-1
-2
-
 # TestFilteredScan.testPartitionedByDataStartsWithFilter: partitioned by data starts with filter
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.fs_data;
 
@@ -207,6 +206,8 @@ EXPLAIN ANALYZE SELECT * FROM my_datalake.default.fs_data WHERE data LIKE 'junc%
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
 
 # TestFilteredScan.testPartitionedByIdStartsWith: partitioned by id starts with
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+# Spark counts its scan tasks; here the files read are counted.
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.fs_id;
 
@@ -220,22 +221,3 @@ query II
 EXPLAIN ANALYZE SELECT * FROM my_datalake.default.fs_id WHERE data LIKE 'junc%';
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
-
-# TestFilteredScan.testUnpartitionedStartsWith and testUnpartitionedNotStartsWith: unpartitioned starts with
-query T
-SELECT data FROM my_datalake.default.fs_unpart WHERE data LIKE 'jun%';
-----
-junction
-
-query T
-SELECT data FROM my_datalake.default.fs_unpart WHERE data NOT LIKE 'jun%' ORDER BY data;
-----
-(empty)
-alligator
-brush
-clapping
-element
-global
-goldfish
-limited
-trap

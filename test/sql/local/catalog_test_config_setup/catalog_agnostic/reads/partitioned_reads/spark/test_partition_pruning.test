@@ -4,10 +4,9 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-include test/sql/init_requires
+require-env SCAN_PLANNING_MODE client
 
-statement ok
-SET TimeZone = 'UTC';
+include test/sql/init_requires
 
 statement ok
 DROP TABLE IF EXISTS my_datalake.default.pp_logs;
@@ -30,6 +29,7 @@ INSERT INTO my_datalake.default.pp_logs VALUES
 	(9, '2020-02-04', 'DEBUG', 'debug event 5', '2020-02-04 03:00:00+00');
 
 # TestPartitionPruning.testPartitionPruningIdentityString: partition pruning identity string
+# Spark checks which data files are opened; here the number of files read is checked.
 query I
 SELECT id FROM my_datalake.default.pp_logs WHERE date >= '2020-02-03' AND level = 'DEBUG' ORDER BY id;
 ----
@@ -43,25 +43,28 @@ EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE date >= '2020-0
 analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
 
 # TestPartitionPruning.testPartitionPruningBucketingInteger: partition pruning bucketing integer
+# Spark checks which data files are opened; here the number of files read is checked.
 query I
 SELECT id FROM my_datalake.default.pp_logs WHERE id IN (3, 7) ORDER BY id;
 ----
 3
 7
 
-# only the files of the two buckets are read; the others are pruned
+# ids 3 and 7 are both in bucket 0, which has 5 of the 10 files. Spark checks that no file outside the
+# bucket is read; the id bounds also prune 3 files of the bucket, so 2 files are read.
 query I
-SELECT count(*) < 10 FROM iceberg_files(my_datalake.default.pp_logs)
+SELECT count(*) FROM iceberg_files(my_datalake.default.pp_logs)
 WHERE partition.id_bucket_3 IN (iceberg_bucket(3, 3), iceberg_bucket(3, 7));
 ----
-true
+5
 
 query II
 EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE id IN (3, 7);
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: [1-5]\s+.*
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
 
 # TestPartitionPruning.testPartitionPruningTruncatedString: partition pruning truncated string
+# Spark checks which data files are opened; here the number of files read is checked.
 query I
 SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'info event%' ORDER BY id;
 ----
@@ -75,6 +78,7 @@ EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'i
 analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
 
 # TestPartitionPruning.testPartitionPruningTruncatedStringComparingValueShorterThanPartitionValue: partition pruning truncated string comparing value shorter than partition value
+# Spark checks which data files are opened; here the number of files read is checked.
 query I
 SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'inf%' ORDER BY id;
 ----
@@ -88,6 +92,7 @@ EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'i
 analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
 
 # TestPartitionPruning.testPartitionPruningHourlyPartition: partition pruning hourly partition
+# Spark checks which data files are opened; here the number of files read is checked.
 query I
 SELECT id FROM my_datalake.default.pp_logs WHERE "timestamp" >= '2020-02-03 01:00:00+00' ORDER BY id;
 ----
