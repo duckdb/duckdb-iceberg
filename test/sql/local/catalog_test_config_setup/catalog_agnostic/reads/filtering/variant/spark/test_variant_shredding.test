@@ -26,10 +26,19 @@ INSERT INTO my_datalake.default.vs_off VALUES (1, '{"city": "NYC", "zip": 10001}
 statement ok
 SET VARIABLE vs_off_file = (SELECT file_path FROM iceberg_files('my_datalake.default.vs_off'));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.vs_off);
+
 query T
 SELECT list(name ORDER BY name) FROM parquet_schema(getvariable('vs_off_file')) WHERE name <> 'duckdb_schema';
 ----
 [address, id, metadata, value]
+
+statement ok
+COMMIT;
 
 # TestVariantShredding.testDecimalFallbackAfterBuffer: decimal fallback after buffer
 # Spark sets an inference buffer of 3 rows, which DuckDB doesn't have; Spark checks only the rows.

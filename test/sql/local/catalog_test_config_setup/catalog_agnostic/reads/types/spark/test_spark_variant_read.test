@@ -174,10 +174,19 @@ INSERT INTO my_datalake.default.var_toggle VALUES (1, '{"name":"alice","age":30}
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_toggle));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_toggle);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 statement ok
 ALTER TABLE my_datalake.default.var_toggle SET ('write.parquet.shred-variants' = 'false');
@@ -203,10 +212,19 @@ INSERT INTO my_datalake.default.var_shred_noproj VALUES (1, '{"name":"alice","ag
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_noproj));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_noproj);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query I
 SELECT id FROM my_datalake.default.var_shred_noproj ORDER BY id;
@@ -231,10 +249,19 @@ INSERT INTO my_datalake.default.var_nostats_{mm} VALUES (1, '{"name":"alice","ag
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_nostats_{mm}));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_nostats_{mm});
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query IT
 SELECT id, variant_extract(v, 'name')::VARCHAR FROM my_datalake.default.var_nostats_{mm} ORDER BY id;
@@ -264,10 +291,19 @@ false
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_arr_opt));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_arr_opt);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query IT
 SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_arr_opt ORDER BY id;
@@ -292,10 +328,19 @@ true
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_arr_req));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_arr_req);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query IT
 SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_arr_req ORDER BY id;
@@ -318,10 +363,19 @@ INSERT INTO my_datalake.default.var_shred_prop VALUES (1, '{"a": [1, 2]}'::JSON:
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_prop));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_prop);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query IT
 SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_prop ORDER BY id;
@@ -355,10 +409,19 @@ SELECT count(*) FROM iceberg_files(my_datalake.default.var_mixed_obj);
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_mixed_obj));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_mixed_obj);
+
 query I
 SELECT count(DISTINCT file_name) FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 1
+
+statement ok
+COMMIT;
 
 query T
 SELECT count(*) > 0 FROM iceberg_files(my_datalake.default.var_mixed_obj) WHERE list_contains(map_keys(lower_bounds), 2);
@@ -399,10 +462,19 @@ SELECT count(*) FROM iceberg_files(my_datalake.default.var_mixed);
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_mixed));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_mixed);
+
 query I
 SELECT count(DISTINCT file_name) FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 1
+
+statement ok
+COMMIT;
 
 query ITT
 SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_mixed ORDER BY id;
@@ -427,10 +499,19 @@ INSERT INTO my_datalake.default.var_row_groups SELECT 1, NULL::VARIANT UNION ALL
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_row_groups));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_row_groups);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM iceberg_files(my_datalake.default.var_row_groups);
@@ -440,10 +521,19 @@ SELECT count(*) FROM iceberg_files(my_datalake.default.var_row_groups);
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_row_groups));
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_row_groups);
+
 query T
 SELECT count(DISTINCT row_group_id) > 1 FROM parquet_metadata(getvariable('vf'));
 ----
 true
+
+statement ok
+COMMIT;
 
 query IT
 SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_row_groups ORDER BY id;
@@ -470,10 +560,19 @@ DELETE FROM my_datalake.default.var_shred_delete WHERE id = 2;
 statement ok
 SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_delete) WHERE content = 0);
 
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_delete);
+
 query T
 SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
 ----
 true
+
+statement ok
+COMMIT;
 
 query T
 SELECT summary['added-dvs'] FROM iceberg_snapshots(my_datalake.default.var_shred_delete) ORDER BY sequence_number DESC LIMIT 1;

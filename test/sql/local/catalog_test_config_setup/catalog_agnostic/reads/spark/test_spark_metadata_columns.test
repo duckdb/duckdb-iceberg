@@ -26,10 +26,19 @@ statement ok
 SET VARIABLE mc_rowgroups_files = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.mc_rowgroups_v{fv}));
 
 # one data file with several row groups
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.mc_rowgroups_v{fv});
+
 query II
 SELECT count(DISTINCT file_name), count(DISTINCT row_group_id) > 1 FROM parquet_metadata(getvariable('mc_rowgroups_files'));
 ----
 1	true
+
+statement ok
+COMMIT;
 
 query I
 SELECT count(*) FROM my_datalake.default.mc_rowgroups_v{fv};
