@@ -1,0 +1,117 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/spark/test_spark_reader_deletes.test
+# description: Spark TestSparkReaderDeletes cases: reads of tables with position and equality deletes, format v2 and v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach fv 2 3
+
+# TestSparkReaderDeletes.testEqualityDeleteWithFilter: equality deletes with a filter on a deleted value
+# Unpartitioned, because DuckDB writes equality deletes only for unpartitioned tables.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rd_eq_filter_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.rd_eq_filter_v{fv} (id INTEGER NOT NULL, data VARCHAR)
+WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rd_eq_filter_v{fv} VALUES (29, 'a'), (43, 'b'), (61, 'c'), (89, 'd'), (100, 'e'), (121, 'f'), (122, 'g');
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.rd_eq_filter_v{fv} WHERE data IN ('a', 'd', 'g');
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rd_eq_filter_v{fv}) WHERE content = 2;
+----
+1
+
+query IT
+SELECT * FROM my_datalake.default.rd_eq_filter_v{fv} WHERE data = 'a';
+----
+
+# TestSparkReaderDeletes.testPosDeletesAllRowsInBatch: position deletes on the first rows
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rd_pos_batch_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.rd_pos_batch_v{fv} (id INTEGER NOT NULL, data VARCHAR) PARTITIONED BY (bucket(16, data))
+WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rd_pos_batch_v{fv} VALUES (29, 'a'), (43, 'b'), (61, 'c'), (89, 'd'), (100, 'e'), (121, 'f'), (122, 'g');
+
+statement ok
+DELETE FROM my_datalake.default.rd_pos_batch_v{fv} WHERE id IN (29, 43, 61, 89);
+
+query I
+SELECT count(*) > 0 FROM iceberg_files(my_datalake.default.rd_pos_batch_v{fv}) WHERE content = 1;
+----
+true
+
+query IT
+SELECT * FROM my_datalake.default.rd_pos_batch_v{fv} ORDER BY id;
+----
+100	e
+121	f
+122	g
+
+# TestSparkReaderDeletes.posDeletesOnStructColumn: position deletes on a table with NULL structs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rd_struct_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.rd_struct_v{fv} (id INTEGER NOT NULL, struct_col STRUCT(nested_id BIGINT, nested_data VARCHAR))
+WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rd_struct_v{fv}
+SELECT i, CASE WHEN i IN (2, 6) THEN NULL ELSE {'nested_id': i * 10, 'nested_data': 'v' || i} END FROM range(7) t(i);
+
+statement ok
+DELETE FROM my_datalake.default.rd_struct_v{fv} WHERE id IN (0, 5);
+
+query IT
+SELECT * FROM my_datalake.default.rd_struct_v{fv} ORDER BY id;
+----
+1	{'nested_id': 10, 'nested_data': v1}
+2	NULL
+3	{'nested_id': 30, 'nested_data': v3}
+4	{'nested_id': 40, 'nested_data': v4}
+6	NULL
+
+# TestSparkReaderDeletes.testPosDeletesOnParquetFileWithMultipleRowGroups: position deletes in a file with many row groups
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rd_rowgroups_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.rd_rowgroups_v{fv} (id INTEGER NOT NULL, data VARCHAR)
+WITH ('format-version' = '{fv}', 'write.delete.mode' = 'merge-on-read', 'write.parquet.row-group-size-bytes' = '100');
+
+statement ok
+INSERT INTO my_datalake.default.rd_rowgroups_v{fv} SELECT range, 'x' || range FROM range(200);
+
+statement ok
+DELETE FROM my_datalake.default.rd_rowgroups_v{fv} WHERE file_row_number IN (97, 98, 99, 101, 103, 107, 109);
+
+query I
+SELECT count(*) FROM my_datalake.default.rd_rowgroups_v{fv};
+----
+193
+
+query I
+SELECT count(*) FROM my_datalake.default.rd_rowgroups_v{fv} WHERE id IN (97, 98, 99, 101, 103, 107, 109);
+----
+0
+
+endloop

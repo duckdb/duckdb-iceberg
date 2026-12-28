@@ -1,0 +1,58 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_merge_schema_evolution.test
+# description: Spark TestMergeSchemaEvolution cases that need no schema change: MERGE by name
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestMergeSchemaEvolution.testMergeWithSchemaEvolutionSourceHasFewerColumns: source with fewer columns than the target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mse_fewer;
+
+statement ok
+CREATE TABLE my_datalake.default.mse_fewer (id INTEGER, dep VARCHAR, salary INTEGER) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.mse_fewer VALUES (1, 'hr', 100), (2, 'software', 200);
+
+statement ok
+MERGE INTO my_datalake.default.mse_fewer AS t USING (VALUES (1, 'hr-updated'), (3, 'finance')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query ITI
+SELECT id, dep, salary FROM my_datalake.default.mse_fewer ORDER BY id;
+----
+1	hr-updated	100
+2	software	200
+3	finance	NULL
+
+# TestMergeSchemaEvolution.mergeWithSchemaEvolutionCastsSmallIntToInt: SMALLINT source into an INTEGER column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mse_smallint;
+
+statement ok
+CREATE TABLE my_datalake.default.mse_smallint (id INTEGER, value INTEGER) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.mse_smallint VALUES (1, 100), (2, 200);
+
+statement ok
+MERGE INTO my_datalake.default.mse_smallint AS t USING (VALUES (1, 10::SMALLINT), (3, 30::SMALLINT)) AS s(id, value)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.mse_smallint) WHERE column_name = 'value';
+----
+INTEGER
+
+query II
+SELECT id, value FROM my_datalake.default.mse_smallint ORDER BY id;
+----
+1	10
+2	200
+3	30

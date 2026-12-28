@@ -1,0 +1,1400 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_merge.test
+# description: Spark TestMerge cases, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+foreach mode copy-on-write merge-on-read
+
+# TestMerge.testMergeWithAllClauses: all clause kinds in one MERGE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_all;
+
+statement ok
+CREATE TABLE my_datalake.default.m_all (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_all VALUES (1, 'emp-id-one'), (2, 'emp-id-two'), (3, 'emp-id-3'), (4, 'emp-id-4');
+
+statement ok
+MERGE INTO my_datalake.default.m_all AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (5, 'emp-id-5')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 2 THEN DELETE
+WHEN NOT MATCHED THEN INSERT *
+WHEN NOT MATCHED BY SOURCE AND t.id = 3 THEN UPDATE SET dep = 'invalid'
+WHEN NOT MATCHED BY SOURCE AND t.id = 4 THEN DELETE;
+
+query IT
+SELECT * FROM my_datalake.default.m_all ORDER BY id;
+----
+1	emp-id-1
+3	invalid
+5	emp-id-5
+
+# TestMerge.testMergeWithOneNotMatchedBySourceClause: NOT MATCHED BY SOURCE THEN DELETE only
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nmbs;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nmbs (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nmbs VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3'), (4, 'emp-id-4');
+
+statement ok
+MERGE INTO my_datalake.default.m_nmbs AS t USING (VALUES (1), (4)) AS s(value)
+ON t.id = s.value
+WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+query IT
+SELECT * FROM my_datalake.default.m_nmbs ORDER BY id;
+----
+1	emp-id-1
+4	emp-id-4
+
+# TestMerge.testMergeNotMatchedBySourceClausesPartitionedTable: NOT MATCHED BY SOURCE UPDATE on a partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nmbs_part;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nmbs_part (id INTEGER, dep VARCHAR) PARTITIONED BY (dep) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nmbs_part VALUES (1, 'hr'), (2, 'hr'), (3, 'support');
+
+statement ok
+MERGE INTO my_datalake.default.m_nmbs_part AS t USING (VALUES (1), (2)) AS s(value)
+ON t.id = s.value AND t.dep = 'hr'
+WHEN MATCHED THEN UPDATE SET dep = 'support'
+WHEN NOT MATCHED BY SOURCE THEN UPDATE SET dep = 'invalid';
+
+query IT
+SELECT * FROM my_datalake.default.m_nmbs_part ORDER BY id;
+----
+1	support
+2	support
+3	invalid
+
+# TestMerge.testMergeWithStaticPredicatePushDown: static partition predicate in the ON clause
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_static;
+
+statement ok
+CREATE TABLE my_datalake.default.m_static (id BIGINT, dep VARCHAR) PARTITIONED BY (dep) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_static VALUES (1, 'software');
+
+statement ok
+INSERT INTO my_datalake.default.m_static VALUES (1, 'hr');
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.m_static) WHERE content = 0;
+----
+2
+
+statement ok
+MERGE INTO my_datalake.default.m_static t USING (VALUES (1, 'finance'), (2, 'hardware')) AS source(id, dep)
+ON t.id = source.id AND t.dep IN ('software') AND source.id < 10
+WHEN MATCHED AND source.id = 1 THEN UPDATE SET dep = source.dep
+WHEN NOT MATCHED THEN INSERT (dep, id) VALUES (source.dep, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_static ORDER BY id, dep;
+----
+1	finance
+1	hr
+2	hardware
+
+# TestMerge.testMergeIntoEmptyTargetInsertAllNonMatchingRows: insert all source rows into an empty target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_empty_all;
+
+statement ok
+CREATE TABLE my_datalake.default.m_empty_all (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+MERGE INTO my_datalake.default.m_empty_all AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3')) AS s(id, dep)
+ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_empty_all ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+3	emp-id-3
+
+# TestMerge.testMergeIntoEmptyTargetInsertOnlyMatchingRows: conditional insert into an empty target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_empty_cond;
+
+statement ok
+CREATE TABLE my_datalake.default.m_empty_cond (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+MERGE INTO my_datalake.default.m_empty_cond AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3')) AS s(id, dep)
+ON t.id = s.id
+WHEN NOT MATCHED AND (s.id >= 2) THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_empty_cond ORDER BY id;
+----
+2	emp-id-2
+3	emp-id-3
+
+# TestMerge.testMergeWithOnlyUpdateClause: only an UPDATE clause
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_upd_only;
+
+statement ok
+CREATE TABLE my_datalake.default.m_upd_only (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_upd_only VALUES (1, 'emp-id-one'), (6, 'emp-id-six');
+
+statement ok
+MERGE INTO my_datalake.default.m_upd_only AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *;
+
+query IT
+SELECT * FROM my_datalake.default.m_upd_only ORDER BY id;
+----
+1	emp-id-1
+6	emp-id-six
+
+# TestMerge.testMergeWithOnlyUpdateNullUnmatchedValues: UPDATE clause, NULL in unmatched target rows stays
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_upd_null;
+
+statement ok
+CREATE TABLE my_datalake.default.m_upd_null (id INTEGER, value INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_upd_null VALUES (1, 2), (6, NULL);
+
+statement ok
+MERGE INTO my_datalake.default.m_upd_null t USING (VALUES (1, 100)) AS s(id, value)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = 123, value = 456;
+
+query II
+SELECT * FROM my_datalake.default.m_upd_null ORDER BY id;
+----
+6	NULL
+123	456
+
+# TestMerge.testMergeWithOnlyUpdateSingleFieldNullUnmatchedValues: UPDATE of one column, NULL in unmatched target rows stays
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_upd_single;
+
+statement ok
+CREATE TABLE my_datalake.default.m_upd_single (id INTEGER, value INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_upd_single VALUES (1, 2), (6, NULL);
+
+statement ok
+MERGE INTO my_datalake.default.m_upd_single t USING (VALUES (1, 100)) AS s(id, value)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = 123;
+
+query II
+SELECT * FROM my_datalake.default.m_upd_single ORDER BY id;
+----
+6	NULL
+123	2
+
+# TestMerge.testMergeWithOnlyDeleteNullUnmatchedValues: DELETE clause, unmatched rows with NULLs stay
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_del_null;
+
+statement ok
+CREATE TABLE my_datalake.default.m_del_null (id INTEGER, value INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_del_null VALUES (1, 2), (6, NULL);
+
+statement ok
+MERGE INTO my_datalake.default.m_del_null t USING (VALUES (1, 100)) AS s(id, value)
+ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+
+query II
+SELECT * FROM my_datalake.default.m_del_null ORDER BY id;
+----
+6	NULL
+
+# TestMerge.testMergeWithOnlyUpdateClauseAndNullValues: UPDATE clause with NULL keys in the target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_upd_nullkeys;
+
+statement ok
+CREATE TABLE my_datalake.default.m_upd_nullkeys (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_upd_nullkeys VALUES (NULL, 'emp-id-one'), (1, 'emp-id-one'), (6, 'emp-id-six');
+
+statement ok
+MERGE INTO my_datalake.default.m_upd_nullkeys AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id AND t.id < 3
+WHEN MATCHED THEN UPDATE SET *;
+
+query IT
+SELECT * FROM my_datalake.default.m_upd_nullkeys ORDER BY id NULLS FIRST;
+----
+NULL	emp-id-one
+1	emp-id-1
+6	emp-id-six
+
+# TestMerge.testMergeWithOnlyDeleteClause: only a conditional DELETE clause
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_del_only;
+
+statement ok
+CREATE TABLE my_datalake.default.m_del_only (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_del_only VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_del_only AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 6 THEN DELETE;
+
+query IT
+SELECT * FROM my_datalake.default.m_del_only ORDER BY id;
+----
+1	emp-id-one
+
+# TestMerge.testMergeWithMatchedAndNotMatchedClauses: conditional MATCHED and NOT MATCHED clauses
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_mnm;
+
+statement ok
+CREATE TABLE my_datalake.default.m_mnm (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_mnm VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_mnm AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_mnm ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithAllCausesWithExplicitColumnSpecification: explicit column lists in UPDATE and INSERT
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_explicit;
+
+statement ok
+CREATE TABLE my_datalake.default.m_explicit (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_explicit VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_explicit AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = s.id, dep = s.dep
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT (id, dep) VALUES (s.id, s.dep);
+
+query IT
+SELECT * FROM my_datalake.default.m_explicit ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithSourceCTE: source is a CTE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_cte;
+
+statement ok
+CREATE TABLE my_datalake.default.m_cte (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_cte VALUES (2, 'emp-id-two'), (6, 'emp-id-6');
+
+statement ok
+WITH cte1 AS (SELECT id + 1 AS id, dep FROM (VALUES (2, 'emp-id-3'), (1, 'emp-id-2'), (5, 'emp-id-6')) AS source(id, dep))
+MERGE INTO my_datalake.default.m_cte AS t USING cte1 AS s
+ON t.id = s.id
+WHEN MATCHED AND t.id = 2 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 3 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_cte ORDER BY id;
+----
+2	emp-id-2
+3	emp-id-3
+
+# TestMerge.testMergeWithSourceFromSetOps: source is a UNION
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_setops;
+
+statement ok
+CREATE TABLE my_datalake.default.m_setops (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_setops VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE source_setops AS SELECT * FROM (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS v(id, dep);
+
+statement ok
+MERGE INTO my_datalake.default.m_setops AS t
+USING (SELECT * FROM source_setops WHERE id = 2 UNION ALL SELECT * FROM source_setops WHERE id = 1 OR id = 6) AS s
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_setops ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithIdentityTransform: identity-partitioned target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_identity;
+
+statement ok
+CREATE TABLE my_datalake.default.m_identity (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_identity SET PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.m_identity VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_identity AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_identity ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithDaysTransform: target partitioned by day(ts)
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_days;
+
+statement ok
+CREATE TABLE my_datalake.default.m_days (id INTEGER, ts TIMESTAMPTZ) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_days SET PARTITIONED BY (day(ts));
+
+statement ok
+INSERT INTO my_datalake.default.m_days VALUES (1, '2000-01-01 00:00:00'), (6, '2000-01-06 00:00:00');
+
+statement ok
+MERGE INTO my_datalake.default.m_days AS t
+USING (VALUES (2, '2001-01-02 00:00:00'::TIMESTAMPTZ), (1, '2001-01-01 00:00:00'::TIMESTAMPTZ), (6, '2001-01-06 00:00:00'::TIMESTAMPTZ)) AS s(id, ts)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT id, strftime(ts, '%Y-%m-%d %H:%M:%S') FROM my_datalake.default.m_days ORDER BY id;
+----
+1	2001-01-01 00:00:00
+2	2001-01-02 00:00:00
+
+# TestMerge.testMergeWithBucketTransform: target partitioned by bucket(2, id)
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.m_bucket (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_bucket SET PARTITIONED BY (bucket(2, dep));
+
+statement ok
+INSERT INTO my_datalake.default.m_bucket VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_bucket AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_bucket ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithTruncateTransform: target partitioned by truncate(2, dep)
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_trunc;
+
+statement ok
+CREATE TABLE my_datalake.default.m_trunc (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_trunc SET PARTITIONED BY (truncate(2, dep));
+
+statement ok
+INSERT INTO my_datalake.default.m_trunc VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_trunc AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_trunc ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeIntoPartitionedAndOrderedTable: partitioned and sorted target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_part_ord;
+
+statement ok
+CREATE TABLE my_datalake.default.m_part_ord (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_part_ord SET PARTITIONED BY (dep);
+
+statement ok
+ALTER TABLE my_datalake.default.m_part_ord SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.m_part_ord VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_part_ord AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_part_ord ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testSelfMerge: target merged with itself
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_self;
+
+statement ok
+CREATE TABLE my_datalake.default.m_self (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_self VALUES (1, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_self t USING my_datalake.default.m_self s
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET v = 'x'
+WHEN NOT MATCHED THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_self ORDER BY id;
+----
+1	x
+2	v2
+
+# TestMerge.testMergeWithSourceAsSelfSubquery: source is a subquery on the target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_selfsub;
+
+statement ok
+CREATE TABLE my_datalake.default.m_selfsub (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_selfsub VALUES (1, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_selfsub t
+USING (SELECT id AS value FROM my_datalake.default.m_selfsub r JOIN (VALUES (1), (NULL)) AS source(value) ON r.id = source.value) s
+ON t.id = s.value
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET v = 'x'
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES ('invalid', -1);
+
+query IT
+SELECT * FROM my_datalake.default.m_selfsub ORDER BY id;
+----
+1	x
+2	v2
+
+# TestMerge.testMergeWithExtraColumnsInSource: source has more columns than the target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_extra;
+
+statement ok
+CREATE TABLE my_datalake.default.m_extra (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_extra VALUES (1, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_extra t
+USING (VALUES (1, -1, 'v1_1'), (3, -1, 'v3'), (4, -1, 'v4')) AS source(id, extra_col, v)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET v = source.v
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_extra ORDER BY id;
+----
+1	v1_1
+2	v2
+3	v3
+4	v4
+
+# TestMerge.testMergeWithNullsInTargetAndSource: NULL keys in target and source never match
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nulls;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nulls (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nulls VALUES (NULL, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_nulls t
+USING (VALUES (NULL, 'v1_1'), (4, 'v4')) AS source(id, v)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET v = source.v
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_nulls ORDER BY id NULLS FIRST, v;
+----
+NULL	v1
+NULL	v1_1
+2	v2
+4	v4
+
+# TestMerge.testMergeWithNullSafeEquals: null-safe join condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nullsafe;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nullsafe (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nullsafe VALUES (NULL, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_nullsafe t
+USING (VALUES (NULL, 'v1_1'), (4, 'v4')) AS source(id, v)
+ON t.id IS NOT DISTINCT FROM source.id
+WHEN MATCHED THEN UPDATE SET v = source.v
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_nullsafe ORDER BY id NULLS FIRST;
+----
+NULL	v1_1
+2	v2
+4	v4
+
+# TestMerge.testMergeWithNullCondition: ON condition with NULL never matches
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nullcond;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nullcond (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nullcond VALUES (NULL, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_nullcond t
+USING (VALUES (NULL, 'v1_1'), (2, 'v2_2')) AS source(id, v)
+ON t.id = source.id AND NULL
+WHEN MATCHED THEN UPDATE SET v = source.v
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_nullcond ORDER BY id NULLS FIRST, v;
+----
+NULL	v1
+NULL	v1_1
+2	v2
+2	v2_2
+
+# TestMerge.testMergeWithNullActionConditions: clause conditions that are NULL do not fire
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nullact;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nullact (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nullact VALUES (1, 'v1'), (2, 'v2');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE source_nullact AS SELECT * FROM (VALUES (1, 'v1_1'), (2, 'v2_2'), (3, 'v3_3')) AS v(id, v);
+
+statement ok
+MERGE INTO my_datalake.default.m_nullact t USING source_nullact AS source
+ON t.id = source.id
+WHEN MATCHED AND source.id = 1 AND NULL THEN UPDATE SET v = source.v
+WHEN MATCHED AND source.v = 'v1_1' AND NULL THEN DELETE
+WHEN NOT MATCHED AND source.id = 3 AND NULL THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_nullact ORDER BY v;
+----
+1	v1
+2	v2
+
+statement ok
+MERGE INTO my_datalake.default.m_nullact t USING source_nullact AS source
+ON t.id = source.id
+WHEN MATCHED AND source.id = 1 AND NULL THEN UPDATE SET v = source.v
+WHEN MATCHED AND source.v = 'v1_1' THEN DELETE
+WHEN NOT MATCHED AND source.id = 3 AND NULL THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_nullact ORDER BY v;
+----
+2	v2
+
+# TestMerge.testMergeWithMultipleMatchingActions: first matching clause wins
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_multimatch;
+
+statement ok
+CREATE TABLE my_datalake.default.m_multimatch (id INTEGER, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_multimatch VALUES (1, 'v1'), (2, 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_multimatch t
+USING (VALUES (1, 'v1_1'), (2, 'v2_2')) AS source(id, v)
+ON t.id = source.id
+WHEN MATCHED AND source.id = 1 THEN UPDATE SET v = source.v
+WHEN MATCHED AND source.v = 'v1_1' THEN DELETE
+WHEN NOT MATCHED THEN INSERT (v, id) VALUES (source.v, source.id);
+
+query IT
+SELECT * FROM my_datalake.default.m_multimatch ORDER BY id;
+----
+1	v1_1
+2	v2
+
+# TestMerge.testMergeWithMultipleRowGroupsParquet: target file with many row groups
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_rowgroups;
+
+statement ok
+CREATE TABLE my_datalake.default.m_rowgroups (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_rowgroups SET PARTITIONED BY (dep);
+
+statement ok
+ALTER TABLE my_datalake.default.m_rowgroups SET ('write.parquet.row-group-size-bytes' = '100');
+
+statement ok
+INSERT INTO my_datalake.default.m_rowgroups SELECT range::INTEGER AS id, 'hr' AS dep FROM range(1, 201);
+
+query I
+SELECT count(*) FROM my_datalake.default.m_rowgroups;
+----
+200
+
+statement ok
+MERGE INTO my_datalake.default.m_rowgroups t USING (VALUES (1)) AS source(value)
+ON t.id = source.value
+WHEN MATCHED THEN UPDATE SET dep = 'x';
+
+query I
+SELECT count(*) FROM my_datalake.default.m_rowgroups;
+----
+200
+
+# TestMerge.testMergeInsertOnly: only an INSERT clause
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_insonly;
+
+statement ok
+CREATE TABLE my_datalake.default.m_insonly (id VARCHAR, v VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_insonly VALUES ('a', 'v1'), ('b', 'v2');
+
+statement ok
+MERGE INTO my_datalake.default.m_insonly t
+USING (VALUES ('a', 'v1_1'), ('a', 'v1_2'), ('c', 'v3'), ('d', 'v4_1'), ('d', 'v4_2')) AS source(id, v)
+ON t.id = source.id
+WHEN NOT MATCHED THEN INSERT *;
+
+query TT
+SELECT * FROM my_datalake.default.m_insonly ORDER BY id, v;
+----
+a	v1
+b	v2
+c	v3
+d	v4_1
+d	v4_2
+
+# TestMerge.testMergeInsertOnlyWithCondition: only a conditional INSERT clause
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_insonly_cond;
+
+statement ok
+CREATE TABLE my_datalake.default.m_insonly_cond (id INTEGER, v INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_insonly_cond VALUES (1, 1);
+
+statement ok
+MERGE INTO my_datalake.default.m_insonly_cond t
+USING (VALUES (1, 11, true), (2, 21, true), (2, 22, false)) AS s(id, v, is_new)
+ON t.id = s.id
+WHEN NOT MATCHED AND is_new = TRUE THEN INSERT (v, id) VALUES (s.v + 100, s.id);
+
+query II
+SELECT * FROM my_datalake.default.m_insonly_cond ORDER BY id;
+----
+1	1
+2	121
+
+# TestMerge.testMergeAlignsUpdateAndInsertActions: UPDATE and INSERT columns in another order than the table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_align;
+
+statement ok
+CREATE TABLE my_datalake.default.m_align (id INTEGER, a INTEGER, b VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_align VALUES (1, 2, 'str');
+
+statement ok
+MERGE INTO my_datalake.default.m_align t
+USING (VALUES (1, -2, 'new_str_1'), (2, -20, 'new_str_2')) AS source(id, c1, c2)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET b = c2, a = c1, id = source.id
+WHEN NOT MATCHED THEN INSERT (b, a, id) VALUES (c2, c1, id);
+
+query IIT
+SELECT * FROM my_datalake.default.m_align ORDER BY id;
+----
+1	-2	new_str_1
+2	-20	new_str_2
+
+# TestMerge.testMergeMixedCaseAlignsUpdateAndInsertActions: mixed-case column names in UPDATE and INSERT
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_mixcase;
+
+statement ok
+CREATE TABLE my_datalake.default.m_mixcase (id INTEGER, a INTEGER, b VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_mixcase VALUES (1, 2, 'str');
+
+statement ok
+MERGE INTO my_datalake.default.m_mixcase t
+USING (VALUES (1, -2, 'new_str_1'), (2, -20, 'new_str_2')) AS source(id, c1, c2)
+ON t.iD = source.Id
+WHEN MATCHED THEN UPDATE SET B = c2, A = c1, Id = source.ID
+WHEN NOT MATCHED THEN INSERT (b, A, iD) VALUES (c2, c1, id);
+
+query IIT
+SELECT * FROM my_datalake.default.m_mixcase ORDER BY id;
+----
+1	-2	new_str_1
+2	-20	new_str_2
+
+query IIT
+SELECT * FROM my_datalake.default.m_mixcase WHERE id = 1 ORDER BY id;
+----
+1	-2	new_str_1
+
+query IIT
+SELECT * FROM my_datalake.default.m_mixcase WHERE b = 'new_str_2' ORDER BY id;
+----
+2	-20	new_str_2
+
+# TestMerge.testMergeWithMultipleUpdatesForTargetRowSmallTargetLargeSource: 20,000-row source with two rows per key: cardinality error, target unchanged
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card1;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card1 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card1 VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE source_big AS SELECT range::INTEGER AS value FROM range(10000) UNION ALL SELECT range::INTEGER AS value FROM range(10000);
+
+statement error
+MERGE INTO my_datalake.default.m_card1 AS t USING source_big AS s
+ON t.id = s.value
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.value = 2 THEN INSERT (id, dep) VALUES (s.value, NULL);
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card1 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+6	emp-id-6
+
+# TestMerge.testMergeWithMultipleUpdatesForTargetRowSmallTargetLargeSourceNoEqualityCondition: same with a non-equality ON condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card2;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card2 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card2 VALUES (1, 'emp-id-one');
+
+statement error
+MERGE INTO my_datalake.default.m_card2 AS t USING source_big AS s
+ON t.id > s.value
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.value = 2 THEN INSERT (id, dep) VALUES (s.value, NULL);
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card2 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+
+# TestMerge.testMergeWithMultipleUpdatesForTargetRowSmallTargetLargeSourceNoNotMatchedActions: same without NOT MATCHED clauses
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card3;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card3 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card3 VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement error
+MERGE INTO my_datalake.default.m_card3 AS t USING source_big AS s
+ON t.id = s.value
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
+WHEN MATCHED AND t.id = 6 THEN DELETE;
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card3 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+6	emp-id-6
+
+# TestMerge.testMergeWithMultipleUpdatesForTargetRowSmallTargetLargeSourceNoNotMatchedActionsNoEqualityCondition: same without NOT MATCHED clauses and with a non-equality ON condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card4;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card4 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card4 VALUES (1, 'emp-id-one');
+
+statement error
+MERGE INTO my_datalake.default.m_card4 AS t USING source_big AS s
+ON t.id > s.value
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET id = 10
+WHEN MATCHED AND t.id = 6 THEN DELETE;
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card4 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+
+# TestMerge.testMergeWithMultipleUpdatesForTargetRow: two source rows match one target row: cardinality error, target unchanged
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card5;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card5 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card5 VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement error
+MERGE INTO my_datalake.default.m_card5 AS t
+USING (VALUES (1, 'emp-id-1'), (1, 'emp-id-1'), (2, 'emp-id-2'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card5 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+6	emp-id-6
+
+# TestMerge.testMergeWithSingleConditionalDelete: conditional DELETE where two source rows match one target row: cardinality error
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_card6;
+
+statement ok
+CREATE TABLE my_datalake.default.m_card6 (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_card6 VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement error
+MERGE INTO my_datalake.default.m_card6 AS t
+USING (VALUES (1, 'emp-id-1'), (1, 'emp-id-1'), (2, 'emp-id-2'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+----
+multiple times
+
+query IT
+SELECT * FROM my_datalake.default.m_card6 ORDER BY id ASC NULLS LAST;
+----
+1	emp-id-one
+6	emp-id-6
+
+# TestMerge.testMergeUpdatesNestedStructFields: UPDATE of nested struct fields
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nested (id INTEGER, s STRUCT(c1 INTEGER, c2 STRUCT(a INTEGER[], m MAP(VARCHAR, VARCHAR)))) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nested VALUES (1, {'c1': 2, 'c2': {'a': [1, 2], 'm': MAP {'a': 'b'}}});
+
+statement ok
+MERGE INTO my_datalake.default.m_nested t USING (VALUES (1, -2)) AS source(id, c1)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET s = {'c1': source.c1, 'c2': {'a': [-1, -2], 'm': MAP {'k': 'v'}}};
+
+query IT
+SELECT * FROM my_datalake.default.m_nested ORDER BY id;
+----
+1	{'c1': -2, 'c2': {'a': [-1, -2], 'm': {k=v}}}
+
+statement ok
+MERGE INTO my_datalake.default.m_nested t USING (VALUES (1, -2)) AS source(id, c1)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET s = {'c1': NULL, 'c2': NULL};
+
+query IT
+SELECT * FROM my_datalake.default.m_nested ORDER BY id;
+----
+1	{'c1': NULL, 'c2': NULL}
+
+statement ok
+MERGE INTO my_datalake.default.m_nested t USING (VALUES (1, -2)) AS source(id, c1)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET s = {'c1': 100, 'c2': {'a': [1], 'm': MAP {'x': 'y'}}};
+
+query IT
+SELECT * FROM my_datalake.default.m_nested ORDER BY id;
+----
+1	{'c1': 100, 'c2': {'a': [1], 'm': {x=y}}}
+
+# TestMerge.testMergeWithInferredCasts: source values are cast to the target type
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_casts;
+
+statement ok
+CREATE TABLE my_datalake.default.m_casts (id INTEGER, s VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_casts VALUES (1, 'value');
+
+statement ok
+MERGE INTO my_datalake.default.m_casts t USING (VALUES (1, -2)) AS source(id, c1)
+ON t.id = source.id
+WHEN MATCHED THEN UPDATE SET s = source.c1;
+
+query IT
+SELECT * FROM my_datalake.default.m_casts ORDER BY id;
+----
+1	-2
+
+# TestMerge.testMergeModifiesNullStruct: UPDATE of a field in a NULL struct
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_nullstruct;
+
+statement ok
+CREATE TABLE my_datalake.default.m_nullstruct (id INTEGER, s STRUCT(n1 INTEGER, n2 INTEGER)) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_nullstruct VALUES (1, NULL);
+
+statement ok
+MERGE INTO my_datalake.default.m_nullstruct t USING (VALUES (1, -10)) AS src(id, n1)
+ON t.id = src.id
+WHEN MATCHED THEN UPDATE SET s = {'n1': src.n1, 'n2': t.s.n2};
+
+query IT
+SELECT * FROM my_datalake.default.m_nullstruct;
+----
+1	{'n1': -10, 'n2': NULL}
+
+# TestMerge.testMergeWithMultipleNotMatchedActions: two NOT MATCHED clauses
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_multi_nm;
+
+statement ok
+CREATE TABLE my_datalake.default.m_multi_nm (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_multi_nm VALUES (0, 'emp-id-0');
+
+statement ok
+MERGE INTO my_datalake.default.m_multi_nm AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3')) AS s(id, dep)
+ON t.id = s.id
+WHEN NOT MATCHED AND s.id = 1 THEN INSERT (dep, id) VALUES (s.dep, -1)
+WHEN NOT MATCHED THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_multi_nm ORDER BY id;
+----
+-1	emp-id-1
+0	emp-id-0
+2	emp-id-2
+3	emp-id-3
+
+# TestMerge.testMergeWithMultipleConditionalNotMatchedActions: two conditional NOT MATCHED clauses
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_multi_nm_cond;
+
+statement ok
+CREATE TABLE my_datalake.default.m_multi_nm_cond (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_multi_nm_cond VALUES (0, 'emp-id-0');
+
+statement ok
+MERGE INTO my_datalake.default.m_multi_nm_cond AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3')) AS s(id, dep)
+ON t.id = s.id
+WHEN NOT MATCHED AND s.id = 1 THEN INSERT (dep, id) VALUES (s.dep, -1)
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_multi_nm_cond ORDER BY id;
+----
+-1	emp-id-1
+0	emp-id-0
+2	emp-id-2
+
+# TestMerge.testMergeResolvesColumnsByName: UPDATE BY NAME and INSERT BY NAME
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_byname;
+
+statement ok
+CREATE TABLE my_datalake.default.m_byname (id INTEGER, badge INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_byname VALUES (1, 1000, 'emp-id-one'), (6, 6000, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_byname AS t
+USING (VALUES (1001, 1, 'emp-id-1'), (6006, 6, 'emp-id-6'), (7007, 7, 'emp-id-7')) AS s(badge, id, dep)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query IIT
+SELECT id, badge, dep FROM my_datalake.default.m_byname ORDER BY id;
+----
+1	1001	emp-id-1
+6	6006	emp-id-6
+7	7007	emp-id-7
+
+# TestMerge.testMergeShouldResolveWhenThereAreNoUnresolvedExpressionsOrColumns: source with constant columns only
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_noresolve;
+
+statement ok
+CREATE TABLE my_datalake.default.m_noresolve (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+MERGE INTO my_datalake.default.m_noresolve AS t
+USING (VALUES (1, 'emp-id-1'), (2, 'emp-id-2'), (3, 'emp-id-3')) AS s(id, dep)
+ON 1 != 1
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_noresolve ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+3	emp-id-3
+
+# TestMerge.testMergeWithTableWithNonNullableColumn: NULL into a NOT NULL column is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_notnull;
+
+statement ok
+CREATE TABLE my_datalake.default.m_notnull (id INTEGER NOT NULL, dep VARCHAR) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_notnull VALUES (1, 'emp-id-one'), (6, 'emp-id-6');
+
+statement ok
+MERGE INTO my_datalake.default.m_notnull AS t
+USING (VALUES (2, 'emp-id-2'), (1, 'emp-id-1'), (6, 'emp-id-6')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT * FROM my_datalake.default.m_notnull ORDER BY id;
+----
+1	emp-id-1
+2	emp-id-2
+
+# TestMerge.testMergeWithMissingOptionalColumnsInInsert: INSERT without an optional column writes NULL
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_missingopt;
+
+statement ok
+CREATE TABLE my_datalake.default.m_missingopt (id INTEGER, value BIGINT) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_missingopt VALUES (1, 100);
+
+statement ok
+MERGE INTO my_datalake.default.m_missingopt t USING (VALUES (2, 200)) AS s(c1, c2)
+ON t.id = s.c1
+WHEN NOT MATCHED THEN INSERT (id) VALUES (s.c1);
+
+query II
+SELECT * FROM my_datalake.default.m_missingopt ORDER BY id;
+----
+1	100
+2	NULL
+
+# TestMerge.testMergeSinglePartitionPartitioning: MERGE into a table with one partition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_singlepart;
+
+statement ok
+CREATE TABLE my_datalake.default.m_singlepart (id INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_singlepart VALUES (-1);
+
+statement ok
+MERGE INTO my_datalake.default.m_singlepart t USING (SELECT range AS id FROM range(0, 5)) s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+
+query I
+SELECT * FROM my_datalake.default.m_singlepart ORDER BY id;
+----
+-1
+0
+1
+2
+3
+4
+
+# TestMerge.testMergeEmptyTable: MERGE into an empty table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_emptytbl;
+
+statement ok
+CREATE TABLE my_datalake.default.m_emptytbl (id INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+MERGE INTO my_datalake.default.m_emptytbl t USING (SELECT range AS id FROM range(0, 5)) s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+
+query I
+SELECT * FROM my_datalake.default.m_emptytbl ORDER BY id;
+----
+0
+1
+2
+3
+4
+
+# Table and source of the analysis error cases
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_err;
+
+statement ok
+CREATE TABLE my_datalake.default.m_err (id INTEGER, c STRUCT(n1 INTEGER, n2 STRUCT(dn1 INTEGER, dn2 INTEGER))) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_err VALUES (1, {'n1': 2, 'n2': {'dn1': 3, 'dn2': 4}});
+
+statement ok
+CREATE OR REPLACE TEMP TABLE source AS SELECT -100 AS c1, -200 AS c2;
+
+# TestMerge.testMergeWithNonExistingColumns: unknown columns are refused
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN MATCHED THEN UPDATE SET invalid_col = s.c2;
+----
+Referenced update column invalid_col not found
+
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN MATCHED THEN UPDATE SET c = {'n1': t.c.n1, 'n2': {'dn1': s.c2, 'dn2': t.c.n2.dn2}}
+WHEN NOT MATCHED THEN INSERT (id, invalid_col) VALUES (s.c1, NULL);
+----
+does not have a column with name "invalid_col"
+
+# TestMerge.testMergeWithInvalidColumnsInInsert: invalid INSERT column lists are refused
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN NOT MATCHED THEN INSERT (id, id) VALUES (s.c1, NULL);
+----
+Duplicate column name "id"
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_err_nn;
+
+statement ok
+CREATE TABLE my_datalake.default.m_err_nn (id INTEGER, c STRUCT(n1 INTEGER, n2 STRUCT(dn1 INTEGER, dn2 INTEGER)) NOT NULL) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_err_nn VALUES (1, {'n1': 2, 'n2': {'dn1': 3, 'dn2': 4}});
+
+statement error
+MERGE INTO my_datalake.default.m_err_nn t USING source s ON t.id = s.c1
+WHEN NOT MATCHED THEN INSERT (id, c.n2) VALUES (s.c1, NULL);
+----
+syntax error
+
+statement error
+MERGE INTO my_datalake.default.m_err_nn t USING source s ON t.id = s.c1
+WHEN NOT MATCHED THEN INSERT (id) VALUES (s.c1);
+----
+NOT NULL constraint failed
+
+# TestMerge.testMergeWithConflictingUpdates: two assignments to the same column are refused
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN MATCHED THEN UPDATE SET id = 1, c = {'n1': 2, 'n2': t.c.n2}, id = 2;
+----
+Multiple assignments to same column "id"
+
+# TestMerge.testMergeWithAggregateExpressions: aggregates in clause conditions are refused
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1 AND max(t.id) = 1
+WHEN MATCHED THEN UPDATE SET id = -1;
+----
+cannot contain aggregates
+
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN MATCHED AND sum(t.id) < 1 THEN UPDATE SET id = -1;
+----
+cannot contain aggregate functions
+
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN MATCHED AND sum(t.id) THEN DELETE;
+----
+cannot contain aggregate functions
+
+statement error
+MERGE INTO my_datalake.default.m_err t USING source s ON t.id = s.c1
+WHEN NOT MATCHED AND sum(c1) < 1 THEN INSERT (id, c) VALUES (1, NULL);
+----
+cannot contain aggregate functions
+
+# TestMerge.testMergeWithTargetColumnsInInsertConditions: target columns in a NOT MATCHED condition are refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_tgtcol;
+
+statement ok
+CREATE TABLE my_datalake.default.m_tgtcol (id INTEGER, c2 INTEGER) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_tgtcol VALUES (1, 2);
+
+statement error
+MERGE INTO my_datalake.default.m_tgtcol t USING (VALUES (1, 11)) AS s(id, value) ON t.id = s.id
+WHEN NOT MATCHED AND c2 = 1 THEN INSERT (id, c2) VALUES (s.id, NULL);
+----
+c2
+
+# TestMerge.testMergeWithInvalidUpdates: invalid UPDATE assignments are refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_err_upd;
+
+statement ok
+CREATE TABLE my_datalake.default.m_err_upd (id INTEGER, a STRUCT(c1 INTEGER, c2 INTEGER)[], m MAP(VARCHAR, VARCHAR)) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.m_err_upd VALUES (1, [{'c1': 2, 'c2': 3}], MAP {'k': 'v'});
+
+statement error
+MERGE INTO my_datalake.default.m_err_upd t USING source s ON t.id = s.c1
+WHEN MATCHED THEN UPDATE SET a.c1 = s.c2;
+----
+Qualified column names in UPDATE .. SET not supported
+
+statement error
+MERGE INTO my_datalake.default.m_err_upd t USING source s ON t.id = s.c1
+WHEN MATCHED THEN UPDATE SET m.key = 'new_key';
+----
+Qualified column names in UPDATE .. SET not supported
+
+endloop

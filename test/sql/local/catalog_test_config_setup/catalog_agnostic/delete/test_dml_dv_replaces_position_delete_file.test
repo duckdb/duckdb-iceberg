@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_dml_dv_replaces_position_delete_file.test
-# description: UPDATE, MERGE and a multi-DELETE transaction after a v2 to v3 upgrade remove the file-scoped position delete file their deletion vector replaces
+# description: UPDATE, MERGE and a multi-DELETE transaction after a v2 to v3 upgrade remove the file-scoped position delete file their deletion vector replaces. Also the Spark cases with historical v2 position deletes
 # group: [delete]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -106,5 +106,85 @@ foreach dml update merge transaction
 
 statement ok
 DROP TABLE my_datalake.default.dv_replaces_position_delete_{dml};
+
+endloop
+
+# TestMergeOnReadDelete.testDeleteWithDVAndHistoricalPositionDeletes,
+# TestMergeOnReadMerge.testMergeWithDVAndHistoricalPositionDeletes and
+# TestMergeOnReadUpdate.testUpdateWithDVAndHistoricalPositionDeletes:
+# two v2 position delete steps on the second data file, then one more row after the upgrade to v3.
+# The table ends with one live deletion vector that holds all three positions of that file.
+foreach dml delete merge update
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_historical_position_deletes_{dml};
+
+statement ok
+CREATE TABLE my_datalake.default.dv_historical_position_deletes_{dml} (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.merge.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.dv_historical_position_deletes_{dml} VALUES (1, 'hr'), (2, 'hr'), (3, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.dv_historical_position_deletes_{dml} VALUES (4, 'hr'), (5, 'hr'), (6, 'hr');
+
+endloop
+
+statement ok
+DELETE FROM my_datalake.default.dv_historical_position_deletes_delete WHERE id = 1 OR id = 4;
+
+statement ok
+DELETE FROM my_datalake.default.dv_historical_position_deletes_delete WHERE id = 5;
+
+statement ok
+ALTER TABLE my_datalake.default.dv_historical_position_deletes_delete SET ('format-version' = '3');
+
+statement ok
+DELETE FROM my_datalake.default.dv_historical_position_deletes_delete WHERE id = 6;
+
+statement ok
+MERGE INTO my_datalake.default.dv_historical_position_deletes_merge AS t USING (SELECT range::INTEGER AS value FROM range(1, 10)) AS s
+ON t.id = s.value AND (id = 1 OR id = 4)
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT (id, dep) VALUES (-1, 'other');
+
+statement ok
+MERGE INTO my_datalake.default.dv_historical_position_deletes_merge AS t USING (SELECT range::INTEGER AS value FROM range(1, 10)) AS s
+ON t.id = s.value AND id = 5
+WHEN MATCHED THEN UPDATE SET id = id + 2
+WHEN NOT MATCHED THEN INSERT (id, dep) VALUES (-1, 'other');
+
+statement ok
+ALTER TABLE my_datalake.default.dv_historical_position_deletes_merge SET ('format-version' = '3');
+
+statement ok
+MERGE INTO my_datalake.default.dv_historical_position_deletes_merge AS t USING (SELECT range::INTEGER AS value FROM range(1, 10)) AS s
+ON t.id = s.value AND id = 6
+WHEN MATCHED THEN UPDATE SET id = id + 1
+WHEN NOT MATCHED THEN INSERT (id, dep) VALUES (-1, 'other');
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id - 1 WHERE id = 1 OR id = 4;
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id + 2 WHERE id = 5;
+
+statement ok
+ALTER TABLE my_datalake.default.dv_historical_position_deletes_update SET ('format-version' = '3');
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id + 1 WHERE id = 6;
+
+foreach dml delete merge update
+
+query TI
+SELECT lower(file_format), record_count FROM iceberg_files(my_datalake.default.dv_historical_position_deletes_{dml})
+WHERE content = 1 AND lower(file_format) = 'puffin';
+----
+puffin	3
+
+statement ok
+DROP TABLE my_datalake.default.dv_historical_position_deletes_{dml};
 
 endloop
