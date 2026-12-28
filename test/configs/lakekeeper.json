@@ -97,6 +97,13 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Lakekeeper rejects the table property write.data.path (HTTP 409, unsupported property)",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_metadata_folder.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_metadata_folder_v3.test"
+			]
+		},
+		{
 			"reason": "Lakekeeper rejects two void partition fields with the same source ID when a V1 partition field is retired a second time.",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/create/test_create_or_replace_v1_repeated_void.test"
