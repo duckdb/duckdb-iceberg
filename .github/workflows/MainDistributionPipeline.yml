@@ -30,9 +30,9 @@ jobs:
   build:
     name: Build extension
     needs: prepare
-    uses: duckdb/extension-ci-tools/.github/workflows/build.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
+    uses: duckdb/extension-ci-tools/.github/workflows/build.yml@7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f
     with:
-      ci_tools_version: &ci_tools_version 7ab636a59975d063a324b1b3b97ffaf39304fe8c # main
+      ci_tools_version: &ci_tools_version 7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f # main
       groups: |
         main:
           config: extension_config.cmake
@@ -44,7 +44,7 @@ jobs:
   deploy:
     name: Deploy extension
     needs: build
-    uses: duckdb/extension-ci-tools/.github/workflows/deploy.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
+    uses: duckdb/extension-ci-tools/.github/workflows/deploy.yml@7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f
     secrets: inherit
     with:
       ci_tools_version: *ci_tools_version
@@ -56,7 +56,7 @@ jobs:
 
   code-quality-check:
     name: Code Quality Check
-    uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@7ab636a59975d063a324b1b3b97ffaf39304fe8c
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f
     with:
       extension_name: iceberg
       ci_tools_version: *ci_tools_version
