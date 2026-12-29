@@ -20,7 +20,7 @@ void AddSchemaUpdate::CreateUpdate(DatabaseInstance &db, ClientContext &context,
 	(void)context;
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &update = commit_state.table_change.updates.back();
-	update.add_schema_update = rest_api_objects::AddSchemaUpdate();
+	update.add_schema_update.emplace();
 	update.add_schema_update->base_update.action = "add-schema";
 	update.add_schema_update->schema = schema->ToRESTObject();
 	// last-column-id is technically deprecated in AddSchemaUpdate, but some catalogs still use it (nessie).
@@ -37,7 +37,7 @@ void AssignUUIDUpdate::CreateUpdate(DatabaseInstance &db, ClientContext &context
                                     IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &update = commit_state.table_change.updates.back();
-	update.assign_uuidupdate = rest_api_objects::AssignUUIDUpdate();
+	update.assign_uuidupdate.emplace();
 	update.assign_uuidupdate->base_update.action = "assign-uuid";
 	// uuid most likely created by the rest catalog?
 	update.assign_uuidupdate->uuid = uuid;
@@ -51,7 +51,7 @@ void AssertCreateRequirement::CreateRequirement(DatabaseInstance &db, ClientCont
                                                 IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_create = rest_api_objects::AssertCreate();
+	req.assert_create.emplace();
 	req.assert_create->type = "assert-create";
 }
 
@@ -63,7 +63,7 @@ void AssertTableUUIDRequirement::CreateRequirement(DatabaseInstance &db, ClientC
                                                    IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_table_uuid = rest_api_objects::AssertTableUUID();
+	req.assert_table_uuid.emplace();
 	req.assert_table_uuid->type = "assert-table-uuid";
 	req.assert_table_uuid->uuid = uuid;
 }
@@ -77,7 +77,7 @@ void AssertCurrentSchemaIdRequirement::CreateRequirement(DatabaseInstance &db, C
                                                          IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_current_schema_id = rest_api_objects::AssertCurrentSchemaId();
+	req.assert_current_schema_id.emplace();
 	req.assert_current_schema_id->type = "assert-current-schema-id";
 	req.assert_current_schema_id->current_schema_id = current_schema_id;
 }
@@ -90,7 +90,7 @@ void AssertRefSnapshotId::CreateRequirement(DatabaseInstance &db, ClientContext 
                                             IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_ref_snapshot_id = rest_api_objects::AssertRefSnapshotId();
+	req.assert_ref_snapshot_id.emplace();
 	req.assert_ref_snapshot_id->type = "assert-ref-snapshot-id";
 	req.assert_ref_snapshot_id->ref = "main";
 	req.assert_ref_snapshot_id->snapshot_id = snapshot_id;
@@ -105,7 +105,7 @@ void AssertLastAssignedFieldIdRequirement::CreateRequirement(DatabaseInstance &d
                                                              IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_last_assigned_field_id = rest_api_objects::AssertLastAssignedFieldId();
+	req.assert_last_assigned_field_id.emplace();
 	req.assert_last_assigned_field_id->type = "assert-last-assigned-field-id";
 	req.assert_last_assigned_field_id->last_assigned_field_id = last_assigned_field_id;
 }
@@ -119,7 +119,7 @@ void AssertLastAssignedPartitionIdRequirement::CreateRequirement(DatabaseInstanc
                                                                  IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_last_assigned_partition_id = rest_api_objects::AssertLastAssignedPartitionId();
+	req.assert_last_assigned_partition_id.emplace();
 	req.assert_last_assigned_partition_id->type = "assert-last-assigned-partition-id";
 	req.assert_last_assigned_partition_id->last_assigned_partition_id = last_assigned_partition_id;
 }
@@ -132,7 +132,7 @@ void AssertDefaultSpecIdRequirement::CreateRequirement(DatabaseInstance &db, Cli
                                                        IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_default_spec_id = rest_api_objects::AssertDefaultSpecId();
+	req.assert_default_spec_id.emplace();
 	req.assert_default_spec_id->type = "assert-default-spec-id";
 	req.assert_default_spec_id->default_spec_id = default_spec_id;
 }
@@ -146,7 +146,7 @@ void AssertDefaultSortOrderIdRequirement::CreateRequirement(DatabaseInstance &db
                                                             IcebergCommitState &commit_state) {
 	commit_state.table_change.requirements.push_back(rest_api_objects::TableRequirement());
 	auto &req = commit_state.table_change.requirements.back();
-	req.assert_default_sort_order_id = rest_api_objects::AssertDefaultSortOrderId();
+	req.assert_default_sort_order_id.emplace();
 	req.assert_default_sort_order_id->type = "assert-default-sort-order-id";
 	req.assert_default_sort_order_id->default_sort_order_id = default_sort_order_id;
 }
@@ -160,7 +160,7 @@ void UpgradeFormatVersion::CreateUpdate(DatabaseInstance &db, ClientContext &con
 	commit_state.SetFormatVersion(format_version);
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.upgrade_format_version_update = rest_api_objects::UpgradeFormatVersionUpdate();
+	req.upgrade_format_version_update.emplace();
 	req.upgrade_format_version_update->base_update.action = "upgrade-format-version";
 	req.upgrade_format_version_update->format_version = format_version;
 }
@@ -173,7 +173,7 @@ void SetCurrentSchema::CreateUpdate(DatabaseInstance &db, ClientContext &context
                                     IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_current_schema_update = rest_api_objects::SetCurrentSchemaUpdate();
+	req.set_current_schema_update.emplace();
 	req.set_current_schema_update->base_update.action = "set-current-schema";
 	req.set_current_schema_update->schema_id = schema_id;
 }
@@ -186,13 +186,12 @@ void AddPartitionSpec::CreateUpdate(DatabaseInstance &db, ClientContext &context
                                     IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.add_partition_spec_update = rest_api_objects::AddPartitionSpecUpdate();
+	req.add_partition_spec_update.emplace();
 	req.add_partition_spec_update->base_update.action = "add-spec";
 	// need to get the spec id from table_info() so we can also check updated tables.
 	req.add_partition_spec_update->spec.spec_id = partition_spec.spec_id;
 	for (auto &field : partition_spec.fields) {
-		req.add_partition_spec_update->spec.fields.push_back(rest_api_objects::PartitionField());
-		auto &updated_field = req.add_partition_spec_update->spec.fields.back();
+		auto &updated_field = req.add_partition_spec_update->spec.fields.emplace_back();
 		updated_field.name = field.GetPartitionSpecFieldName();
 		updated_field.transform.value = field.transform.RawType();
 		updated_field.field_id = field.partition_field_id;
@@ -207,12 +206,11 @@ AddSortOrder::AddSortOrder(const IcebergSortOrder &sort_order)
 void AddSortOrder::CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.add_sort_order_update = rest_api_objects::AddSortOrderUpdate();
+	req.add_sort_order_update.emplace();
 	req.add_sort_order_update->base_update.action = "add-sort-order";
 	req.add_sort_order_update->sort_order.order_id = sort_order.sort_order_id;
 	for (auto &field : sort_order.fields) {
-		req.add_sort_order_update->sort_order.fields.push_back(rest_api_objects::SortField());
-		auto &updated_field = req.add_sort_order_update->sort_order.fields.back();
+		auto &updated_field = req.add_sort_order_update->sort_order.fields.emplace_back();
 		updated_field.direction.value = field.direction;
 		updated_field.transform.value = field.transform.RawType();
 		updated_field.null_order.value = field.null_order;
@@ -228,7 +226,7 @@ void SetDefaultSortOrder::CreateUpdate(DatabaseInstance &db, ClientContext &cont
                                        IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_default_sort_order_update = rest_api_objects::SetDefaultSortOrderUpdate();
+	req.set_default_sort_order_update.emplace();
 	req.set_default_sort_order_update->base_update.action = "set-default-sort-order";
 	req.set_default_sort_order_update->sort_order_id = sort_order_id;
 }
@@ -241,7 +239,7 @@ void SetDefaultSpec::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                   IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_default_spec_update = rest_api_objects::SetDefaultSpecUpdate();
+	req.set_default_spec_update.emplace();
 	req.set_default_spec_update->base_update.action = "set-default-spec";
 	req.set_default_spec_update->spec_id = spec_id;
 }
@@ -253,7 +251,7 @@ SetProperties::SetProperties(const case_insensitive_map_t<string> &properties)
 void SetProperties::CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_properties_update = rest_api_objects::SetPropertiesUpdate();
+	req.set_properties_update.emplace();
 	req.set_properties_update->base_update.action = "set-properties";
 	req.set_properties_update->updates = properties;
 }
@@ -266,7 +264,7 @@ void RemoveProperties::CreateUpdate(DatabaseInstance &db, ClientContext &context
                                     IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.remove_properties_update = rest_api_objects::RemovePropertiesUpdate();
+	req.remove_properties_update.emplace();
 	req.remove_properties_update->base_update.action = "remove-properties";
 	req.remove_properties_update->removals = properties;
 }
@@ -290,7 +288,7 @@ void RemoveSnapshots::CreateUpdate(DatabaseInstance &db, ClientContext &context,
                                    IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &update = commit_state.table_change.updates.back();
-	update.remove_snapshots_update = rest_api_objects::RemoveSnapshotsUpdate();
+	update.remove_snapshots_update.emplace();
 	update.remove_snapshots_update->base_update.action = "remove-snapshots";
 	update.remove_snapshots_update->snapshot_ids = snapshot_ids;
 }
@@ -302,7 +300,7 @@ SetLocation::SetLocation(string location)
 void SetLocation::CreateUpdate(DatabaseInstance &db, ClientContext &context, IcebergCommitState &commit_state) const {
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_location_update = rest_api_objects::SetLocationUpdate();
+	req.set_location_update.emplace();
 	req.set_location_update->base_update.action = "set-location";
 	req.set_location_update->location = location;
 }
@@ -318,7 +316,7 @@ void SetSnapshotRef::CreateUpdate(DatabaseInstance &db, ClientContext &context,
 	(void)context;
 	commit_state.table_change.updates.push_back(rest_api_objects::TableUpdate());
 	auto &req = commit_state.table_change.updates.back();
-	req.set_snapshot_ref_update = rest_api_objects::SetSnapshotRefUpdate();
+	req.set_snapshot_ref_update.emplace();
 	req.set_snapshot_ref_update->base_update.action = "set-snapshot-ref";
 	req.set_snapshot_ref_update->ref_name = ref_name;
 	auto &snapshot_reference = req.set_snapshot_ref_update->snapshot_reference;

@@ -320,7 +320,7 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	IcebergCommitState commit_state(table_info, context);
 	auto &table_change = commit_state.table_change;
 	auto &schema = table_info.schema.Cast<IcebergSchemaEntry>();
-	table_change.identifier = rest_api_objects::TableIdentifier();
+	table_change.identifier.emplace();
 	table_change.identifier->_namespace.value = schema.namespace_items;
 	table_change.identifier->name = table_info.name;
 
