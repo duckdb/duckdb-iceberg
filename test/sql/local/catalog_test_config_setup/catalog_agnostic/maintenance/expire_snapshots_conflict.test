@@ -47,7 +47,7 @@ commit;
 statement error con1
 commit;
 ----
-<REGEX>:.*TransactionContext Error.*Conflict_409.*
+<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*
 
 query II
 select count(*), sum(id) from my_datalake.default.expire_snapshots_conflict;

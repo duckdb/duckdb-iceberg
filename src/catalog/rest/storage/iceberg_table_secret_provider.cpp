@@ -186,8 +186,7 @@ static CreateSecretInput ReVendVendedCredentials(ClientContext &context, CreateS
 	auto refreshed_credentials = vending->LoadCredentials(context, table_info.GetEntryId());
 	if (refreshed_credentials.error) {
 		throw HTTPException(StringUtil::Format("Could not refresh Iceberg vended credentials for table '%s': %s",
-		                                       table_name.GetIdentifierName(),
-		                                       refreshed_credentials.error->error.RawMessage()));
+		                                       table_name.GetIdentifierName(), refreshed_credentials.error->Message()));
 	}
 	auto &response = refreshed_credentials.value;
 	optional_ptr<const case_insensitive_map_t<string>> config_override;

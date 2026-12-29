@@ -11,6 +11,7 @@
 
 namespace duckdb {
 
+class CommitResult;
 class IcebergRestBackend;
 
 //! The commit sequence of the REST backend: one request per change, in the order the spec's endpoints allow.
@@ -41,6 +42,9 @@ private:
 	void DropNamespaces();
 	optional<IcebergCatalogError> PublishTransaction(IcebergStagedCommit &staged);
 	optional<IcebergCatalogError> PublishTable(IcebergStagedCommit &staged);
+	struct CommittedTables;
+	static CommittedTables GetCommittedTables(const IcebergStagedCommit &staged);
+	IcebergCatalogError CommitError(const CommitResult &result, const CommittedTables &tables);
 
 private:
 	IcebergRestBackend &backend;

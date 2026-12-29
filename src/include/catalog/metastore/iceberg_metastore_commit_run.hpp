@@ -62,7 +62,8 @@ private:
 	//! its entries are read back to tell a commit from a rollback
 	void FinishAttempt(IcebergMetastoreCommit &commit);
 	EntryState ReconcileEntry(const AttemptedEntry &entry);
-	[[noreturn]] void ThrowOutcomeUnknown(IcebergMetastoreCommit &commit, const ErrorData &error, const string &what);
+	[[noreturn]] void ThrowOutcomeUnknown(IcebergMetastoreCommit &commit, const ErrorData &error,
+	                                      optional_ptr<const IcebergEntryId> entry);
 	//! Marks the attempt published after an entry change of a metastore without transactions
 	void OnEntryChanged(IcebergMetastoreCommit &commit);
 

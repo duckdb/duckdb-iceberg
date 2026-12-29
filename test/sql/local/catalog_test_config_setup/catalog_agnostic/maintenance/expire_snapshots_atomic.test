@@ -47,7 +47,7 @@ insert into my_datalake.default.expire_atomic_b values (4);
 statement error con1
 commit;
 ----
-<REGEX>:.*TransactionContext Error.*Conflict_409.*
+<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*
 
 # The conflict in B must not publish the valid removal from A.
 query I

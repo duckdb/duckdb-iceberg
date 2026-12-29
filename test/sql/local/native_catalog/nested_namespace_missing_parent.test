@@ -37,12 +37,12 @@ Cannot create schema "np_parent.np_missing.np_child": parent schema "np_parent.n
 statement error
 CREATE SCHEMA my_datalake.np_parent.np_child;
 ----
-NotFound_404
+Failed to create schema np_parent.np_child (REST catalog returned HTTP 404 NoSuchNamespaceException: Parent namespace does not exist)
 
 statement error
 CREATE SCHEMA my_datalake.np_top;
 ----
-NotFound_404
+Failed to create schema np_top (REST catalog returned HTTP 404 NoSuchNamespaceException: Parent namespace does not exist)
 
 query I
 SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);

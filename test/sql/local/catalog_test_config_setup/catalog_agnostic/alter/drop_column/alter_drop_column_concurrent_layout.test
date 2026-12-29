@@ -28,7 +28,7 @@ ALTER TABLE my_datalake.default.drop_layout_conflict SET {layout} BY (s.a);
 statement error writer
 COMMIT;
 ----
-Conflict_409
+Conflict with a concurrent Iceberg commit
 
 statement ok
 INSERT INTO my_datalake.default.drop_layout_conflict VALUES (1, {'a': 2, 'b': 3});

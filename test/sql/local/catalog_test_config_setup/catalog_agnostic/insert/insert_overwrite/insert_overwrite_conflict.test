@@ -219,7 +219,7 @@ CALL truncate_duckdb_logs();
 statement error overwriter
 COMMIT;
 ----
-<REGEX>:.*TransactionContext Error.*Conflict_409.*
+<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*
 
 # The losing transaction sends exactly one commit request.
 query T

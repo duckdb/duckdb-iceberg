@@ -11,6 +11,7 @@
 
 #include "catalog/rest/api/url_utils.hpp"
 #include "catalog/iceberg_attach.hpp"
+#include "catalog/iceberg_catalog_types.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "rest_catalog/objects/load_view_result.hpp"
 
@@ -155,7 +156,8 @@ public:
 	bool IsDefiniteRejection() const {
 		return status >= HTTPStatusCode::BadRequest_400 && status < HTTPStatusCode::InternalServerError_500;
 	}
-	void Throw(const string &url) const;
+	//! The categorized error of the failed commit request of 'operation' on 'subject'
+	IcebergCatalogError Error(IcebergCatalogOperation operation, IcebergCatalogSubject subject) const;
 
 public:
 	bool success = false;
@@ -164,6 +166,8 @@ public:
 	string body;
 	HTTPHeaders headers;
 	optional<rest_api_objects::IcebergErrorResponse> error_;
+	//! Set when the request failed without a response
+	string request_error;
 };
 
 class IRCAPI {
@@ -197,7 +201,8 @@ public:
 	                                      const vector<string> &schema, const string &table_name, const string &body);
 	static void CommitTableDelete(ClientContext &context, IcebergRestBackend &catalog, const vector<string> &schema,
 	                              const string &table_name);
-	static void CommitTableRename(ClientContext &context, IcebergRestBackend &catalog, const string &body);
+	static void CommitTableRename(ClientContext &context, IcebergRestBackend &catalog, const IcebergEntryId &table,
+	                              const string &new_name, const string &body);
 	static CommitResult CommitMultiTableUpdate(ClientContext &context, IcebergRestBackend &catalog, const string &body);
 	//! returns false if the namespace already exists
 	static bool CommitNamespaceCreate(ClientContext &context, IcebergRestBackend &catalog, const string &schema,
@@ -219,8 +224,8 @@ public:
 	                                       const vector<string> &namespace_items);
 	static IcebergLoadViewResult GetView(ClientContext &context, IcebergRestBackend &catalog,
 	                                     const vector<string> &namespace_items, const string &view_name);
-	static void CommitNewView(ClientContext &context, IcebergRestBackend &catalog,
-	                          const vector<string> &namespace_items, const string &json_body);
+	static void CommitNewView(ClientContext &context, IcebergRestBackend &catalog, const IcebergEntryId &view,
+	                          const string &json_body);
 	static void CommitViewDelete(ClientContext &context, IcebergRestBackend &catalog, const vector<string> &schema,
 	                             const string &view_name);
 };

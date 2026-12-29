@@ -25,20 +25,92 @@
 
 namespace duckdb {
 
-void CommitResult::Throw(const string &url) const {
-	if (success) {
+//! The REST details of an error response
+static IcebergRESTErrorDetails ErrorDetails(HTTPStatusCode status, const string &reason,
+                                            const optional<rest_api_objects::IcebergErrorResponse> &error) {
+	IcebergRESTErrorDetails details;
+	details.http_status = static_cast<uint16_t>(status);
+	details.reason = reason;
+	if (error) {
+		details.error_type = error->_error.type;
+		details.server_message = error->_error.message;
+	}
+	return details;
+}
+
+//! Logs what the catalog returned for a failed request. The URL, the body and any stack trace stay out of the message
+static void LogErrorResponse(ClientContext &context, const string &method, const string &url,
+                             const HTTPResponse &response) {
+	if (response.HasRequestError()) {
+		DUCKDB_LOG(context, IcebergLogType, "%s request to '%s' failed: %s", method,
+		           IcebergLogType::Redact(context, url), response.GetRequestError().ToString());
 		return;
 	}
-	// Throw HTTPException so the status lands in ExtraInfo()["status_code"] for commit-state classification.
-	if (error_) {
-		auto error_copy = error_->Copy();
-		error_copy._error.stack = vector<string>();
-		throw HTTPException(
-		    *this, "Request to '%s' returned a non-200 status code (%s). \n message: %s\n type: %s\n reason: %s\n", url,
-		    EnumUtil::ToString(status), error_copy._error.message, error_copy._error.type, reason);
+	DUCKDB_LOG(context, IcebergLogType, "%s request to '%s' returned %s (%s), body: %s", method,
+	           IcebergLogType::Redact(context, url), EnumUtil::ToString(response.status), response.reason,
+	           IcebergLogType::Redact(context, response.body));
+}
+
+//! The categorized error of a failed request
+static IcebergCatalogError ResponseError(ClientContext &context, IcebergCatalogOperation operation,
+                                         IcebergCatalogSubject subject, const string &method,
+                                         const IRCEndpointBuilder &url_builder, const HTTPResponse &response) {
+	LogErrorResponse(context, method, url_builder.GetURLEncoded(), response);
+	if (response.HasRequestError()) {
+		IcebergRESTErrorDetails details;
+		details.request_error = response.GetRequestError().ToString();
+		return IcebergCatalogError::FromREST(operation, std::move(subject), std::move(details));
 	}
-	throw HTTPException(*this, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s", url,
-	                    EnumUtil::ToString(status), reason, body);
+	optional<rest_api_objects::IcebergErrorResponse> error;
+	unique_ptr<JSONDocument> error_doc;
+	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
+	if (error_obj.IsValid()) {
+		rest_api_objects::IcebergErrorResponse parsed;
+		if (parsed.TryFromJSON(error_obj).empty()) {
+			error = std::move(parsed);
+		}
+	}
+	return IcebergCatalogError::FromREST(operation, std::move(subject),
+	                                     ErrorDetails(response.status, response.reason, error));
+}
+
+//! Sends a request that publishes a change. The HTTP client throws for some statuses (e.g. a server error it stopped
+//! retrying); that becomes a response with the status, so the commit categorizes it like any other error response.
+static unique_ptr<HTTPResponse> CommitRequest(IcebergRestBackend &catalog, RequestType type, ClientContext &context,
+                                              IRCEndpointBuilder &url_builder, HTTPHeaders &headers,
+                                              const string &body = string()) {
+	try {
+		return catalog.auth_handler->Request(type, context, url_builder, headers, body);
+	} catch (const HTTPException &ex) {
+		ErrorData error(ex);
+		auto status = IcebergCatalogError::HTTPStatusOf(error);
+		if (status == 0) {
+			throw;
+		}
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg catalog commit request failed: %s",
+		           IcebergLogType::Redact(context, error.RawMessage()));
+		auto response = make_uniq<HTTPResponse>(static_cast<HTTPStatusCode>(status));
+		auto &extra = error.ExtraInfo();
+		auto reason = extra.find("reason");
+		if (reason != extra.end()) {
+			response->reason = reason->second;
+		}
+		auto response_body = extra.find("response_body");
+		if (response_body != extra.end()) {
+			response->body = response_body->second;
+		}
+		return response;
+	}
+}
+
+IcebergCatalogError CommitResult::Error(IcebergCatalogOperation operation, IcebergCatalogSubject subject) const {
+	D_ASSERT(!success);
+	if (!request_error.empty()) {
+		IcebergRESTErrorDetails details;
+		details.request_error = request_error;
+		return IcebergCatalogError::FromREST(operation, std::move(subject), std::move(details));
+	}
+	return IcebergCatalogError::FromREST(operation, std::move(subject), ErrorDetails(status, reason, error_));
 }
 
 static IRCEndpointBuilder GetEntryEndpoint(const IcebergRestBackend &catalog, const vector<string> &namespace_items,
@@ -487,7 +559,8 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
 	return result;
 }
 
-static CommitResult BuildCommitResult(ClientContext &context, const unique_ptr<HTTPResponse> &response) {
+static CommitResult BuildCommitResult(ClientContext &context, const IRCEndpointBuilder &url_builder,
+                                      const unique_ptr<HTTPResponse> &response) {
 	CommitResult result;
 	result.status = response->status;
 	result.reason = response->reason;
@@ -497,6 +570,10 @@ static CommitResult BuildCommitResult(ClientContext &context, const unique_ptr<H
 	if (result.success) {
 		return result;
 	}
+	if (response->HasRequestError()) {
+		result.request_error = response->GetRequestError().ToString();
+	}
+	LogErrorResponse(context, "POST", url_builder.GetURLEncoded(), *response);
 
 	unique_ptr<JSONDocument> out_doc;
 	auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
@@ -524,8 +601,8 @@ CommitResult IRCAPI::CommitMultiTableUpdate(ClientContext &context, IcebergRestB
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
 	APIUtils::AddAccessDelegationHeader(headers, catalog.options.access_mode);
 	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
-	return BuildCommitResult(context, response);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, body);
+	return BuildCommitResult(context, url_builder, response);
 }
 
 CommitResult IRCAPI::CommitTableUpdate(ClientContext &context, IcebergRestBackend &catalog,
@@ -542,8 +619,8 @@ CommitResult IRCAPI::CommitTableUpdate(ClientContext &context, IcebergRestBacken
 	// table/credential loads, or they reject the commit with a 400 asking for vended-credentials.
 	APIUtils::AddAccessDelegationHeader(headers, catalog.options.access_mode);
 	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
-	return BuildCommitResult(context, response);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, body);
+	return BuildCommitResult(context, url_builder, response);
 }
 
 void IRCAPI::CommitTableDelete(ClientContext &context, IcebergRestBackend &catalog, const vector<string> &schema,
@@ -559,16 +636,18 @@ void IRCAPI::CommitTableDelete(ClientContext &context, IcebergRestBackend &catal
 	                                           Value::BOOLEAN(catalog.options.purge_requested).ToString()));
 
 	HTTPHeaders headers(*context.db);
-	auto response = catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context, url_builder, headers);
+	auto response = CommitRequest(catalog, RequestType::DELETE_REQUEST, context, url_builder, headers);
 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
-		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
-		                    response->body);
+		ResponseError(context, IcebergCatalogOperation::DROP_TABLE,
+		              IcebergCatalogSubject::Table(IcebergEntryId(IcebergNamespace(schema), table)), "DELETE",
+		              url_builder, *response)
+		    .Throw();
 	}
 }
 
-void IRCAPI::CommitTableRename(ClientContext &context, IcebergRestBackend &catalog, const string &body) {
+void IRCAPI::CommitTableRename(ClientContext &context, IcebergRestBackend &catalog, const IcebergEntryId &table,
+                               const string &new_name, const string &body) {
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("tables"));
@@ -577,12 +656,17 @@ void IRCAPI::CommitTableRename(ClientContext &context, IcebergRestBackend &catal
 	HTTPHeaders headers(*context.db);
 	headers.InsertIfAbsent("Content-Type", "application/json");
 	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, body);
 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
-		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
-		                    response->body);
+		auto error = ResponseError(context, IcebergCatalogOperation::RENAME_TABLE, IcebergCatalogSubject::Table(table),
+		                           "POST", url_builder, *response);
+		if (error.Status() == IcebergCatalogStatus::ALREADY_EXISTS) {
+			// The spec's 409: the new name is taken
+			error.Reclassify(IcebergCatalogStatus::ALREADY_EXISTS, IcebergCatalogOperation::RENAME_TABLE,
+			                 IcebergCatalogSubject::Table(IcebergEntryId(table.ns, new_name)));
+		}
+		error.Throw();
 	}
 }
 
@@ -594,7 +678,7 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergRestBackend &c
 	HTTPHeaders headers(*context.db);
 	headers.InsertIfAbsent("Content-Type", "application/json");
 	ICUtils::LogPostBody(context, url_builder, body);
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, body);
 	// some catalogs also answer other conflicts with a 409
 	if (response->status == HTTPStatusCode::Conflict_409 &&
 	    VerifySchemaExistence(context, catalog, ParseSchemaName(schema))) {
@@ -609,9 +693,9 @@ bool IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergRestBackend &c
 		}
 	}
 	if (response->status != HTTPStatusCode::OK_200) {
-		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
-		                    response->body);
+		ResponseError(context, IcebergCatalogOperation::CREATE_NAMESPACE,
+		              IcebergCatalogSubject::Namespace(IcebergNamespace::Parse(schema)), "POST", url_builder, *response)
+		    .Throw();
 	}
 	return true;
 }
@@ -625,12 +709,13 @@ void IRCAPI::CommitNamespaceDrop(ClientContext &context, IcebergRestBackend &cat
 
 	HTTPHeaders headers(*context.db);
 	string body = "";
-	auto response = catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context, url_builder, headers, body);
+	auto response = CommitRequest(catalog, RequestType::DELETE_REQUEST, context, url_builder, headers, body);
 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
-		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
-		                    response->body);
+		ResponseError(context, IcebergCatalogOperation::DROP_NAMESPACE,
+		              IcebergCatalogSubject::Namespace(IcebergNamespace(namespace_items)), "DELETE", url_builder,
+		              *response)
+		    .Throw();
 	}
 }
 
@@ -648,11 +733,12 @@ void IRCAPI::CommitNamespacePropertiesUpdate(ClientContext &context, IcebergRest
 
 	HTTPHeaders headers(*context.db);
 	headers.InsertIfAbsent("Content-Type", "application/json");
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, body);
 	if (response->status != HTTPStatusCode::OK_200) {
-		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
-		                    response->body);
+		ResponseError(context, IcebergCatalogOperation::UPDATE_NAMESPACE_PROPERTIES,
+		              IcebergCatalogSubject::Namespace(IcebergNamespace(namespace_items)), "POST", url_builder,
+		              *response)
+		    .Throw();
 	}
 }
 
@@ -668,27 +754,35 @@ rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context,
 	const auto stage_create = catalog.options.stage_create_tables;
 	auto create_table_json = request.CreateTableToJSON(stage_create);
 
+	unique_ptr<HTTPResponse> response;
 	try {
 		HTTPHeaders headers(*context.db);
 		headers.InsertIfAbsent("Content-Type", "application/json");
 		// if you are creating a table with stage create, you need vended credentials
 		APIUtils::AddAccessDelegationHeader(headers, catalog.options.access_mode);
 		ICUtils::LogPostBody(context, url_builder, create_table_json);
-		auto response =
+		response =
 		    catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, create_table_json);
-		if (response->status != HTTPStatusCode::OK_200) {
-			throw HTTPException(
-			    *response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-			    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
-		}
+	} catch (const NotImplementedException &) {
+		throw;
+	} catch (const HTTPException &) {
+		throw;
+	} catch (const std::exception &e) {
+		throw InvalidConfigurationException("Request to '%s' failed: %s", url_builder.GetURLEncoded(), e.what());
+	}
+	if (response->status != HTTPStatusCode::OK_200) {
+		ResponseError(
+		    context, IcebergCatalogOperation::CREATE_TABLE,
+		    IcebergCatalogSubject::Table(IcebergEntryId(IcebergNamespace(namespace_items), request.GetName())), "POST",
+		    url_builder, *response)
+		    .Throw();
+	}
+	try {
 		auto doc = ICUtils::APIResultToDoc(response->body);
 		auto root = doc->GetRoot();
 		auto load_table_result = ICUtils::ParseLoadTableResult(root);
 		return load_table_result;
 	} catch (const NotImplementedException &) {
-		throw;
-	} catch (const HTTPException &) {
-		// Non-200 already classified by HTTP status; rethrow so the status survives.
 		throw;
 	} catch (const std::exception &e) {
 		throw InvalidConfigurationException("Request to '%s' failed: %s", url_builder.GetURLEncoded(), e.what());
@@ -792,8 +886,9 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
 	return ret;
 }
 
-void IRCAPI::CommitNewView(ClientContext &context, IcebergRestBackend &catalog, const vector<string> &namespace_items,
+void IRCAPI::CommitNewView(ClientContext &context, IcebergRestBackend &catalog, const IcebergEntryId &view,
                            const string &json_body) {
+	auto &namespace_items = view.ns.levels;
 	auto url_builder = catalog.GetBaseUrl();
 	url_builder.AddPrefixComponents(catalog.prefix);
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
@@ -802,11 +897,11 @@ void IRCAPI::CommitNewView(ClientContext &context, IcebergRestBackend &catalog, 
 
 	HTTPHeaders headers(*context.db);
 	headers.InsertIfAbsent("Content-Type", "application/json");
-	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, json_body);
+	auto response = CommitRequest(catalog, RequestType::POST_REQUEST, context, url_builder, headers, json_body);
 	if (response->status != HTTPStatusCode::OK_200) {
-		throw InvalidConfigurationException(
-		    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
+		ResponseError(context, IcebergCatalogOperation::CREATE_VIEW, IcebergCatalogSubject::View(view), "POST",
+		              url_builder, *response)
+		    .Throw();
 	}
 }
 
@@ -820,11 +915,12 @@ void IRCAPI::CommitViewDelete(ClientContext &context, IcebergRestBackend &catalo
 	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(view_name));
 
 	HTTPHeaders headers(*context.db);
-	auto response = catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context, url_builder, headers);
+	auto response = CommitRequest(catalog, RequestType::DELETE_REQUEST, context, url_builder, headers);
 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
-		throw InvalidConfigurationException(
-		    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
-		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
+		ResponseError(context, IcebergCatalogOperation::DROP_VIEW,
+		              IcebergCatalogSubject::View(IcebergEntryId(IcebergNamespace(schema), view_name)), "DELETE",
+		              url_builder, *response)
+		    .Throw();
 	}
 }
 

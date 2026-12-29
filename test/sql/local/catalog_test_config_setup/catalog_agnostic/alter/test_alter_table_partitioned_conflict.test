@@ -67,7 +67,7 @@ commit;
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is partitioned by (b)
 query ITT
@@ -97,7 +97,7 @@ commit;
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is partitioned by (a, b)
 query ITT
@@ -127,7 +127,7 @@ commit;
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is partitioned by (b)
 query ITT
@@ -161,7 +161,7 @@ commit;
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is still partitioned by (b)
 query ITT

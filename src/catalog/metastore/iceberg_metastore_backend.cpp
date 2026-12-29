@@ -103,9 +103,9 @@ IcebergMetastoreBackend::LoadTable(ClientContext &context, const IcebergEntryId 
 	// Metastore catalogs always revalidate: every load looks up the current metadata location
 	auto metadata_location = metastore->LookupMetadataLocation(context, id, IcebergEntryKind::TABLE);
 	if (metadata_location.empty()) {
-		return IcebergCatalogError(
-		    IcebergCatalogStatus::NOT_FOUND,
-		    ErrorData(ExceptionType::CATALOG, StringUtil::Format("Table %s does not exist", id.ToString())));
+		return IcebergCatalogError::FromMetastore(metastore->Name(), IcebergCatalogStatus::NOT_FOUND,
+		                                          IcebergCatalogOperation::LOAD_TABLE,
+		                                          IcebergCatalogSubject::Table(id));
 	}
 	auto metadata = ReadMetadataFile(context, metadata_location);
 	return shared_ptr<const IcebergLoadedTable>(

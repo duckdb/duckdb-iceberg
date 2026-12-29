@@ -1,0 +1,172 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_commit_error_messages.test
+# description: A change the catalog rejects at commit fails with the same message on every catalog
+# group: [transactions]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# A concurrent append, without retries
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_append;
+
+statement ok
+CREATE TABLE my_datalake.default.commit_errors_append (a INTEGER);
+
+statement ok
+CALL set_iceberg_table_properties(my_datalake.default.commit_errors_append, {'commit.retry.num-retries': '0'});
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+INSERT INTO my_datalake.default.commit_errors_append VALUES (1);
+
+statement ok con2
+INSERT INTO my_datalake.default.commit_errors_append VALUES (2);
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Conflict with a concurrent Iceberg commit \(.*
+
+statement ok
+DROP TABLE my_datalake.default.commit_errors_append;
+
+# A concurrent schema change, without retries
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_alter;
+
+statement ok
+CREATE TABLE my_datalake.default.commit_errors_alter (a INTEGER);
+
+statement ok
+CALL set_iceberg_table_properties(my_datalake.default.commit_errors_alter, {'commit.retry.num-retries': '0'});
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER TABLE my_datalake.default.commit_errors_alter ADD COLUMN b INTEGER;
+
+statement ok con2
+ALTER TABLE my_datalake.default.commit_errors_alter ADD COLUMN b INTEGER;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Conflict with a concurrent Iceberg commit \(.*
+
+statement ok
+DROP TABLE my_datalake.default.commit_errors_alter;
+
+# An append to a table a concurrent transaction dropped
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_dropped;
+
+statement ok
+CREATE TABLE my_datalake.default.commit_errors_dropped (a INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO my_datalake.default.commit_errors_dropped VALUES (1);
+
+statement ok con2
+DROP TABLE my_datalake.default.commit_errors_dropped;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Table with name "default\.commit_errors_dropped" does not exist.*
+
+# A drop of a table a concurrent transaction dropped
+statement ok
+CREATE TABLE my_datalake.default.commit_errors_drop (a INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DROP TABLE my_datalake.default.commit_errors_drop;
+
+statement ok con2
+DROP TABLE my_datalake.default.commit_errors_drop;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Table with name "default\.commit_errors_drop" does not exist.*
+
+# A rename of a table a concurrent transaction renamed
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_rename_x;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_rename_y;
+
+statement ok
+CREATE TABLE my_datalake.default.commit_errors_rename (a INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER TABLE my_datalake.default.commit_errors_rename RENAME TO commit_errors_rename_x;
+
+statement ok con2
+ALTER TABLE my_datalake.default.commit_errors_rename RENAME TO commit_errors_rename_y;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Table with name "default\.commit_errors_rename" does not exist.*
+
+statement ok
+DROP TABLE my_datalake.default.commit_errors_rename_y;
+
+# A drop of a schema that holds a table
+statement ok
+CREATE SCHEMA IF NOT EXISTS my_datalake.commit_errors_nonempty;
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.commit_errors_nonempty.t (a INTEGER);
+
+statement error
+DROP SCHEMA my_datalake.commit_errors_nonempty;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Namespace commit_errors_nonempty is not empty.*
+
+statement ok
+DROP TABLE my_datalake.commit_errors_nonempty.t;
+
+statement ok
+DROP SCHEMA my_datalake.commit_errors_nonempty;
+
+# A create of a table in a schema a concurrent transaction dropped
+statement ok
+CREATE SCHEMA IF NOT EXISTS my_datalake.commit_errors_dropped_schema;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE my_datalake.commit_errors_dropped_schema.t (a INTEGER);
+
+statement ok con2
+DROP SCHEMA my_datalake.commit_errors_dropped_schema;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Cannot create table commit_errors_dropped_schema\.t: Namespace does not exist \(it was dropped concurrently\).*
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.commit_errors_dropped_schema;

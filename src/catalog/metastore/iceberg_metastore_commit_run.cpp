@@ -139,7 +139,9 @@ optional<IcebergCatalogError> IcebergMetastoreCommitRun::Attempt(optional_ptr<Ic
 			// A requirement that no longer holds, or a concurrent change to the same entry: nothing was published
 			DUCKDB_LOG(context, IcebergLogType, "Iceberg %s commit attempt conflicts: %s", metastore.Name(),
 			           error.RawMessage());
-			return IcebergCatalogError(IcebergCatalogStatus::CONFLICT, std::move(error));
+			return IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::CONFLICT,
+			                                          IcebergCatalogOperation::COMMIT_TABLES,
+			                                          IcebergCatalogSubject::None(), error.RawMessage());
 		}
 		throw;
 	}
@@ -165,11 +167,12 @@ IcebergMetastoreCommitRun::EntryState IcebergMetastoreCommitRun::ReconcileEntry(
 }
 
 void IcebergMetastoreCommitRun::ThrowOutcomeUnknown(IcebergMetastoreCommit &commit, const ErrorData &error,
-                                                    const string &what) {
+                                                    optional_ptr<const IcebergEntryId> entry) {
 	commit.MarkPublished();
-	throw IOException("Iceberg %s commit state unknown: %s failed with \"%s\", and whether it was applied could not "
-	                  "be determined. The files the commit wrote are kept.",
-	                  metastore.Name(), what, error.RawMessage());
+	IcebergCatalogError::FromMetastore(
+	    metastore.Name(), IcebergCatalogStatus::UNKNOWN_OUTCOME, IcebergCatalogOperation::COMMIT_TABLES,
+	    entry ? IcebergCatalogSubject::Table(*entry) : IcebergCatalogSubject::None(), error.RawMessage())
+	    .Throw();
 }
 
 void IcebergMetastoreCommitRun::OnEntryChanged(IcebergMetastoreCommit &commit) {
@@ -202,7 +205,7 @@ void IcebergMetastoreCommitRun::PublishEntry(IcebergMetastoreCommit &commit, Att
 			throw;
 		}
 		if (state == EntryState::UNKNOWN) {
-			ThrowOutcomeUnknown(commit, error, "the change of " + entry.id.ToString());
+			ThrowOutcomeUnknown(commit, error, &entry.id);
 		}
 		DUCKDB_LOG(context, IcebergLogType, "Iceberg %s change of %s was applied although it reported \"%s\"",
 		           metastore.Name(), entry.id.ToString(), error.RawMessage());
@@ -224,7 +227,7 @@ void IcebergMetastoreCommitRun::FinishAttempt(IcebergMetastoreCommit &commit) {
 		}
 		// The database may have committed although the client saw an error (e.g. a lost connection)
 		if (attempted_entries.empty()) {
-			ThrowOutcomeUnknown(commit, error, "the commit");
+			ThrowOutcomeUnknown(commit, error, nullptr);
 		}
 		idx_t applied = 0;
 		idx_t not_applied = 0;
@@ -235,13 +238,13 @@ void IcebergMetastoreCommitRun::FinishAttempt(IcebergMetastoreCommit &commit) {
 				not_applied += state == EntryState::NOT_APPLIED;
 			}
 		} catch (std::exception &) {
-			ThrowOutcomeUnknown(commit, error, "the commit");
+			ThrowOutcomeUnknown(commit, error, nullptr);
 		}
 		if (not_applied == attempted_entries.size()) {
 			throw;
 		}
 		if (applied != attempted_entries.size()) {
-			ThrowOutcomeUnknown(commit, error, "the commit");
+			ThrowOutcomeUnknown(commit, error, nullptr);
 		}
 		DUCKDB_LOG(context, IcebergLogType, "Iceberg %s commit was applied although it reported \"%s\"",
 		           metastore.Name(), error.RawMessage());
@@ -345,8 +348,10 @@ void IcebergMetastoreCommitRun::CommitTables(IcebergMetastoreCommit &commit, Ice
 		if (creates_table && !commit.NamespaceExists(change.id.ns)) {
 			// A concurrent transaction dropped the namespace after the table was staged in it. The namespaces this
 			// transaction creates exist already, and a JDBC catalog would bring the namespace back with the table.
-			throw CatalogException("Cannot create table %s: Namespace does not exist (it was dropped concurrently)",
-			                       change.id.ToString());
+			IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::NOT_FOUND,
+			                                   IcebergCatalogOperation::COMMIT_CREATED_TABLE,
+			                                   IcebergCatalogSubject::Table(change.id))
+			    .Throw();
 		}
 		if (!creates_table) {
 			base_location = commit.LoadMetadataLocation(change.id, IcebergEntryKind::TABLE);

@@ -123,7 +123,7 @@ public:
 	//===--------------------------------------------------------------------===//
 	// REST protocol
 	//===--------------------------------------------------------------------===//
-	//! The one place that maps an HTTP status to an outcome category
+	//! The outcome category of an HTTP status (see IcebergCatalogError::StatusOfHTTP)
 	static IcebergCatalogStatus MapHTTPStatus(HTTPStatusCode status);
 	//! The categorized error of a REST error response, with the message 'operation endpoint returned response code
 	//! <status> with message "<message>"'

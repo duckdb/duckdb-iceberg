@@ -34,30 +34,7 @@ IcebergRestBackend &IcebergRestBackend::Get(Catalog &catalog) {
 //===--------------------------------------------------------------------===//
 
 IcebergCatalogStatus IcebergRestBackend::MapHTTPStatus(HTTPStatusCode status) {
-	switch (status) {
-	case HTTPStatusCode::OK_200:
-	case HTTPStatusCode::NoContent_204:
-	case HTTPStatusCode::NotModified_304:
-		return IcebergCatalogStatus::OK;
-	case HTTPStatusCode::NotFound_404:
-		return IcebergCatalogStatus::NOT_FOUND;
-	case HTTPStatusCode::Unauthorized_401:
-	case HTTPStatusCode::Forbidden_403:
-		return IcebergCatalogStatus::FORBIDDEN;
-	case HTTPStatusCode::Conflict_409:
-		return IcebergCatalogStatus::CONFLICT;
-	case HTTPStatusCode::NotImplemented_501:
-	case HTTPStatusCode::NotAcceptable_406:
-		return IcebergCatalogStatus::UNSUPPORTED;
-	default:
-		break;
-	}
-	auto code = static_cast<uint16_t>(status);
-	if (code >= 400 && code < 500) {
-		return IcebergCatalogStatus::FAILED;
-	}
-	//! A server error, or no response at all: the request may have taken effect
-	return IcebergCatalogStatus::UNKNOWN_OUTCOME;
+	return IcebergCatalogError::StatusOfHTTP(status);
 }
 
 IcebergCatalogError IcebergRestBackend::MakeError(const string &operation, HTTPStatusCode status,
@@ -324,13 +301,24 @@ public:
 	IcebergCatalogResult<shared_ptr<const IcebergLoadedTable>> Execute(ClientContext &context) override {
 		auto result = request.Execute(context, backend);
 		if (result.error_) {
+			if (result.status_ == HTTPStatusCode::NotFound_404 &&
+			    result.error_->_error.type != "NoSuchIcebergTableException") {
+				// Worded like a missing table on every catalog, e.g. when a commit reloads a concurrently dropped
+				// table to retry
+				IcebergRESTErrorDetails details;
+				details.http_status = static_cast<uint16_t>(result.status_);
+				details.error_type = result.error_->_error.type;
+				details.server_message = result.error_->_error.message;
+				return IcebergCatalogError::FromREST(IcebergCatalogOperation::LOAD_TABLE,
+				                                     IcebergCatalogSubject::Table(id), std::move(details));
+			}
 			auto error = IcebergRestBackend::MakeError("GetTableInformation", result.status_, *result.error_);
 			// Glue returns 404 when a table is not an Iceberg Table with the error message
 			// "input table is not an iceberg table" of type "NoSuchIcebergTableException"
 			// see test/sql/cloud/test_glue_catalog_with_other_tables.test for testing
-			if (error.status == IcebergCatalogStatus::NOT_FOUND &&
+			if (error.Status() == IcebergCatalogStatus::NOT_FOUND &&
 			    result.error_->_error.type == "NoSuchIcebergTableException") {
-				error.status = IcebergCatalogStatus::NOT_ICEBERG;
+				error.Reclassify(IcebergCatalogStatus::NOT_ICEBERG, error.Operation(), error.Subject());
 			}
 			return error;
 		}

@@ -39,7 +39,7 @@ commit
 statement error con2
 commit
 ----
-<REGEX>:.*TransactionContext Error.*Conflict_409.*
+<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*
 
 query II
 select * from my_datalake.default.multi_transaction_insert_retry_disabled order by all;

@@ -80,7 +80,7 @@ bool IcebergTableSet::ApplyLoadResult(ClientContext &context, IcebergTable &tabl
 	if (result.error) {
 		// A missing table is reported as "does not exist". Surface every other error, including a table that
 		// exists but isn't an Iceberg table, and refused or failed requests
-		if (result.error->status == IcebergCatalogStatus::NOT_FOUND) {
+		if (result.error->Status() == IcebergCatalogStatus::NOT_FOUND) {
 			return false;
 		}
 		result.error->Throw();
@@ -102,7 +102,7 @@ struct PendingTableLoad {
 
 //! Listings that catalog discovery skips are refused quietly, with a warning in the log
 void WarnRefusedListing(ClientContext &context, const IcebergCatalogError &error) {
-	DUCKDB_LOG_WARNING(context, "Iceberg catalog refused a listing: %s", error.error.RawMessage());
+	DUCKDB_LOG_WARNING(context, "Iceberg catalog refused a listing: %s", error.Message());
 }
 
 void WarnTableLoadFailure(ClientContext &context, IcebergTable &table, const ErrorData &error) {
@@ -305,7 +305,7 @@ void IcebergTableSet::LoadEntriesInternal(ClientContext &context) {
 	if (tables.error) {
 		// Catalog discovery can skip inaccessible schemas; explicit schema lookups must surface the error.
 		bool allow_forbidden = !iceberg_transaction.looked_up_entries.count(schema.GetNamespaceKey());
-		if (!allow_forbidden || tables.error->status != IcebergCatalogStatus::FORBIDDEN) {
+		if (!allow_forbidden || tables.error->Status() != IcebergCatalogStatus::FORBIDDEN) {
 			tables.error->Throw();
 		}
 		WarnRefusedListing(context, *tables.error);
@@ -586,7 +586,7 @@ static bool EntryMissingFromListing(ClientContext &context,
                                     const string &name) {
 	// A refused listing is not evidence that an entry is absent: retain the direct lookup.
 	if (listing.error) {
-		if (listing.error->status != IcebergCatalogStatus::FORBIDDEN) {
+		if (listing.error->Status() != IcebergCatalogStatus::FORBIDDEN) {
 			listing.error->Throw();
 		}
 		WarnRefusedListing(context, *listing.error);
@@ -669,7 +669,7 @@ const unordered_set<string> &IcebergTableSet::LoadViewEntries(ClientContext &con
 		context.InterruptCheck();
 		if (listing.error) {
 			// A refused view listing lists no views
-			if (listing.error->status != IcebergCatalogStatus::FORBIDDEN) {
+			if (listing.error->Status() != IcebergCatalogStatus::FORBIDDEN) {
 				listing.error->Throw();
 			}
 			WarnRefusedListing(context, *listing.error);
@@ -741,7 +741,7 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetViewEntry(ClientContext &context,
 optional_ptr<CatalogEntry> IcebergTableSet::ApplyViewLoadResult(ClientContext &context, const string &view_name,
                                                                 IcebergLoadViewOp::Result get_view_result) {
 	if (get_view_result.error) {
-		if (get_view_result.error->status == IcebergCatalogStatus::NOT_FOUND) {
+		if (get_view_result.error->Status() == IcebergCatalogStatus::NOT_FOUND) {
 			// View legitimately does not exist in the catalog — let DuckDB report "View ... does not exist".
 			return nullptr;
 		}

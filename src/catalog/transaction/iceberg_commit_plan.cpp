@@ -465,7 +465,7 @@ static bool CommitIsRetryable(const IcebergStagedCommit &staged, const IcebergCa
 		//! The operation isn't retryable in general
 		return false;
 	}
-	if (error.status != IcebergCatalogStatus::CONFLICT) {
+	if (error.Status() != IcebergCatalogStatus::CONFLICT) {
 		//! Only conflicts are retryable: nothing was published
 		return false;
 	}
@@ -499,7 +499,7 @@ void IcebergCommitRetryLoop::Run(ClientContext &context, IcebergCommitPlan &plan
 			published = true;
 			return;
 		}
-		if (error->status != IcebergCatalogStatus::UNKNOWN_OUTCOME) {
+		if (error->Status() != IcebergCatalogStatus::UNKNOWN_OUTCOME) {
 			published = false;
 			plan.RemoveWrittenFiles(context, staged.written_files);
 		}

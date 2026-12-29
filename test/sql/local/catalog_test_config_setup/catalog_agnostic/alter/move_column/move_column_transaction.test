@@ -283,7 +283,7 @@ INSERT INTO my_datalake.default.move_concurrent VALUES (31, 11, 21, 51);
 statement error con1
 COMMIT;
 ----
-<REGEX>:.*TransactionContext Error.*Conflict_409.*
+<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*
 
 query I
 SELECT column_name FROM (DESCRIBE my_datalake.default.move_concurrent);

@@ -36,7 +36,7 @@ INSERT INTO my_datalake.default.existing_schema_conflict VALUES (2, 200, NULL, 5
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # con2's column is still there
 query IIII
