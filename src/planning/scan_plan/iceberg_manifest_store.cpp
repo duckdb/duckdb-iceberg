@@ -116,6 +116,28 @@ void IcebergManifestStore::LoadManifestList() {
 			}
 		}
 
+		//! A delete manifest is read only for the data files it can apply to, and that read checks its header against
+		//! the manifest list. Without a data manifest nothing reads it, so read the delete manifests here: a data
+		//! manifest that the list marks as a delete manifest then fails the scan instead of returning no rows.
+		if (committed_data_manifests.empty()) {
+			vector<idx_t> delete_manifests_to_read;
+			for (idx_t manifest_idx = 0; manifest_idx < committed_delete_manifests.size(); manifest_idx++) {
+				if (!committed_delete_manifests[manifest_idx].HasManifestEntries()) {
+					delete_manifests_to_read.push_back(manifest_idx);
+				}
+			}
+			if (!delete_manifests_to_read.empty()) {
+				auto scan = AvroScan::ScanManifest(context.snapshot, committed_delete_manifests, context.options,
+				                                   context.fs, context.path, context.metadata, context.context, nullptr,
+				                                   delete_manifests_to_read, context.file_secret);
+				auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
+				while (!reader->Finished()) {
+					reader->Read();
+				}
+				scan->Complete();
+			}
+		}
+
 		auto &data_manifests = committed_data_manifests;
 		eagerly_loaded_data_manifests.resize(data_manifests.size(), false);
 		vector<idx_t> manifests_to_eagerly_load;
