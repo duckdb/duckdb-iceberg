@@ -26,7 +26,7 @@ ALTER TABLE my_datalake.default.layout_schema_conflict DROP COLUMN val;
 statement error writer
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 statement ok
 INSERT INTO my_datalake.default.layout_schema_conflict VALUES (42);

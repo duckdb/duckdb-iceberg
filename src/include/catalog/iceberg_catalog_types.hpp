@@ -17,6 +17,7 @@
 
 #include <functional>
 
+#include "catalog/iceberg_catalog_error.hpp"
 #include "core/metadata/partition/iceberg_partition_spec.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 #include "core/metadata/sort/iceberg_sort_order.hpp"
@@ -90,46 +91,6 @@ struct IcebergListedEntry {
 	IcebergEntryKind kind = IcebergEntryKind::TABLE;
 };
 
-//! The outcome categories of a backend operation. Protocol details (HTTP status codes, REST error types) only appear
-//! in the message of the error.
-enum class IcebergCatalogStatus : uint8_t {
-	//! The operation succeeded. An IcebergCatalogResult without an error has this status; an IcebergCatalogError never
-	//! does (the REST backend maps HTTP 200, 204 and 304 to it)
-	OK,
-	//! The namespace or entry doesn't exist
-	NOT_FOUND,
-	//! The entry exists, but isn't an Iceberg table
-	NOT_ICEBERG,
-	//! Not visible to this principal. A refused listing is not an empty one
-	FORBIDDEN,
-	//! A create of an entry or namespace that already exists
-	ALREADY_EXISTS,
-	//! A requirement of a commit failed and nothing was published; the commit may be retried
-	CONFLICT,
-	//! The change may have been published (e.g. a server error, a lost connection)
-	UNKNOWN_OUTCOME,
-	//! The backend can't do this
-	UNSUPPORTED,
-	//! Any other definite failure
-	FAILED
-};
-
-//! A categorized failure. 'error' is what the caller raises when it does not handle the category itself, so the
-//! messages and exception types users see are those of the backend.
-struct IcebergCatalogError {
-public:
-	IcebergCatalogError(IcebergCatalogStatus status, ErrorData error, string error_type = string());
-
-public:
-	[[noreturn]] void Throw() const;
-
-public:
-	IcebergCatalogStatus status;
-	ErrorData error;
-	//! The backend's own name for the error (e.g. the type of a REST error response), for logs
-	string error_type;
-};
-
 template <class T>
 struct IcebergCatalogResult {
 public:
@@ -145,7 +106,7 @@ public:
 		return !error;
 	}
 	IcebergCatalogStatus Status() const {
-		return error ? error->status : IcebergCatalogStatus::OK;
+		return error ? error->Status() : IcebergCatalogStatus::OK;
 	}
 
 public:

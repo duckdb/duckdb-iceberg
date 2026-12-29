@@ -71,7 +71,7 @@ onlyif failure=http_500
 statement error writer
 COMMIT;
 ----
-HTTP 500
+<REGEX>:.*Failed to commit Iceberg transaction: Iceberg REST Catalog commit state unknown: the commit failed \(REST catalog returned HTTP 500 .*\), and whether it was applied could not be determined.*
 
 onlyif failure=disconnect
 statement error writer

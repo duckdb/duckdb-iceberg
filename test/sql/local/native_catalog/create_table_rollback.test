@@ -159,7 +159,7 @@ ALTER TABLE eager_catalog.create_rollback.altered_{layout} SET {layout} BY (b);
 statement error con1
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 query II
 SELECT status, json_extract(body, '$.metadata."{default_id}"')::INTEGER

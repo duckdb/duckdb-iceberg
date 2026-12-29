@@ -1,0 +1,29 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_commit_error_create_existing.test
+# description: A staged table create fails to commit with the same message on every catalog when a concurrent transaction created the table first
+# group: [transactions]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env STAGED_CREATE_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.commit_errors_create;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE my_datalake.default.commit_errors_create (a INTEGER);
+
+statement ok con2
+CREATE TABLE my_datalake.default.commit_errors_create (a INTEGER);
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction: Table with name "commit_errors_create" already exists.*
+
+statement ok
+DROP TABLE my_datalake.default.commit_errors_create;

@@ -21,9 +21,10 @@ constexpr int32_t UNPARTITIONED_LAST_PARTITION_ID = 999;
 constexpr const char *PREVIOUS_VERSIONS_MAX = "write.metadata.previous-versions-max";
 constexpr idx_t DEFAULT_PREVIOUS_VERSIONS_MAX = 100;
 
-//! A requirement that no longer holds means another commit changed the table first
+//! A requirement that no longer holds means another commit changed the table first: a conflict, which the commit
+//! reports as such (see IcebergMetastoreCommitRun::Attempt)
 [[noreturn]] void RequirementFailed(const string &message) {
-	throw TransactionException("Conflict with a concurrent Iceberg commit, requirement failed: %s", message);
+	throw TransactionException("requirement failed: %s", message);
 }
 
 IcebergTableMetadata EmptyMetadata() {

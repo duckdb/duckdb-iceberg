@@ -9,6 +9,7 @@ add_library(
   iceberg_attach_options.cpp
   iceberg_catalog.cpp
   iceberg_catalog_backend.cpp
+  iceberg_catalog_error.cpp
   iceberg_catalog_lookup.cpp
   iceberg_catalog_types.cpp
   iceberg_schema_set.cpp

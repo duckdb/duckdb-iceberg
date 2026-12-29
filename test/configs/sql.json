@@ -102,11 +102,12 @@
 	],
 	"skip_tests": [
 		{
-			"reason": "The test asserts the HTTP requests of a REST catalog (request journals, ETag/If-None-Match headers, purgeRequested query parameter); a SQL catalog sends no HTTP requests",
+			"reason": "The test asserts the HTTP requests of a REST catalog (request journals, ETag/If-None-Match headers, purgeRequested query parameter, the commit requests a conflict sends); a SQL catalog sends no HTTP requests",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/capabilities/no_etag.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/delete_table.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/iceberg_catalog_eager_refresh.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/iceberg_catalog_eager_refresh.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/insert_overwrite/insert_overwrite_conflict.test"
 			]
 		},
 		{
@@ -120,24 +121,6 @@
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads_v3/test_partitioned_reads_v3.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/test_requests_to_partitioned_table.test",
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_do_not_read_equality_deletes.test"
-			]
-		},
-		{
-			"reason": "The test asserts the REST catalog's HTTP 409 response text (Conflict_409); a SQL catalog reports a conflict as the failed commit requirement",
-			"paths": [
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/drop_column/alter_drop_column_concurrent_layout.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/move_column/move_column_transaction.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/sorted_by/test_set_sorted_by_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/test_alter_add_column_conflict_after_drop.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/test_alter_table_partitioned_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/test_alter_to_existing_schema_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/test_layout_schema_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/insert_overwrite/insert_overwrite_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_insert_multiple_transactions_retry_disabled.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_atomic.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/expire_snapshots_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_create_or_replace_layout_conflict.test",
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_multi_table_alter_conflict.test"
 			]
 		},
 		{

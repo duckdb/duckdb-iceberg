@@ -25,7 +25,7 @@ void IcebergClientCommitVerifier::Prepare(const IcebergTableChange &change) {
 		auto load_result = backend.LoadTable(context, table.id);
 		if (load_result.error) {
 			throw InvalidConfigurationException("%s: could not load table %s before the commit: %s", SETTING_NAME,
-			                                    table.id.ToString(), load_result.error->error.RawMessage());
+			                                    table.id.ToString(), load_result.error->Message());
 		}
 		auto &loaded = *load_result.value;
 		table.base = make_uniq<IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(loaded.GetSpecMetadata()));
@@ -99,7 +99,7 @@ void IcebergClientCommitVerifier::Verify(optional_ptr<const string> commit_respo
 		auto load_result = backend.LoadTable(context, table.id);
 		if (load_result.error) {
 			throw InvalidConfigurationException("%s: could not load table %s after the commit: %s", SETTING_NAME,
-			                                    table.id.ToString(), load_result.error->error.RawMessage());
+			                                    table.id.ToString(), load_result.error->Message());
 		}
 		VerifyTable(table, IcebergTableMetadata::FromTableMetadata(load_result.value->GetSpecMetadata()));
 	}

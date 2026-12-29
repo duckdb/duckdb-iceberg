@@ -10,6 +10,7 @@
 #include "catalog/rest/iceberg_client_commit_verifier.hpp"
 #include "catalog/rest/iceberg_rest_backend.hpp"
 #include "catalog/rest/iceberg_table_metadata_cache.hpp"
+#include "catalog/transaction/iceberg_client_commit.hpp"
 #include "common/iceberg_constants.hpp"
 #include "iceberg_logging.hpp"
 #include "rest_catalog/objects/list.hpp"
@@ -98,7 +99,7 @@ void IcebergRestCommit::CommitTables() {
 		request.source.name = table.name;
 		request.destination._namespace.value = table.ns.levels;
 		request.destination.name = plan.NewTableName();
-		IRCAPI::CommitTableRename(context, backend, RESTObjectToJSONString(request));
+		IRCAPI::CommitTableRename(context, backend, table, plan.NewTableName(), RESTObjectToJSONString(request));
 		plan.OnTableRenamed();
 		return;
 	}
@@ -126,19 +127,6 @@ void IcebergRestCommit::CommitTableUpdates() {
 	plan.OnTablesUpdated(context);
 }
 
-//! The categorized error of a failed commit request, raising the HTTPException CommitResult::Throw raises
-static IcebergCatalogError CommitError(IcebergRestBackend &backend, const CommitResult &result) {
-	ErrorData error;
-	try {
-		result.Throw(backend.GetBaseUrl().GetURLEncoded());
-	} catch (std::exception &ex) {
-		error = ErrorData(ex);
-	}
-	auto status = result.IsDefiniteRejection() ? IcebergRestBackend::MapHTTPStatus(result.status)
-	                                           : IcebergCatalogStatus::UNKNOWN_OUTCOME;
-	return IcebergCatalogError(status, std::move(error), result.error_ ? result.error_->_error.type : string());
-}
-
 static rest_api_objects::CommitTableRequest ToCommitTableRequest(IcebergTableChange &&change) {
 	rest_api_objects::CommitTableRequest request;
 	request.identifier = rest_api_objects::TableIdentifier();
@@ -162,8 +150,88 @@ static unique_ptr<IcebergClientCommitVerifier> PrepareVerifier(ClientContext &co
 	return verifier;
 }
 
+//! The tables of a staged commit, and whether it creates them, for categorizing its failure
+struct IcebergRestCommit::CommittedTables {
+	vector<IcebergEntryId> updated;
+	vector<IcebergEntryId> created;
+};
+
+IcebergRestCommit::CommittedTables IcebergRestCommit::GetCommittedTables(const IcebergStagedCommit &staged) {
+	CommittedTables result;
+	for (auto &change : staged.changes) {
+		if (IcebergClientCommit::CreatesTable(change)) {
+			result.created.push_back(change.id);
+		} else {
+			result.updated.push_back(change.id);
+		}
+	}
+	return result;
+}
+
+//! Whether the catalog reports the table or namespace, or nullopt if it can't be determined
+template <class CHECK>
+static optional<bool> TryVerify(ClientContext &context, const CHECK &check) {
+	try {
+		return check();
+	} catch (std::exception &ex) {
+		DUCKDB_LOG(context, IcebergLogType, "Could not determine the cause of a failed commit: %s", ex.what());
+		return nullopt;
+	}
+}
+
+IcebergCatalogError IcebergRestCommit::CommitError(const CommitResult &result, const CommittedTables &tables) {
+	auto subject = IcebergCatalogSubject::None();
+	if (tables.created.size() + tables.updated.size() == 1) {
+		subject = IcebergCatalogSubject::Table(tables.created.empty() ? tables.updated[0] : tables.created[0]);
+	}
+	auto error = result.Error(IcebergCatalogOperation::COMMIT_TABLES, subject);
+	// Catalogs answer a failed requirement with a 409 and a missing table or namespace with a 404, whatever the cause.
+	// For the tables the commit creates, the catalog's current state tells which it was.
+	switch (error.Status()) {
+	case IcebergCatalogStatus::CONFLICT:
+		for (auto &id : tables.created) {
+			auto exists = TryVerify(
+			    context, [&]() { return IRCAPI::VerifyTableExistence(context, backend, id.ns.levels, id.name); });
+			if (exists && *exists) {
+				// Another transaction created a table with the same name first
+				error.Reclassify(IcebergCatalogStatus::ALREADY_EXISTS, IcebergCatalogOperation::COMMIT_CREATED_TABLE,
+				                 IcebergCatalogSubject::Table(id));
+				break;
+			}
+		}
+		break;
+	case IcebergCatalogStatus::NOT_FOUND:
+		for (auto &id : tables.created) {
+			auto exists =
+			    TryVerify(context, [&]() { return IRCAPI::VerifySchemaExistence(context, backend, id.ns.levels); });
+			if (exists && !*exists) {
+				// Another transaction dropped the namespace the table was created in
+				error.Reclassify(IcebergCatalogStatus::NOT_FOUND, IcebergCatalogOperation::COMMIT_CREATED_TABLE,
+				                 IcebergCatalogSubject::Table(id));
+				return error;
+			}
+		}
+		if (error.Subject().kind == IcebergCatalogSubjectKind::NONE) {
+			for (auto &id : tables.updated) {
+				auto exists = TryVerify(
+				    context, [&]() { return IRCAPI::VerifyTableExistence(context, backend, id.ns.levels, id.name); });
+				if (exists && !*exists) {
+					error.Reclassify(IcebergCatalogStatus::NOT_FOUND, IcebergCatalogOperation::COMMIT_TABLES,
+					                 IcebergCatalogSubject::Table(id));
+					break;
+				}
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	return error;
+}
+
 optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStagedCommit &staged) {
 	auto verifier = PrepareVerifier(context, backend, staged);
+	auto tables = GetCommittedTables(staged);
 	rest_api_objects::CommitTransactionRequest request;
 	for (auto &change : staged.changes) {
 		request.table_changes.push_back(ToCommitTableRequest(std::move(change)));
@@ -177,7 +245,7 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTransaction(IcebergStage
 		}
 		return nullopt;
 	}
-	return CommitError(backend, result);
+	return CommitError(result, tables);
 }
 
 optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommit &staged) {
@@ -186,6 +254,7 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommi
 		throw InternalException("Single-table Iceberg commit requires exactly one staged table");
 	}
 	auto verifier = PrepareVerifier(context, backend, staged);
+	auto tables = GetCommittedTables(staged);
 	auto table_change = ToCommitTableRequest(std::move(staged.changes[0]));
 	auto &identifier = *table_change.identifier;
 	auto body = RESTObjectToJSONString(table_change);
@@ -197,7 +266,7 @@ optional<IcebergCatalogError> IcebergRestCommit::PublishTable(IcebergStagedCommi
 		}
 		return nullopt;
 	}
-	return CommitError(backend, result);
+	return CommitError(result, tables);
 }
 
 //===--------------------------------------------------------------------===//
@@ -282,7 +351,7 @@ void IcebergRestCommit::CreateViews() {
 		return;
 	}
 	for (auto &view : views) {
-		IRCAPI::CommitNewView(context, backend, view.id.ns.levels, CreateViewRequestJSON(view));
+		IRCAPI::CommitNewView(context, backend, view.id, CreateViewRequestJSON(view));
 	}
 	plan.OnViewsCreated();
 }
@@ -292,23 +361,11 @@ void IcebergRestCommit::CreateViews() {
 //===--------------------------------------------------------------------===//
 
 // 4xx = definitive rejection (commit did not land) -> delete the orphan. 5xx / no HTTP status
-// (connection error/timeout) = outcome unknown (may have landed) -> keep files. Status is in
-// extra_info (HTTPException) or the message "status code (<status>)" (fallback).
+// (connection error/timeout) = outcome unknown (may have landed) -> keep files. The status is in the extra info of
+// the error (IcebergCatalogError::Throw and HTTPException put it there).
 bool IcebergRestCommit::CommitOutcomeUnknown(const ErrorData &error) {
-	auto &extra = error.ExtraInfo();
-	auto it = extra.find("status_code");
-	if (it != extra.end()) {
-		return it->second.empty() || it->second[0] != '4';
-	}
-	auto &msg = error.RawMessage();
-	auto pos = msg.find("status code (");
-	if (pos != string::npos) {
-		auto digit = msg.find_first_of("0123456789", pos);
-		if (digit != string::npos) {
-			return msg[digit] != '4';
-		}
-	}
-	return true;
+	auto status = IcebergCatalogError::HTTPStatusOf(error);
+	return status < 400 || status >= 500;
 }
 
 //! Whether the catalog still holds the table version that the create request returned.

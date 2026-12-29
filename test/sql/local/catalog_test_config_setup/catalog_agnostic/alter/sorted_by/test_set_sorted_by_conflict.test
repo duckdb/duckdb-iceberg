@@ -25,7 +25,7 @@ ALTER TABLE my_datalake.default.sorted_by_conflict SET SORTED BY (b DESC NULLS L
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is sorted by (b DESC NULLS LAST)
 query ITT
@@ -55,7 +55,7 @@ ALTER TABLE my_datalake.default.sorted_by_conflict SET SORTED BY (b DESC NULLS L
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the table is sorted by (b DESC NULLS LAST)
 query ITT
@@ -116,7 +116,7 @@ ALTER TABLE my_datalake.default.sorted_by_conflict SET SORTED BY (a ASC NULLS FI
 statement error con1
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 query IIT
 SELECT metadata."default-sort-order-id", sort_order.fields[1]."source-id", sort_order.fields[1].direction
@@ -139,7 +139,7 @@ ALTER TABLE my_datalake.default.sorted_by_conflict RESET SORTED BY;
 statement error con1
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 query II
 SELECT metadata."default-sort-order-id", len(sort_order.fields::VARIANT[])

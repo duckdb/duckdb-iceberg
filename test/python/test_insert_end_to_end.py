@@ -144,7 +144,11 @@ class TestInsertEndToEnd:
                 ],
                 connection="con2",
             )
-            test.statement_error("commit", "<REGEX>:.*TransactionContext Error.*Conflict_409.*", connection="con2")
+            test.statement_error(
+                "commit",
+                "<REGEX>:.*TransactionContext Error.*Conflict with a concurrent Iceberg commit.*",
+                connection="con2",
+            )
             test.query(
                 "III",
                 "SELECT * FROM my_datalake.default.insert_test ORDER BY ALL",

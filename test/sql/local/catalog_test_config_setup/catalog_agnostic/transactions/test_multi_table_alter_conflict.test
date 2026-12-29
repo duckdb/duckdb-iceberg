@@ -61,7 +61,7 @@ SET VARIABLE alter_atomic_b_before = (
 statement error writer
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # Neither the new column nor the new rows may be published, even on the table without a conflict.
 foreach table a b

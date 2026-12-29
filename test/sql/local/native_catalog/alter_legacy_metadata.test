@@ -67,7 +67,7 @@ ALTER TABLE my_datalake.default.legacy_sort_conflict SET SORTED BY (a);
 statement error writer
 COMMIT;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 query II
 SELECT metadata."default-sort-order-id", sort_order.fields[1]."source-id"

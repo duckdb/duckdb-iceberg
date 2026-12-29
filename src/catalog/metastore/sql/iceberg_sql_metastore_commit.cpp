@@ -22,6 +22,10 @@ const char *EntryKind(IcebergEntryKind kind) {
 	return kind == IcebergEntryKind::VIEW ? "View" : "Table";
 }
 
+IcebergCatalogSubject EntrySubject(const IcebergEntryId &id, IcebergEntryKind kind) {
+	return kind == IcebergEntryKind::VIEW ? IcebergCatalogSubject::View(id) : IcebergCatalogSubject::Table(id);
+}
+
 } // namespace
 
 IcebergSqlMetastoreCommit::IcebergSqlMetastoreCommit(IcebergSqlMetastore &metastore,
@@ -96,7 +100,10 @@ void IcebergSqlMetastoreCommit::DropNamespace(const IcebergNamespace &ns) {
 	                       metastore.CatalogTable(IcebergSqlMetastore::TABLES_TABLE)),
 	    {Value(catalog_name), Value(namespace_name)});
 	if (!tables.empty()) {
-		throw CatalogException("Namespace %s is not empty", namespace_name);
+		IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::NOT_EMPTY,
+		                                   IcebergCatalogOperation::DROP_NAMESPACE,
+		                                   IcebergCatalogSubject::Namespace(ns))
+		    .Throw();
 	}
 	IcebergSqlMetastore::Query(
 	    *connection,
@@ -135,10 +142,12 @@ void IcebergSqlMetastoreCommit::CreateEntry(const IcebergEntryId &id, IcebergEnt
 		    {Value(metastore.GetCatalogName()), Value(IcebergSqlMetastore::NamespaceName(id.ns)), Value(id.name),
 		     Value(metadata_location)});
 	} catch (ConstraintException &) {
-		if (kind == IcebergEntryKind::VIEW) {
-			throw CatalogException("A table or view with name \"%s\" already exists", id.name);
-		}
-		throw CatalogException("Table with name \"%s\" already exists", id.name);
+		IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::ALREADY_EXISTS,
+		                                   kind == IcebergEntryKind::VIEW
+		                                       ? IcebergCatalogOperation::CREATE_VIEW
+		                                       : IcebergCatalogOperation::COMMIT_CREATED_TABLE,
+		                                   EntrySubject(id, kind))
+		    .Throw();
 	}
 }
 
@@ -164,7 +173,11 @@ void IcebergSqlMetastoreCommit::DropEntry(const IcebergEntryId &id, IcebergEntry
 	                       metastore.CatalogTable(IcebergSqlMetastore::TABLES_TABLE), TypeCondition(kind)),
 	    {Value(metastore.GetCatalogName()), Value(IcebergSqlMetastore::NamespaceName(id.ns)), Value(id.name)}));
 	if (changed != 1) {
-		throw CatalogException("%s with name \"%s\" does not exist", EntryKind(kind), id.name);
+		IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::NOT_FOUND,
+		                                   kind == IcebergEntryKind::VIEW ? IcebergCatalogOperation::DROP_VIEW
+		                                                                  : IcebergCatalogOperation::DROP_TABLE,
+		                                   EntrySubject(id, kind))
+		    .Throw();
 	}
 }
 
@@ -179,10 +192,15 @@ void IcebergSqlMetastoreCommit::RenameEntry(const IcebergEntryId &id, IcebergEnt
 		    {Value(new_name), Value(metastore.GetCatalogName()), Value(IcebergSqlMetastore::NamespaceName(id.ns)),
 		     Value(id.name)}));
 	} catch (ConstraintException &) {
-		throw CatalogException("%s with name \"%s\" already exists", EntryKind(kind), new_name);
+		IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::ALREADY_EXISTS,
+		                                   IcebergCatalogOperation::RENAME_TABLE,
+		                                   EntrySubject(IcebergEntryId(id.ns, new_name), kind))
+		    .Throw();
 	}
 	if (changed != 1) {
-		throw CatalogException("%s with name \"%s\" does not exist", EntryKind(kind), id.name);
+		IcebergCatalogError::FromMetastore(metastore.Name(), IcebergCatalogStatus::NOT_FOUND,
+		                                   IcebergCatalogOperation::RENAME_TABLE, EntrySubject(id, kind))
+		    .Throw();
 	}
 }
 

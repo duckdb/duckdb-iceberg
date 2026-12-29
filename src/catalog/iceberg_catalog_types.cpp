@@ -42,14 +42,6 @@ size_t IcebergEntryIdHash::operator()(const IcebergEntryId &id) const {
 	return hash;
 }
 
-IcebergCatalogError::IcebergCatalogError(IcebergCatalogStatus status, ErrorData error_p, string error_type_p)
-    : status(status), error(std::move(error_p)), error_type(std::move(error_type_p)) {
-}
-
-void IcebergCatalogError::Throw() const {
-	error.Throw();
-}
-
 IcebergLoadedTable::IcebergLoadedTable(IcebergTableAccess access_p) : access(std::move(access_p)) {
 }
 

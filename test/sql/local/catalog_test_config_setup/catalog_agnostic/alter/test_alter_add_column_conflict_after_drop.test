@@ -35,7 +35,7 @@ ALTER TABLE my_datalake.default.add_column_conflict DROP COLUMN x;
 statement error con1
 commit;
 ----
-<REGEX>:.*Conflict_409.*
+<REGEX>:.*Conflict with a concurrent Iceberg commit.*
 
 # the dropped column stays dropped
 query II

@@ -27,7 +27,7 @@ ALTER TABLE my_datalake.default.cor_layout_conflict SET {layout} BY (b);
 statement error writer
 COMMIT;
 ----
-Conflict_409
+Conflict with a concurrent Iceberg commit
 
 query II
 SELECT * FROM my_datalake.default.cor_layout_conflict;
@@ -58,7 +58,7 @@ ALTER TABLE my_datalake.default.cor_layout_conflict RESET PARTITIONED BY;
 statement error writer
 COMMIT;
 ----
-Conflict_409
+Conflict with a concurrent Iceberg commit
 
 query II
 SELECT * FROM my_datalake.default.cor_layout_conflict;
