@@ -24,7 +24,8 @@ class IcebergSparkLocal(IcebergConnection):
 
     def get_connection(self):
         conf = {
-            "spark.jars.packages": f"{self.runtime.runtime_package},{self.runtime.aws_bundle_package}",
+            "spark.jars.packages": self.runtime.packages,
+            "spark.jars.repositories": self.runtime.repositories,
             "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
             "spark.sql.catalog.lakekeeper": "org.apache.iceberg.spark.SparkCatalog",
             "spark.sql.catalog.lakekeeper.type": "rest",

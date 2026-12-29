@@ -13,10 +13,15 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/rest/iceberg_catalog.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -24,9 +29,37 @@
 
 namespace duckdb {
 
-void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		VisitScan(op);
+static TableIndex MergeOnReadTarget(TableCatalogEntry &table, const string &write_mode, LogicalOperator &row_ids) {
+	if (table.ParentCatalog().GetCatalogType() != "iceberg" ||
+	    !table.Cast<IcebergTableSchemaVersion>().table_info.GetMetadata().AllowsMergeOnRead(write_mode)) {
+		return TableIndex();
+	}
+	// BindRowIdColumns appends references to the target GET to the DELETE expressions or the UPDATE/MERGE
+	// input projection. The binding distinguishes the target even from another scan of the same table.
+	return row_ids.expressions.back()->Cast<BoundColumnRefExpression>().Binding().table_index;
+}
+
+void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperator &op, TableIndex delete_target) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_DELETE:
+		delete_target = MergeOnReadTarget(op.Cast<LogicalDelete>().table, WRITE_DELETE_MODE, op);
+		break;
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		delete_target = MergeOnReadTarget(op.Cast<LogicalUpdate>().table, WRITE_UPDATE_MODE, *op.children[0]);
+		break;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO: {
+		auto &merge = op.Cast<LogicalMergeInto>();
+		if (merge.table.ParentCatalog().GetCatalogType() == "iceberg" &&
+		    IcebergCatalog::CountUpdateDeleteActions(merge)) {
+			delete_target = MergeOnReadTarget(merge.table, WRITE_MERGE_MODE, *op.children[0]);
+		}
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_GET:
+		VisitScan(op, delete_target);
+		break;
+	default:
+		break;
 	}
 	// Post-bind runs before subqueries are lowered into operator children.
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
@@ -38,13 +71,13 @@ void IcebergPlannerRoutine::VisitOperator(ClientContext &context, LogicalOperato
 		    });
 	});
 	for (auto &child : op.children) {
-		VisitOperator(context, *child);
+		VisitOperator(context, *child, delete_target);
 	}
 	// Finalize scan restrictions before cardinality estimates can freeze the configuration.
 	IcebergOptimizer::TryEnableLateMaterialization(context, op);
 }
 
-void IcebergPlannerRoutine::VisitScan(LogicalOperator &op) {
+void IcebergPlannerRoutine::VisitScan(LogicalOperator &op, TableIndex delete_target) {
 	auto &get = op.Cast<LogicalGet>();
 	// Identify our iceberg scan by the multi file reader it installs, not by
 	// function name alone. Other extensions might create their own
@@ -62,15 +95,22 @@ void IcebergPlannerRoutine::VisitScan(LogicalOperator &op) {
 		return;
 	}
 	auto &iceberg_list = mfbd.file_list->Cast<IcebergMultiFileList>();
+	auto &planner = iceberg_list.GetScanPlanner();
+	if (get.table_index == delete_target) {
+		planner.SetMergeOnReadTarget();
+	}
+	if (planner.GetMetadata().iceberg_version >= 3) {
+		planner.GetSchema().VerifyRowLineageRead(get.GetColumnIds());
+	}
 	// Server scan tasks provide the partition and delete-file metadata needed by writes.
 	// Real inherited sequence numbers still require manifest-based planning.
 	for (auto &column_id : get.GetColumnIds()) {
 		if (column_id.IsVirtualColumn() && column_id.GetPrimaryIndex() == COLUMN_IDENTIFIER_ROW_ID) {
-			iceberg_list.GetScanPlanner().RequireRowIds();
+			planner.RequireRowIds();
 		}
 		if (column_id.IsVirtualColumn() &&
 		    column_id.GetPrimaryIndex() == IcebergMultiFileReader::COLUMN_IDENTIFIER_LAST_SEQUENCE_NUMBER) {
-			iceberg_list.GetScanPlanner().DisableServerSidePlanning();
+			planner.DisableServerSidePlanning();
 			break;
 		}
 	}

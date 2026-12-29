@@ -1,0 +1,12 @@
+# name: benchmark/performance/merge_on_read_update_v2_grouped.benchmark
+# description: Merge-on-read UPDATE of 40% of the rows, in the first four data files, v2
+# group: [performance]
+
+template benchmark/performance/merge_on_read_update.benchmark.in
+OPERATION=update
+FORMAT_VERSION=2
+LOCALITY=grouped
+TABLE=mor_update_v2_grouped
+PREDICATE=id < 6400000
+EXPECTED=6400000
+DELETE_FILES=4

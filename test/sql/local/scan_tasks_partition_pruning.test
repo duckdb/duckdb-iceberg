@@ -359,7 +359,7 @@ select count(*) from iceberg_scan_tasks(getvariable('null_list')) where part = 2
 ----
 1005
 
-# ---- deletes run one task at a time; a kept task's deletes still apply ----------------------------------------------
+# ---- a kept task's deletes still apply, in either executor ---------------------------------------------------------
 
 statement ok
 copy (select '{TEST_DIR}/prune_task_2000.parquet'::varchar file_path, 5::bigint pos)
@@ -379,6 +379,11 @@ set variable delete_tasks = (select list(struct_insert(t, partition_values := {'
 statement ok
 call enable_logging(['Iceberg', 'FileSystem']);
 
+foreach multi_file true false
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks={multi_file};
+
 statement ok
 call truncate_duckdb_logs();
 
@@ -393,11 +398,19 @@ select skipped_tasks(), file_ops('1999'), file_ops('2001'), file_ops('2002');
 ----
 3	0	0	0
 
-query I
-select count(*) from duckdb_logs()
-where type = 'Iceberg' and message.contains('Iceberg scan tasks executor mode=single_file');
+query II
+select count(*) filter (where message = 'Iceberg scan tasks executor mode=multi_file task_count=4') =
+         case when {multi_file} then 1 else 0 end,
+       count(*) filter (where message = 'Iceberg scan tasks executor mode=single_file task_count=1') =
+         case when {multi_file} then 0 else 4 end
+from duckdb_logs() where type = 'Iceberg';
 ----
-4
+true	true
+
+endloop
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks=true;
 
 statement ok
 call disable_logging();

@@ -39,9 +39,7 @@ class IcebergSparkRest(IcebergConnection):
         self.con = self.get_connection()
 
     def get_connection(self):
-        os.environ["PYSPARK_SUBMIT_ARGS"] = (
-            f"--packages {self.runtime.runtime_package},{self.runtime.aws_bundle_package} pyspark-shell"
-        )
+        os.environ["PYSPARK_SUBMIT_ARGS"] = self.runtime.pyspark_submit_args
         os.environ["AWS_REGION"] = "us-east-1"
         os.environ["AWS_ACCESS_KEY_ID"] = os.getenv("S3_KEY_ID", "minioadmin")
         os.environ["AWS_SECRET_ACCESS_KEY"] = os.getenv("S3_SECRET", "minioadmin")

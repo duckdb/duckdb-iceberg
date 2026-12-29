@@ -92,6 +92,18 @@ select id, varchar_col from my_datalake.default.update_with_defaults order by ro
 -42	this is a long string
 9	NULL
 
+# Whole-file rewrites project in table order even when SET lists columns in the opposite order.
+query I
+UPDATE my_datalake.default.update_with_defaults SET varchar_col = DEFAULT, id = DEFAULT;
+----
+1000
+
+query II
+SELECT count(*) FILTER (WHERE id = -42 AND varchar_col = 'this is a long string'), count(DISTINCT rowid)
+FROM my_datalake.default.update_with_defaults;
+----
+1000	1000
+
 # Only basic DEFAULT values, for < V3 tables
 
 statement ok

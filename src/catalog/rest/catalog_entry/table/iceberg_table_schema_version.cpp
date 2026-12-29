@@ -142,7 +142,6 @@ virtual_column_map_t IcebergTableSchemaVersion::VirtualColumns(int32_t iceberg_v
 	return result;
 }
 
-//! NOTE: IcebergDelete::FindIcebergScan needs to change in tandem with this method
 vector<column_t> IcebergTableSchemaVersion::GetRowIdColumns() const {
 	vector<column_t> result;
 	//! MERGE interprets a NULL first row-ID column as an absent target, so physical identity comes first.

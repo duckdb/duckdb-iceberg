@@ -41,6 +41,8 @@ public:
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void DisableServerSidePlanning();
 	void RequireRowIds();
+	void SetMergeOnReadTarget();
+	bool IsMergeOnReadTarget() const;
 
 	const IcebergTableFilters &Filters() const;
 

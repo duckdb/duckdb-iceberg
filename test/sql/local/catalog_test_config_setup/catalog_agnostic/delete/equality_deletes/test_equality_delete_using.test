@@ -1,0 +1,43 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/test_equality_delete_using.test
+# description: DELETE USING preserves rows that share an equality key but do not match the join
+# group: [equality_deletes]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+foreach version 2 3
+
+statement ok
+DROP TABLE IF EXISTS equality_delete_using;
+
+statement ok
+CREATE TABLE equality_delete_using (k INT, v INT)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO equality_delete_using VALUES (1, 1), (1, 2), (0, 3);
+
+# A single source value can be pushed down as v = 1. With two source values the target's k = 1
+# alone would also delete (1, 2), which matches neither source row.
+statement ok
+DELETE FROM equality_delete_using t USING (VALUES (1), (3)) s(v) WHERE t.k = 1 AND t.v = s.v;
+
+query II
+SELECT k, v FROM equality_delete_using ORDER BY k, v;
+----
+0	3
+1	2
+
+statement ok
+DROP TABLE equality_delete_using;
+
+endloop

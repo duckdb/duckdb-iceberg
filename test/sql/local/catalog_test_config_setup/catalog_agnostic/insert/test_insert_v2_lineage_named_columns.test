@@ -33,5 +33,40 @@ SELECT _row_id, _last_updated_sequence_number FROM my_datalake.default.v2_lineag
 ----
 1	2
 
+# a v2 table has no row lineage, so an UPDATE writes no lineage column next to them
+
+query I
+UPDATE my_datalake.default.v2_lineage_named_columns SET _row_id = 21 WHERE _row_id = 1;
+----
+1
+
+query II
+SELECT _row_id, _last_updated_sequence_number FROM my_datalake.default.v2_lineage_named_columns;
+----
+21	2
+
+# nor does a copy-on-write UPDATE, which rewrites the data file
+
+statement ok
+ALTER TABLE my_datalake.default.v2_lineage_named_columns SET ('write.update.mode' = 'copy-on-write');
+
+query I
+UPDATE my_datalake.default.v2_lineage_named_columns SET _row_id = 22 WHERE _row_id = 21;
+----
+1
+
+query II
+SELECT _row_id, _last_updated_sequence_number FROM my_datalake.default.v2_lineage_named_columns;
+----
+22	2
+
+# the copy-on-write UPDATE replaced the data file of the row; a merge-on-read UPDATE would have kept it and added a third
+
+query I
+SELECT sum(record_count) FROM iceberg_metadata(my_datalake.default.v2_lineage_named_columns)
+WHERE content = 'DATA' AND status != 'DELETED';
+----
+2
+
 statement ok
 DROP TABLE my_datalake.default.v2_lineage_named_columns;

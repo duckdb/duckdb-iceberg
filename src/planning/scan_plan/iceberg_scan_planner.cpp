@@ -121,6 +121,15 @@ void IcebergScanPlanner::RequireRowIds() {
 	shared_state->RequireRowIds();
 }
 
+void IcebergScanPlanner::SetMergeOnReadTarget() {
+	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+	shared_state->SetMergeOnReadTarget();
+}
+
+bool IcebergScanPlanner::IsMergeOnReadTarget() const {
+	return shared_state->Configuration().merge_on_read_target;
+}
+
 const IcebergTableFilters &IcebergScanPlanner::Filters() const {
 	return table_filters;
 }

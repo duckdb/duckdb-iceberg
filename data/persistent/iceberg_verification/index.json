@@ -1,0 +1,52 @@
+{
+  "tables": [
+    {
+      "name": "v2/simple-append-parquet-data",
+      "format-version": 2,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v2/simple-append-parquet-data/metadata/v3.metadata.json",
+      "description": "Flat schema of long, string and timestamptz. Two appends, four rows, one null."
+    },
+    {
+      "name": "v2/nested-types-parquet-data",
+      "format-version": 2,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v2/nested-types-parquet-data/metadata/v2.metadata.json",
+      "description": "Struct, list and map, so every nested id space appears. One snapshot, four rows: populated containers, null containers, empty containers, and a null list element and null map value."
+    },
+    {
+      "name": "v1/partitioned-parquet-data",
+      "format-version": 1,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v1/partitioned-parquet-data/metadata/v3.metadata.json",
+      "description": "Identity partition on category and a day transform on event_ts. Two snapshots, one data file per partition, three rows."
+    },
+    {
+      "name": "v2/partitioned-parquet-data",
+      "format-version": 2,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v2/partitioned-parquet-data/metadata/v3.metadata.json",
+      "description": "Identity partition on category and a day transform on event_ts. Two snapshots, one data file per partition, three rows."
+    },
+    {
+      "name": "v3/deletion-vector-parquet-data",
+      "format-version": 3,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v3/deletion-vector-parquet-data/metadata/v3.metadata.json",
+      "description": "Flat schema of long, string and int. One append of two data files (five and two rows), then a deletion vector that deletes positions 0 and 3 of the first file only."
+    },
+    {
+      "name": "v3/initial-default-parquet-data",
+      "format-version": 3,
+      "written-by": "Iceberg Java 1.11.0",
+      "data-file-format": "parquet",
+      "metadata": "v3/initial-default-parquet-data/metadata/v5.metadata.json",
+      "description": "A required int added with an initial-default (42) whose write-default is then changed (10), an optional string added with an initial-default (\"none\"), and an optional string added without a default, after the first append. Two snapshots, four rows; rows written before the change read the initial-defaults and null."
+    }
+  ]
+}

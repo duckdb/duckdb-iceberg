@@ -68,6 +68,29 @@ SELECT count(*) FROM iceberg_scan('{TEST_DIR}/valid_metadata.json');
 ----
 0
 
+# A CRS-only geography keeps the supplied CRS and defaults the algorithm.
+foreach crs OGC:CRS84 srid:4326
+
+statement ok
+COPY (SELECT json_merge_patch(metadata_with_field(metadata_field('geography( {crs} )')), '{"format-version":3,"next-row-id":0}'))
+TO '{TEST_DIR}/geography_metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT type = 'geography({crs}, spherical)' FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
+----
+true
+
+endloop
+
+statement ok
+COPY (SELECT json_merge_patch(metadata_with_field(metadata_field('geography()')), '{"format-version":3,"next-row-id":0}'))
+TO '{TEST_DIR}/geography_metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM iceberg_schemas('{TEST_DIR}/geography_metadata.json');
+----
+Invalid Configuration Error: Invalid geography type format: geography()
+
 # The transform parser is shared by partition specs and sort orders.
 foreach transform bucket bucket[] bucket[0] bucket[-1] bucket[1.5] bucket[1junk] bucket[1]junk bucket[2147483648] truncate truncate[] truncate[0] truncate[-1] truncate[1junk] truncate[999999999999999999999]
 
@@ -236,6 +259,29 @@ SELECT 42;
 42
 
 endloop
+
+# An empty schema is only an error when it is used. A table can still list one it no longer uses.
+statement ok
+COPY (SELECT json_merge_patch(getvariable('base_metadata'), '{"current-schema-id": 1, "schemas": [
+	{"schema-id": 0, "type": "struct", "fields": []},
+	{"schema-id": 1, "type": "struct", "fields": [{"id": 1, "name": "i", "type": "int", "required": false}]}]}'))
+TO '{TEST_DIR}/unused_empty_schema.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM iceberg_scan('{TEST_DIR}/unused_empty_schema.json');
+----
+0
+
+statement ok
+COPY (SELECT json_merge_patch(getvariable('base_metadata'), '{"current-schema-id": 0, "schemas": [
+	{"schema-id": 0, "type": "struct", "fields": []},
+	{"schema-id": 1, "type": "struct", "fields": [{"id": 1, "name": "i", "type": "int", "required": false}]}]}'))
+TO '{TEST_DIR}/used_empty_schema.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM iceberg_scan('{TEST_DIR}/used_empty_schema.json');
+----
+Invalid Configuration Error: Iceberg schema 0 contains no fields
 
 # Name mappings must be validated before accessing untyped JSON values. A
 # non-string name with a nonzero JSON length previously caused a process crash.

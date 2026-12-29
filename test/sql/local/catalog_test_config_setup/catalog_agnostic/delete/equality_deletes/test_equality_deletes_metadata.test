@@ -4,13 +4,16 @@
 
 require-env CATALOG_TEST_CONFIG_SETUP
 
-require-env EQUALITY_DELETE_WRITES_ENABLED 1
-
 include test/sql/init_requires
 
 
 statement ok
 use my_datalake.default;
+
+query I
+select current_setting('__iceberg_unsafe_enable_equality_deletes');
+----
+false
 
 statement ok
 set __iceberg_unsafe_enable_equality_deletes=true;

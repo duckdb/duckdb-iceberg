@@ -28,6 +28,9 @@ struct IcebergScanPlanBindData : public TableFunctionData {
 	LogicalType partition_type;
 	//! The partition field id of each field of the partition_values column (IcebergScanTaskCodec::PartitionValueIds)
 	vector<uint64_t> partition_value_ids;
+	//! The partition fields that get no value in the partition_values column
+	//! (IcebergScanTaskCodec::PartitionFieldsWithoutSource)
+	unordered_map<int32_t, unordered_set<uint64_t>> fields_without_source;
 	Value row_filter = Value(LogicalType::VARCHAR);
 	unique_ptr<Expression> filter_expression;
 };
@@ -171,6 +174,7 @@ static unique_ptr<FunctionData> IcebergScanPlanBind(ClientContext &context, Tabl
 	ret->partition_type = LogicalType::STRUCT(std::move(constants));
 	auto partition_values_type = IcebergScanTaskCodec::PartitionValuesType(context, metadata, schema);
 	ret->partition_value_ids = IcebergScanTaskCodec::PartitionValueIds(partition_values_type);
+	ret->fields_without_source = IcebergScanTaskCodec::PartitionFieldsWithoutSource(context, metadata, schema);
 
 	for (auto &column : IcebergScanTaskCodec::Columns(ret->partition_type, IcebergScanTaskCodec::SchemaType(schema),
 	                                                  partition_values_type)) {
@@ -198,7 +202,8 @@ static void IcebergScanPlanFunction(ClientContext &context, TableFunctionInput &
 		if (!bind.produce_sequence_number) {
 			task->sequence_number = nullopt;
 		}
-		IcebergScanTaskCodec::WriteTask(context, *task, bind.partition_value_ids, output, count);
+		IcebergScanTaskCodec::WriteTask(context, *task, bind.partition_value_ids, bind.fields_without_source, output,
+		                                count);
 	}
 	output.data[IcebergScanTaskCodec::ROW_FILTER].Reference(bind.row_filter, count_t(count));
 	auto snapshot = bind.scan_info->snapshot_info.snapshot;

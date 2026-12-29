@@ -301,8 +301,13 @@ IcebergManifestMerge::MergeManifests(vector<IcebergManifestListEntry> &&input, I
 	map<std::pair<int32_t, int32_t>, vector<idx_t>> groups;
 	for (idx_t i = 0; i < input.size(); i++) {
 		auto schema_id = input[i].manifest_metadata->schema_id;
+		if (!schema_id) {
+			// A V1 manifest can outlive its writer schema. Carry it forward unchanged.
+			result.push_back(std::move(input[i]));
+			continue;
+		}
 		auto spec_id = input[i].GetFile().partition_spec_id;
-		groups[std::make_pair(schema_id, spec_id)].push_back(i);
+		groups[std::make_pair(*schema_id, spec_id)].push_back(i);
 	}
 
 	for (auto &group : groups) {

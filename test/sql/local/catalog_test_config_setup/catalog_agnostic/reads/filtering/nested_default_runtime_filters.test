@@ -45,11 +45,12 @@ statement ok
 CREATE TEMP TABLE default_filter_c(k INTEGER);
 
 # Keep the build inputs on the right and prevent static predicates from replacing runtime filters.
+# Join ordering supplies the scan cardinality (7) that lets the scheduler wait for both one-row builds.
 statement ok
-SET disabled_optimizers='cte_filter_pusher,statistics_propagation,join_order,build_side_probe_side,compressed_materialization';
+SET disabled_optimizers='cte_filter_pusher,statistics_propagation,build_side_probe_side,compressed_materialization';
 
 statement ok
-SET threads=4;
+SET threads=1;
 
 statement ok
 INSERT INTO default_filter_b VALUES (5);

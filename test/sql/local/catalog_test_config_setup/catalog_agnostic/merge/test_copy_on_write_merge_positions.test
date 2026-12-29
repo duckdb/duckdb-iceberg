@@ -1,0 +1,72 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/test_copy_on_write_merge_positions.test
+# description: A copy-on-write MERGE consumes all positions from multiple actions and files with external joins
+# group: [merge]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+require core_functions
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_positions;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_positions (id INTEGER, v INTEGER)
+WITH ('format-version' = '2', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_positions SELECT i, i FROM range(8192) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_positions SELECT i, i FROM range(8192, 12288) r(i);
+
+statement ok
+SET debug_force_external = true;
+
+# Delete the entire first file, update half of the second file, and insert one row.
+query I
+MERGE INTO my_datalake.default.cow_merge_positions AS t
+USING (WITH ids AS MATERIALIZED (SELECT i FROM range(12289) r(i)) SELECT i FROM ids) AS s ON t.id = s.i
+WHEN MATCHED AND s.i < 8192 THEN DELETE
+WHEN MATCHED AND s.i % 2 = 0 THEN UPDATE SET v = -s.i
+WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.i);
+----
+10241
+
+statement ok
+RESET debug_force_external;
+
+# Two different actions also cannot remove the same target position.
+statement ok
+SET VARIABLE cow_merge_snapshot = (
+    SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.cow_merge_positions)
+    ORDER BY sequence_number DESC LIMIT 1);
+
+statement error
+MERGE INTO my_datalake.default.cow_merge_positions AS t
+USING (VALUES (8193, true), (8193, false)) AS s(id, remove) ON t.id = s.id
+WHEN MATCHED AND s.remove THEN DELETE
+WHEN MATCHED THEN UPDATE SET v = 0;
+----
+The same row was updated multiple times
+
+query I
+SELECT snapshot_id = getvariable('cow_merge_snapshot') FROM iceberg_snapshots(my_datalake.default.cow_merge_positions)
+ORDER BY sequence_number DESC LIMIT 1;
+----
+true
+
+query IIII
+SELECT count(*), count(DISTINCT id), min(id), max(id) FROM my_datalake.default.cow_merge_positions;
+----
+4097	4097	8192	12288
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_merge_positions
+WHERE v IS DISTINCT FROM CASE WHEN id % 2 = 0 AND id < 12288 THEN -id ELSE id END;
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_positions;

@@ -8,6 +8,9 @@ include test/sql/init_requires
 
 require json
 
+# A delete file's read is logged once per data file and chunk: the count below takes its 720 rows in one chunk.
+require vector_size 1024
+
 statement ok
 SET enable_external_file_cache=false;
 
@@ -233,6 +236,17 @@ SELECT count(*), sum(id) FROM dfrt_expected;
 ----
 29065	15889569420
 
+# the rows that the position delete files alone leave
+statement ok
+CREATE TABLE dfrt_expected_positions AS
+SELECT (k * 100000 + pos)::INTEGER AS id FROM range(12) t(k), range(3000) r(pos)
+WHERE (pos + k) % 50 >= 9 AND pos % 300 NOT BETWEEN 200 AND 205;
+
+query II
+SELECT count(*), sum(id) FROM dfrt_expected_positions;
+----
+29190	15999732220
+
 # Cover both physical manifest reads and cached manifests under each scheduler configuration.
 foreach manifest_cache false true
 
@@ -285,6 +299,47 @@ FROM iceberg_scan_tasks(getvariable('dfrt_tasks'));
 ----
 29065	15889569420	true
 
+# Those tasks carry equality deletes, which keep an executor per task. Without them the 12 tasks share one
+# multi-file executor: its threads open the data files, and so claim and wait for the 15 position delete files of
+# each, at the same time.
+statement ok
+SET VARIABLE dfrt_position_tasks = (
+	SELECT list(struct_update(task, delete_files := list_filter(task.delete_files, lambda d: d.content = 1)))
+	FROM iceberg_scan_plan('my_datalake.default.delete_files_read_tasks') task
+);
+
+statement ok
+CALL enable_logging('Iceberg');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT count(*), sum(id), bit_xor(hash(id)) = (SELECT bit_xor(hash(id)) FROM dfrt_expected_positions)
+FROM iceberg_scan_tasks(getvariable('dfrt_position_tasks'));
+----
+29190	15999732220	true
+
+# One executor, and the shared delete file 0 is read once: a run of positions for each of the 12 data files.
+query II
+SELECT count(*) FILTER (WHERE message = 'Iceberg scan tasks executor mode=multi_file task_count=12'),
+       count(*) FILTER (WHERE message.contains('Iceberg Delete Scan') AND message.contains('dfrt_shared_0.parquet'))
+FROM duckdb_logs() WHERE type = 'Iceberg';
+----
+1	12
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id NOT IN (SELECT id FROM dfrt_expected_positions))
+FROM (SELECT id FROM iceberg_scan_tasks(getvariable('dfrt_position_tasks')) LIMIT 17);
+----
+17	0
+
 statement ok
 COMMIT;
 
@@ -310,6 +365,12 @@ SET async_threads={async_threads};
 
 statement error
 SELECT count(*), sum(id) FROM my_datalake.default.delete_files_read_tasks;
+----
+dfrt_shared_3.parquet
+
+# and so does the multi-file task scan, whose tasks were planned before the file was replaced
+statement error
+SELECT count(*), sum(id) FROM iceberg_scan_tasks(getvariable('dfrt_position_tasks'));
 ----
 dfrt_shared_3.parquet
 

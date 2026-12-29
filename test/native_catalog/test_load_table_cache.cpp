@@ -115,10 +115,63 @@ struct LoadTableCacheTest {
 	string root;
 	DuckDB database;
 	Connection connection;
-	const string key = "default.t";
+	const IcebergEntryId key {{"default"}, "t"};
 };
 
 } // namespace
+
+TEST_CASE("Iceberg entry IDs preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
+	auto dotted_table = IcebergEntryId({"sales"}, "eu.orders");
+	auto dotted_namespace = IcebergEntryId({"sales.eu"}, "orders");
+	CHECK(dotted_table != dotted_namespace);
+	CHECK(dotted_table == IcebergEntryId({"sales"}, "eu.orders"));
+	CHECK(IcebergEntryId({}, "sales.orders") != IcebergEntryId({"sales"}, "orders"));
+	CHECK(IcebergEntryId({}, "orders") != IcebergEntryId({""}, "orders"));
+
+	auto nested = IcebergEntryId({"sales", "eu"}, "orders");
+	CHECK(nested != dotted_namespace);
+	CHECK(nested != IcebergEntryId({"eu", "sales"}, "orders"));
+	CHECK(nested != IcebergEntryId({"sales", "eu"}, "Orders"));
+	CHECK(nested != IcebergEntryId({"Sales", "eu"}, "orders"));
+	CHECK(IcebergEntryIdHash()(nested) == IcebergEntryIdHash()(IcebergEntryId({"sales", "eu"}, "orders")));
+	auto separator = IcebergAttachOptions().namespace_separator;
+	CHECK(nested != IcebergEntryId({"sales" + separator + "eu"}, "orders"));
+	CHECK(IcebergEntryId({"sales.eu", "west.co"}, "orders") != IcebergEntryId({"sales.eu\".\"west.co"}, "orders"));
+}
+
+TEST_CASE("LoadTable publishes and evicts dotted identifiers independently", "[iceberg_cache][iceberg_table_key]") {
+	LoadTableCacheTest test;
+	auto &catalog = test.Catalog();
+	auto &context = *test.connection.context;
+	auto &cache = catalog.table_request_cache;
+	catalog.attach_options.max_table_staleness_micros = 3600000000ULL;
+	auto first = cache.BeginLoad(test.key)->cached_result;
+	REQUIRE(first);
+	auto wire = first->result.Copy();
+	wire.metadata.table_uuid = UUID::ToString(UUID::GenerateRandomUUID());
+	auto second = make_shared_ptr<const IcebergLoadTableResponse>(std::move(wire));
+
+	auto sales = catalog.GetSchemas().MakeEntry(context, {"sales"});
+	IcebergTable table(catalog, *sales, "eu.orders", first);
+	auto table_id = table.GetEntryId();
+	auto other_key = IcebergEntryId({"sales.eu"}, "orders");
+	auto load = cache.BeginLoad(table_id);
+	auto other_load = cache.BeginLoad(other_key);
+	REQUIRE(load->TryPublish(first, "\"A\""));
+	REQUIRE(other_load->TryPublish(second, "\"B\""));
+	auto lookup = [&](const IcebergEntryId &key) {
+		shared_ptr<const IcebergLoadTableResponse> response;
+		cache.Get(context, key,
+		          [&](shared_ptr<const IcebergLoadTableResponse> cached) { response = std::move(cached); });
+		return response;
+	};
+	REQUIRE(lookup(table_id) == first);
+	REQUIRE(lookup(other_key) == second);
+
+	cache.EvictIfCurrent(table);
+	CHECK_FALSE(lookup(table_id));
+	CHECK(lookup(other_key) == second);
+}
 
 TEST_CASE("LoadTable revalidation retains its response when the cache is replaced", "[iceberg_cache]") {
 	LoadTableCacheTest test;

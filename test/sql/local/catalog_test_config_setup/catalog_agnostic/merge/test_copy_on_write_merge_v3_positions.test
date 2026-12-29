@@ -1,0 +1,115 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/test_copy_on_write_merge_v3_positions.test
+# description: A copy-on-write MERGE on a v3 table keeps row lineage across many rows, files and actions with external joins
+# group: [merge]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+require core_functions
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_v3_positions;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_v3_positions (id INTEGER, v INTEGER)
+WITH ('format-version' = '3', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_positions SELECT i, i FROM range(8192) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_v3_positions SELECT i, i FROM range(8192, 12288) r(i);
+
+# the lineage of every row before the MERGE
+
+statement ok
+CREATE OR REPLACE TEMP TABLE cow_merge_v3_before AS
+SELECT id, _row_id AS row_id, _last_updated_sequence_number AS seq FROM my_datalake.default.cow_merge_v3_positions;
+
+statement ok
+SET VARIABLE cow_merge_v3_positions_next_row_id = (
+    SELECT metadata."next-row-id"::BIGINT
+    FROM iceberg_load_table_response('my_datalake.default.cow_merge_v3_positions'));
+
+statement ok
+SET debug_force_external = true;
+
+# Delete the entire first file, update half of the second file, and insert one row.
+query I
+MERGE INTO my_datalake.default.cow_merge_v3_positions AS t
+USING (WITH ids AS MATERIALIZED (SELECT i FROM range(12289) r(i)) SELECT i FROM ids) AS s ON t.id = s.i
+WHEN MATCHED AND s.i < 8192 THEN DELETE
+WHEN MATCHED AND s.i % 2 = 0 THEN UPDATE SET v = -s.i
+WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.i);
+----
+10241
+
+statement ok
+RESET debug_force_external;
+
+query IIII
+SELECT count(*), count(DISTINCT _row_id), min(id), max(id) FROM my_datalake.default.cow_merge_v3_positions;
+----
+4097	4097	8192	12288
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_merge_v3_positions
+WHERE v IS DISTINCT FROM CASE WHEN id % 2 = 0 AND id < 12288 THEN -id ELSE id END;
+----
+0
+
+# the rows the MERGE only moved to the new file keep their row ID and sequence number
+
+query II
+SELECT count(*), count(*) FILTER (WHERE t._row_id = b.row_id AND t._last_updated_sequence_number = b.seq)
+FROM my_datalake.default.cow_merge_v3_positions t JOIN cow_merge_v3_before b USING (id)
+WHERE t.id % 2 = 1;
+----
+2048	2048
+
+# the rows it updated keep their row ID and take the sequence number of the MERGE
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE t._row_id = b.row_id),
+       min(t._last_updated_sequence_number), max(t._last_updated_sequence_number)
+FROM my_datalake.default.cow_merge_v3_positions t JOIN cow_merge_v3_before b USING (id)
+WHERE t.id % 2 = 0;
+----
+2048	2048	3	3
+
+# the inserted row gets a row ID that no row had before
+
+query TI
+SELECT _row_id >= getvariable('cow_merge_v3_positions_next_row_id'), _last_updated_sequence_number
+FROM my_datalake.default.cow_merge_v3_positions WHERE id = 12288;
+----
+true	3
+
+# all of it is one overwrite snapshot without a deletion vector
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_merge_v3_positions)
+ORDER BY sequence_number DESC LIMIT 1;
+----
+overwrite
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.cow_merge_v3_positions);
+----
+3
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_merge_v3_positions) WHERE content != 'DATA';
+----
+0
+
+statement ok
+DROP TABLE cow_merge_v3_before;
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_v3_positions;

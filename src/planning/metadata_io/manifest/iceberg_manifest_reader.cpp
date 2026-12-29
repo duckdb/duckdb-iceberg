@@ -322,6 +322,7 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 	struct PartitionColumn {
 		idx_t field_id;
 		reference<Vector> values;
+		//! The type of the field in the manifest's spec, when the column is read as VARIANT
 		optional_ptr<const LogicalType> unpack_as;
 	};
 	vector<PartitionColumn> partition_vectors;
@@ -334,7 +335,7 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 			auto type = spec_types.find(field.first);
 			if (type != spec_types.end()) {
 				partition_vectors.push_back(
-				    {field.first, values, field.second == type->second ? nullptr : &type->second});
+				    {field.first, values, field.second.id() == LogicalTypeId::VARIANT ? &type->second : nullptr});
 			}
 		}
 	}
@@ -407,7 +408,11 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 
 		for (auto &column : partition_vectors) {
 			auto value = column.values.get().GetValue(i);
-			if (column.unpack_as) {
+			if (column.unpack_as && column.unpack_as->id() == LogicalTypeId::VARIANT) {
+				//! The field's source column is in none of the table's schemas: the value keeps the type it was
+				//! written with
+				value = value.IsNull() ? Value() : VariantValue::GetValue(value);
+			} else if (column.unpack_as) {
 				value = value.IsNull() ? Value(*column.unpack_as) : VariantValue::GetValue(value);
 				// Spark can write day-transform integers as Avro dates (see FixSamePhysicalTypeCasts).
 				if (value.type().id() == LogicalTypeId::DATE && column.unpack_as->id() == LogicalTypeId::INTEGER) {

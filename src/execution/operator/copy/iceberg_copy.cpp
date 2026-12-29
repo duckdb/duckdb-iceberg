@@ -74,14 +74,6 @@ PhysicalOperator &IcebergLogicalCopy::CreatePlan(ClientContext &context, Physica
 	// Create IcebergCopyInput with the metadata from bind data
 	IcebergCopyInput copy_input(context, *copy_bind_data.table_metadata, *copy_bind_data.table_schema);
 
-	if (!fs.IsRemoteFile(copy_input.data_path)) {
-		// create data path if it does not yet exist
-		try {
-			fs.CreateDirectoriesRecursive(copy_input.data_path);
-		} catch (...) {
-		}
-	}
-
 	// Create a parquet copy operator as the child
 	auto &physical_copy = IcebergInsert::PlanCopyForInsert(context, planner, copy_input, &child_plan);
 

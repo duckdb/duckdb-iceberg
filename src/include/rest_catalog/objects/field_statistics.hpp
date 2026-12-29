@@ -31,7 +31,7 @@ public:
 	JSONMutableValue ToJSON(JSONWriter &writer) const;
 
 public:
-	optional<int32_t> avg_value_size_in_bytes;
+	optional<int64_t> total_bytes;
 };
 
 } // namespace rest_api_objects

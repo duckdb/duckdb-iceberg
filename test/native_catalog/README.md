@@ -107,8 +107,8 @@ and fail a read on a waiting thread, to check that the error reaches both caller
 Query interrupts stop queued manifest reads and leave no completed indexes or
 cached manifests. The delete file cases hold the claiming worker in the open of
 one delete file and check that a waiting worker or an async thread reads the
-others, and that a failed read reaches both. The equality-delete view cases require
-equality-delete writes:
+others, and that a failed read reaches both. The catalog CI workflow runs the
+planning tests in the assertion build.
 
 ```sh
 ./build/reldebug/test/unittest_iceberg_planning
@@ -116,7 +116,10 @@ equality-delete writes:
 
 `test/sql/local/native_catalog/delete_files_read_tasks.test` combines several delete
 manifests with shared position and equality delete files, checking cold and cached
-reads with and without async threads.
+reads with and without async threads. It also reads the planned tasks without their
+equality deletes through one multi-file `iceberg_scan_tasks` executor: the rows, one
+read of a shared delete file, a scan that stops early, and a shared delete file that
+cannot be read.
 
 Parsed-manifest cases check shared entry addresses, list-specific inheritance,
 copy-on-write rewrites, key compatibility, eviction, interleaved misses and
@@ -127,9 +130,6 @@ counters, selective then broader scans, dynamic filters, new snapshots,
 rollback, ETag/304 and early LIMIT cleanup. The standalone
 `test/sql/local/iceberg_scans/parsed_manifest_cache.test` covers warm v1 header
 fallback and day partition values.
-
-CI runs these tests in both the assertion build and the release build. The release
-build enables equality-delete writes, so the shared-provider case executes there.
 
 Run the ETag SQL tests with the native mock config:
 
@@ -185,6 +185,11 @@ The response replaces that route until overwritten or cleared with
 `DELETE /__test/response`, which clears all
 scripted responses. This permits config and auth tests without external servers;
 the normal catalog model handles all other routes.
+
+`POST /__test/fail-commit-response` takes `{"failure":"http_500"}` or
+`{"failure":"disconnect"}`. It applies once, after the next successful table
+commit publishes its metadata. A rejected attempt leaves it armed for the retry.
+The writer receives HTTP 500 or loses the response entirely.
 
 Supported behavior and exclusions follow the
 [Python mock documentation](../../scripts/mock_rest_catalog/README.md).

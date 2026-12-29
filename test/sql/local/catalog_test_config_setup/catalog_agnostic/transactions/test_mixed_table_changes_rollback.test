@@ -1,0 +1,93 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/test_mixed_table_changes_rollback.test
+# description: A rejected UPDATE with DROP or RENAME leaves the original rows and names visible after rollback
+# group: [transactions]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+set ignore_error_messages
+
+foreach name rows original renamed
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mixed_change_{name};
+
+endloop
+
+statement ok
+CREATE TABLE my_datalake.default.mixed_change_rows AS SELECT 1 AS id;
+
+statement ok
+CREATE TABLE my_datalake.default.mixed_change_original AS SELECT 2 AS id;
+
+# Use different tables so the UPDATE can bind even when the DROP is staged first.
+foreach ddl drop rename
+
+foreach first update ddl
+
+statement ok writer
+BEGIN;
+
+onlyif first=update
+statement ok writer
+UPDATE my_datalake.default.mixed_change_rows SET id = 3;
+
+onlyif first=ddl
+onlyif ddl=drop
+statement ok writer
+DROP TABLE my_datalake.default.mixed_change_original;
+
+onlyif first=ddl
+onlyif ddl=rename
+statement ok writer
+ALTER TABLE my_datalake.default.mixed_change_original RENAME TO mixed_change_renamed;
+
+onlyif first=ddl
+statement error writer
+UPDATE my_datalake.default.mixed_change_rows SET id = 3;
+----
+mixes table updates with rename/drop requests
+
+onlyif first=update
+onlyif ddl=drop
+statement error writer
+DROP TABLE my_datalake.default.mixed_change_original;
+----
+mixes table updates with rename/drop requests
+
+onlyif first=update
+onlyif ddl=rename
+statement error writer
+ALTER TABLE my_datalake.default.mixed_change_original RENAME TO mixed_change_renamed;
+----
+mixes table updates with rename/drop requests
+
+statement ok writer
+ROLLBACK;
+
+query I reader
+SELECT id FROM my_datalake.default.mixed_change_rows;
+----
+1
+
+query I reader
+SELECT id FROM my_datalake.default.mixed_change_original;
+----
+2
+
+onlyif ddl=rename
+statement error reader
+SELECT * FROM my_datalake.default.mixed_change_renamed;
+----
+Table with name mixed_change_renamed does not exist
+
+endloop
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.mixed_change_rows;
+
+statement ok
+DROP TABLE my_datalake.default.mixed_change_original;

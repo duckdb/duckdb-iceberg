@@ -1,0 +1,118 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_partitioned.test
+# description: iceberg_rewrite_position_delete_files groups delete files by partition and keeps each output in its partition
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_partitioned;
+
+statement ok
+create table my_datalake.default.rewrite_pd_partitioned (id INTEGER, p VARCHAR)
+partitioned by (p) with ('format-version' = 2);
+
+# Two inserts, each writing one data file per partition.
+statement ok
+insert into my_datalake.default.rewrite_pd_partitioned values (1, 'a'), (2, 'a'), (3, 'a'), (4, 'a'),
+    (5, 'b'), (6, 'b'), (7, 'b'), (8, 'b');
+
+statement ok
+insert into my_datalake.default.rewrite_pd_partitioned values (11, 'a'), (12, 'a'), (13, 'a'), (14, 'a'),
+    (15, 'b'), (16, 'b'), (17, 'b'), (18, 'b');
+
+# Each DELETE writes one delete file per data file: 3 x 4 = 12, 6 per partition.
+statement ok
+delete from my_datalake.default.rewrite_pd_partitioned where id in (1, 11, 5, 15);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_partitioned where id in (2, 12, 6, 16);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_partitioned where id in (3, 13, 7, 17);
+
+query I
+select id from my_datalake.default.rewrite_pd_partitioned order by id;
+----
+4
+8
+14
+18
+
+query II rowsort
+select partition, count(*) from iceberg_files(my_datalake.default.rewrite_pd_partitioned)
+where content = 1 group by partition;
+----
+{'p': a}	6
+{'p': b}	6
+
+# FILE granularity (no write.delete.granularity): one output per data file.
+query IIII
+select rewritten_delete_files_count, added_delete_files_count, rewritten_bytes_count > 0, added_bytes_count > 0
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_partitioned', min_input_files => 2);
+----
+12	4	true	true
+
+query I
+select id from my_datalake.default.rewrite_pd_partitioned order by id;
+----
+4
+8
+14
+18
+
+# Each output names one data file and has that data file's partition.
+query IIII
+select count(*), sum(d.record_count), bool_and(d.partition = f.partition), bool_and(d.spec_id = f.spec_id)
+from iceberg_files(my_datalake.default.rewrite_pd_partitioned) d
+join iceberg_files(my_datalake.default.rewrite_pd_partitioned) f
+  on d.referenced_data_file = f.file_path and f.content = 0
+where d.content = 1;
+----
+4	12	true	true
+
+query II
+select (summary->>'removed-position-delete-files')::BIGINT, (summary->>'added-position-delete-files')::BIGINT
+from (
+    select unnest(metadata::JSON->'snapshots'->'$[*]')->'summary' as summary
+    from iceberg_load_table_response(my_datalake.default.rewrite_pd_partitioned)
+)
+where summary->>'operation' = 'replace';
+----
+12	4
+
+# A partition with one delete file left per data file gains nothing: below min_input_files.
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_partitioned', min_input_files => 3);
+----
+0	0	0	0
+
+# Groups are per partition: deletes in one partition only do not touch the other.
+statement ok
+delete from my_datalake.default.rewrite_pd_partitioned where id = 4;
+
+query IIII
+select rewritten_delete_files_count, added_delete_files_count, rewritten_bytes_count > 0, added_bytes_count > 0
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_partitioned', min_input_files => 3);
+----
+3	2	true	true
+
+query II rowsort
+select partition, count(*) from iceberg_files(my_datalake.default.rewrite_pd_partitioned)
+where content = 1 group by partition;
+----
+{'p': a}	2
+{'p': b}	2
+
+query I
+select id from my_datalake.default.rewrite_pd_partitioned order by id;
+----
+8
+14
+18
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_partitioned;

@@ -1,0 +1,12 @@
+name: Set up Spark dependencies
+description: Install Java and Python for catalog data generation and Spark tests
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'

@@ -1,5 +1,7 @@
 #include "common/iceberg_utils.hpp"
 #include "duckdb/common/path.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 
 #include "duckdb.hpp"
@@ -14,6 +16,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/common/operator/add.hpp"
 
+#include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
@@ -24,6 +27,24 @@ namespace duckdb {
 
 bool IcebergUtils::IsIcebergCatalog(Catalog &catalog) {
 	return catalog.GetCatalogType() == "iceberg";
+}
+
+unique_ptr<Expression> IcebergUtils::ExtractStructField(ClientContext &context, unique_ptr<Expression> column,
+                                                        const vector<idx_t> &child_indexes) {
+	auto result = std::move(column);
+	for (auto child_index : child_indexes) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(std::move(result));
+		children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(child_index + 1))));
+		ErrorData error;
+		FunctionBinder binder(context);
+		result = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_extract_at"),
+		                                   std::move(children), error, false);
+		if (!result) {
+			error.Throw();
+		}
+	}
+	return result;
 }
 
 int64_t IcebergUtils::AddFileSizeChecked(int64_t total, int64_t file_size_in_bytes) {
@@ -256,7 +277,7 @@ optional_ptr<SchemaCatalogEntry> IcebergUtils::GetSchemaEntry(ClientContext &con
 		// input: catalog.schema (schema may contain dots for nested namespaces)
 		auto catalog_name = qualified_name[0];
 		vector<string> schema_parts(qualified_name.begin() + 1, qualified_name.end());
-		auto schema_name = StringUtil::Join(schema_parts, ".");
+		auto schema_name = StringUtil::Join(schema_parts, IcebergSchemaEntry::NAMESPACE_DELIMITER);
 		auto lookup_info = EntryLookupInfo(CatalogType::SCHEMA_ENTRY,
 		                                   QualifiedName(catalog_name, Identifier(), Identifier(schema_name)));
 		auto retriever = CatalogEntryRetriever(context);

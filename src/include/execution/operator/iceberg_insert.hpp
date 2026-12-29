@@ -155,6 +155,10 @@ public:
 	                                            IcebergCopyInput &copy_input, optional_ptr<PhysicalOperator> plan);
 	static IcebergCopyOptions GetCopyOptions(ClientContext &context, const IcebergCopyInput &copy_input);
 
+	//! Resolve provisional CTAS metadata and freeze table-property expressions in info without creating the table.
+	//! Before writing, rebuild copy options from the catalog's create response, including its field IDs and location.
+	static unique_ptr<IcebergTableMetadata> PlanCreateTableMetadata(ClientContext &context, BoundCreateTableInfo &info);
+
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    IcebergTableSchemaVersion &table);
 	static vector<IcebergManifestEntry> GetInsertManifestEntries(IcebergInsertGlobalState &global_state);

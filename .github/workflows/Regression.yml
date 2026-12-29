@@ -51,6 +51,8 @@ jobs:
       GEN: ninja
       CC: clang-20
       CXX: clang++-20
+      # Either benchmark ref can predate default equality-delete write support.
+      EQUALITY_DELETE_WRITES_ENABLED: 1
 
     steps:
       - uses: actions/checkout@v5
@@ -85,7 +87,6 @@ jobs:
           ENABLE_EXTENSION_AUTOLOADING: 1
           ENABLE_EXTENSION_AUTOINSTALL: 1
           BUILD_BENCHMARK: 1
-          EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1
         with:
           build-type: release
           build: python3 duckdb/scripts/ci/retry.py -- make release
@@ -96,8 +97,7 @@ jobs:
 
       - name: Install fixture catalog dependencies
         run: |
-          sudo apt update -y -qq
-          sudo apt install -y -qq python3-venv tar pkg-config
+          python3 duckdb/scripts/ci/retry.py -- sh -c 'sudo apt update -y -qq && sudo apt install -y -qq python3-venv tar pkg-config'
 
       - name: Select base ref
         run: |
@@ -150,7 +150,7 @@ jobs:
           ENABLE_EXTENSION_AUTOINSTALL: 1
           BUILD_BENCHMARK: 1
           # The baseline benchmark runner uses the fixture catalog and needs only production extensions.
-          EXT_FLAGS: -DICEBERG_ENABLE_EQUALITY_DELETE_WRITES=1 -DSKIP_EXTENSIONS=iceberg_mock
+          EXT_FLAGS: -DSKIP_EXTENSIONS=iceberg_mock
         with:
           build-type: release
           build: python3 duckdb/scripts/ci/retry.py -- make -C base release

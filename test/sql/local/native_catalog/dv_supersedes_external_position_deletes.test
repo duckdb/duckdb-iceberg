@@ -8,7 +8,7 @@ include test/sql/init_requires
 
 require json
 
-# Shared position deletes stay live unless both non-NULL bounds prove a single data-file reference.
+# The shared position delete contains rows for both data files and stays live with each of these bounds.
 foreach shared_bounds missing unequal lower_only upper_only
 
 statement ok

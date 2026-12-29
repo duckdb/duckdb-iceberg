@@ -1,0 +1,12 @@
+# name: benchmark/performance/copy_on_write_merge_v2_grouped.benchmark
+# description: Copy-on-write MERGE of 40% of the rows, in the first four data files, v2
+# group: [performance]
+
+template benchmark/performance/copy_on_write_merge.benchmark.in
+OPERATION=merge
+FORMAT_VERSION=2
+LOCALITY=grouped
+TABLE=cow_merge_v2_grouped
+PREDICATE=id < 6400000
+EXPECTED=6400000
+REMAINING=9600000

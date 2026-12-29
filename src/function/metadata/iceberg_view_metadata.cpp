@@ -7,7 +7,6 @@
 #include "common/iceberg_utils.hpp"
 #include "catalog/rest/api/catalog_api.hpp"
 #include "catalog/rest/api/catalog_utils.hpp"
-#include "catalog/rest/api/url_utils.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
 #include "rest_catalog/objects/list.hpp"
@@ -44,13 +43,7 @@ static unique_ptr<HTTPResponse> MakeRequest(ClientContext &context, const Iceber
 	auto &ic_catalog = bind_data.ic_catalog;
 	auto &ic_schema = bind_data.ic_schema;
 
-	auto url_builder = ic_catalog.GetBaseUrl();
-	url_builder.AddPrefixComponents(ic_catalog.prefix);
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("namespaces"));
-	url_builder.AddPathComponent(
-	    IRCPathComponent::NamespaceComponent(ic_schema.namespace_items, ic_catalog.namespace_separator));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent("views"));
-	url_builder.AddPathComponent(IRCPathComponent::RegularComponent(bind_data.view_name));
+	auto url_builder = IRCAPI::GetViewEndpoint(ic_catalog, ic_schema.namespace_items, bind_data.view_name);
 
 	HTTPHeaders headers(*context.db);
 	unique_ptr<HTTPResponse> response =

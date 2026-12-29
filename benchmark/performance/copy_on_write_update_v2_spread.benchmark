@@ -1,0 +1,12 @@
+# name: benchmark/performance/copy_on_write_update_v2_spread.benchmark
+# description: Copy-on-write UPDATE of 40% of the rows, spread over every data file, v2
+# group: [performance]
+
+template benchmark/performance/copy_on_write_update.benchmark.in
+OPERATION=update
+FORMAT_VERSION=2
+LOCALITY=spread
+TABLE=cow_update_v2_spread
+PREDICATE=(id * 7919) % 10007 < 4003
+EXPECTED=6400320
+REMAINING=9599680

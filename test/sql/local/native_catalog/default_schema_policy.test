@@ -15,9 +15,9 @@ DEFAULT_SCHEMA_POLICY requires DEFAULT_SCHEMA
 
 statement error
 ATTACH '' AS policy_db (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
-	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA_POLICY 'bogus', DEFAULT_SCHEMA 'policy_missing');
+	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA_POLICY 'BoGuS', DEFAULT_SCHEMA 'policy_missing');
 ----
-Unrecognized 'default_schema_policy' (bogus), accepted options are: error, create, unenforced
+<REGEX>:Invalid Configuration Error: Unrecognized 'default_schema_policy' \(bogus\), accepted options are: error, create, unenforced\n.*
 
 # An empty DEFAULT_SCHEMA means no default schema: there is nothing to check or create
 foreach policy error create
@@ -46,7 +46,7 @@ default_schema 'policy_missing' does not exist
 
 statement error
 ATTACH '' AS policy_db (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
-	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_missing', DEFAULT_SCHEMA_POLICY 'error');
+	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_missing', DEFAULT_SCHEMA_POLICY 'ErRoR');
 ----
 default_schema 'policy_missing' does not exist
 
@@ -59,7 +59,7 @@ CALL truncate_duckdb_logs();
 
 statement ok
 ATTACH '' AS policy_db (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
-	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_missing', DEFAULT_SCHEMA_POLICY 'unenforced');
+	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_missing', DEFAULT_SCHEMA_POLICY 'UnEnFoRcEd');
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/namespaces/policy_missing%';
@@ -78,7 +78,7 @@ DETACH policy_db;
 # 'create' creates a missing namespace, so unqualified names work right away
 statement ok
 ATTACH '' AS policy_db (TYPE ICEBERG, URI 'http://iceberg-mock.invalid', AUTHORIZATION_TYPE 'none',
-	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_created', DEFAULT_SCHEMA_POLICY 'create');
+	ACCESS_DELEGATION_MODE 'none', DEFAULT_SCHEMA 'policy_created', DEFAULT_SCHEMA_POLICY 'CrEaTe');
 
 statement ok
 CREATE TABLE policy_db.t AS SELECT 42 AS i;

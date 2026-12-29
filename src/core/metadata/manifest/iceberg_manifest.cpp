@@ -14,9 +14,33 @@
 #include "core/expression/iceberg_value.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 
+#include <algorithm>
+
 #include <optional>
 
 namespace duckdb {
+
+string IcebergPartition::ValuesKey(const vector<IcebergPartitionInfo> &fields) {
+	vector<IcebergPartitionInfo> sorted = fields;
+	std::sort(sorted.begin(), sorted.end(),
+	          [](const IcebergPartitionInfo &a, const IcebergPartitionInfo &b) { return a.field_id < b.field_id; });
+	//! Length-prefix values so partition keys cannot collide on delimiters.
+	string out;
+	for (auto &p : sorted) {
+		out += std::to_string(p.field_id);
+		out += ":";
+		if (p.value.IsNull()) {
+			out += "NULL";
+		} else {
+			auto val_str = p.value.ToString();
+			out += std::to_string(val_str.size());
+			out += ":";
+			out += val_str;
+		}
+		out += ";";
+	}
+	return out;
+}
 
 namespace {
 
@@ -231,9 +255,10 @@ map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &
 	map<idx_t, LogicalType> partition_field_id_to_type;
 	for (auto &field : spec.GetFields()) {
 		auto type = GetPartitionSourceType(context, field, schema, metadata);
-		if (type) {
-			partition_field_id_to_type.emplace(field.partition_field_id, field.transform.GetBoundsType(*type));
-		}
+		//! The manifests also hold the values of a field whose source column is in none of the table's schemas.
+		//! Where the transform keeps the source's type they are read as VARIANT: each has the type it was written with
+		partition_field_id_to_type.emplace(field.partition_field_id,
+		                                   field.transform.GetBoundsType(type ? *type : LogicalType::VARIANT()));
 	}
 	return partition_field_id_to_type;
 }
@@ -283,6 +308,18 @@ IcebergDataFile::GetExtendedPartitionInfo(ClientContext &context, const IcebergT
 		ret[it->second].value = info.value;
 	}
 	return ret;
+}
+
+bool IcebergDataFile::CanWritePartitionSpec(ClientContext &context, const IcebergTableMetadata &metadata,
+                                            const IcebergPartitionSpec &spec) {
+	//! A source column that is not in this schema is looked up in every schema of the table
+	auto &schema = metadata.GetLatestSchema();
+	for (auto &field : spec.fields) {
+		if (!GetPartitionSourceType(context, field, schema, metadata)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void IcebergDataFile::SetFirstRowId(optional<int64_t> value) {
@@ -655,7 +692,7 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
 	if (entry_metadata.format_version < 2) {
 		throw NotImplementedException("Writing Iceberg V%d manifests is not supported", entry_metadata.format_version);
 	}
-	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.schema_id);
+	auto &target_schema = table_metadata.GetSchemaFromId(entry_metadata.GetSchemaIdForWrite());
 	auto manifest_metadata = GetManifestMetadataMap(table_metadata, entry_metadata);
 	auto manifest_format_version = entry_metadata.format_version;
 	D_ASSERT(!manifest_entries.empty());

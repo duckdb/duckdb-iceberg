@@ -17,8 +17,28 @@ create table my_datalake.default.rewrite_deleted_rows (id INTEGER);
 statement ok
 insert into my_datalake.default.rewrite_deleted_rows values (1), (2);
 
+# With a predicate, so the file stays with position deletes for all its rows: without one, the DELETE drops it
 statement ok
+delete from my_datalake.default.rewrite_deleted_rows where id > 0;
+
+# The data file still exists, but neither whole-table statement has a live row to change.
+statement ok
+set variable deleted_rows_sequence = (select max(sequence_number) from iceberg_snapshots(my_datalake.default.rewrite_deleted_rows));
+
+query I
+update my_datalake.default.rewrite_deleted_rows set id = id + 1;
+----
+0
+
+query I
 delete from my_datalake.default.rewrite_deleted_rows;
+----
+0
+
+query I
+select max(sequence_number) = getvariable('deleted_rows_sequence') from iceberg_snapshots(my_datalake.default.rewrite_deleted_rows);
+----
+true
 
 query II
 select rewritten_data_files_count, added_data_files_count

@@ -20,6 +20,29 @@ public:
 	Literals &operator=(const Literals &) = delete;
 	Literals(Literals &&) = default;
 	Literals &operator=(Literals &&) = default;
+	class LiteralsOneOf1 {
+	public:
+		LiteralsOneOf1();
+		LiteralsOneOf1(const LiteralsOneOf1 &) = delete;
+		LiteralsOneOf1 &operator=(const LiteralsOneOf1 &) = delete;
+		LiteralsOneOf1(LiteralsOneOf1 &&) = default;
+		LiteralsOneOf1 &operator=(LiteralsOneOf1 &&) = default;
+
+	public:
+		// Deserialization
+		static LiteralsOneOf1 FromJSON(JSONValue obj);
+		string TryFromJSON(JSONValue obj);
+
+		// Copy
+		LiteralsOneOf1 Copy() const;
+
+		// Serialization
+		JSONMutableValue ToJSON(JSONWriter &writer) const;
+
+	public:
+		vector<Literal> value;
+	};
+
 	class Object5 {
 	public:
 		Object5();
@@ -44,29 +67,6 @@ public:
 		string type;
 		vector<PrimitiveTypeValue> values;
 		PrimitiveType data_type;
-	};
-
-	class LiteralsOneOf1 {
-	public:
-		LiteralsOneOf1();
-		LiteralsOneOf1(const LiteralsOneOf1 &) = delete;
-		LiteralsOneOf1 &operator=(const LiteralsOneOf1 &) = delete;
-		LiteralsOneOf1(LiteralsOneOf1 &&) = default;
-		LiteralsOneOf1 &operator=(LiteralsOneOf1 &&) = default;
-
-	public:
-		// Deserialization
-		static LiteralsOneOf1 FromJSON(JSONValue obj);
-		string TryFromJSON(JSONValue obj);
-
-		// Copy
-		LiteralsOneOf1 Copy() const;
-
-		// Serialization
-		JSONMutableValue ToJSON(JSONWriter &writer) const;
-
-	public:
-		vector<Literal> value;
 	};
 
 public:

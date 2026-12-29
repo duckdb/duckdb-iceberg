@@ -1,0 +1,46 @@
+# name: test/sql/local/dropped_partition_source_deletes.test
+# description: Deletes match by the whole partition tuple under a spec whose source column is in no schema
+# group: [local]
+
+include test/sql/init_requires
+
+# Written by Spark: the table was partitioned by (p, gone), then 'gone' was dropped from the partition spec
+# and from the table, and expire_snapshots removed the only schema that had it. Spec 0 still names it.
+query IIIIIII
+SELECT * FROM iceberg_partition_specs('{WORKING_DIRECTORY}/data/persistent/dropped_partition_source_deletes')
+ORDER BY spec_id, field_id;
+----
+0	false	1000	p	identity	2	p
+0	false	1001	gone	identity	3	NULL
+1	true	1000	p	identity	2	p
+
+# Still live under spec 0: the data file of (p=x, gone=g) with ids 1, 2, 3, the data file of (p=x, gone=h) with
+# ids 11, 12, and two delete files in (p=x, gone=g): a position delete for id 1, an equality delete for ids 2, 12.
+query III
+SELECT manifest_content, content, count(*)
+FROM iceberg_metadata('{WORKING_DIRECTORY}/data/persistent/dropped_partition_source_deletes')
+GROUP BY ALL
+ORDER BY ALL;
+----
+DATA	DATA	3
+DELETE	EQUALITY_DELETES	1
+DELETE	POSITION_DELETES	1
+
+# Both delete files are planned for the data file of their own partition, the one with three rows, and for no
+# other: 'gone' has no column in partition_values, but its values are compared.
+query ITII
+SELECT partition_spec_id, partition_values::VARCHAR, record_count, len(delete_files)
+FROM iceberg_scan_plan('{WORKING_DIRECTORY}/data/persistent/dropped_partition_source_deletes') ORDER BY ALL;
+----
+0	{'1000': x}	2	0
+0	{'1000': x}	3	2
+1	{'1000': y}	1	0
+
+# Spark returns the same rows. Id 12 is in (p=x, gone=h), which the equality delete file does not cover.
+query IT
+SELECT id, p FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/dropped_partition_source_deletes') ORDER BY id;
+----
+3	x
+4	y
+11	x
+12	x

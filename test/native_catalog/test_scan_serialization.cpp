@@ -8,6 +8,8 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+#include "duckdb/common/multi_file/multi_file_states.hpp"
+#include "planning/iceberg_multi_file_list.hpp"
 #include "planning/snapshot/iceberg_scan_info.hpp"
 
 using namespace duckdb;
@@ -24,6 +26,10 @@ void Query(Connection &connection, const string &sql) {
 struct BoundScan {
 	BoundTableFunction function;
 	unique_ptr<FunctionData> data;
+
+	IcebergScanPlanner &Planner() {
+		return data->Cast<MultiFileBindData>().file_list->Cast<IcebergMultiFileList>().GetScanPlanner();
+	}
 };
 
 struct ScanSerializationTest {
@@ -96,6 +102,12 @@ struct ScanSerializationTest {
 TEST_CASE("Iceberg scan callbacks preserve repeated copies without optimizer fallback", "[iceberg_serialization]") {
 	ScanSerializationTest test;
 	auto original = test.Bind();
+	SECTION("Read scan") {
+		REQUIRE_FALSE(original.Planner().IsMergeOnReadTarget());
+	}
+	SECTION("Merge-on-read target") {
+		original.Planner().SetMergeOnReadTarget();
+	}
 	auto &info = original.function.function_info->Cast<IcebergScanInfo>();
 	auto snapshot_id = info.snapshot_info.snapshot->snapshot_id;
 	MemoryStream stream;
@@ -107,6 +119,7 @@ TEST_CASE("Iceberg scan callbacks preserve repeated copies without optimizer fal
 		REQUIRE(copy_info.snapshot_info.snapshot->snapshot_id == snapshot_id);
 		REQUIRE(copy_info.snapshot_info.schema_id == info.snapshot_info.schema_id);
 		REQUIRE(copy_info.metadata.table_uuid == info.metadata.table_uuid);
+		REQUIRE(scan->Planner().IsMergeOnReadTarget() == original.Planner().IsMergeOnReadTarget());
 		REQUIRE(scan->function.get_table_entry(scan->data.get()) ==
 		        original.function.get_table_entry(original.data.get()));
 	}

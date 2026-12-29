@@ -141,11 +141,16 @@ SELECT count(*) FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%ski
 ----
 0
 
-# The cast filter is left out; the filter on the uncast field still rules the file out.
+# The cast filter is left out; the filter on the uncast field still rules the file out, whichever is checked first.
 foreach TBL reference my_datalake.default.variant_cast_field
 
 query I
 SELECT count(*) FROM {TBL} WHERE v.a.b::VARCHAR = '50' AND v.id = 7;
+----
+0
+
+query I
+SELECT count(*) FROM {TBL} WHERE v.id = 7 AND v.a.b::VARCHAR = '50';
 ----
 0
 
@@ -154,7 +159,7 @@ endloop
 query I
 SELECT count(*) FROM duckdb_logs() WHERE type = 'Iceberg' AND message LIKE '%skipped%';
 ----
-1
+2
 
 statement ok
 DROP TABLE my_datalake.default.variant_cast_field;

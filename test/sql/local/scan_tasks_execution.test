@@ -556,12 +556,21 @@ statement ok
 call enable_logging('Iceberg');
 
 statement ok
-call truncate_duckdb_logs();
-
-statement ok
 set variable scan_task_list_14 = (select list(task) from (select * from position_tasks
  union all select * replace([delete_files[1]] as delete_files) from position_tasks
  union all select * from tasks) task);
+
+statement ok
+set variable scan_task_list_14_filtered = list_transform(getvariable('scan_task_list_14'),
+ lambda t: struct_insert(t, row_filter := 'value IS NULL OR value >= 20'));
+
+foreach multi_file true false
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks={multi_file};
+
+statement ok
+call truncate_duckdb_logs();
 
 # Cached position deletes cannot leak, and pushed filters retain original physical row positions.
 query II rowsort
@@ -575,13 +584,40 @@ where value>=20;
 3	3
 3	3
 
-# Any delete descriptor keeps the complete invocation on one-task executors.
+# The three tasks name one data file with different delete files, and share one executor unless multi-file
+# execution is off.
 query II
-select count(*) filter (where message.contains('Iceberg scan tasks executor mode=multi_file')),
-       count(*) filter (where message='Iceberg scan tasks executor mode=single_file task_count=1')
+select count(*) filter (where message='Iceberg scan tasks executor mode=multi_file task_count=3') =
+         case when {multi_file} then 1 else 0 end,
+       count(*) filter (where message='Iceberg scan tasks executor mode=single_file task_count=1') =
+         case when {multi_file} then 0 else 3 end
 from duckdb_logs() where type='Iceberg';
 ----
-0	3
+true	true
+
+statement ok
+call truncate_duckdb_logs();
+
+# One row filter that the three tasks share is bound once for their executor, and applies to the rows that each
+# task's own deletes leave: id 0 comes from the task without deletes alone, id 2 from the two tasks that keep it.
+query I
+select list(id order by id) from iceberg_scan_tasks(getvariable('scan_task_list_14_filtered'));
+----
+[0, 2, 2, 3, 3, 3]
+
+query II
+select count(*) filter (where message='Iceberg scan tasks executor mode=multi_file task_count=3') =
+         case when {multi_file} then 1 else 0 end,
+       count(*) filter (where message='Iceberg scan tasks executor mode=single_file task_count=1') =
+         case when {multi_file} then 0 else 3 end
+from duckdb_logs() where type='Iceberg';
+----
+true	true
+
+endloop
+
+statement ok
+set iceberg_enable_multi_file_scan_tasks=true;
 
 statement ok
 call disable_logging();
@@ -631,6 +667,38 @@ statement error
 select * from iceberg_scan_tasks(getvariable('scan_task_list_17'));
 ----
 non-NULL delete descriptors
+
+# A list of several tasks is classified before it is read, and so is any list that is counted. A descriptor the
+# decoder rejects is still the decoder's to report.
+statement ok
+set variable scan_task_list_17b = (select list(task) from (
+ select * replace(list_transform(delete_files, lambda d: CASE WHEN true THEN NULL ELSE d END) as delete_files) from position_tasks
+ union all select * from tasks) task);
+
+statement error
+select count(*) from iceberg_scan_tasks(getvariable('scan_task_list_17b'));
+----
+non-NULL delete descriptors
+
+statement error
+select * from iceberg_scan_tasks(getvariable('scan_task_list_17b'));
+----
+non-NULL delete descriptors
+
+statement ok
+set variable scan_task_list_17c = (select list(task) from (
+ select * replace(list_transform(delete_files, lambda d: struct_update(d, content := NULL::integer)) as delete_files) from position_tasks
+ union all select * from tasks) task);
+
+statement error
+select count(*) from iceberg_scan_tasks(getvariable('scan_task_list_17c'));
+----
+delete descriptor "content" cannot be NULL
+
+statement error
+select * from iceberg_scan_tasks(getvariable('scan_task_list_17c'));
+----
+delete descriptor "content" cannot be NULL
 
 statement ok
 set variable scan_task_list_18 = (select list(task) from (select * replace(list_transform(delete_files, lambda d: struct_update(d, file_size_in_bytes := -1::bigint)) as delete_files) from position_tasks) task);

@@ -1,0 +1,64 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/test_copy_on_write_merge_format_upgrade.test
+# description: Duplicate matches on upgraded rows roll back and the first copy-on-write MERGE assigns V3 lineage
+# group: [merge]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_merge_upgrade;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_merge_upgrade (id INTEGER, v INTEGER)
+WITH ('format-version' = '2', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_upgrade VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO my_datalake.default.cow_merge_upgrade VALUES (3, 30);
+
+statement ok
+ALTER TABLE my_datalake.default.cow_merge_upgrade SET ('format-version' = 3);
+
+# The target has physical positions but no assigned row IDs. A duplicate and an insert must fail atomically.
+statement error
+MERGE INTO my_datalake.default.cow_merge_upgrade t USING (VALUES (1), (1), (4)) s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = t.v + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 40);
+----
+The same row was updated multiple times
+
+query III
+SELECT id, v, _row_id FROM my_datalake.default.cow_merge_upgrade ORDER BY id;
+----
+1	10	NULL
+2	20	NULL
+3	30	NULL
+
+query I
+MERGE INTO my_datalake.default.cow_merge_upgrade t USING (VALUES (1), (4)) s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = t.v + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 40);
+----
+2
+
+# The untouched file retains its V2 data sequence. The other three rows are written by the first V3 snapshot.
+query III
+SELECT id, v, _last_updated_sequence_number FROM my_datalake.default.cow_merge_upgrade ORDER BY id;
+----
+1	11	3
+2	20	3
+3	30	2
+4	40	3
+
+query I
+SELECT count(DISTINCT _row_id) FROM my_datalake.default.cow_merge_upgrade;
+----
+4
+
+statement ok
+DROP TABLE my_datalake.default.cow_merge_upgrade;

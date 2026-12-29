@@ -23,6 +23,10 @@ INSERT INTO my_datalake.default.cow_delete_joins VALUES (1, 'a'), (2, 'b'), (3, 
 statement ok
 INSERT INTO my_datalake.default.cow_delete_joins VALUES (4, 'd'), (5, 'e'), (6, 'f');
 
+# The rewrite must number its files independently of functions in the user's search path.
+statement ok
+CREATE TEMP MACRO row_number() AS count(*);
+
 # Several source rows can match a target row, including across different data files.
 query I
 DELETE FROM my_datalake.default.cow_delete_joins AS target
@@ -30,6 +34,9 @@ USING (VALUES (2), (2), (4), (4), (4), (8), (NULL)) AS source(id)
 WHERE target.id = source.id;
 ----
 2
+
+statement ok
+DROP MACRO row_number;
 
 query IT
 SELECT * FROM my_datalake.default.cow_delete_joins ORDER BY id;

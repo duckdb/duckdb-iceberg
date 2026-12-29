@@ -18,6 +18,22 @@ This file applies to the repository root. `duckdb/` is an upstream submodule wit
 
 Keep existing user changes intact. Runtime directories such as `.catalogs/`, `.venv-spark4/`, `build/`, `data/generated/`, `.cache/`, and test temp directories are generated or ignored and should not be committed.
 
+## Branches and pull requests
+
+`v2.0-cyanoptera` is the default branch and the default merge target. It tracks the v2.0.x bug-fix releases. `main` tracks the unreleased v2.1 release.
+
+- Open PRs against `v2.0-cyanoptera` unless told otherwise: bug fixes, test fixes, CI, docs, and anything that should ship in a v2.0.x release. Maintainers carry these changes forward to `main`.
+- Target `main` only for new features or breaking changes that must not ship in v2.0.x, or when the user explicitly asks for it, or when the PR relies on duckdb core functionality that is not available in v2.0-cyanoptera
+- If unsure, target `v2.0-cyanoptera` and say so in the PR description.
+
+Create the working branch from the branch you are targeting. A PR built on `main` but opened against `v2.0-cyanoptera` pulls in unreleased v2.1 commits. Pass the base explicitly, because forks and older clones may still treat `main` as the default. In the commands below, `upstream` is whichever remote points at `duckdb/duckdb-iceberg` (often `origin` in a direct clone):
+
+```shell
+git fetch upstream
+git switch -c my-fix upstream/v2.0-cyanoptera
+gh pr create --repo duckdb/duckdb-iceberg --base v2.0-cyanoptera
+```
+
 ## Sources of truth
 
 Read these before changing build or catalog behavior:
@@ -109,7 +125,7 @@ Important lifecycle details:
 - A start target stops the catalog recorded in `.catalogs/.active_catalog`, starts the requested service, and updates the marker.
 - Execute `scripts/catalog_test_config.sh` directly to resolve the active config; its shebang selects Bash even from zsh.
 - All four local catalog targets require Docker Compose. Lakekeeper and Gravitino may use `sudo` to add `127.0.0.1 seaweedfs` to `/etc/hosts`.
-- Lakekeeper is cloned at a pinned commit and patched. Polaris uses `release/1.4.x`. Preserve these choices unless the task is an intentional version update.
+- Lakekeeper, Nessie, and Polaris use pinned checkouts under `~/.duckdb-iceberg/catalogs/` (`CATALOG_REPOS_DIR`). Worktrees share checkouts by revision and, for Lakekeeper and Nessie, Compose patch. Preserve the pins and patches unless the task calls for a change.
 - Catalog start and data targets mutate local services and generated data. Do not run them merely to validate documentation or inspect Make behavior.
 
 ## Test configs

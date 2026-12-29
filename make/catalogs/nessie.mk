@@ -1,21 +1,23 @@
 NESSIE_ENV_FILE ?= scripts/envs/nessie.env
+NESSIE_REVISION := d33d8fe635b9d9b9d1a0687009092ad4d2fcd629
+NESSIE_PATCH := $(CURDIR)/.github/patches/nessie_docker_compose.patch
+NESSIE_REPO = $(call catalog_repo_dir,nessie,$(NESSIE_REVISION),$(NESSIE_PATCH))
+NESSIE_COMPOSE_DIR = $(NESSIE_REPO)/docker/catalog-auth-s3
+
+.PHONY: nessie-clone nessie-repo-dir
+nessie-repo-dir:
+	@printf '%s\n' "$(NESSIE_REPO)"
 
 nessie-clone:
-	@if [ ! -d ".catalogs/nessie" ]; then \
-		echo "Cloning Nessie repository..."; \
-		mkdir -p .catalogs && git clone https://github.com/projectnessie/nessie.git .catalogs/nessie; \
-		cd .catalogs/nessie && git checkout d33d8fe635b9d9b9d1a0687009092ad4d2fcd629 && git apply ../../.github/patches/nessie_docker_compose.patch; \
-	else \
-		echo "Nessie repository exists."; \
-	fi
+	python3 scripts/clone_catalog.py "$(NESSIE_REPO)" https://github.com/projectnessie/nessie.git $(NESSIE_REVISION) "$(NESSIE_PATCH)"
 
 nessie-stop:
 	@echo "Stopping Nessie catalog..."
-	(cd .catalogs/nessie/docker/catalog-auth-s3 && docker compose down -v)
+	$(call stop_catalog_compose,nessie,$(NESSIE_COMPOSE_DIR))
 
 nessie-configure-auth:
 	@echo "Allowing local HTTP OAuth for Nessie Keycloak realm..."
-	(cd .catalogs/nessie/docker/catalog-auth-s3 && \
+	(cd "$(NESSIE_COMPOSE_DIR)" && \
 	docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh config credentials \
 		--server http://localhost:8080 \
 		--realm master \
@@ -24,10 +26,11 @@ nessie-configure-auth:
 	docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh update realms/iceberg \
 		-s sslRequired=NONE)
 
-nessie: nessie-clone nessie-stop
+nessie: nessie-clone
+	$(MAKE) nessie-stop
 	$(call stop_active_catalog)
 	@echo "Starting Nessie catalog..."
-	(cd .catalogs/nessie/docker/catalog-auth-s3 && docker compose up -d)
+	(cd "$(NESSIE_COMPOSE_DIR)" && docker compose up -d)
 	$(MAKE) nessie-configure-auth
 	$(call set_active_catalog,nessie)
 

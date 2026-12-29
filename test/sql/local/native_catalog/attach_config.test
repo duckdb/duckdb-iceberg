@@ -377,6 +377,35 @@ DROP TABLE config_create.default.config_forced_nonstaged;
 statement ok
 DETACH config_create;
 
+# A lazy client attach lists placeholder columns until a server override selects eager resolution.
+statement ok
+CREATE TABLE my_datalake.default.config_resolution (id INTEGER);
+
+foreach overrides,column_name {},__ {"table_resolution":"EaGeR"},id
+
+query I
+SELECT * FROM config_response('{"table_resolution":"eager"}', '{overrides}');
+----
+204
+
+statement ok
+ATTACH '' AS config_listing (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', TABLE_RESOLUTION 'lazy');
+
+query I
+SELECT column_name = '{column_name}' FROM information_schema.columns
+WHERE table_catalog = 'config_listing' AND table_schema = 'default' AND table_name = 'config_resolution';
+----
+true
+
+statement ok
+DETACH config_listing;
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.config_resolution;
+
 # Resolved warehouse values do not change the identity of the original ATTACH.
 query I
 SELECT * FROM config_response('{"warehouse":"server-default"}', '{"warehouse":"server-warehouse"}');
@@ -403,6 +432,17 @@ statement ok
 DETACH config_warehouse;
 
 # Invalid known values fail; unknown explicit ATTACH options still fail.
+query I
+SELECT * FROM config_response('{}', '{"table_resolution":"SoMeTiMeS"}');
+----
+204
+
+statement error
+ATTACH '' AS config_invalid (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none');
+----
+<REGEX>:Invalid Configuration Error: Unrecognized 'table_resolution' \(sometimes\), accepted options are: lazy, eager\n.*
+
 query I
 SELECT * FROM config_response('{}', '{"stage_create_tables":"not-a-boolean"}');
 ----

@@ -36,7 +36,7 @@ void IcebergScanPlanState::SetTable(IcebergTableSchemaVersion &table) {
 	configuration.table = table;
 }
 
-//! The two restrictions the planner hook asks for. A prepared statement is planned again on every EXECUTE, with the
+//! The restrictions the planner hook asks for. A prepared statement is planned again on every EXECUTE, with the
 //! bind data of the PREPARE, so the hook asks a second time, after the first plan froze the configuration: a request
 //! that changes nothing is not a change.
 
@@ -53,6 +53,16 @@ void IcebergScanPlanState::RequireRowIds() {
 		return;
 	}
 	RequireConfigurable();
+	configuration.row_ids_required = true;
+}
+
+void IcebergScanPlanState::SetMergeOnReadTarget() {
+	if (configuration.merge_on_read_target) {
+		return;
+	}
+	RequireConfigurable();
+	configuration.merge_on_read_target = true;
+	// GetRowIdColumns includes the inherited row ID for V3 write targets.
 	configuration.row_ids_required = true;
 }
 

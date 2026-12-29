@@ -1,0 +1,134 @@
+{
+  "format-version": 2,
+  "table-uuid": "1857ae99-529f-5874-99e8-1ddbad4e6cd3",
+  "location": "data/persistent/equality_delete_nested_field/deep_field",
+  "last-sequence-number": 3,
+  "last-updated-ms": 1764000002000,
+  "last-column-id": 5,
+  "current-schema-id": 0,
+  "schemas": [
+    {
+      "type": "struct",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "long",
+          "required": false
+        },
+        {
+          "id": 2,
+          "name": "s",
+          "type": {
+            "type": "struct",
+            "fields": [
+              {
+                "id": 3,
+                "name": "t",
+                "type": {
+                  "type": "struct",
+                  "fields": [
+                    {
+                      "id": 4,
+                      "name": "x",
+                      "type": "int",
+                      "required": false
+                    }
+                  ]
+                },
+                "required": false
+              },
+              {
+                "id": 5,
+                "name": "y",
+                "type": "string",
+                "required": false
+              }
+            ]
+          },
+          "required": false
+        }
+      ],
+      "schema-id": 0,
+      "identifier-field-ids": []
+    }
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [
+    {
+      "spec-id": 0,
+      "fields": []
+    }
+  ],
+  "last-partition-id": 999,
+  "default-sort-order-id": 0,
+  "sort-orders": [
+    {
+      "order-id": 0,
+      "fields": []
+    }
+  ],
+  "properties": {},
+  "current-snapshot-id": 5000000000000000002,
+  "refs": {
+    "main": {
+      "snapshot-id": 5000000000000000002,
+      "type": "branch"
+    }
+  },
+  "snapshots": [
+    {
+      "sequence-number": 1,
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000,
+      "summary": {
+        "operation": "append",
+        "added-data-files": "1",
+        "added-records": "6"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/deep_field/metadata/snap-5000000000000000000-1-9d26ad93-a095-5032-9c6a-ae3ad7942818.avro",
+      "schema-id": 0
+    },
+    {
+      "sequence-number": 2,
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "1"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/deep_field/metadata/snap-5000000000000000001-1-3f9e4576-ed9b-5b4a-9674-584b6fc84d47.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000000
+    },
+    {
+      "sequence-number": 3,
+      "snapshot-id": 5000000000000000002,
+      "timestamp-ms": 1764000002000,
+      "summary": {
+        "operation": "delete",
+        "added-delete-files": "1",
+        "added-equality-deletes": "1"
+      },
+      "manifest-list": "data/persistent/equality_delete_nested_field/deep_field/metadata/snap-5000000000000000002-1-ec9884d8-7323-553c-bd3d-c8f52eca5151.avro",
+      "schema-id": 0,
+      "parent-snapshot-id": 5000000000000000001
+    }
+  ],
+  "snapshot-log": [
+    {
+      "snapshot-id": 5000000000000000000,
+      "timestamp-ms": 1764000000000
+    },
+    {
+      "snapshot-id": 5000000000000000001,
+      "timestamp-ms": 1764000001000
+    },
+    {
+      "snapshot-id": 5000000000000000002,
+      "timestamp-ms": 1764000002000
+    }
+  ],
+  "metadata-log": []
+}

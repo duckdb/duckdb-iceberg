@@ -52,6 +52,7 @@ certification was performed.
 | Flag | Requirement |
 | --- | --- |
 | `FORMAT_V3_SUPPORT` | Create and commit format-version 3 tables. Individual V3 features may need additional flags below. |
+| `FORMAT_V4_SUPPORT` | Serve a format-version 4 table after a reference writer commits a Parquet root manifest. Verified on `fixture-latest` for a batch append. |
 | `UNKNOWN_SUPPORT` | Store Iceberg `unknown` columns and evolve them to concrete types. Does not specify whether a catalog rejects UNKNOWN in V2. |
 | `VARIANT_SUPPORT` | Store VARIANT columns. Does not promise support for every nested writer representation. |
 | `GEOMETRY_SUPPORT` | Store geometry columns and preserve their Iceberg type metadata. |
@@ -78,6 +79,40 @@ Transaction-start reconstruction can require both `METADATA_LOG_SUPPORT` and
 `METADATA_FILE_READ_SUPPORT`. Do not label these tests as time travel merely
 because they read an older transaction state. Tests using V3 types/defaults
 declare the particular feature as well as format support where applicable.
+
+## Testing V4 appends
+
+`fixture-latest` can host a populated V4 table. The generator creates
+`v4_fixture.reference_append`, inserts `11` and `42`, reloads the table, checks
+its current snapshot for a Parquet `root-manifest`, and reads both rows with
+Spark. The catalog SQL test exercises DuckDB's current V3 ceiling on that table.
+
+`fixture-latest.json` enables server-side scan planning. On the verified image,
+`POST .../reference_append/plan` returned HTTP 406 with
+`Cannot read using unregistered internal data format: PARQUET`. The V4 test
+sets `iceberg_use_server_side_scan_planning = false` for its connection so
+future DuckDB read assertions exercise the client-side manifest reader.
+
+```sh
+docker pull apache/iceberg-rest-fixture:latest
+TEST=reference_append make fixture-latest-data
+./build/reldebug/test/unittest --test-config "$(scripts/catalog_test_config.sh)" \
+  test/sql/local/catalog_test_config_setup/catalog_interop/reads/test_v4_reference_append.test
+```
+
+To regenerate just the table with an already-running `fixture-latest` and its
+PySpark 4.1 environment, run `python -m pytest scripts/data_generators/test_generate_data.py -k reference_append`
+from the repository root.
+
+| Writer or catalog | Evidence as of December 2, 2026 |
+| --- | --- |
+| Apache Java and Spark 4.1.0 on `fixture-latest` | Both wrote a V4 root manifest and read their rows with Iceberg `1.13.0-SNAPSHOT` at `d2e525b`. The fixture image digest was `sha256:49d4674d16344599ac804926ac6a743dbc4fbdb65785891241caf929e7b6315e`. The `fixture-latest` profile selects the Apache nightly for PySpark 4.1. The generator prints the writer revision. [Reference append implementation](https://github.com/apache/iceberg/pull/19030) |
+| Released Java clients | Iceberg 1.11.0 successfully committed to the same server with `"format-version": 4` and an Avro `manifest-list`. Iceberg 1.12.0 also predates the root-manifest append implementation. A version number alone cannot validate this fixture. [Upstream implementation history](https://github.com/apache/iceberg/pull/19021) |
+| PyIceberg and Trino | The pinned PyIceberg 0.11.1 table metadata model ends at V3. Trino's Iceberg connector caps table creation at V3. [PyIceberg metadata types](https://github.com/apache/iceberg-python/blob/pyiceberg-0.11.1/pyiceberg/table/metadata.py) · [Trino format version limits](https://github.com/trinodb/trino/blob/master/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java) |
+| Other configured REST catalogs | The standard fixture uses Iceberg 1.10.1. The pinned Polaris, Nessie and Gravitino builds use Iceberg 1.11.0. Lakekeeper's pinned image defaults its allowed formats to 1, 2 and 3. V4 root-manifest commits on these deployments remain unverified. [Polaris](https://github.com/apache/polaris/blob/c6a42c47007f1515308ff63cc3c4da392a2c7c7d/gradle/libs.versions.toml) · [Nessie](https://github.com/projectnessie/nessie/blob/d33d8fe635b9d9b9d1a0687009092ad4d2fcd629/gradle/libs.versions.toml) · [Gravitino](https://github.com/apache/gravitino/blob/v1.3.1-rc3/gradle/libs.versions.toml) · [Lakekeeper warehouse policy](https://github.com/lakekeeper/lakekeeper/blob/v0.14.1/crates/lakekeeper-storage-postgres/migrations/20260529120000_warehouse_format_version_policy.sql) |
+
+The verified snapshot predates the draft's `root-size-in-bytes` field. The
+fixture covers a simple append with data files in the root. [V4 snapshot spec change](https://github.com/apache/iceberg/pull/18780)
 
 ## Absence coverage
 

@@ -11,12 +11,6 @@ jobs:
   test-fixture-latest:
     name: Test against latest fixture catalog
     runs-on: ubuntu-latest
-    env:
-      ASAN_SYMBOLIZER_PATH: "/usr/bin/llvm-symbolizer"
-      ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=0:external_symbolizer_path=/usr/bin/llvm-symbolizer"
-      LSAN_OPTIONS: "suppressions=${{ github.workspace }}/.combined-sanitizer-leak-suppressions.txt"
-      UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -24,41 +18,14 @@ jobs:
           fetch-depth: 0
           submodules: 'true'
 
-      - name: Download DuckDB-Iceberg artifact
-        uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-catalog-tests
         with:
-          name: ${{ inputs.artifact-name }}
-          path: build
+          artifact-name: ${{ inputs.artifact-name }}
+          extra-packages: python3-venv
 
-      - name: Extract relassert build artifact
-        run: |
-          rm -rf build/relassert
-          tar -xzf build/relassert-artifact.tar.gz -C build
-          ls -lh build/relassert/test/unittest
+      - uses: ./.github/actions/setup-spark-dependencies
 
-      - name: Prepare leak suppressions
-        run: |
-          cp duckdb/.sanitizer-leak-suppressions.txt .combined-sanitizer-leak-suppressions.txt
-          printf '\n' >> .combined-sanitizer-leak-suppressions.txt
-          cat .sanitizer-leak-suppressions.txt >> .combined-sanitizer-leak-suppressions.txt
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Docker Compose
-        uses: docker/setup-compose-action@v1
-
-      - name: Install fixture catalog dependencies
-        run: |
-          sudo apt update -y -qq
-          sudo apt install -y -qq python3-venv llvm
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
+      - uses: docker/setup-compose-action@v1
 
       - name: Generate data with the latest fixture
         run: make fixture-latest-data
@@ -66,16 +33,14 @@ jobs:
       - name: Run generic catalog tests
         env:
           FIXTURE_SERVER_AVAILABLE: 1
-        run: |
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --list-test-names-only || true
-          ./build/relassert/test/unittest --order lex "$PWD/test/sql/local/catalog_test_config_setup/*" --test-config test/configs/fixture-latest.json
+        run: scripts/run_catalog_sql_tests.sh "$UNITTEST_BINARY"
 
       - name: Test reads with PyIceberg and Spark
         env:
           FIXTURE_SERVER_AVAILABLE: 1
         run: |
           source .venv-spark4/bin/activate
-          python3 -m pytest -vv test/python --unittest-binary ./build/relassert/test/unittest --test-python-verbosity verbose
+          python3 -m pytest -vv test/python --unittest-binary "$UNITTEST_BINARY" --test-python-verbosity verbose
 
       - name: Capture fixture logs
         if: always()

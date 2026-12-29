@@ -24,6 +24,33 @@ static Value GetFieldIdValue(const IcebergColumnDefinition &column) {
 	return Value::STRUCT(std::move(values));
 }
 
+static void ValidateIdentifierField(const IcebergTableSchema &schema, int32_t field_id) {
+	auto index = schema.TryGetColumnIndexByFieldId(static_cast<idx_t>(field_id));
+	if (!index) {
+		throw InvalidConfigurationException("Iceberg identifier field %d does not exist in schema %d", field_id,
+		                                    schema.schema_id);
+	}
+	optional_ptr<const IcebergColumnDefinition> field = schema.columns[index->GetPrimaryIndex()].get();
+	for (auto &child_index : index->GetChildIndexes()) {
+		if (!field->required || field->type.id() != LogicalTypeId::STRUCT) {
+			throw InvalidConfigurationException("Iceberg identifier field %d has ancestor '%s' (field %d), "
+			                                    "which must be a required struct",
+			                                    field_id, field->name, field->id);
+		}
+		field = field->GetChild(child_index.GetPrimaryIndex());
+	}
+	if (!field->required) {
+		throw InvalidConfigurationException("Iceberg identifier field %d ('%s') must be required", field_id,
+		                                    field->name);
+	}
+	auto &type = field->type;
+	if (type.IsNested() || type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE ||
+	    type.id() == LogicalTypeId::SQLNULL) {
+		throw InvalidConfigurationException("Iceberg identifier field %d ('%s') cannot have type %s", field_id,
+		                                    field->name, type.ToString());
+	}
+}
+
 } // namespace
 
 shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_objects::Schema &schema) {
@@ -32,9 +59,6 @@ shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_ob
 		throw InvalidConfigurationException("Iceberg schema must have a non-negative 'schema-id'");
 	}
 	res->schema_id = *schema.object_1.schema_id;
-	if (schema.struct_type.fields.empty()) {
-		throw InvalidConfigurationException("Iceberg schema %d contains no fields", res->schema_id);
-	}
 	for (auto &field : schema.struct_type.fields) {
 		res->columns.push_back(IcebergColumnDefinition::ParseStructField(*field));
 	}
@@ -43,6 +67,9 @@ shared_ptr<IcebergTableSchema> IcebergTableSchema::ParseSchema(const rest_api_ob
 	}
 	// Reject duplicate IDs before any reader or writer can build an ambiguous field mapping.
 	res->GetSourceIdMap();
+	for (auto field_id : res->identifier_field_ids) {
+		ValidateIdentifierField(*res, field_id);
+	}
 	return res;
 }
 
@@ -161,6 +188,48 @@ string IcebergTableSchema::GetFullColumnName(idx_t field_id) const {
 		}
 	}
 	throw InvalidInputException("Field id %d does not exist in schema with id %d", field_id, schema_id);
+}
+
+static constexpr const char *ROW_ID_NAME = "_row_id";
+static constexpr const char *SEQUENCE_NUMBER_NAME = "_last_updated_sequence_number";
+
+static void VerifyRowLineageNames(optional_ptr<const IcebergColumnDefinition> row_id,
+                                  optional_ptr<const IcebergColumnDefinition> sequence_number) {
+	if (row_id && sequence_number) {
+		throw BinderException("Table columns \"%s\" and \"%s\" conflict with Iceberg row lineage columns. "
+		                      "Rename them with ALTER TABLE ... RENAME COLUMN.",
+		                      row_id->name, sequence_number->name);
+	}
+	auto conflict = row_id ? row_id : sequence_number;
+	if (conflict) {
+		throw BinderException("Table column \"%s\" conflicts with an Iceberg row lineage column. "
+		                      "Rename it with ALTER TABLE ... RENAME COLUMN \"%s\" TO ...",
+		                      conflict->name, conflict->name);
+	}
+}
+
+void IcebergTableSchema::VerifyRowLineageRead(const vector<ColumnIndex> &column_ids) const {
+	optional_ptr<const IcebergColumnDefinition> row_id, sequence_number;
+	for (auto &column_id : column_ids) {
+		auto index = column_id.GetPrimaryIndex();
+		if (index >= columns.size()) {
+			continue;
+		}
+		// The schema gives the stored name even when SQL supplies a column alias.
+		auto &column = *columns[index];
+		if (StringUtil::CIEquals(column.name, ROW_ID_NAME)) {
+			row_id = column;
+		} else if (StringUtil::CIEquals(column.name, SEQUENCE_NUMBER_NAME)) {
+			sequence_number = column;
+		}
+	}
+	VerifyRowLineageNames(row_id, sequence_number);
+}
+
+void IcebergTableSchema::VerifyRowLineageWrite(bool writes_row_id, bool writes_sequence_number) const {
+	auto row_id = writes_row_id ? GetFromPath({ROW_ID_NAME}, nullptr) : nullptr;
+	auto sequence_number = writes_sequence_number ? GetFromPath({SEQUENCE_NUMBER_NAME}, nullptr) : nullptr;
+	VerifyRowLineageNames(row_id, sequence_number);
 }
 
 optional_ptr<const IcebergColumnDefinition>

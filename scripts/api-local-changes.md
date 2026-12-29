@@ -1,7 +1,7 @@
 # Local changes to `api.yaml`
 
-After updating `api.yaml` from upstream, reapply any changes below that are
-still missing.
+The vendored spec comes from [Apache Iceberg at `fd2f3b6`](https://github.com/apache/iceberg/blob/fd2f3b6b02b5d02ebf64dc756c8e16116ecf6497/open-api/rest-catalog-open-api.yaml).
+After updating it, reapply any changes below that are still missing.
 
 ## Primitive null values
 

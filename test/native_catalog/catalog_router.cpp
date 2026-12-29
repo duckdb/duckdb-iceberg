@@ -1,6 +1,7 @@
 #include "catalog_model.hpp"
 #include "duckdb/common/string_util.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace duckdb {
 namespace iceberg_test {
@@ -18,7 +19,27 @@ static const vector<string> ENDPOINTS {"GET /v1/{prefix}/namespaces",
                                        "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                                        "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}"};
 
+Reply Catalog::CommitReply(Reply success) {
+	auto failure = std::exchange(next_commit_failure, CommitResponseFailure::NONE);
+	if (failure == CommitResponseFailure::HTTP_500) {
+		throw CatalogError(500, "InternalServerError", "Injected server error after commit");
+	}
+	success.disconnect = failure == CommitResponseFailure::DISCONNECT;
+	return success;
+}
+
 Reply Catalog::Route(const string &method, const string &path, const Json &body) {
+	if (path == "/__test/fail-commit-response" && method == "POST") {
+		auto failure = body.At("failure").String();
+		if (failure == "http_500") {
+			next_commit_failure = CommitResponseFailure::HTTP_500;
+		} else if (failure == "disconnect") {
+			next_commit_failure = CommitResponseFailure::DISCONNECT;
+		} else {
+			Invalid("Expected http_500 or disconnect for commit response failure");
+		}
+		return {204, Json()};
+	}
 	if (path == "/__test/response" && method == "POST") {
 		auto response_method = StringUtil::Upper(body.At("method").String());
 		auto response_path = body.At("path").String();
@@ -78,7 +99,7 @@ Reply Catalog::Route(const string &method, const string &path, const Json &body)
 			candidates.emplace(key, PrepareCommit(key, change));
 		}
 		Publish(candidates);
-		return {204, Json()};
+		return CommitReply({204, Json()});
 	}
 	if (parts.size() < 2 || parts[0] != "v1" || parts[1] != "namespaces") {
 		Unsupported("Unknown route: " + method + " " + path);
@@ -137,7 +158,7 @@ Reply Catalog::Route(const string &method, const string &path, const Json &body)
 				return {200, Load(key)};
 			}
 			if (method == "POST") {
-				return {200, Publish({{key, PrepareCommit(key, body)}}).at(key)};
+				return CommitReply({200, Publish({{key, PrepareCommit(key, body)}}).at(key)});
 			}
 			if (method == "DELETE") {
 				if (query.count("purgeRequested") && StringUtil::Lower(query.at("purgeRequested")) != "false") {
@@ -201,6 +222,9 @@ unique_ptr<HTTPResponse> Catalog::Request(const string &method, const string &pa
 	try {
 		WriteFile(fs.JoinPath(directory, "requests.jsonl"), event.Dump() + "\n", true);
 	} catch (const std::exception &) {
+	}
+	if (reply.disconnect) {
+		throw IOException("Connection lost after catalog commit");
 	}
 	if (method == "HEAD") {
 		response->body.clear();
