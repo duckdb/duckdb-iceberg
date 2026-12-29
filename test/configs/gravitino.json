@@ -94,6 +94,12 @@
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_interop/irc_catalog_read_deletes.test"
 			]
+		},
+		{
+			"reason": "Gravitino gives a new table the location of a renamed table",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/rename_table/spark/test_unique_table_location.test"
+			]
 		}
 	]
 }

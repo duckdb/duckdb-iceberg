@@ -85,8 +85,9 @@ DROP TABLE IF EXISTS my_datalake.default.dv_binary;
 statement ok
 CREATE TABLE my_datalake.default.dv_binary (b BLOB DEFAULT '\x1A\xBF'::BLOB) WITH ('format-version' = '3');
 
+# the default is stored as hex; catalogs may write it in lower case
 query TT
-SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_binary);
+SELECT upper(metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR), upper(metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR) FROM iceberg_load_table_response(my_datalake.default.dv_binary);
 ----
 1ABF	1ABF
 
@@ -148,7 +149,8 @@ statement ok
 CREATE OR REPLACE TABLE my_datalake.default.dv_rtas_dest WITH ('format-version' = '3') AS SELECT * FROM my_datalake.default.dv_rtas_src;
 
 query TT
-SELECT json_extract_string(metadata::JSON, '$.schemas[#-1].fields[0]."initial-default"'), json_extract_string(metadata::JSON, '$.schemas[#-1].fields[0]."write-default"') FROM iceberg_load_table_response(my_datalake.default.dv_rtas_dest);
+SELECT list_filter((j->'schemas')::JSON[], lambda s: s->>'schema-id' = j->>'current-schema-id')[1]->'fields'->0->>'initial-default', list_filter((j->'schemas')::JSON[], lambda s: s->>'schema-id' = j->>'current-schema-id')[1]->'fields'->0->>'write-default'
+FROM (SELECT metadata::JSON AS j FROM iceberg_load_table_response(my_datalake.default.dv_rtas_dest));
 ----
 NULL	NULL
 

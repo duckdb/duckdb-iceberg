@@ -22,7 +22,8 @@ DROP TABLE IF EXISTS my_datalake.default.dv_ts;
 statement ok
 CREATE TABLE my_datalake.default.dv_ts (ts TIMESTAMPTZ DEFAULT TIMESTAMPTZ '2026-09-24 21:26:02.98269') WITH ('format-version' = '3');
 
+# catalogs may write the stored default with a different number of fraction digits, so it is compared as a value
 query TT
-SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_ts);
+SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR::TIMESTAMPTZ, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR::TIMESTAMPTZ FROM iceberg_load_table_response(my_datalake.default.dv_ts);
 ----
-2026-09-24T21:26:02.98269+00:00	2026-09-24T21:26:02.98269+00:00
+2026-09-24 21:26:02.98269+00	2026-09-24 21:26:02.98269+00

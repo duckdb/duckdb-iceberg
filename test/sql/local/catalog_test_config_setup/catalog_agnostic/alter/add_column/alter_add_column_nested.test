@@ -160,6 +160,7 @@ data2	3	STRUCT(a INTEGER, b INTEGER, c INTEGER, d INTEGER)[]	false
 query IIIIII
 SELECT f->>'$.id', f->>'$.type.element-id', f->>'$.type.element.fields[0].id', f->>'$.type.element.fields[1].id',
        f->>'$.type.element.fields[2].id', f->>'$.type.element.fields[3].id'
-FROM (SELECT (metadata."schemas"::JSON)->-1->'fields'->2 AS f FROM iceberg_load_table_response(my_datalake.default.at_add_arr));
+FROM (SELECT list_filter((j->'schemas')::JSON[], lambda s: s->>'schema-id' = j->>'current-schema-id')[1]->'fields'->2 AS f
+      FROM (SELECT metadata::JSON AS j FROM iceberg_load_table_response(my_datalake.default.at_add_arr)));
 ----
 3	4	5	6	7	8
