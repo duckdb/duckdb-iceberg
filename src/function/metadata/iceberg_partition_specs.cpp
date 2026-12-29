@@ -2,6 +2,7 @@
 #include <algorithm>
 
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "function/iceberg_functions.hpp"
 #include "iceberg_options.hpp"

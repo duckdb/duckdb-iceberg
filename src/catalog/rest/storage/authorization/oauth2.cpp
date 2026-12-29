@@ -218,7 +218,7 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
 	} else {
 		// Server error or other status
 		throw InvalidConfigurationException("Could not get token from %s: HTTP %s - %s", uri,
-		                                    EnumUtil::ToString(response->status), response->reason);
+		                                    EnumUtil::ToString(response->status), response->GetDiagnostic());
 	}
 }
 

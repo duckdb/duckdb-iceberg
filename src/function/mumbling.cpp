@@ -8,6 +8,8 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 
 namespace duckdb {
 namespace {

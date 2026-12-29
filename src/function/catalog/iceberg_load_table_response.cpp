@@ -19,6 +19,7 @@
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "rest_catalog/objects/list.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

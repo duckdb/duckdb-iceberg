@@ -206,7 +206,6 @@ unique_ptr<HTTPResponse> Catalog::Request(const string &method, const string &pa
 	response->headers = std::move(reply.headers);
 	response->headers.InsertIfAbsent("Content-Type", "application/json");
 	response->headers.InsertIfAbsent("Content-Length", std::to_string(response->body.size()));
-	response->success = (reply.status >= 200 && reply.status < 300) || reply.status == 304;
 	auto truncate = [](const string &text) {
 		return text.size() <= 16384 ? text : text.substr(0, 16384) + "... [truncated]";
 	};

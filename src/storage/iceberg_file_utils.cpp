@@ -1,5 +1,5 @@
 #include "storage/iceberg_file_utils.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -69,7 +69,7 @@ string IcebergFileUtils::GzFileToString(const OpenFileInfo &file, FileSystem &fs
                                         optional_ptr<Context> remote_cache_context) {
 	// Initialize zlib variables
 	string gzipped_string = FileToString(file, fs, remote_cache_context);
-	return GZipFileSystem::UncompressGZIPString(gzipped_string);
+	return GZipStream::DecompressString(gzipped_string);
 }
 
 string IcebergFileUtils::GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs) {

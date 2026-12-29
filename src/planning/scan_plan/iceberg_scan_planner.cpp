@@ -16,6 +16,7 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
 

@@ -166,9 +166,8 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 			}
 		}
 
-		auto expression = entry.value->Copy();
 		ConstantBinder value_binder(input.binder, input.context, "PARTITION values");
-		auto bound = value_binder.Bind(expression);
+		auto bound = value_binder.Bind(*entry.value);
 		const auto has_parameter = bound->HasParameter();
 		Value value(column.Type());
 		if (has_parameter) {

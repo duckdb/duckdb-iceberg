@@ -4,6 +4,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "catalog/iceberg_catalog.hpp"
 #include "function/iceberg_functions.hpp"

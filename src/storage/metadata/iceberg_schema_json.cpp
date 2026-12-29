@@ -9,6 +9,7 @@
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
+#include "duckdb/common/types/string_type.hpp"
 #include "rest_catalog/objects/list_type.hpp"
 #include "rest_catalog/objects/map_type.hpp"
 #include "rest_catalog/objects/struct_type.hpp"
