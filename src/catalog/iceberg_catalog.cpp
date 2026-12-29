@@ -87,6 +87,10 @@ QualifiedName IcebergCatalog::FoldName(const QualifiedName &name) const {
 	}
 	auto path = name.Path();
 	for (idx_t i = name.Catalog().empty() ? 0 : 1; i < path.size(); i++) {
+		if (!path[i].IsSet()) {
+			// An absent qualification (e.g. an unset schema) has no name to fold
+			continue;
+		}
 		path[i] = Identifier(FoldIdentifier(path[i].GetIdentifierName()));
 	}
 	return QualifiedName::FromPath(std::move(path));
