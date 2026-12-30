@@ -6,11 +6,13 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/logging/logger.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "core/metadata/iceberg_file_identity.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 #include "iceberg_logging.hpp"
 #include "iceberg_options.hpp"
 #include "maintenance/maintenance_options.hpp"
@@ -146,7 +148,7 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 	plan.target_file_size_bytes = sizes.target;
 	plan.granularity = table_metadata.GetDeleteGranularity();
 	table_metadata.VerifyDeleteFileFormat();
-	table_info.VerifyWriteEncryptionSupported();
+	table_info.VerifyWriteSupported();
 	plan.table_info = std::move(table_info_ptr);
 
 	auto latest_snapshot = table_metadata.GetLatestSnapshot();
@@ -166,8 +168,8 @@ RewritePositionDeleteFilesPlan PlanRewritePositionDeleteFiles(ClientContext &con
 	//! Every manifest and entry is read, without pruning by the manifests' partition summaries: the dangling-record
 	//! check needs every live data file, and summaries written by old writers can be wrong.
 	IcebergOptions options;
-	plan.manifest_list = shared_ptr<IcebergManifestList>(
-	    IcebergManifestList::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options));
+	plan.manifest_list = shared_ptr<IcebergLoadedManifestList>(
+	    IcebergManifestListScan::Load(table_metadata.GetLocation(), table_metadata, snapshot_info, context, options));
 
 	//! Content file uniqueness allows one live entry per file. A file listed twice is left alone.
 	unordered_map<IcebergFileIdentity, idx_t, IcebergFileIdentityHash> identity_count;

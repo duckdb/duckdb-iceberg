@@ -4,6 +4,7 @@
 #include "duckdb/common/unordered_map.hpp"
 
 #include "core/metadata/manifest/iceberg_manifest.hpp"
+#include "storage/metadata/iceberg_loaded_manifest.hpp"
 
 namespace duckdb {
 

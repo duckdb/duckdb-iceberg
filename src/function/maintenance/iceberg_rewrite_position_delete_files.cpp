@@ -4,8 +4,8 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/binder.hpp"
 
-#include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
-#include "catalog/rest/iceberg_catalog.hpp"
+#include "catalog/catalog_entry/table/iceberg_table.hpp"
+#include "catalog/iceberg_catalog.hpp"
 #include "function/iceberg_functions.hpp"
 #include "maintenance/maintenance_options.hpp"
 #include "maintenance/maintenance_table_loader.hpp"
