@@ -1,4 +1,4 @@
-# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/add_field_default_nested_default_value.test
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/avro_data_test_base_nested_default_value.test
 # description: Spark AvroDataTestBase case: defaults of fields added later inside a struct, a map value and a list element
 # group: [alter]
 

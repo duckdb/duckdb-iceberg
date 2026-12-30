@@ -140,7 +140,7 @@
 		{
 			"reason": "Lakekeeper stores the FLOAT default -0.0 as 0.0",
 			"paths": [
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/add_field_default_nested_default_value.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/avro_data_test_base_nested_default_value.test"
 			]
 		}
 	]

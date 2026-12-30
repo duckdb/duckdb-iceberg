@@ -47,3 +47,37 @@ namespace doc
 
 statement ok
 DROP SCHEMA IF EXISTS my_datalake.ns_comment;
+
+# TestNamespaceSQL.testSetProperties: set a namespace property
+# Spark's ALTER NAMESPACE ... SET PROPERTIES is set_iceberg_schema_properties in DuckDB.
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_set_props;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_set_props';
+----
+0
+
+statement ok
+CREATE SCHEMA my_datalake.ns_set_props;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_set_props';
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_schema_properties(my_datalake.ns_set_props) WHERE key = 'prop';
+----
+0
+
+statement ok
+FROM set_iceberg_schema_properties(my_datalake.ns_set_props, {'prop': 'value'});
+
+query T
+SELECT value FROM iceberg_schema_properties(my_datalake.ns_set_props) WHERE key = 'prop';
+----
+value
+
+statement ok
+DROP SCHEMA my_datalake.ns_set_props;

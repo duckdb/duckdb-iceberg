@@ -86,3 +86,48 @@ ns_list
 
 statement ok
 DROP SCHEMA IF EXISTS my_datalake.ns_list;
+
+# TestNamespaceSQL.testCreateNamespace: create a namespace
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_create;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_create';
+----
+0
+
+statement ok
+CREATE SCHEMA my_datalake.ns_create;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_create';
+----
+1
+
+statement ok
+DROP SCHEMA my_datalake.ns_create;
+
+# TestNamespaceSQL.testDropEmptyNamespace: drop an empty namespace
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+0
+
+statement ok
+CREATE SCHEMA my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+1
+
+statement ok
+DROP SCHEMA my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+0

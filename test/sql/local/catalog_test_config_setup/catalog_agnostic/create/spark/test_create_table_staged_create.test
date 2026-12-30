@@ -1,0 +1,37 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table_staged_create.test
+# description: Spark TestCreateTable case: CREATE TABLE schema
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env STAGED_CREATE_SUPPORT
+
+include test/sql/init_requires
+
+# TestCreateTable.testCreateTable: CREATE TABLE schema
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_basic;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_basic';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_basic (id BIGINT NOT NULL, data VARCHAR);
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_basic) WHERE is_current;
+----
+id	1	BIGINT	true
+data	2	VARCHAR	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_basic) WHERE field_id IS NOT NULL;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_basic) WHERE key = 'write.format.default';
+----
+0

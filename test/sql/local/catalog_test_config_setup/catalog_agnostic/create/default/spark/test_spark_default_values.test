@@ -158,3 +158,49 @@ query T
 SELECT * FROM my_datalake.default.dv_rtas_dest;
 ----
 -
+
+# TestSparkDefaultValues.testWriteDefaultWithSparkDefaultKeyword: INSERT with DEFAULT writes the write defaults
+# Spark creates the table with write defaults only through its Java API; DuckDB's DEFAULT sets the initial default too.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_write_default;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_write_default (id INTEGER NOT NULL, bool_col BOOLEAN DEFAULT true, int_col INTEGER DEFAULT 42, long_col BIGINT DEFAULT 100) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_write_default VALUES (1, DEFAULT, DEFAULT, DEFAULT);
+
+query IIII
+SELECT * FROM my_datalake.default.dv_write_default;
+----
+1	true	42	100
+
+statement ok
+DROP TABLE my_datalake.default.dv_write_default;
+
+# TestSparkDefaultValues.testSchemaEvolutionWithDefaultValueChanges: a column added with a default, old and new rows
+# Spark adds the column through its Java API; here it is ALTER TABLE ... ADD COLUMN ... DEFAULT.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_evolution;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_evolution (id INTEGER NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_evolution VALUES (1), (2);
+
+statement ok
+ALTER TABLE my_datalake.default.dv_evolution ADD COLUMN data VARCHAR DEFAULT 'default_data';
+
+statement ok
+INSERT INTO my_datalake.default.dv_evolution VALUES (3, DEFAULT);
+
+query IT
+SELECT * FROM my_datalake.default.dv_evolution ORDER BY id;
+----
+1	default_data
+2	default_data
+3	default_data
+
+statement ok
+DROP TABLE my_datalake.default.dv_evolution;

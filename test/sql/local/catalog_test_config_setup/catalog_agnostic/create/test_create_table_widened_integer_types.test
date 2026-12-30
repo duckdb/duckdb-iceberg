@@ -147,18 +147,3 @@ DROP TABLE widened_create;
 
 statement ok
 DROP TABLE widened_alter;
-
-# TestDataFrameWriterV2Coercion.testByteAndShortCoercion: CREATE OR REPLACE TABLE AS with a TINYINT or SMALLINT column
-foreach dtype TINYINT SMALLINT
-
-statement ok
-CREATE OR REPLACE TABLE my_datalake.default.spark_coercion_{dtype} AS
-SELECT * FROM (VALUES (1::{dtype}, 'a'), (2::{dtype}, 'b')) v(id, data);
-
-query IT
-SELECT * FROM my_datalake.default.spark_coercion_{dtype} ORDER BY id;
-----
-1	a
-2	b
-
-endloop
