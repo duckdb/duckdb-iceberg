@@ -83,7 +83,7 @@ IcebergScanTaskCodec::PartitionFieldsWithoutSource(ClientContext &context, const
 	for (auto &spec : metadata.partition_specs) {
 		for (auto &field : spec.second.fields) {
 			auto source_id = NumericCast<int32_t>(field.source_id);
-			if (!IcebergPartitionConstants::GetType(context, source_id, schema, metadata.GetSchemas())) {
+			if (!metadata.GetSchemas().GetPartitionSourceType(context, source_id, schema)) {
 				result[spec.first].insert(field.partition_field_id);
 			}
 		}
