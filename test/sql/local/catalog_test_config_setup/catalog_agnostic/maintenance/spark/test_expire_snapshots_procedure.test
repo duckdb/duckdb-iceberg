@@ -149,3 +149,66 @@ query I
 SELECT count(*) FROM iceberg_snapshots(my_datalake.default.expire_snapshots_named_args);
 ----
 1
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsInEmptyTable: expiry on an empty table
+# Spark returns six deleted-file counts; DuckDB returns the deleted and retained snapshot counts.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_empty (id BIGINT NOT NULL, data VARCHAR);
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_empty');
+----
+0	0
+
+statement ok
+DROP TABLE my_datalake.default.esp_empty;
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsGCDisabled: expiry is refused with gc.enabled false
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_gc_disabled;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_gc_disabled (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.esp_gc_disabled SET ('gc.enabled' = 'false');
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_gc_disabled');
+----
+Invalid Input Error: iceberg_expire_snapshots: cannot run when table property 'gc.enabled' is false
+
+statement ok
+DROP TABLE my_datalake.default.esp_gc_disabled;
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotShouldFailForCurrentSnapshot: the current snapshot can't be expired
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_current;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_current (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.esp_current VALUES (1, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.esp_current VALUES (2, 'b');
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.esp_current);
+----
+2
+
+statement ok
+SET VARIABLE ids_esp_current = (SELECT list(snapshot_id ORDER BY sequence_number DESC) FROM iceberg_snapshots(my_datalake.default.esp_current));
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_current', snapshot_ids => getvariable('ids_esp_current'));
+----
+<REGEX>:.*iceberg_expire_snapshots: cannot expire snapshot [0-9]+ because it is still referenced.*
+
+statement ok
+DROP TABLE my_datalake.default.esp_current;

@@ -103,3 +103,70 @@ CALL iceberg_rewrite_position_delete_files('my_datalake.default.rpdfp_map', rewr
 
 statement ok
 DROP TABLE my_datalake.default.rpdfp_map;
+
+# TestRewritePositionDeleteFilesProcedure.testExpireDeleteFilesNoOption: default options merge five delete files into one
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfp_no_option;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfp_no_option (id BIGINT, data VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+# The 18 rows go into one data file.
+statement ok
+INSERT INTO my_datalake.default.rpdfp_no_option VALUES (1, 'a'), (1, 'b'), (1, 'c'), (2, 'd'), (2, 'e'), (2, 'f'), (3, 'g'), (3, 'h'), (3, 'i'), (4, 'j'), (4, 'k'), (4, 'l'), (5, 'm'), (5, 'n'), (5, 'o'), (6, 'p'), (6, 'q'), (6, 'r');
+
+statement ok
+DELETE FROM my_datalake.default.rpdfp_no_option WHERE id = 1;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfp_no_option WHERE id = 2;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfp_no_option WHERE id = 3;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfp_no_option WHERE id = 4;
+
+statement ok
+DELETE FROM my_datalake.default.rpdfp_no_option WHERE id = 5;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfp_no_option) WHERE content = 1;
+----
+5
+
+statement ok
+SET VARIABLE rpdfp_no_option_out = (
+    SELECT {r: rewritten_delete_files_count, a: added_delete_files_count,
+            rb: rewritten_bytes_count, ab: added_bytes_count}
+    FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfp_no_option')
+);
+
+query IIII
+SELECT getvariable('rpdfp_no_option_out').r, getvariable('rpdfp_no_option_out').a,
+       getvariable('rpdfp_no_option_out').rb = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rpdfp_no_option) ORDER BY sequence_number DESC LIMIT 1),
+       getvariable('rpdfp_no_option_out').ab = (SELECT summary['added-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rpdfp_no_option) ORDER BY sequence_number DESC LIMIT 1);
+----
+5	1	true	true
+
+statement ok
+DROP TABLE my_datalake.default.rpdfp_no_option;
+
+# TestRewritePositionDeleteFilesProcedure.testInvalidOption: an unknown option is refused
+# Spark passes options as a map; DuckDB takes named parameters, so the unknown option is a named parameter.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfp_invalid_option;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfp_invalid_option (id BIGINT, data VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.delete.granularity' = 'partition');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfp_invalid_option VALUES (1, 'a'), (1, 'b'), (1, 'c'), (2, 'd'), (2, 'e'), (2, 'f'), (3, 'g'), (3, 'h'), (3, 'i'), (4, 'j'), (4, 'k'), (4, 'l'), (5, 'm'), (5, 'n'), (5, 'o'), (6, 'p'), (6, 'q'), (6, 'r');
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfp_invalid_option', foo => 'bar');
+----
+Binder Error: Invalid named parameter "foo" for function iceberg_rewrite_position_delete_files
+
+statement ok
+DROP TABLE my_datalake.default.rpdfp_invalid_option;

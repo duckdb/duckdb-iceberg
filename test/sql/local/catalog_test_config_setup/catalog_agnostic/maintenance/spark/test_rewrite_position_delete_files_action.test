@@ -838,3 +838,18 @@ SELECT count(*) FROM ((FROM rpdfa_schema_rows_before EXCEPT ALL FROM my_datalake
 
 statement ok
 DROP TABLE my_datalake.default.rpdfa_schema;
+
+# TestRewritePositionDeleteFilesAction.testEmptyTable: rewrite of an empty partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_empty (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('format-version' = '2');
+
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count FROM iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_empty');
+----
+0	0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_empty;

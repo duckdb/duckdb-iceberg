@@ -73,3 +73,41 @@ query IT
 SELECT * FROM my_datalake.default.rb_nocat ORDER BY id;
 ----
 1	a
+
+# TestRollbackToSnapshotProcedure.testRollbackToSnapshotUsingPositionalArgs: roll back to the first snapshot
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rts_positional;
+
+statement ok
+CREATE TABLE my_datalake.default.rts_positional (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rts_positional VALUES (1, 'a');
+
+statement ok
+SET VARIABLE first_rts_positional = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.rts_positional) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+INSERT INTO my_datalake.default.rts_positional VALUES (1, 'a');
+
+query IT
+SELECT * FROM my_datalake.default.rts_positional ORDER BY id;
+----
+1	a
+1	a
+
+statement ok
+SET VARIABLE second_rts_positional = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.rts_positional) ORDER BY sequence_number DESC LIMIT 1);
+
+query II
+SELECT previous_snapshot_id = getvariable('second_rts_positional'), current_snapshot_id = getvariable('first_rts_positional') FROM iceberg_rollback_to_snapshot('my_datalake.default.rts_positional', getvariable('first_rts_positional'));
+----
+true	true
+
+query IT
+SELECT * FROM my_datalake.default.rts_positional ORDER BY id;
+----
+1	a
+
+statement ok
+DROP TABLE my_datalake.default.rts_positional;

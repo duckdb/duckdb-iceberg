@@ -53,3 +53,64 @@ SELECT * FROM my_datalake.default.rdf_opts ORDER BY c1, c2, c3;
 2	bar	NULL
 2	bar	NULL
 2	bar	NULL
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesOnNonPartitionTable: 10 files of an unpartitioned table into 1
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_unpart (c1 INTEGER, c2 VARCHAR, c3 VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (2, 'bar', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (2, 'bar', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (2, 'bar', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (2, 'bar', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_unpart VALUES (2, 'bar', NULL);
+
+statement ok
+CREATE OR REPLACE TABLE rdf_unpart_before AS SELECT * FROM my_datalake.default.rdf_unpart;
+
+statement ok
+CREATE OR REPLACE TABLE rdf_unpart_out AS SELECT * FROM iceberg_rewrite_data_files('my_datalake.default.rdf_unpart');
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM rdf_unpart_out;
+----
+10	1
+
+query I
+SELECT (SELECT rewritten_bytes_count FROM rdf_unpart_out) = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rdf_unpart) ORDER BY sequence_number DESC LIMIT 1);
+----
+true
+
+query I
+SELECT count(*) FROM ((FROM rdf_unpart_before EXCEPT ALL FROM my_datalake.default.rdf_unpart) UNION ALL (FROM my_datalake.default.rdf_unpart EXCEPT ALL FROM rdf_unpart_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rdf_unpart;

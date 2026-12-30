@@ -1,0 +1,93 @@
+# name: test/sql/local/native_catalog/spark/test_rewrite_position_delete_files_action.test
+# description: Spark TestRewritePositionDeleteFilesAction case: position deletes with row data are not rewritten
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# TestRewritePositionDeleteFilesAction.rewriteRejectsPositionDeletesWithRowData: a delete file with row data is refused
+# Spark writes the delete file with a Java test helper; DuckDB doesn't write row data, so the delete file, its manifest
+# and the manifest list are written here and the snapshot is added through the mock catalog.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_row_data;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_row_data (id INTEGER) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_row_data SELECT i FROM range(10) t(i);
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_row_data) WHERE content = 0;
+----
+1
+
+statement ok
+SET VARIABLE data_path = (SELECT file_path FROM iceberg_files(my_datalake.default.rpdfa_row_data));
+
+statement ok
+COPY (SELECT getvariable('data_path') AS file_path, 0::BIGINT AS pos, {id: 0} AS "row")
+TO '{TEST_DIR}/rpdfa_row_data_deletes.parquet' (FORMAT PARQUET,
+    FIELD_IDS {file_path: 2147483546, pos: 2147483545, 'row': {__duckdb_field_id: 2147483544, id: 1}});
+
+statement ok
+COPY (
+    SELECT 1 AS status, 2::BIGINT AS snapshot_id, 2::BIGINT AS sequence_number, 2::BIGINT AS file_sequence_number,
+           {content: 1, file_path: file_name, file_format: 'PARQUET', partition: {},
+            record_count: num_rows, file_size_in_bytes: file_size_bytes::BIGINT} AS data_file
+    FROM parquet_file_metadata('{TEST_DIR}/rpdfa_row_data_deletes.parquet')
+) TO '{TEST_DIR}/rpdfa_row_data_manifest.avro' (FORMAT AVRO,
+    METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+    FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+               data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+                           partition: 102, record_count: 103, file_size_in_bytes: 104}});
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE data_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.rpdfa_row_data));
+
+statement ok
+COPY (
+    SELECT manifest_path, manifest_length, partition_spec_id, content, sequence_number, min_sequence_number,
+           added_snapshot_id, added_files_count, existing_files_count, deleted_files_count,
+           added_rows_count, existing_rows_count, deleted_rows_count FROM read_avro(getvariable('data_list'))
+    UNION ALL
+    SELECT filename, size::BIGINT, 0, 1, 2, 2, 2, 1, 0, 0, 1, 0, 0
+    FROM read_blob('{TEST_DIR}/rpdfa_row_data_manifest.avro')
+) TO '{TEST_DIR}/rpdfa_row_data_list.avro' (FORMAT AVRO,
+    FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517,
+               sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+               added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+               added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514});
+
+statement ok
+COMMIT;
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/rpdfa_row_data',
+    json_object('requirements', [], 'updates', [
+        json_object('action', 'add-snapshot', 'snapshot', json_object(
+            'snapshot-id', 2, 'sequence-number', 2, 'schema-id', 0, 'timestamp-ms', epoch_ms(current_timestamp),
+            'manifest-list', '{TEST_DIR}/rpdfa_row_data_list.avro', 'summary', json_object('operation', 'delete'))),
+        json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 2)]));
+----
+200
+
+query II
+SELECT count(*), min(id) FROM my_datalake.default.rpdfa_row_data;
+----
+9	1
+
+# Spark: "Cannot rewrite position deletes with row data for data file"
+statement error
+CALL iceberg_rewrite_position_delete_files('my_datalake.default.rpdfa_row_data', rewrite_all => true);
+----
+<REGEX>:.*Cannot rewrite position delete file '.*rpdfa_row_data_deletes.parquet': contains deleted row values.*
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_row_data;
