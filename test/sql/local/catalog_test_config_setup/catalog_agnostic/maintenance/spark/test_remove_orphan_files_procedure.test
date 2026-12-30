@@ -1,0 +1,44 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_procedure.test
+# description: Spark TestRemoveOrphanFilesProcedure cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FILE_CLEANUP_SUPPORT true
+
+require-env METADATA_FILE_READ_SUPPORT true
+
+include test/sql/init_requires
+
+# TestRemoveOrphanFilesProcedure.testRemoveOrphanFilesInEmptyTable: no orphans in an empty table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rof_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.rof_empty (id BIGINT NOT NULL, data VARCHAR);
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_rof_empty = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.rof_empty));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.rof_empty);
+
+statement ok
+SET VARIABLE pre_rof_empty = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_rof_empty') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+query TII
+SELECT error_code, len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_rof_empty'), x))), deleted_file_count FROM iceberg_remove_orphan_files('my_datalake.default.rof_empty');
+----
+SUCCESS	0	0
+
+query I
+SELECT count(*) FROM my_datalake.default.rof_empty;
+----
+0

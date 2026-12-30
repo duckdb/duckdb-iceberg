@@ -1,0 +1,47 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure_partitioned.test
+# description: Spark TestRewriteDataFilesProcedure case: rewrite of a partitioned table
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesOnPartitionTable: rewrite of a partitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c2) WITH ('write.distribution-mode' = 'none');
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.rdf_part VALUES (1, 'foo', NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_part VALUES (2, 'bar', NULL);
+
+endloop
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_part_before AS FROM my_datalake.default.rdf_part;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_part_out AS FROM iceberg_rewrite_data_files('my_datalake.default.rdf_part');
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM rdf_part_out;
+----
+10	2
+
+query I
+SELECT (SELECT rewritten_bytes_count FROM rdf_part_out) = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rdf_part) ORDER BY sequence_number DESC LIMIT 1);
+----
+true
+
+query I
+SELECT count(*) FROM ((FROM rdf_part_before EXCEPT ALL FROM my_datalake.default.rdf_part) UNION ALL (FROM my_datalake.default.rdf_part EXCEPT ALL FROM rdf_part_before));
+----
+0
