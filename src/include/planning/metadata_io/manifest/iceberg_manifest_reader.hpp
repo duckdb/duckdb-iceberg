@@ -21,7 +21,7 @@ public:
 
 private:
 	void ReadChunk(const IcebergManifestFileScanInfo &scan_info, const IcebergManifestMetadata &manifest,
-	               vector<IcebergManifestEntry> &result);
+	               IcebergManifestEntries &result);
 	optional_idx current_batch;
 };
 

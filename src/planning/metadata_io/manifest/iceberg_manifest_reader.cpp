@@ -59,9 +59,9 @@ void ManifestReader::Read() {
 		                                    manifest_file.GetFile().manifest_path, manifest_metadata.partition_spec_id);
 	}
 
-	vector<IcebergManifestEntry> decoded_entries;
+	IcebergManifestEntries decoded_entries(scan.context);
 	ReadChunk(scan_info, manifest_metadata, decoded_entries);
-	scan_info.manifest_entries_converted += decoded_entries.size();
+	scan_info.manifest_entries_converted += decoded_entries.entries.size();
 	scan_info.AddEntries(batch_index, manifest_file_idx, std::move(decoded_entries));
 }
 
@@ -140,12 +140,49 @@ static optional<T> ReadOptionalField(const ENTRY &entry) {
 	return std::nullopt;
 }
 
+// A std::string allocation can round its capacity up for alignment.
+static idx_t StringBytes(const StringEntries::ValueEntry &entry) {
+	return entry.IsValid() ? entry.GetValueUnsafe().GetSize() + 32 : 0;
+}
+
+// StringValueInfo, its shared ownership and the string object holding its bytes.
+static constexpr idx_t VALUE_OVERHEAD = sizeof(string) + 8 * sizeof(void *);
+
+static idx_t StringValueBytes(const StringEntries::ValueEntry &entry) {
+	return entry.IsValid() ? VALUE_OVERHEAD + StringBytes(entry) : 0;
+}
+
+template <class ENTRY>
+static idx_t ListLength(const ENTRY &entry) {
+	return entry.IsValid() ? entry.GetListLength() : 0;
+}
+
+template <class T>
+static constexpr idx_t MapElementBytes() {
+	// Node, links and bucket directory. reserve(n) precedes insertion in both decoders.
+	return sizeof(pair<const int32_t, T>) + 5 * sizeof(void *);
+}
+
+static idx_t BoundValueBytes(const IntStringMapEntries::ValueEntry &entry) {
+	if (!entry.IsValid()) {
+		return 0;
+	}
+	idx_t size = 0;
+	for (const auto bound : entry.GetChildValues()) {
+		if (bound.IsValid()) {
+			size += StringValueBytes(bound.template GetChildValue<1>());
+		}
+	}
+	return size;
+}
+
 static unordered_map<int32_t, Value> GetBounds(const IntStringMapEntries::ValueEntry &entry) {
 	unordered_map<int32_t, Value> parsed_bounds;
 	if (!entry.IsValid()) {
 		return parsed_bounds;
 	}
 
+	parsed_bounds.reserve(entry.GetListLength());
 	for (const auto bounds_entry : entry.GetChildValues()) {
 		if (!bounds_entry.IsValid()) {
 			throw InvalidConfigurationException("Bounds map contains a NULL entry");
@@ -169,6 +206,7 @@ static unordered_map<int32_t, int64_t> GetCounts(const char *name, const IntIntM
 		return parsed_counts;
 	}
 
+	parsed_counts.reserve(entry.GetListLength());
 	for (const auto count_entry : entry.GetChildValues()) {
 		if (!count_entry.IsValid()) {
 			throw InvalidConfigurationException("'%s' map contains a NULL entry", name);
@@ -195,6 +233,7 @@ static vector<T> GetListTemplated(const char *name,
 	if (!entry.IsValid()) {
 		return result;
 	}
+	result.reserve(entry.GetListLength());
 	for (const auto list_entry : entry.GetChildValues()) {
 		if (!list_entry.IsValid()) {
 			throw InvalidConfigurationException("'%s' list contains NULL", name);
@@ -214,7 +253,7 @@ static vector<int64_t> GetSplitOffsets(const Int64ListEntries::ValueEntry &entry
 }
 
 void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, const IcebergManifestMetadata &manifest,
-                               vector<IcebergManifestEntry> &result) {
+                               IcebergManifestEntries &result) {
 	idx_t count = chunk.size();
 	auto &manifest_format_version = manifest.format_version;
 	auto &table_format_version = scan_info.metadata.iceberg_version;
@@ -340,6 +379,40 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 		}
 	}
 
+	// Admit a whole chunk before constructing the STL maps and DuckDB Values. Reserving
+	// once per map also bounds bucket growth and avoids a pool operation per metric.
+	result.Reserve(count);
+	idx_t nested_bytes = 0, value_bytes = 0;
+	for (auto &column : partition_vectors) {
+		auto &values = column.values.get();
+		nested_bytes += count * sizeof(IcebergPartitionInfo);
+		if (values.GetType().InternalType() == PhysicalType::VARCHAR) {
+			auto strings = values.Values<string_t>();
+			for (idx_t i = 0; i < count; i++) {
+				value_bytes += StringValueBytes(strings[i]);
+			}
+		} else if (values.GetType().id() == LogicalTypeId::VARIANT) {
+			// A mixed partition column is unpacked to its original primitive type.
+			value_bytes += values.GetAllocationSize() + count * VALUE_OVERHEAD;
+		}
+	}
+	for (idx_t i = 0; i < count; i++) {
+		nested_bytes += StringBytes(file_path_entries[i]) + StringBytes(file_format_entries[i]);
+		if (referenced_data_file_entries) {
+			nested_bytes += StringBytes((*referenced_data_file_entries)[i]);
+		}
+		nested_bytes +=
+		    (ListLength(lower_bounds_entries[i]) + ListLength(upper_bounds_entries[i])) * MapElementBytes<Value>();
+		value_bytes += BoundValueBytes(lower_bounds_entries[i]) + BoundValueBytes(upper_bounds_entries[i]);
+		auto counts = ListLength(column_sizes_entries[i]) + ListLength(value_counts_entries[i]) +
+		              ListLength(null_value_counts_entries[i]) + ListLength(nan_value_counts_entries[i]);
+		nested_bytes += counts * MapElementBytes<int64_t>();
+		nested_bytes += ListLength(split_offsets_entries[i]) * sizeof(int64_t) +
+		                ListLength(equality_ids_entries[i]) * sizeof(int32_t);
+	}
+	result.reservation->Grow(nested_bytes);
+	result.ReserveValues(value_bytes);
+
 	//! Conversion logic
 	for (idx_t i = 0; i < count; i++) {
 		IcebergManifestEntry entry;
@@ -406,6 +479,7 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 			data_file.content_size_in_bytes = ReadOptionalField<int64_t>((*content_size_in_bytes_entries)[i]);
 		}
 
+		data_file.partition_info.reserve(partition_vectors.size());
 		for (auto &column : partition_vectors) {
 			auto value = column.values.get().GetValue(i);
 			if (column.unpack_as && column.unpack_as->id() == LogicalTypeId::VARIANT) {
@@ -424,7 +498,7 @@ void ManifestReader::ReadChunk(const IcebergManifestFileScanInfo &scan_info, con
 			data_file.partition_info.push_back(
 			    {column.field_id, IcebergValue::NormalizePartitionNaN(std::move(value))});
 		}
-		result.push_back(std::move(entry));
+		result.entries.push_back(std::move(entry));
 	}
 }
 

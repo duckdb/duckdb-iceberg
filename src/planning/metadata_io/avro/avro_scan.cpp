@@ -120,10 +120,10 @@ void AvroScan::FindCachedManifests() {
 			}
 			cache_misses.emplace_back(index, std::move(key));
 		}
+		auto &entries = manifest.StartManifestEntries(context);
 		if (info.read_state) {
 			auto &counts = *manifest.GetFile().counts;
-			manifest.GetOrCreateManifestEntries().reserve(*counts.added_files_count + *counts.existing_files_count +
-			                                              *counts.deleted_files_count);
+			entries.Reserve(*counts.added_files_count + *counts.existing_files_count + *counts.deleted_files_count);
 		}
 		to_read.push_back(index);
 	}
@@ -186,7 +186,7 @@ unique_ptr<AvroScan> AvroScan::ScanManifestList(const IcebergSnapshotScanInfo &s
 }
 
 void AvroScan::InitializeChunk(DataChunk &chunk) const {
-	chunk.Initialize(context, return_types, STANDARD_VECTOR_SIZE);
+	chunk.Initialize(BufferAllocator::Get(context), return_types, STANDARD_VECTOR_SIZE);
 }
 
 bool AvroScan::Finished() const {
