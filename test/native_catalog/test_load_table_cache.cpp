@@ -878,10 +878,11 @@ TEST_CASE("Physical orphan cleanup checks a catalog table location against its m
 	REQUIRE(refused->HasError());
 	CHECK_THAT(refused->GetError(), Catch::Matchers::Contains("pass 'location'"));
 
-	// A preview deletes nothing, so it still lists the location the catalog reports.
+	// A preview deletes nothing, so it still lists the location the catalog reports, and reports that a delete needs
+	// 'location'.
 	auto preview = test.Query("SELECT error_code, len(orphan_file_locations) "
 	                          "FROM iceberg_remove_orphan_files('lake.default.t', dry_run => true)");
-	CHECK(preview->Collection().GetValue(0, 0).ToString() == "SUCCESS");
+	CHECK(preview->Collection().GetValue(0, 0).ToString() == "LOCATION_REQUIRED");
 	CHECK(preview->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
 
 	// The caller can still name the directory to clean.

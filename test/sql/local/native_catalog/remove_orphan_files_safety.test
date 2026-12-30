@@ -588,9 +588,62 @@ FROM orphan_load_response(json_object('metadata-location', getvariable('custom_m
 statement ok
 COMMIT;
 
+# the metadata is not in '<table location>/metadata': a preview lists the files and reports that a delete needs
+# 'location', and a delete without it fails
 query TI
 SELECT error_code, len(orphan_file_locations) = 1 AND parse_filename(orphan_file_locations[1]) = 'unrelated.txt'
 FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata',
 	dry_run => true, older_than => TIMESTAMP '2999-01-01');
 ----
-SUCCESS	true
+LOCATION_REQUIRED	true
+
+statement error
+SELECT * FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run => false);
+----
+pass 'location'
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/orphan-custom/unrelated.txt');
+----
+1
+
+query TI
+SELECT error_code, len(orphan_file_locations)
+FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata',
+	location => '{TEMP_DIR_ABSOLUTE}/orphan-custom', dry_run => true, older_than => TIMESTAMP '2999-01-01');
+----
+SUCCESS	1
+
+# metadata in a directory below '<table location>/metadata' does not show that the location is the table's directory
+statement ok
+COPY (SELECT 42::INTEGER AS val) TO '{TEMP_DIR_ABSOLUTE}/orphan-nested'
+	(FORMAT ICEBERG, "write.metadata.path" '{TEMP_DIR_ABSOLUTE}/orphan-nested/metadata/t');
+
+statement ok
+COPY (SELECT 1) TO '{TEMP_DIR_ABSOLUTE}/orphan-nested/unrelated.txt' (FORMAT CSV);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE nested_metadata_path = (SELECT file FROM glob('{TEMP_DIR_ABSOLUTE}/orphan-nested/metadata/t/*.metadata.json'));
+
+statement ok
+SET VARIABLE nested_metadata = (SELECT content::JSON FROM read_text(getvariable('nested_metadata_path')));
+
+statement ok
+FROM orphan_load_response(json_object('metadata-location', getvariable('nested_metadata_path'),
+	'metadata', getvariable('nested_metadata')));
+
+statement ok
+COMMIT;
+
+statement error
+SELECT * FROM iceberg_remove_orphan_files('my_datalake.default.orphan_metadata', dry_run => false);
+----
+pass 'location'
+
+query I
+SELECT count(*) FROM glob('{TEMP_DIR_ABSOLUTE}/orphan-nested/unrelated.txt');
+----
+1

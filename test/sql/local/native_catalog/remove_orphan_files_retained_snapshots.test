@@ -106,13 +106,14 @@ SELECT * FROM orphan_load_response(json_object('metadata', getvariable('snapshot
 ----
 204
 
+# the metadata file is not in '<table location>/metadata', so a delete would need 'location'
 onlyif path_kind=absolute
 query TI
 SELECT error_code, list_contains(orphan_file_locations, getvariable('old_file'))
 FROM iceberg_remove_orphan_files('my_datalake.default.orphan_cow', dry_run => true,
 	older_than => TIMESTAMP '2999-01-01');
 ----
-SUCCESS	false
+LOCATION_REQUIRED	false
 
 skipif path_kind=absolute
 statement error

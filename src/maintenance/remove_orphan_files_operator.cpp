@@ -173,6 +173,7 @@ static constexpr const char *SUCCESS = "SUCCESS";
 static constexpr const char *GC_DISABLED = "GC_DISABLED";
 static constexpr const char *PREFIX_MISMATCH = "PREFIX_MISMATCH";
 static constexpr const char *MISSING_METADATA_LOCATION = "MISSING_METADATA_LOCATION";
+static constexpr const char *LOCATION_REQUIRED = "LOCATION_REQUIRED";
 static constexpr int64_t DEFAULT_RETENTION_MICROS = 3 * Interval::MICROS_PER_DAY;
 
 vector<LogicalType> RemoveOrphanFilesResultTypes() {
@@ -209,6 +210,19 @@ struct RemoveOrphanFilesResult {
 //===--------------------------------------------------------------------===//
 // Execute
 //===--------------------------------------------------------------------===//
+//! Whether the file is directly in the directory, not in a directory below it
+bool IsInOrphanDirectory(const string &file, const string &directory) {
+#ifdef _WIN32
+	const auto separator = file.find_last_of(IsLocalOrphanPath(file) ? "/\\" : "/");
+#else
+	const auto separator = file.find_last_of('/');
+#endif
+	if (separator == string::npos) {
+		return false;
+	}
+	const auto parent = file.substr(0, separator);
+	return HasOrphanPathPrefix(parent, directory) && HasOrphanPathPrefix(directory, parent);
+}
 
 bool GCEnabled(const IcebergTableMetadata &metadata) {
 	const auto &properties = metadata.GetTableProperties();
@@ -452,14 +466,18 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 	}
 	const auto expanded_metadata_location = ExpandStoredOrphanPath(caller_fs, metadata_location, "metadata-location");
 	// Without 'location', the scan root is the table location from the catalog. Delete under it only when the current
-	// metadata file, which the cleanup reads and compares with the catalog response, is in its metadata directory.
-	if (!input.dry_run && input.location.empty() &&
+	// metadata file, which the cleanup reads and compares with the catalog response, is in its metadata directory. A
+	// preview lists the files and reports that a delete needs 'location'.
+	if (input.location.empty() &&
 	    (HasParentDirectoryReference(expanded_metadata_location) ||
-	     !HasOrphanPathPrefix(expanded_metadata_location, JoinOrphanPath(caller_fs, table_location, "metadata")))) {
-		throw InvalidConfigurationException(
-		    "%s: the current metadata file is not in the 'metadata' directory of the table location; pass 'location' "
-		    "to choose the directory to delete from",
-		    REMOVE_ORPHAN_FILES_NAME);
+	     !IsInOrphanDirectory(expanded_metadata_location, JoinOrphanPath(caller_fs, table_location, "metadata")))) {
+		if (!input.dry_run) {
+			throw InvalidConfigurationException(
+			    "%s: the current metadata file is not in the 'metadata' directory of the table location; pass "
+			    "'location' to choose the directory to delete from",
+			    REMOVE_ORPHAN_FILES_NAME);
+		}
+		result.error_code = LOCATION_REQUIRED;
 	}
 
 	auto secret_name = IcebergFileCredentialsCallback::Get(context, table_info);
