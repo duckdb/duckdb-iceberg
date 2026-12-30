@@ -48,3 +48,42 @@ true
 
 statement ok
 DROP TABLE my_datalake.default.mor_update_sort_order_id_v3;
+
+# TestMergeOnReadUpdate.testUpdateWithDVAndHistoricalPositionDeletes: UPDATE after v2 position deletes and an upgrade to v3
+# two v2 position delete steps on the second data file, then one more row after the upgrade to v3.
+# Spark writes its first step as one partition-scoped delete file shared by both data files; DuckDB
+# writes one file-scoped delete file per data file.
+# The table ends with one live deletion vector that holds all three positions of that file.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_historical_position_deletes_update;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_historical_position_deletes_update (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'write.merge.mode' = 'merge-on-read', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.dv_historical_position_deletes_update VALUES (1, 'hr'), (2, 'hr'), (3, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.dv_historical_position_deletes_update VALUES (4, 'hr'), (5, 'hr'), (6, 'hr');
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id - 1 WHERE id = 1 OR id = 4;
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id + 2 WHERE id = 5;
+
+statement ok
+ALTER TABLE my_datalake.default.dv_historical_position_deletes_update SET ('format-version' = '3');
+
+statement ok
+UPDATE my_datalake.default.dv_historical_position_deletes_update SET id = id + 1 WHERE id = 6;
+
+query TI
+SELECT lower(file_format), record_count FROM iceberg_files(my_datalake.default.dv_historical_position_deletes_update)
+WHERE content = 1 AND lower(file_format) = 'puffin';
+----
+puffin	3
+
+statement ok
+DROP TABLE my_datalake.default.dv_historical_position_deletes_update;
