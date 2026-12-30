@@ -197,3 +197,23 @@ SELECT spec_id FROM iceberg_files(my_datalake.default.ts_files_spec) ORDER BY sp
 ----
 0
 1
+
+# TestIcebergSourceTablesBase.testTablesSupport: append rows and read them back
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.istb_tables_support;
+
+statement ok
+CREATE TABLE my_datalake.default.istb_tables_support (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.istb_tables_support VALUES (1, '1'), (2, '2'), (3, '3');
+
+query IT
+SELECT * FROM my_datalake.default.istb_tables_support ORDER BY id;
+----
+1	1
+2	2
+3	3
+
+statement ok
+DROP TABLE my_datalake.default.istb_tables_support;

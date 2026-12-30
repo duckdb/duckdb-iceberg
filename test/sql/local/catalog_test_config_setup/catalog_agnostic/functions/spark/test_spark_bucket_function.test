@@ -260,3 +260,55 @@ statement error
 SELECT iceberg_bucket(10, INTERVAL '100' YEAR);
 ----
 No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, INTERVAL)'
+
+# TestSparkBucketFunction.testSpecValues: the bucket hash of the spec examples
+# DuckDB has no function for the hash itself. With 2147483647 buckets, iceberg_bucket returns the hash with its
+# sign bit cleared, so each expected value is the spec hash h, or 2^31 + h for a negative h.
+# Spark also hashes a TIMESTAMP_NTZ value; it is the same TIMESTAMP value in DuckDB.
+# hash(34) = 2017239379
+query I
+SELECT iceberg_bucket(2147483647, 34::INTEGER);
+----
+2017239379
+
+# hash(34L) = 2017239379
+query I
+SELECT iceberg_bucket(2147483647, 34::BIGINT);
+----
+2017239379
+
+# hash(decimal2(14.20)) = -500754589
+query I
+SELECT iceberg_bucket(2147483647, 14.20::DECIMAL(9, 2));
+----
+1646729059
+
+# hash(2017-11-16) = -653330422
+query I
+SELECT iceberg_bucket(2147483647, DATE '2017-11-16');
+----
+1494153226
+
+# hash(2017-11-16T22:31:08) = -2047944441
+query I
+SELECT iceberg_bucket(2147483647, TIMESTAMP '2017-11-16 22:31:08');
+----
+99539207
+
+# hash("iceberg") = 1210000089
+query I
+SELECT iceberg_bucket(2147483647, 'iceberg');
+----
+1210000089
+
+# the raw bytes of "iceberg" hash like the string
+query I
+SELECT iceberg_bucket(2147483647, 'iceberg'::BLOB);
+----
+1210000089
+
+# hash([00 01 02 03]) = -188683207
+query I
+SELECT iceberg_bucket(2147483647, '\x00\x01\x02\x03'::BLOB);
+----
+1958800441

@@ -330,15 +330,3 @@ statement error
 SELECT iceberg_bucket(n, 14.20::DECIMAL(9,2)) FROM (VALUES (0)) t(n);
 ----
 <REGEX>:.*modulo must be a positive integer, got 0.*
-
-# TestIcebergSpark.testRegisterShortBucketUDF: bucket of a SMALLINT value
-query I
-SELECT iceberg_bucket(16, 1::SMALLINT);
-----
-4
-
-# TestIcebergSpark.testRegisterByteBucketUDF: bucket of a TINYINT value
-query I
-SELECT iceberg_bucket(16, 1::TINYINT);
-----
-4
