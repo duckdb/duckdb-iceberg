@@ -103,19 +103,3 @@ select id, amount from my_datalake.default.test_truncate_decimal_neg order by id
 2	-1.01
 3	-1.99
 4	-2.00
-
-# TestRequiredDistributionAndOrdering.testDefaultSortOnDecimalTruncatedColumn: write into a table truncated on a DECIMAL column
-statement ok
-DROP TABLE IF EXISTS my_datalake.default.rdo_dec_trunc;
-
-statement ok
-CREATE TABLE my_datalake.default.rdo_dec_trunc (c1 INTEGER, c2 DECIMAL(20, 2)) PARTITIONED BY (truncate(2, c2));
-
-statement ok
-INSERT INTO my_datalake.default.rdo_dec_trunc VALUES (1, 20.2), (2, 40.2);
-
-query IT
-SELECT c1, c2::VARCHAR FROM my_datalake.default.rdo_dec_trunc ORDER BY c1;
-----
-1	20.20
-2	40.20

@@ -1,0 +1,111 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_write_metrics_config.test
+# description: Spark TestWriteMetricsConfig cases: write.metadata.metrics modes
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestWriteMetricsConfig.testFullMetricsCollectionForParquet: metrics mode full
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_full;
+
+statement ok
+CREATE TABLE my_datalake.default.wmc_full (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'full');
+
+statement ok
+INSERT INTO my_datalake.default.wmc_full VALUES (1,'a'),(2,'b'),(3,'c');
+
+query IIII
+SELECT count(null_value_count), count(value_count), count(lower_bound), count(upper_bound) FROM iceberg_column_stats(my_datalake.default.wmc_full);
+----
+2	2	2	2
+
+# TestWriteMetricsConfig.testCountMetricsCollectionForParquet: metrics mode counts
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_counts;
+
+statement ok
+CREATE TABLE my_datalake.default.wmc_counts (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'counts');
+
+statement ok
+INSERT INTO my_datalake.default.wmc_counts VALUES (1,'a'),(2,'b'),(3,'c');
+
+query IIII
+SELECT count(null_value_count), count(value_count), count(lower_bound), count(upper_bound) FROM iceberg_column_stats(my_datalake.default.wmc_counts);
+----
+2	2	0	0
+
+# TestWriteMetricsConfig.testNoMetricsCollectionForParquet: metrics mode none
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_none;
+
+statement ok
+CREATE TABLE my_datalake.default.wmc_none (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'none');
+
+statement ok
+INSERT INTO my_datalake.default.wmc_none VALUES (1,'a'),(2,'b'),(3,'c');
+
+query IIII
+SELECT count(null_value_count), count(value_count), count(lower_bound), count(upper_bound) FROM iceberg_column_stats(my_datalake.default.wmc_none);
+----
+0	0	0	0
+
+# TestWriteMetricsConfig.testCustomMetricCollectionForParquet: metrics mode counts with full for one column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_custom;
+
+statement ok
+CREATE TABLE my_datalake.default.wmc_custom (id INT, data VARCHAR) WITH ('write.metadata.metrics.default' = 'counts', 'write.metadata.metrics.column.id' = 'full');
+
+statement ok
+INSERT INTO my_datalake.default.wmc_custom VALUES (1,'a'),(2,'b'),(3,'c');
+
+query IIII
+SELECT count(null_value_count), count(value_count), count(lower_bound), count(upper_bound) FROM iceberg_column_stats(my_datalake.default.wmc_custom);
+----
+2	2	1	1
+
+query T
+SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_custom) WHERE lower_bound IS NOT NULL AND upper_bound IS NOT NULL;
+----
+id
+
+# TestWriteMetricsConfig.testCustomMetricCollectionForNestedParquet: metrics modes on nested fields
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.wmc_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.wmc_nested (longCol INT NOT NULL, strCol VARCHAR, record STRUCT(id INT, data VARCHAR) NOT NULL) WITH (
+ 'write.metadata.metrics.default' = 'none',
+ 'write.metadata.metrics.column.longCol' = 'counts',
+ 'write.metadata.metrics.column.record.id' = 'full',
+ 'write.metadata.metrics.column.record.data' = 'truncate(2)');
+
+statement ok
+INSERT INTO my_datalake.default.wmc_nested SELECT i, 'str' || i, {'id': i, 'data': 'datavalue' || i} FROM range(10) t(i);
+
+query IIII
+SELECT count(null_value_count), count(value_count), count(lower_bound), count(upper_bound) FROM iceberg_column_stats(my_datalake.default.wmc_nested);
+----
+3	3	2	2
+
+query T
+SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_nested) WHERE value_count IS NOT NULL ORDER BY 1;
+----
+data
+id
+longCol
+
+# only record.id and record.data have bounds, longCol has counts only
+query T
+SELECT column_name FROM iceberg_column_stats(my_datalake.default.wmc_nested) WHERE lower_bound IS NOT NULL AND upper_bound IS NOT NULL ORDER BY 1;
+----
+data
+id
+
+# record.data bounds truncated to 2 characters
+query II
+SELECT length(lower_bound::VARCHAR), length(upper_bound::VARCHAR) FROM iceberg_column_stats(my_datalake.default.wmc_nested) WHERE column_name = 'data';
+----
+2	2

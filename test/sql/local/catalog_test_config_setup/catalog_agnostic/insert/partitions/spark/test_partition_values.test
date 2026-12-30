@@ -160,3 +160,25 @@ DROP TABLE my_datalake.default.pv_nested_string;
 
 statement ok
 DROP TABLE my_datalake.default.pv_read_part;
+
+# TestPartitionValues.testNullPartitionValue: a NULL value in an identity partition column
+# Spark runs this for Avro, ORC and Parquet data files; DuckDB writes Parquet only.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pv_null_part;
+
+statement ok
+CREATE TABLE my_datalake.default.pv_null_part (id INTEGER, data VARCHAR) PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.pv_null_part VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, NULL);
+
+query IT
+SELECT * FROM my_datalake.default.pv_null_part ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	NULL
+
+statement ok
+DROP TABLE my_datalake.default.pv_null_part;
