@@ -178,6 +178,9 @@ from range(30) t(i);
 statement ok
 set iceberg_use_server_side_scan_planning=false;
 
+statement ok
+begin;
+
 query I
 select count(*) from iceberg_scan_plan('my_datalake.default.scan_row_filter_nulls');
 ----
@@ -260,6 +263,9 @@ true
 
 statement ok
 call disable_logging();
+
+statement ok
+commit;
 
 statement ok
 reset iceberg_use_server_side_scan_planning;
