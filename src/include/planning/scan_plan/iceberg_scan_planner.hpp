@@ -65,6 +65,11 @@ public:
 	unique_ptr<BaseStatistics> GetColumnStatistics(column_t column_index) const;
 	void GetStatistics(vector<PartitionStatistics> &result) const;
 	IcebergPartition GetPartitionForDataFile(const string &file_path) const;
+	//! The files of this view whose every row passes 'filters', as their partition values and column bounds prove,
+	//! and whose live rows the metadata counts exactly: files without deletes, or with only a deletion vector.
+	vector<IcebergFullyMatchedFile> GetFullyMatchedFiles(const IcebergTableFilters &filters) const;
+	//! The record count of a data file of this view, by the path the scan opens it under
+	optional<int64_t> GetRecordCount(const string &file_path) const;
 
 private:
 	explicit IcebergScanPlanner(shared_ptr<IcebergScanPlanState> shared_state);
@@ -115,6 +120,9 @@ private:
 	mutable vector<BoundIcebergManifestListEntry> data_manifests;
 	mutable vector<bool> data_manifest_matches DUCKDB_GUARDED_BY(shared_state->lock);
 	mutable IcebergScanOrder scan_order DUCKDB_GUARDED_BY(shared_state->lock);
+	//! GetRecordCount's index of data_manifest_entries, rebuilt when the entries change
+	mutable unordered_map<string, int64_t> record_counts DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable idx_t record_counts_entries DUCKDB_GUARDED_BY(shared_state->lock) = 0;
 	//! Lifetime totals for this filtered planner view, emitted once on destruction.
 	//! Visits are added once per lookup; predicates count only cache initialization.
 	mutable idx_t scan_tasks DUCKDB_GUARDED_BY(shared_state->lock) = 0;

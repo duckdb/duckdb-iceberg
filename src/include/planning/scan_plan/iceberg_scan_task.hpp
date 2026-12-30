@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/deletes/iceberg_delete_file.hpp"
+#include "core/metadata/iceberg_file_identity.hpp"
 #include "planning/iceberg_row_lineage.hpp"
 
 namespace duckdb {
@@ -32,6 +33,16 @@ struct IcebergFileScanTask : public IcebergDataFileDescriptor {
 	//! values its writer reported until it is committed.
 	vector<IcebergPartitionInfo> partition_values;
 	vector<IcebergDeleteFile> delete_files;
+};
+
+//! A data file whose every live row a copy-on-write DELETE matches, as its metadata proves: it is removed unread.
+struct IcebergFullyMatchedFile {
+	//! The path the scan opens the file under
+	string file_path;
+	//! The data file, and the deletion vector that applies to it if any: removed together
+	vector<IcebergFileIdentity> removed_files;
+	//! The record count minus the rows the deletion vector deletes
+	idx_t live_rows = 0;
 };
 
 } // namespace duckdb

@@ -1,0 +1,155 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_copy_on_write_delete_fully_matched_at_runtime.test
+# description: A copy-on-write DELETE does not read a file again when every live row of it matched
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach version 2 3
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_delete_runtime;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_runtime (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'b' || i FROM range(100, 200) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'c' || i FROM range(200, 300) r(i);
+
+# No bounds prove the predicate, so the DELETE's scan reads all three files. Every row of the first matches: the keep
+# scan reads only the third file, of which one row matches
+query II
+EXPLAIN ANALYZE DELETE FROM my_datalake.default.cow_delete_runtime WHERE left(payload, 1) = 'a' OR id = 250;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3.*Total Files Read: 1\s.*
+
+query III
+SELECT count(*), min(id), max(id) FROM my_datalake.default.cow_delete_runtime;
+----
+199	100	299
+
+query I
+DELETE FROM my_datalake.default.cow_delete_runtime WHERE left(payload, 1) = 'b' OR id = 251;
+----
+101
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_runtime) WHERE status != 'DELETED';
+----
+1
+
+query III
+SELECT count(*), min(id), max(id) FROM my_datalake.default.cow_delete_runtime;
+----
+98	200	299
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_runtime;
+
+# Rows deleted earlier by position delete files (V2) or deletion vectors (V3) are live no more: the file is fully
+# matched without them, and its delete files are removed with it
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_runtime (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'b' || i FROM range(100, 200) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_runtime WHERE id % 10 = 0;
+----
+20
+
+statement ok
+ALTER TABLE my_datalake.default.cow_delete_runtime SET ('write.delete.mode' = 'copy-on-write');
+
+# The OR keeps the bounds from proving the match. The DELETE's scan reads the files, the keep scan none
+query II
+EXPLAIN ANALYZE DELETE FROM my_datalake.default.cow_delete_runtime WHERE left(payload, 1) = 'a' OR id = 1000;
+----
+analyzed_plan	<!REGEX>:.*Total Files Read: [1-9].*Total Files Read: [1-9].*
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_runtime) WHERE status != 'DELETED';
+----
+2
+
+query I
+DELETE FROM my_datalake.default.cow_delete_runtime WHERE left(payload, 1) = 'b' OR id = 1000;
+----
+90
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_runtime) WHERE status != 'DELETED';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_runtime;
+
+# DELETE ... USING can match a row more than once: the distinct rows count
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_runtime (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_runtime SELECT i, 'b' || i FROM range(100, 200) r(i);
+
+statement ok
+CREATE TEMP TABLE keys AS SELECT i % 100 AS id FROM range(300) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_runtime t USING keys k WHERE t.id = k.id;
+----
+100
+
+query III
+SELECT count(*), min(id), max(id) FROM my_datalake.default.cow_delete_runtime;
+----
+100	100	199
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_runtime) WHERE status != 'DELETED';
+----
+1
+
+# Every row but one: the file is rewritten
+statement ok
+DELETE FROM keys WHERE id = 99;
+
+statement ok
+INSERT INTO keys SELECT i FROM range(100, 199) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_runtime t USING keys k WHERE t.id = k.id;
+----
+99
+
+query II
+SELECT id, payload FROM my_datalake.default.cow_delete_runtime;
+----
+199	b199
+
+statement ok
+DROP TABLE keys;
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_runtime;
+
+endloop

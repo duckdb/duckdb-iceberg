@@ -1,0 +1,225 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_copy_on_write_delete_fully_matched_files.test
+# description: A copy-on-write DELETE removes the files whose metadata proves every row matches without reading them
+# group: [delete]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# Server scan plans keep the scan as it is: the files are only skipped with client-side planning
+statement ok
+SET VARIABLE cow_delete_server_side_planning = current_setting('iceberg_use_server_side_scan_planning');
+
+statement ok
+SET iceberg_use_server_side_scan_planning = false;
+
+foreach version 2 3
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_delete_matched;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_matched (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+# Four data files: ids 0-99, 100-199, 200-299 and 300-399
+loop i 0 4
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, 'p' || i FROM range({i} * 100, {i} * 100 + 100) r(i);
+
+endloop
+
+# The first file is removed whole, the second is rewritten
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id < 150;
+----
+150
+
+# The last file is removed whole, the third is rewritten: no scan reads more than that one file
+query II
+EXPLAIN ANALYZE DELETE FROM my_datalake.default.cow_delete_matched WHERE id >= 250;
+----
+analyzed_plan	<!REGEX>:.*Total Files Read: [2-9].*
+
+query III
+SELECT count(*), min(id), max(id) FROM my_datalake.default.cow_delete_matched;
+----
+100	150	249
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_delete_matched) ORDER BY sequence_number DESC LIMIT 1;
+----
+overwrite
+
+# Every remaining row of the rewritten third file matches: it is removed, no file is read and nothing is written
+query II
+EXPLAIN ANALYZE DELETE FROM my_datalake.default.cow_delete_matched WHERE id >= 200;
+----
+analyzed_plan	<!REGEX>:.*Total Files Read: [1-9].*
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_delete_matched) ORDER BY sequence_number DESC LIMIT 1;
+----
+delete
+
+query III
+SELECT count(*), min(id), max(id) FROM my_datalake.default.cow_delete_matched;
+----
+50	150	199
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_matched) WHERE status != 'DELETED';
+----
+1
+
+# A predicate the bounds cannot prove is planned as before
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id % 2 = 0;
+----
+25
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_matched;
+----
+25
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_matched;
+
+# Rows deleted earlier by position delete files (V2) or deletion vectors (V3) are not counted again, and the delete
+# files are removed with their data files
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_matched (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, 'b' || i FROM range(100, 200) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id % 10 = 0;
+----
+20
+
+statement ok
+ALTER TABLE my_datalake.default.cow_delete_matched SET ('write.delete.mode' = 'copy-on-write');
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id < 100;
+----
+90
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_matched) WHERE status != 'DELETED';
+----
+2
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id >= 100;
+----
+90
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_matched;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.cow_delete_matched) WHERE status != 'DELETED';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_matched;
+
+# A NULL does not match a comparison, so a file with NULLs is not removed whole
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_matched (id INTEGER, v INTEGER)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, CASE WHEN i = 5 THEN NULL ELSE i END FROM range(10) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE v >= 0;
+----
+9
+
+query II
+SELECT id, v FROM my_datalake.default.cow_delete_matched;
+----
+5	NULL
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_matched;
+
+# Partition values prove the match
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_matched (part VARCHAR, id INTEGER)
+PARTITIONED BY (part) WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT CASE WHEN i < 60 THEN 'a' ELSE 'b' END, i FROM range(100) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE part = 'a';
+----
+60
+
+query T
+SELECT operation FROM iceberg_snapshots(my_datalake.default.cow_delete_matched) ORDER BY sequence_number DESC LIMIT 1;
+----
+delete
+
+query II
+SELECT count(*), min(id) FROM my_datalake.default.cow_delete_matched;
+----
+40	60
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_matched;
+
+# Files inserted earlier in the same transaction
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_matched (id INTEGER, payload VARCHAR)
+WITH ('format-version' = '{version}', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, 'a' || i FROM range(100) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_matched SELECT i, 'b' || i FROM range(1000, 1030) r(i);
+
+query I
+DELETE FROM my_datalake.default.cow_delete_matched WHERE id >= 1000;
+----
+30
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_matched;
+----
+100
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.cow_delete_matched;
+----
+100
+
+statement ok
+DROP TABLE my_datalake.default.cow_delete_matched;
+
+endloop
+
+statement ok
+SET iceberg_use_server_side_scan_planning = getvariable('cow_delete_server_side_planning');

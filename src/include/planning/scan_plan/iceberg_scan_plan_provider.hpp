@@ -42,6 +42,10 @@ public:
 	virtual vector<reference<const IcebergManifestListEntry>> TransactionDeleteManifests() {
 		return {};
 	}
+	//! Whether the catalog planned the scan: its files and deletes come from the plan, not from the manifests
+	virtual bool IsServerSidePlan() const {
+		return false;
+	}
 };
 
 class ClientSideScanPlanProvider final : public IcebergScanPlanProvider {
@@ -83,6 +87,9 @@ public:
 	                                 const IcebergFileIdentity &delete_file) const override;
 	const vector<IcebergManifestListEntry> &DataManifests() override;
 	const vector<IcebergManifestListEntry> &DeleteManifests() override;
+	bool IsServerSidePlan() const override {
+		return true;
+	}
 
 private:
 	//! Declared before parsed delete data so its manifest-entry references are destroyed first.
