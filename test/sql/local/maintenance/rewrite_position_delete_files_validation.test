@@ -4,6 +4,9 @@
 
 include test/sql/init_requires
 
+statement ok
+LOAD iceberg;
+
 statement error
 SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c') WITH ORDINALITY;
 ----
