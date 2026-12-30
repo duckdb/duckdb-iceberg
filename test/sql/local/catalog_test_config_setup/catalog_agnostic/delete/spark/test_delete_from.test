@@ -61,6 +61,103 @@ SELECT id, hex(data) FROM my_datalake.default.df_varbin_v{fv} WHERE data = unhex
 ----
 1	E3BCD1
 
+# TestDeleteFrom.testDeleteFromUnpartitionedTable: DELETE from an unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.df_unpart_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.df_unpart_v{fv} (id BIGINT, data VARCHAR) WITH ('format-version' = '{fv}');
+
+statement ok
+INSERT INTO my_datalake.default.df_unpart_v{fv} VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query IT
+SELECT * FROM my_datalake.default.df_unpart_v{fv} ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DELETE FROM my_datalake.default.df_unpart_v{fv} WHERE id < 2;
+
+query IT
+SELECT * FROM my_datalake.default.df_unpart_v{fv} ORDER BY id;
+----
+2	b
+3	c
+
+statement ok
+DELETE FROM my_datalake.default.df_unpart_v{fv} WHERE id < 4;
+
+query IT
+SELECT * FROM my_datalake.default.df_unpart_v{fv} ORDER BY id;
+----
+
+# TestDeleteFrom.testDeleteFromPartitionedTable: DELETE from a table partitioned by truncate(2, id)
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.df_part_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.df_part_v{fv} (id BIGINT, data VARCHAR) PARTITIONED BY (truncate(2, id)) WITH ('format-version' = '{fv}');
+
+statement ok
+INSERT INTO my_datalake.default.df_part_v{fv} VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query IT
+SELECT * FROM my_datalake.default.df_part_v{fv} ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DELETE FROM my_datalake.default.df_part_v{fv} WHERE id > 2;
+
+query IT
+SELECT * FROM my_datalake.default.df_part_v{fv} ORDER BY id;
+----
+1	a
+2	b
+
+statement ok
+DELETE FROM my_datalake.default.df_part_v{fv} WHERE id < 2;
+
+query IT
+SELECT * FROM my_datalake.default.df_part_v{fv} ORDER BY id;
+----
+2	b
+
+# TestDeleteFrom.testDeleteFromWhereFalse: DELETE ... WHERE false makes no snapshot
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.df_false_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.df_false_v{fv} (id BIGINT NOT NULL, data VARCHAR) WITH ('format-version' = '{fv}');
+
+statement ok
+INSERT INTO my_datalake.default.df_false_v{fv} VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query IT
+SELECT * FROM my_datalake.default.df_false_v{fv} ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.df_false_v{fv});
+----
+1
+
+statement ok
+DELETE FROM my_datalake.default.df_false_v{fv} WHERE false;
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.df_false_v{fv});
+----
+1
+
 endloop
 
 # TestDeleteFrom.truncateWithDVs: TRUNCATE of a v3 table with deletion vectors
