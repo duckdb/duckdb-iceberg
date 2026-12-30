@@ -58,7 +58,7 @@ CALL enable_logging(['FileSystem', 'Iceberg']);
 statement ok
 CALL truncate_duckdb_logs();
 
-# LIMIT claims only the first task; metadata execution must not preflight or retain the complete file list.
+# LIMIT may initialize readers ahead of consumption, but none of them may open a Parquet data file.
 query I
 SELECT count(*) FROM (
     SELECT event_day FROM my_datalake.default.metadata_only_partition_scan LIMIT 1
@@ -69,9 +69,9 @@ SELECT count(*) FROM (
 query II
 SELECT metadata_data_opens(getvariable('metadata_data_files')),
        (SELECT count(*) FROM duckdb_logs()
-        WHERE type = 'Iceberg' AND message = 'Iceberg scan executor mode=metadata_only task_count=1');
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg data file reader mode=metadata_only%') > 0;
 ----
-0	1
+0	true
 
 statement ok
 CALL truncate_duckdb_logs();
@@ -87,11 +87,11 @@ ORDER BY event_day, hour;
 2026-11-28	20	5
 2026-11-29	0	7
 
-# The positive control proves the metadata executor ran, while the data-file OPEN count proves it did not open Parquet.
+# The positive control proves the metadata reader ran, while the data-file OPEN count proves it did not open Parquet.
 query II
 SELECT metadata_data_opens(getvariable('metadata_data_files')),
        (SELECT count(*) FROM duckdb_logs()
-        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%') > 0;
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg data file reader mode=metadata_only%') > 0;
 ----
 0	true
 
@@ -108,7 +108,7 @@ WHERE event_day = DATE '2026-11-28' AND hour = 20;
 query II
 SELECT metadata_data_opens(getvariable('metadata_data_files')),
        (SELECT count(*) FROM duckdb_logs()
-        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%') > 0;
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg data file reader mode=metadata_only%') > 0;
 ----
 0	true
 
@@ -197,7 +197,7 @@ SELECT u, count(*) FROM my_datalake.default.metadata_only_uuid_scan GROUP BY u O
 query II
 SELECT metadata_data_opens(getvariable('uuid_data_files')) > 0,
        (SELECT count(*) FROM duckdb_logs()
-        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%');
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg data file reader mode=metadata_only%');
 ----
 true	0
 

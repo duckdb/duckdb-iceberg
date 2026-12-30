@@ -18,6 +18,7 @@
 
 #include "common/iceberg_geography_type.hpp"
 #include "common/iceberg_utils.hpp"
+#include "execution/scan/iceberg_metadata_scan.hpp"
 #include "iceberg_logging.hpp"
 #include "planning/deletes/iceberg_equality_delete_columns.hpp"
 #include "planning/iceberg_multi_file_list.hpp"
@@ -209,7 +210,31 @@ IcebergMultiFileReader::InitializeGlobalState(ClientContext &context, const Mult
 			throw NotImplementedException("Reading geography column \"%s\" is not supported", path);
 		}
 	}
-	return make_uniq<IcebergMultiFileReaderGlobalState>(file_list);
+	bool allow_metadata_only = DEFAULT_ENABLE_METADATA_ONLY_SCANS;
+	Value metadata_setting;
+	if (context.TryGetCurrentSetting(ENABLE_METADATA_ONLY_SCANS_CONFIG_VARIABLE, metadata_setting) &&
+	    !metadata_setting.IsNull()) {
+		allow_metadata_only = metadata_setting.GetValue<bool>();
+	}
+	auto iceberg_file_list = dynamic_cast<const IcebergMultiFileList *>(&file_list);
+	if (allow_metadata_only && iceberg_file_list) {
+		auto &planner = iceberg_file_list->GetScanPlanner();
+		vector<PartitionStatistics> scan_statistics;
+		planner.GetStatistics(scan_statistics);
+		allow_metadata_only =
+		    !scan_statistics.empty() &&
+		    IcebergMetadataScan::ColumnsMayUseMetadata(planner.GetMetadata(), planner.GetSchema(), global_column_ids);
+	} else {
+		allow_metadata_only = false;
+	}
+	return make_uniq<IcebergMultiFileReaderGlobalState>(file_list, allow_metadata_only);
+}
+
+shared_ptr<BaseFileReader> IcebergMultiFileReader::CreateReader(ClientContext &, GlobalTableFunctionState &,
+                                                                const OpenFileInfo &file, idx_t,
+                                                                const MultiFileBindData &) {
+	//! Delay the Parquet open until InitializeReader can inspect finalized projections and filters.
+	return make_shared_ptr<IcebergMetadataFileReader>(file);
 }
 
 static IcebergEqualityDeleteReadColumn
@@ -456,18 +481,39 @@ ReaderInitializeType IcebergMultiFileReader::InitializeReader(MultiFileReaderDat
 		throw InternalException("Unable to find Iceberg scan task for file index %llu", file_id);
 	}
 	return InitializeTaskReader(reader_data, bind_data, global_columns, global_column_ids, table_filters, context,
-	                            gstate, metadata.GetSchemas(), metadata.mappings, multi_file_list.ProcessDeletes(*task),
-	                            task->partition_constants);
+	                            gstate, metadata, metadata.GetSchemas(), metadata.mappings,
+	                            multi_file_list.ProcessDeletes(*task), planner.GetSchema(), *task,
+	                            iceberg_state.allow_metadata_only);
 }
 
 ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
     MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
     const vector<MultiFileColumnDefinition> &global_columns, const vector<ColumnIndex> &global_column_ids,
     optional_ptr<TableFilterSet> table_filters, ClientContext &context, MultiFileGlobalState &gstate,
-    const IcebergTableMetadataSchemas &schemas, const vector<IcebergFieldMapping> &mappings,
-    IcebergDeletePlan delete_plan, const unordered_map<int32_t, Value> &partition_constants) {
+    const IcebergTableMetadata &metadata, const IcebergTableMetadataSchemas &schemas,
+    const vector<IcebergFieldMapping> &mappings, IcebergDeletePlan delete_plan, const IcebergTableSchema &schema,
+    const IcebergFileScanTask &task, bool allow_metadata_only) {
 	auto &iceberg_state = gstate.multi_file_reader_state->Cast<IcebergMultiFileReaderGlobalState>();
 	auto file_id = reader_data.reader->file_list_idx.GetIndex();
+
+	auto metadata_reader = dynamic_cast<IcebergMetadataFileReader *>(reader_data.reader.get());
+	if (!metadata_reader) {
+		throw InternalException("Iceberg data file was not created through its deferred reader");
+	}
+	TableFilterSet empty_filters;
+	auto &filters = table_filters ? *table_filters : empty_filters;
+	const bool metadata_only = allow_metadata_only && task.delete_files.empty() && task.record_count >= 0 &&
+	                           IcebergMetadataScan::FiltersEligible(filters, global_column_ids) &&
+	                           IcebergMetadataScan::ColumnsEligible(metadata, schema, task, global_column_ids);
+	if (metadata_only) {
+		metadata_reader->SetRecordCount(task.record_count);
+		DUCKDB_LOG(context, IcebergLogType, "Iceberg data file reader mode=metadata_only path=%s record_count=%lld",
+		           task.file_path, task.record_count);
+	} else {
+		auto file = reader_data.reader->file;
+		reader_data.reader = MultiFileReader::CreateReader(context, *gstate.global_state, file, file_id, bind_data);
+		reader_data.reader->file_list_idx = file_id;
+	}
 
 	//! Make a copy of the global columns+column_ids, if we have equality deletes we will add columns to this
 	//! This is done so CreateMapping treats these columns as required for the current file,
@@ -495,17 +541,17 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 	reader.deletion_filter = std::move(delete_plan.positional_deletes);
 
 	unordered_set<int32_t> local_ids;
-	const bool need_local_ids = !partition_constants.empty() || !read_columns.empty();
+	const bool need_local_ids = !task.partition_constants.empty() || !read_columns.empty();
 	ResolveFieldIds(context, reader.columns, mappings, need_local_ids ? &local_ids : nullptr);
-	ApplyPartitionDefaults(partition_constants, local_ids, scan_columns, scan_column_ids, schemas);
+	ApplyPartitionDefaults(task.partition_constants, local_ids, scan_columns, scan_column_ids, schemas);
 
 	auto initialized = CreateMapping(context, reader_data, scan_columns, scan_column_ids, table_filters,
 	                                 gstate.file_list, bind_data.reader_bind, bind_data.virtual_columns);
 	if (initialized == ReaderInitializeType::SKIP_READING_FILE) {
 		return initialized;
 	}
-	auto equality_delete_state =
-	    make_uniq<IcebergEqualityDeleteReadState>(reader_data, std::move(read_columns), local_ids, partition_constants);
+	auto equality_delete_state = make_uniq<IcebergEqualityDeleteReadState>(reader_data, std::move(read_columns),
+	                                                                       local_ids, task.partition_constants);
 	vector<bool> accelerated_files;
 	Value fast_filter_setting;
 	if (context.TryGetCurrentSetting("iceberg_equality_delete_fast_filter", fast_filter_setting) &&

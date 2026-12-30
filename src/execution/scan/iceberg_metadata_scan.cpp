@@ -2,6 +2,9 @@
 
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
@@ -99,6 +102,48 @@ bool IcebergMetadataScan::ColumnsEligible(const IcebergTableMetadata &metadata, 
 		}
 	}
 	return true;
+}
+
+IcebergMetadataFileReader::IcebergMetadataFileReader(OpenFileInfo file) : BaseFileReader(std::move(file)) {
+}
+
+void IcebergMetadataFileReader::SetRecordCount(int64_t record_count) {
+	if (record_count < 0) {
+		throw InvalidInputException("Iceberg metadata-only scan requires a nonnegative record count");
+	}
+	row_count = NumericCast<idx_t>(record_count);
+	configured = true;
+}
+
+bool IcebergMetadataFileReader::TryInitializeScan(ClientContext &, GlobalTableFunctionState &,
+                                                  LocalTableFunctionState &) {
+	if (!configured) {
+		throw InternalException("Iceberg metadata-only reader was not configured");
+	}
+	if (claimed || row_count == 0) {
+		return false;
+	}
+	claimed = true;
+	return true;
+}
+
+AsyncResult IcebergMetadataFileReader::Scan(ClientContext &context, GlobalTableFunctionState &,
+                                            LocalTableFunctionState &, DataChunk &output) {
+	context.InterruptCheck();
+	if (emitted >= row_count) {
+		return AsyncResult(SourceResultType::FINISHED);
+	}
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_count - emitted);
+	output.SetChildCardinality(count);
+	emitted += count;
+	return AsyncResult(SourceResultType::HAVE_MORE_OUTPUT);
+}
+
+double IcebergMetadataFileReader::GetProgressInFile(ClientContext &) {
+	if (!row_count) {
+		return 100.0;
+	}
+	return 100.0 * static_cast<double>(emitted) / static_cast<double>(row_count);
 }
 
 } // namespace duckdb
