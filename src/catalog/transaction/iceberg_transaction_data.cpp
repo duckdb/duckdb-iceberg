@@ -290,10 +290,9 @@ void IcebergTransactionData::VerifyCanAddSnapshot() const {
 		auto source = alters.back().get().source;
 		if (source == IcebergSnapshotSource::REWRITE_DATA_FILES ||
 		    source == IcebergSnapshotSource::REWRITE_POSITION_DELETE_FILES) {
-			throw InvalidInputException("Cannot change table \"%s\" after rewriting its %s in the same transaction",
-			                            table_info.name,
-			                            source == IcebergSnapshotSource::REWRITE_DATA_FILES ? "data files"
-			                                                                                : "delete files");
+			throw InvalidInputException(
+			    "Cannot change table \"%s\" after rewriting its %s in the same transaction", table_info.name,
+			    source == IcebergSnapshotSource::REWRITE_DATA_FILES ? "data files" : "delete files");
 		}
 	}
 }
