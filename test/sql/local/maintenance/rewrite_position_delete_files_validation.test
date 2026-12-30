@@ -1,0 +1,105 @@
+# name: test/sql/local/maintenance/rewrite_position_delete_files_validation.test
+# description: bind-time validation for iceberg_rewrite_position_delete_files parameters
+# group: [maintenance]
+
+include test/sql/init_requires
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c') WITH ORDINALITY;
+----
+does not support WITH ORDINALITY
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files(NULL);
+----
+'table_name' cannot be NULL
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('bad');
+----
+does not exist
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b');
+----
+does not exist
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c.d');
+----
+Too many identifiers in table name
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('.b.c');
+----
+has an empty component
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a..c');
+----
+has an empty component
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', target_file_size_bytes => 0);
+----
+'target_file_size_bytes' must be > 0 bytes, got 0
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', target_file_size_bytes => 'abc');
+----
+iceberg_rewrite_position_delete_files: invalid 'target_file_size_bytes'
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', min_file_size_bytes => -1);
+----
+'min_file_size_bytes' must be >= 0 bytes, got -1
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', max_file_size_bytes => 0);
+----
+'max_file_size_bytes' must be > 0 bytes, got 0
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', min_input_files => 0);
+----
+'min_input_files' must be >= 1, got 0
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', max_file_group_size_bytes => 0);
+----
+'max_file_group_size_bytes' must be > 0 bytes, got 0
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', rewrite_all => NULL);
+----
+'rewrite_all' cannot be NULL
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', min_input_files => NULL);
+----
+'min_input_files' cannot be NULL
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', target_file_size_bytes => 1000, min_file_size_bytes => 1000);
+----
+'target_file_size_bytes' (1000) must be > 'min_file_size_bytes' (1000)
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', target_file_size_bytes => 1000, max_file_size_bytes => 1000);
+----
+'target_file_size_bytes' (1000) must be < 'max_file_size_bytes' (1000)
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', min_file_size_bytes => 10, max_file_size_bytes => 5);
+----
+'min_file_size_bytes' (10) must be <= 'max_file_size_bytes' (5)
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', where => 'id > 1');
+----
+<REGEX>:.*where.*
+
+statement error
+SELECT * FROM iceberg_rewrite_position_delete_files('a.b.c', max_files_to_rewrite => 1);
+----
+<REGEX>:.*max_files_to_rewrite.*

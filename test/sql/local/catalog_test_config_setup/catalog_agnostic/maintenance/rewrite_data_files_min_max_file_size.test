@@ -12,6 +12,11 @@ drop table if exists my_datalake.default.rewrite_min_max_size;
 statement ok
 create table my_datalake.default.rewrite_min_max_size (id INTEGER, payload VARCHAR);
 
+query IIIII
+call iceberg_rewrite_data_files('my_datalake.default.rewrite_min_max_size', target_file_size_bytes => 4000000000000000000);
+----
+0	0	0	0	0
+
 statement ok
 insert into my_datalake.default.rewrite_min_max_size values (1, 'a1'), (2, 'b1');
 

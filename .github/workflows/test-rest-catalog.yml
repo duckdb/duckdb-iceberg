@@ -1,0 +1,67 @@
+name: Test REST catalog
+on:
+  workflow_call:
+    inputs:
+      catalog:
+        description: Catalog to start (Lakekeeper or Polaris)
+        required: true
+        type: string
+      artifact-name:
+        required: true
+        type: string
+
+jobs:
+  test-catalog:
+    name: Test against ${{ inputs.catalog }} Catalog
+    runs-on: ubuntu-latest
+    env:
+      CATALOG: ${{ inputs.catalog }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - uses: ./.github/actions/setup-catalog-tests
+        with:
+          artifact-name: ${{ inputs.artifact-name }}
+          extra-packages: ${{ inputs.catalog == 'Polaris' && 'python3-venv docker-ce docker-ce-cli containerd.io' || 'python3-venv' }}
+
+      - uses: ./.github/actions/setup-spark-dependencies
+
+      - name: Locate Polaris logs
+        if: inputs.catalog == 'Polaris'
+        id: polaris
+        run: |
+          repo=$(make -s polaris-repo-dir)
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+
+      - name: Start catalog and generate data
+        run: make "${CATALOG,,}-data"
+
+      - name: Run catalog-specific SQL tests
+        run: |
+          export "${CATALOG^^}_SERVER_AVAILABLE=1"
+          "$UNITTEST_BINARY" '"test/*"~"*.test_slow"' --list-tests
+          "$UNITTEST_BINARY" '"test/*"~"*.test_slow"'
+
+      - name: Run generic catalog SQL tests
+        run: |
+          export "${CATALOG^^}_SERVER_AVAILABLE=1"
+          scripts/run_catalog_sql_tests.sh "$UNITTEST_BINARY" "*.test_slow"
+
+      - name: Test reads with PyIceberg and Spark
+        run: |
+          source .venv-spark4/bin/activate
+          python3 -m pytest -vv test/python --unittest-binary "$UNITTEST_BINARY" --test-python-verbosity verbose
+
+      - name: Upload Polaris logs
+        if: always() && steps.polaris.outputs.repo != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: polaris-server-logs
+          path: |
+            ${{ steps.polaris.outputs.repo }}/polaris-server.log
+            ${{ steps.polaris.outputs.repo }}/polaris-error.log
+          include-hidden-files: true
+          if-no-files-found: ignore

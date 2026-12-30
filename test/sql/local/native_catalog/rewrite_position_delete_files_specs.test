@@ -1,0 +1,354 @@
+# name: test/sql/local/native_catalog/rewrite_position_delete_files_specs.test
+# description: iceberg_rewrite_position_delete_files matches records to data files by spec id and partition field id
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+# Spec 1 renames partition field 1000 to 'p_old' and reuses the name 'p' for a new field 1001 (Iceberg #19286).
+statement ok
+CREATE TABLE my_datalake.default.rewrite_pd_specs (id INTEGER, p VARCHAR, q VARCHAR)
+PARTITIONED BY (p) WITH ('format-version' = 2);
+
+statement ok
+SET VARIABLE pd_spec_field_ids = (
+	SELECT {
+		id: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'id'),
+		p: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'p'),
+		q: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'q')
+	}
+	FROM (
+		SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_pd_specs)
+	)
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/rewrite_pd_specs',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-spec', 'spec', json_object('spec-id', 1, 'fields', json_array(
+			json_object('name', 'p_old', 'transform', 'identity', 'source-id', getvariable('pd_spec_field_ids').p,
+				'field-id', 1000),
+			json_object('name', 'p', 'transform', 'identity', 'source-id', getvariable('pd_spec_field_ids').q,
+				'field-id', 1001)))),
+		json_object('action', 'set-default-spec', 'spec-id', 1))));
+----
+200
+
+query II rowsort
+SELECT spec->>'spec-id', spec->'fields'
+FROM (
+	SELECT unnest(metadata::JSON->'partition-specs'->'$[*]') AS spec
+	FROM iceberg_load_table_response(my_datalake.default.rewrite_pd_specs)
+);
+----
+0	[{"field-id":1000,"name":"p","source-id":2,"transform":"identity"}]
+1	[{"field-id":1000,"name":"p_old","source-id":2,"transform":"identity"},{"field-id":1001,"name":"p","source-id":3,"transform":"identity"}]
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'x', 'y'), (2, 'x', 'y')) t(id, p, q))
+TO '{TEST_DIR}/rewrite_pd_spec0.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('pd_spec_field_ids'));
+
+statement ok
+COPY (SELECT * FROM (VALUES (3, 'x', 'y'), (4, 'x', 'y')) t(id, p, q))
+TO '{TEST_DIR}/rewrite_pd_spec1.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('pd_spec_field_ids'));
+
+# Spec 0 deletes: one record for its own data file and one for the spec 1 data file, which never applies.
+statement ok
+COPY (SELECT * FROM (VALUES ('{TEST_DIR}/rewrite_pd_spec0.parquet', 0::BIGINT),
+		('{TEST_DIR}/rewrite_pd_spec1.parquet', 1::BIGINT)) t(file_path, pos))
+TO '{TEST_DIR}/rewrite_pd_spec0_deletes.parquet' (
+	FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545}
+);
+
+statement ok
+COPY (SELECT '{TEST_DIR}/rewrite_pd_spec1.parquet' AS file_path, 0::BIGINT AS pos)
+TO '{TEST_DIR}/rewrite_pd_spec1_deletes.parquet' (
+	FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 3::BIGINT AS sequence_number,
+		3::BIGINT AS file_sequence_number,
+		{content: 0::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_spec0.parquet', file_format: 'PARQUET',
+			partition: {p: 'x'}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_spec0_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 13::BIGINT AS sequence_number,
+		13::BIGINT AS file_sequence_number,
+		{content: 1::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_spec0_deletes.parquet', file_format: 'PARQUET',
+			partition: {p: 'x'}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_spec0_del.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 3::BIGINT AS sequence_number,
+		3::BIGINT AS file_sequence_number,
+		{content: 0::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_spec1.parquet', file_format: 'PARQUET',
+			partition: {p_old: 'x', p: 'y'}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_spec1_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '1', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p_old: 1000, p: 1001}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 13::BIGINT AS sequence_number,
+		13::BIGINT AS file_sequence_number,
+		{content: 1::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_spec1_deletes.parquet', file_format: 'PARQUET',
+			partition: {p_old: 'x', p: 'y'}, record_count: 1::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_spec1_del.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '1', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p_old: 1000, p: 1001}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/rewrite_pd_' || name || '.avro' AS manifest_path,
+		1000::BIGINT AS manifest_length, spec::INTEGER AS partition_spec_id,
+		content::INTEGER AS content, 20::BIGINT AS sequence_number,
+		0::BIGINT AS min_sequence_number, 20::BIGINT AS added_snapshot_id,
+		1::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count,
+		0::INTEGER AS deleted_files_count,
+		rows::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count,
+		0::BIGINT AS deleted_rows_count
+	FROM (VALUES ('spec0_data', 0, 0, 2), ('spec1_data', 1, 0, 2), ('spec0_del', 0, 1, 2), ('spec1_del', 1, 1, 1))
+		t(name, spec, content, rows)
+) TO '{TEST_DIR}/rewrite_pd_specs_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514
+	}
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/rewrite_pd_specs',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 20, 'sequence-number', 20, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/rewrite_pd_specs_list.avro',
+			'summary', json_object('operation', 'overwrite'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 20))));
+----
+200
+
+query I
+SELECT id FROM my_datalake.default.rewrite_pd_specs ORDER BY id;
+----
+2
+4
+
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_specs', rewrite_all => true);
+----
+2	2
+
+query I
+SELECT id FROM my_datalake.default.rewrite_pd_specs ORDER BY id;
+----
+2
+4
+
+# Each output stays in the spec of its inputs; the spec 0 record for the spec 1 data file is dropped.
+# iceberg_files shows partitions by field id in the current spec's names, so field 1000 of spec 0 is 'p_old'.
+query IIII rowsort
+SELECT spec_id, referenced_data_file, record_count, partition
+FROM iceberg_files(my_datalake.default.rewrite_pd_specs) WHERE content = 1;
+----
+0	{TEST_DIR}/rewrite_pd_spec0.parquet	1	{'p_old': x, 'p': NULL}
+1	{TEST_DIR}/rewrite_pd_spec1.parquet	1	{'p_old': x, 'p': y}
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_pd_specs;
+
+# A position delete file of an unpartitioned spec applies only to data files of its own spec, in DuckDB and in Iceberg
+# Java. Its record for a data file of another spec never applies.
+statement ok
+CREATE TABLE my_datalake.default.rewrite_pd_unpartitioned_spec (id INTEGER, p VARCHAR) WITH ('format-version' = 2);
+
+statement ok
+ALTER TABLE my_datalake.default.rewrite_pd_unpartitioned_spec SET PARTITIONED BY (p);
+
+query II rowsort
+SELECT spec->>'spec-id', spec->'fields'->0->>'field-id'
+FROM (
+	SELECT unnest(metadata::JSON->'partition-specs'->'$[*]') AS spec
+	FROM iceberg_load_table_response(my_datalake.default.rewrite_pd_unpartitioned_spec)
+);
+----
+0	NULL
+1	1000
+
+statement ok
+SET VARIABLE pd_unpart_field_ids = (
+	SELECT {
+		id: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'id'),
+		p: max((field->>'id')::INTEGER) FILTER (WHERE field->>'name' = 'p')
+	}
+	FROM (
+		SELECT unnest(metadata::JSON->'schemas'->0->'fields'->'$[*]') AS field
+		FROM iceberg_load_table_response(my_datalake.default.rewrite_pd_unpartitioned_spec)
+	)
+);
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'x'), (2, 'x')) t(id, p))
+TO '{TEST_DIR}/rewrite_pd_unpart0.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('pd_unpart_field_ids'));
+
+statement ok
+COPY (SELECT * FROM (VALUES (3, 'x'), (4, 'x')) t(id, p))
+TO '{TEST_DIR}/rewrite_pd_unpart1.parquet' (FORMAT PARQUET, FIELD_IDS getvariable('pd_unpart_field_ids'));
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{TEST_DIR}/rewrite_pd_unpart0.parquet', 0::BIGINT),
+		('{TEST_DIR}/rewrite_pd_unpart1.parquet', 0::BIGINT)) t(file_path, pos))
+TO '{TEST_DIR}/rewrite_pd_unpart_deletes.parquet' (
+	FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 3::BIGINT AS sequence_number,
+		3::BIGINT AS file_sequence_number,
+		{content: 0::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_unpart0.parquet', file_format: 'PARQUET',
+			partition: {}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_unpart0_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: 102, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 3::BIGINT AS sequence_number,
+		3::BIGINT AS file_sequence_number,
+		{content: 0::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_unpart1.parquet', file_format: 'PARQUET',
+			partition: {p: 'x'}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_unpart1_data.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '1', 'format-version': '2', 'content': 'data'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102, p: 1000}, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 20::BIGINT AS snapshot_id, 13::BIGINT AS sequence_number,
+		13::BIGINT AS file_sequence_number,
+		{content: 1::INTEGER, file_path: '{TEST_DIR}/rewrite_pd_unpart_deletes.parquet', file_format: 'PARQUET',
+			partition: {}, record_count: 2::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+) TO '{TEST_DIR}/rewrite_pd_unpart_del.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {
+		status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: 102, record_count: 103, file_size_in_bytes: 104}
+	}
+);
+
+statement ok
+COPY (
+	SELECT '{TEST_DIR}/rewrite_pd_' || name || '.avro' AS manifest_path,
+		1000::BIGINT AS manifest_length, spec::INTEGER AS partition_spec_id,
+		content::INTEGER AS content, 20::BIGINT AS sequence_number,
+		0::BIGINT AS min_sequence_number, 20::BIGINT AS added_snapshot_id,
+		1::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count,
+		0::INTEGER AS deleted_files_count,
+		rows::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count,
+		0::BIGINT AS deleted_rows_count
+	FROM (VALUES ('unpart0_data', 0, 0, 2), ('unpart1_data', 1, 0, 2), ('unpart_del', 0, 1, 2))
+		t(name, spec, content, rows)
+) TO '{TEST_DIR}/rewrite_pd_unpart_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {
+		manifest_path: 500, manifest_length: 501, partition_spec_id: 502,
+		content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503,
+		added_files_count: 504, existing_files_count: 505, deleted_files_count: 506,
+		added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514
+	}
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/rewrite_pd_unpartitioned_spec',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 20, 'sequence-number', 20, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/rewrite_pd_unpart_list.avro',
+			'summary', json_object('operation', 'overwrite'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 20))));
+----
+200
+
+query I
+SELECT id FROM my_datalake.default.rewrite_pd_unpartitioned_spec ORDER BY id;
+----
+2
+3
+4
+
+# The record for the spec 1 data file is dropped; the other one is kept in a file scoped to its data file.
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_unpartitioned_spec', rewrite_all => true);
+----
+1	1
+
+query I
+SELECT id FROM my_datalake.default.rewrite_pd_unpartitioned_spec ORDER BY id;
+----
+2
+3
+4
+
+query III rowsort
+SELECT spec_id, referenced_data_file, record_count
+FROM iceberg_files(my_datalake.default.rewrite_pd_unpartitioned_spec) WHERE content = 1;
+----
+0	{TEST_DIR}/rewrite_pd_unpart0.parquet	1
+
+statement ok
+DROP TABLE my_datalake.default.rewrite_pd_unpartitioned_spec;

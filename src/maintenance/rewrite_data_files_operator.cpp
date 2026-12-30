@@ -129,7 +129,7 @@ void PhysicalRewriteDataFiles::StageRewrite(ClientContext &context, IcebergTrans
 		lock_guard<mutex> guard(transaction_data.lock);
 		transaction_data.VerifyCanAddSnapshot();
 		//! Recheck at execution: other operators in this statement may have staged changes since binding.
-		ValidateRewriteTransaction(transaction_data);
+		ValidateRewriteTransaction(transaction_data, "iceberg_rewrite_data_files", true);
 	}
 	transaction_data.AddSnapshot(context, operation, std::move(new_entries), std::move(replaced_files),
 	                             IcebergSnapshotSource::REWRITE_DATA_FILES);

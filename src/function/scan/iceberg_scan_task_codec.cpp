@@ -76,6 +76,21 @@ vector<uint64_t> IcebergScanTaskCodec::PartitionValueIds(const LogicalType &part
 	return ids;
 }
 
+unordered_map<int32_t, unordered_set<uint64_t>>
+IcebergScanTaskCodec::PartitionFieldsWithoutSource(ClientContext &context, const IcebergTableMetadata &metadata,
+                                                   const IcebergTableSchema &schema) {
+	unordered_map<int32_t, unordered_set<uint64_t>> result;
+	for (auto &spec : metadata.partition_specs) {
+		for (auto &field : spec.second.fields) {
+			auto source_id = NumericCast<int32_t>(field.source_id);
+			if (!IcebergPartitionConstants::GetType(context, source_id, schema, metadata.GetSchemas())) {
+				result[spec.first].insert(field.partition_field_id);
+			}
+		}
+	}
+	return result;
+}
+
 child_list_t<LogicalType> IcebergScanTaskCodec::Columns(const LogicalType &partition_type,
                                                         const LogicalType &schema_type,
                                                         const LogicalType &partition_values_type,
@@ -446,7 +461,9 @@ Value IcebergScanTaskCodec::WriteDeleteFile(const IcebergDeleteFile &file) {
 }
 
 void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileScanTask &task,
-                                     const vector<uint64_t> &partition_value_ids, DataChunk &output, idx_t row) {
+                                     const vector<uint64_t> &partition_value_ids,
+                                     const unordered_map<int32_t, unordered_set<uint64_t>> &fields_without_source,
+                                     DataChunk &output, idx_t row) {
 	output.data[FILE_PATH].SetValue(row, Value(task.file_path));
 	output.data[FILE_FORMAT].SetValue(row, Value(task.file_format));
 	output.data[FILE_SIZE].SetValue(row, Value::BIGINT(task.file_size_in_bytes));
@@ -471,10 +488,16 @@ void IcebergScanTaskCodec::WriteTask(ClientContext &context, const IcebergFileSc
 	auto &value_fields = StructType::GetChildTypes(output.data[PARTITION_VALUES].GetType());
 	auto &value_children = StructVector::GetEntries(output.data[PARTITION_VALUES]);
 	D_ASSERT(partition_value_ids.size() == value_fields.size());
+	auto without_source = fields_without_source.find(task.partition_spec_id);
 	for (idx_t field_idx = 0; field_idx < value_fields.size(); field_idx++) {
 		auto &field = value_fields[field_idx];
 		auto id = partition_value_ids[field_idx];
 		Value value(field.second);
+		if (without_source != fields_without_source.end() && without_source->second.count(id)) {
+			//! The ID has a type here because another spec reuses it. The file's own value is not of that field.
+			value_children[field_idx].SetValue(row, value);
+			continue;
+		}
 		for (auto &info : task.partition_values) {
 			if (info.field_id != id || info.value.IsNull()) {
 				continue;

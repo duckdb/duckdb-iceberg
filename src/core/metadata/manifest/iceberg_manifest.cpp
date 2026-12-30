@@ -53,9 +53,10 @@ map<idx_t, LogicalType> IcebergDataFile::GetFieldIdToTypeMapping(ClientContext &
 	map<idx_t, LogicalType> partition_field_id_to_type;
 	for (auto &field : spec.GetFields()) {
 		auto type = GetPartitionSourceType(context, field, schema, metadata);
-		if (type) {
-			partition_field_id_to_type.emplace(field.partition_field_id, field.transform.GetBoundsType(*type));
-		}
+		//! The manifests also hold the values of a field whose source column is in none of the table's schemas.
+		//! Where the transform keeps the source's type they are read as VARIANT: each has the type it was written with
+		partition_field_id_to_type.emplace(field.partition_field_id,
+		                                   field.transform.GetBoundsType(type ? *type : LogicalType::VARIANT()));
 	}
 	return partition_field_id_to_type;
 }
@@ -93,6 +94,18 @@ IcebergDataFile::GetExtendedPartitionInfo(ClientContext &context, const IcebergT
 		ret[it->second].value = info.value;
 	}
 	return ret;
+}
+
+bool IcebergDataFile::CanWritePartitionSpec(ClientContext &context, const IcebergTableMetadata &metadata,
+                                            const IcebergPartitionSpec &spec) {
+	//! A source column that is not in this schema is looked up in every schema of the table
+	auto &schema = metadata.GetLatestSchema();
+	for (auto &field : spec.fields) {
+		if (!GetPartitionSourceType(context, field, schema, metadata)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void IcebergDataFile::SetFirstRowId(optional<int64_t> value) {

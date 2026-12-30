@@ -57,13 +57,13 @@ string StructType::TryFromJSON(JSONValue obj) {
 				if (!error.empty()) {
 					return;
 				}
-				auto fields_item_p = make_uniq<StructField>();
-				auto &fields_item = *fields_item_p;
-				error = fields_item.TryFromJSON(fields_item_val);
+				unique_ptr<StructField> fields_item;
+				fields_item = make_uniq<StructField>();
+				error = fields_item->TryFromJSON(fields_item_val);
 				if (!error.empty()) {
 					return;
 				}
-				fields.emplace_back(std::move(fields_item_p));
+				fields.emplace_back(std::move(fields_item));
 			});
 			if (!error.empty()) {
 				return error;
