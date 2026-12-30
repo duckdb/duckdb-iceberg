@@ -24,36 +24,38 @@ FieldStatistics FieldStatistics::FromJSON(JSONValue obj) {
 
 FieldStatistics FieldStatistics::Copy() const {
 	FieldStatistics res;
-	if (avg_value_size_in_bytes.has_value()) {
-		res.avg_value_size_in_bytes.emplace();
-		(*res.avg_value_size_in_bytes) = (*avg_value_size_in_bytes);
+	if (total_bytes.has_value()) {
+		res.total_bytes.emplace();
+		(*res.total_bytes) = (*total_bytes);
 	}
 	return res;
 }
 
 string FieldStatistics::TryFromJSON(JSONValue obj) {
 	string error;
-	auto avg_value_size_in_bytes_val = obj.GetMember("avg-value-size-in-bytes");
-	if (avg_value_size_in_bytes_val.IsValid()) {
-		int32_t avg_value_size_in_bytes_tmp;
-		if (json_utils::IsInteger(avg_value_size_in_bytes_val)) {
-			avg_value_size_in_bytes_tmp = json_utils::GetSignedInteger(avg_value_size_in_bytes_val);
+	auto total_bytes_val = obj.GetMember("total-bytes");
+	if (total_bytes_val.IsValid()) {
+		int64_t total_bytes_tmp;
+		if (json_utils::IsInteger(total_bytes_val)) {
+			total_bytes_tmp = json_utils::GetSignedInteger(total_bytes_val);
+		} else if (json_utils::IsUnsignedInteger(total_bytes_val)) {
+			total_bytes_tmp = json_utils::GetUnsignedInteger(total_bytes_val);
 		} else {
 			return StringUtil::Format(
-			    "FieldStatistics property 'avg_value_size_in_bytes_tmp' is not of type 'integer', found %s instead",
-			    json_utils::GetTypeDescription(avg_value_size_in_bytes_val).c_str());
+			    "FieldStatistics property 'total_bytes_tmp' is not of type 'integer', found %s instead",
+			    json_utils::GetTypeDescription(total_bytes_val).c_str());
 		}
-		avg_value_size_in_bytes = std::move(avg_value_size_in_bytes_tmp);
+		total_bytes = std::move(total_bytes_tmp);
 	}
 	return "";
 }
 
 void FieldStatistics::PopulateJSON(JSONWriter &writer, JSONMutableValue obj) const {
-	// Serialize: avg-value-size-in-bytes
-	if (avg_value_size_in_bytes.has_value()) {
-		auto &avg_value_size_in_bytes_value = *avg_value_size_in_bytes;
-		auto avg_value_size_in_bytes_json = writer.CreateSignedInteger(avg_value_size_in_bytes_value);
-		obj.Add("avg-value-size-in-bytes", avg_value_size_in_bytes_json);
+	// Serialize: total-bytes
+	if (total_bytes.has_value()) {
+		auto &total_bytes_value = *total_bytes;
+		auto total_bytes_json = writer.CreateSignedInteger(total_bytes_value);
+		obj.Add("total-bytes", total_bytes_json);
 	}
 }
 

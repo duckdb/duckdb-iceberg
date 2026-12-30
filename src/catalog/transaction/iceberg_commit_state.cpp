@@ -176,8 +176,7 @@ IcebergCommitState::CreateSnapshotWriter(int32_t schema_id, IcebergSnapshotOpera
 
 void IcebergCommitState::AddWrittenSnapshot(IcebergWrittenSnapshot written) {
 	rest_api_objects::TableUpdate table_update;
-	table_update.add_snapshot_update = rest_api_objects::AddSnapshotUpdate();
-	auto &update = *table_update.add_snapshot_update;
+	auto &update = table_update.add_snapshot_update.emplace();
 	update.base_update.action = "add-snapshot";
 	update.snapshot = written.snapshot.ToRESTObject(GetTableMetadata());
 	//! Summary properties besides the operation and the metrics, such as 'replace-partitions'

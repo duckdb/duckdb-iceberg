@@ -80,20 +80,6 @@ IcebergPendingDeletes IcebergDeleteState::TakePendingDeletes() {
 
 namespace {
 
-idx_t DeleteTargetFileSize(const IcebergTableMetadata &metadata) {
-	auto &properties = metadata.GetTableProperties();
-	auto entry = properties.find(WRITE_DELETE_TARGET_FILE_SIZE_BYTES);
-	if (entry == properties.end()) {
-		return 64ULL * 1024 * 1024;
-	}
-	int64_t size;
-	if (!TryCast::Operation<string_t, int64_t>(string_t(entry->second), size, true) || size <= 0) {
-		throw InvalidInputException("Iceberg: '%s' must be a positive integer number of bytes, got '%s'",
-		                            WRITE_DELETE_TARGET_FILE_SIZE_BYTES, entry->second);
-	}
-	return static_cast<idx_t>(size);
-}
-
 class IcebergStageDeletesEvent : public IcebergDeleteCompletionEvent {
 public:
 	IcebergStageDeletesEvent(Pipeline &pipeline, const IcebergDeleteAction &action)
@@ -238,7 +224,7 @@ public:
 
 	void Schedule() override {
 		if (action.table.table_info.GetMetadata().iceberg_version >= 3) {
-			target_file_size = DeleteTargetFileSize(action.table.table_info.GetMetadata());
+			target_file_size = action.table.table_info.GetMetadata().GetDeleteTargetFileSize();
 		}
 		vector<shared_ptr<Task>> tasks;
 		idx_t index = 0;

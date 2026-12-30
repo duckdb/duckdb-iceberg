@@ -1,0 +1,185 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_transactions.test
+# description: iceberg_rewrite_position_delete_files must be the first change to its table in a transaction, and the last
+# group: [maintenance]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env MULTI_TABLE_COMMIT_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_txn;
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_txn_other;
+
+statement ok
+create table my_datalake.default.rewrite_pd_txn (id INTEGER) with ('format-version' = 2);
+
+statement ok
+create table my_datalake.default.rewrite_pd_txn_other (id INTEGER) with ('format-version' = 2);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_txn select i from range(1, 11) t(i);
+
+foreach k 1 2 3
+
+statement ok
+delete from my_datalake.default.rewrite_pd_txn where id = {k};
+
+endloop
+
+# A pending insert into the table is refused.
+statement ok
+begin;
+
+statement ok
+insert into my_datalake.default.rewrite_pd_txn values (100);
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+iceberg_rewrite_position_delete_files: table 'rewrite_pd_txn' has uncommitted changes in this transaction; commit them first
+
+statement ok
+rollback;
+
+# Unlike iceberg_rewrite_data_files, a pending format-version upgrade is refused too.
+statement ok
+begin;
+
+statement ok
+alter table my_datalake.default.rewrite_pd_txn set ('format-version' = 3);
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+has uncommitted changes in this transaction
+
+statement ok
+rollback;
+
+# A change to the table after the rewrite is refused.
+statement ok
+begin;
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+3	1
+
+statement error
+delete from my_datalake.default.rewrite_pd_txn where id = 4;
+----
+Cannot change table "rewrite_pd_txn" after rewriting its delete files in the same transaction
+
+statement ok
+rollback;
+
+# A second rewrite of the table is refused.
+statement ok
+begin;
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+3	1
+
+statement error
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', rewrite_all => true);
+----
+has uncommitted changes in this transaction
+
+statement ok
+rollback;
+
+# The transaction sees the rewritten table, and a rollback leaves the original delete files.
+statement ok
+begin;
+
+statement ok
+insert into my_datalake.default.rewrite_pd_txn_other values (1);
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+3	1
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_txn;
+----
+7	49
+
+statement ok
+rollback;
+
+query I
+select count(*) from iceberg_files(my_datalake.default.rewrite_pd_txn) where content = 1;
+----
+3
+
+query I
+select count(*) from my_datalake.default.rewrite_pd_txn_other;
+----
+0
+
+# A rewrite that changes nothing does not block later changes.
+statement ok
+begin;
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn');
+----
+0	0	0	0
+
+statement ok
+delete from my_datalake.default.rewrite_pd_txn where id = 4;
+
+statement ok
+commit;
+
+query I
+select count(*) from iceberg_files(my_datalake.default.rewrite_pd_txn) where content = 1;
+----
+4
+
+# The rewrite commits with other tables' changes.
+statement ok
+begin;
+
+statement ok
+insert into my_datalake.default.rewrite_pd_txn_other values (2);
+
+query II
+select rewritten_delete_files_count, added_delete_files_count
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_txn', min_input_files => 2);
+----
+4	1
+
+statement ok
+commit;
+
+query II
+select count(*), sum(record_count) from iceberg_files(my_datalake.default.rewrite_pd_txn) where content = 1;
+----
+1	4
+
+query II
+select count(*), sum(id) from my_datalake.default.rewrite_pd_txn;
+----
+6	45
+
+query I
+select id from my_datalake.default.rewrite_pd_txn_other;
+----
+2
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_txn;
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_txn_other;

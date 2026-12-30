@@ -277,6 +277,12 @@ WHERE status <> 'DELETED';
 ----
 4	2
 
+# A group that rewrites the delete files themselves needs a representable input count.
+statement error
+EXPLAIN CALL iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_count_overflow_position_delete', rewrite_all := true);
+----
+record counts exceed the supported BIGINT range
+
 # The selected data total is needed as an exact upper bound. Reject an
 # unrepresentable total at planning time, before any data files are rewritten.
 statement error

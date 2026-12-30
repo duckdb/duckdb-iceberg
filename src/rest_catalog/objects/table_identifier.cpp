@@ -44,9 +44,7 @@ string TableIdentifier::TryFromJSON(JSONValue obj) {
 	if (!name_val.IsValid()) {
 		return "TableIdentifier required property 'name' is missing";
 	} else {
-		if (name_val.IsNull()) {
-			return "TableIdentifier property 'name' is not nullable, but is 'null'";
-		} else if (json_utils::IsString(name_val)) {
+		if (json_utils::IsString(name_val)) {
 			name = json_utils::GetString(name_val);
 		} else {
 			return StringUtil::Format("TableIdentifier property 'name' is not of type 'string', found %s instead",

@@ -30,12 +30,10 @@ NullTypeValue NullTypeValue::Copy() const {
 
 string NullTypeValue::TryFromJSON(JSONValue obj) {
 	string error;
-	if (obj.IsNull()) {
-		//! do nothing, property is explicitly nullable
-	} else if (json_utils::IsNull(obj)) {
+	if (json_utils::IsNull(obj)) {
 		value = json_utils::GetNull(obj);
 	} else {
-		return StringUtil::Format("NullTypeValue property 'value' is not of type 'None', found %s instead",
+		return StringUtil::Format("NullTypeValue property 'value' is not of type 'null', found %s instead",
 		                          json_utils::GetTypeDescription(obj).c_str());
 	}
 	return "";

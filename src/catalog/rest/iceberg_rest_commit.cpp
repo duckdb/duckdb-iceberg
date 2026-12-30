@@ -141,7 +141,7 @@ static IcebergCatalogError CommitError(IcebergRestBackend &backend, const Commit
 
 static rest_api_objects::CommitTableRequest ToCommitTableRequest(IcebergTableChange &&change) {
 	rest_api_objects::CommitTableRequest request;
-	request.identifier = rest_api_objects::TableIdentifier();
+	request.identifier.emplace();
 	request.identifier->_namespace.value = std::move(change.id.ns.levels);
 	request.identifier->name = std::move(change.id.name);
 	request.requirements = std::move(change.requirements);
