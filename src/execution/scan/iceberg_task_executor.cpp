@@ -1,11 +1,13 @@
 #include "execution/scan/iceberg_task_executor.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "execution/scan/iceberg_metadata_scan.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 #include "planning/pruning/iceberg_table_filter.hpp"
@@ -13,19 +15,22 @@
 #include "iceberg_logging.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/execution_context.hpp"
+#include "duckdb/execution/partition_info.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
-IcebergTaskExecutionContext::IcebergTaskExecutionContext(IcebergTableMetadata metadata_p, int32_t schema_id)
-    : metadata(std::move(metadata_p)), schema(metadata.GetSchemaFromId(schema_id)) {
+IcebergTaskExecutionContext::IcebergTaskExecutionContext(IcebergTableMetadata metadata_p, int32_t schema_id,
+                                                         IcebergOptions options_p, IcebergFileSecret file_secret_p)
+    : metadata(std::move(metadata_p)), schema(metadata.GetSchemaFromId(schema_id)), options(std::move(options_p)),
+      file_secret(std::move(file_secret_p)) {
 }
 
 namespace {
 
-struct IcebergTaskLocalState : public LocalTableFunctionState {
+struct IcebergParquetTaskLocalState : public LocalTableFunctionState {
 	unique_ptr<LocalTableFunctionState> scanner;
 	//! Holds the reader's finalized rows, including predicate-only columns, for residual filtering.
 	//! After filtering, only the requested output columns are referenced into the result chunk.
@@ -146,7 +151,9 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		files.reserve(info.tasks.size());
 		task_indexes.reserve(info.tasks.size());
 		for (idx_t i = 0; i < info.tasks.size(); i++) {
-			files.push_back(IcebergMultiFileReader::FileInfo(info.tasks[i]));
+			auto file = IcebergMultiFileReader::FileInfo(info.tasks[i]);
+			info.execution->file_secret.Apply(file);
+			files.push_back(std::move(file));
 			task_indexes.push_back(i);
 		}
 		return make_shared_ptr<IcebergTaskFileList>(function_info, std::move(files), std::move(task_indexes));
@@ -180,9 +187,12 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 		}
 		auto &task = task_list->GetTask(reader_data.reader->file_list_idx.GetIndex());
 		auto &execution = *info.execution;
-		IcebergDeleteExecutionContext delete_context {context, FileSystem::GetFileSystem(context),
-		                                              execution.metadata.location, execution.options,
-		                                              execution.metadata};
+		IcebergDeleteExecutionContext delete_context {context,
+		                                              FileSystem::GetFileSystem(context),
+		                                              execution.metadata.location,
+		                                              execution.options,
+		                                              execution.metadata,
+		                                              execution.file_secret};
 		auto deletes = execution.deletes.ProcessDeletes(delete_context, task.original_file_path, task.delete_files);
 		//! InitializeTaskReader resolves physical fields and fallback partition constants before
 		//! CreateMapping evaluates these filters. A rejected constant skips the data read safely;
@@ -195,16 +205,135 @@ struct IcebergTaskReader : public IcebergMultiFileReader {
 	}
 };
 
+static bool MetadataTaskEligible(const IcebergTaskExecutionContext &execution, const IcebergFileScanTask &task,
+                                 const vector<ColumnIndex> &columns,
+                                 optional_ptr<const Expression> row_filter = nullptr) {
+	if (!task.delete_files.empty() || task.record_count < 0 ||
+	    (row_filter && (!row_filter->IsConsistent() || row_filter->CanThrow()))) {
+		return false;
+	}
+	return IcebergMetadataScan::ColumnsEligible(execution.metadata, execution.schema, task, columns);
+}
+
+static bool MetadataFiltersMatch(ClientContext &context, const IcebergTaskExecutionContext &execution,
+                                 const IcebergFileScanTask &task, const vector<ColumnIndex> &columns,
+                                 const TableFilterSet &filters, optional_ptr<const Expression> row_filter,
+                                 const vector<ColumnIndex> &row_filter_columns) {
+	for (auto &entry : filters) {
+		auto constant = IcebergMetadataScan::TryGetConstant(execution.metadata, execution.schema, task,
+		                                                    columns[entry.GetIndex().GetIndex()]);
+		D_ASSERT(constant);
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "MetadataFiltersMatch");
+		if (!filter.EvaluateWithConstant(context, *constant)) {
+			return false;
+		}
+	}
+	if (row_filter) {
+		DataChunk input;
+		for (auto &column : row_filter_columns) {
+			auto constant = IcebergMetadataScan::TryGetConstant(execution.metadata, execution.schema, task, column);
+			D_ASSERT(constant);
+			input.data.emplace_back(*constant, count_t(1));
+		}
+		input.SetChildCardinality(1);
+		ExpressionExecutor executor(context, *row_filter);
+		SelectionVector selection(1);
+		if (!executor.SelectExpression(input, selection)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static vector<vector<ColumnIndex>> RewriteMetadataRowFilters(vector<unique_ptr<Expression>> &row_filters) {
+	vector<vector<ColumnIndex>> result(row_filters.size());
+	for (idx_t filter_index = 0; filter_index < row_filters.size(); filter_index++) {
+		auto &row_filter = row_filters[filter_index];
+		if (!row_filter) {
+			continue;
+		}
+		auto &columns = result[filter_index];
+		ExpressionIterator::VisitExpressionClassMutable(
+		    row_filter, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &expr) {
+			    auto column = ColumnIndex(expr->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex());
+			    idx_t index = 0;
+			    for (; index < columns.size(); index++) {
+				    if (columns[index] == column) {
+					    break;
+				    }
+			    }
+			    if (index == columns.size()) {
+				    columns.push_back(column);
+			    }
+			    expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(), index);
+		    });
+	}
+	return result;
+}
+
+struct IcebergMetadataTaskLocalState : public LocalTableFunctionState {
+	optional_idx task_index;
+	idx_t emitted = 0;
+};
+
+class IcebergMetadataTaskExecutor final : public IcebergTaskExecutor {
+public:
+	IcebergMetadataTaskExecutor(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
+	                            vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
+	                            vector<bool> task_matches, const char *log_source, vector<idx_t> output_columns);
+
+	unique_ptr<LocalTableFunctionState> InitializeLocal(ExecutionContext &context) override;
+	bool Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) override;
+	OperatorPartitionData GetPartitionData(ClientContext &context, LocalTableFunctionState &local,
+	                                       const OperatorPartitionInfo &partition_info) const override;
+
+private:
+	shared_ptr<IcebergTaskExecutionContext> execution;
+	vector<IcebergFileScanTask> tasks;
+	vector<ColumnIndex> column_indexes;
+	vector<idx_t> output_columns;
+	vector<bool> task_matches;
+	atomic<idx_t> next_task {0};
+};
+
+class IcebergParquetTaskExecutor final : public IcebergTaskExecutor {
+public:
+	IcebergParquetTaskExecutor(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
+	                           vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
+	                           const TableFilterSet &table_filters, unique_ptr<Expression> row_filter,
+	                           vector<idx_t> projection_ids, const char *log_source);
+	~IcebergParquetTaskExecutor() override;
+
+	unique_ptr<LocalTableFunctionState> InitializeLocal(ExecutionContext &context) override;
+	bool Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) override;
+	OperatorPartitionData GetPartitionData(ClientContext &context, LocalTableFunctionState &local,
+	                                       const OperatorPartitionInfo &partition_info) const override;
+
+private:
+	//! Reverse destruction order releases the global scanner before bind data and
+	//! the function info that owns the task and shared execution context.
+	TableFunction function;
+	unique_ptr<FunctionData> bind;
+	vector<ColumnIndex> column_indexes;
+	vector<column_t> output_columns;
+	vector<LogicalType> scan_types;
+	unique_ptr<Expression> row_filter;
+	//! Descriptor filters are added to a private copy of the invocation's table filters.
+	unique_ptr<TableFilterSet> filters;
+	unique_ptr<GlobalTableFunctionState> global;
+};
+
 } // namespace
 
-IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
-                                         vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes_p,
-                                         const TableFilterSet &table_filters, unique_ptr<Expression> row_filter_p)
+IcebergParquetTaskExecutor::IcebergParquetTaskExecutor(
+    ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution, vector<IcebergFileScanTask> tasks,
+    vector<ColumnIndex> column_indexes_p, const TableFilterSet &table_filters, unique_ptr<Expression> row_filter_p,
+    vector<idx_t> projection_ids, const char *log_source)
     : column_indexes(std::move(column_indexes_p)), row_filter(std::move(row_filter_p)), filters(table_filters.Copy()) {
 	if (tasks.empty()) {
 		throw InternalException("IcebergTaskExecutor requires at least one file task");
 	}
-	DUCKDB_LOG(context, IcebergLogType, "Iceberg scan tasks executor mode=%s task_count=%llu",
+	DUCKDB_LOG(context, IcebergLogType, "Iceberg %s executor mode=%s task_count=%llu", log_source,
 	           tasks.size() > 1 ? "multi_file" : "single_file", tasks.size());
 
 	auto info = make_shared_ptr<IcebergTaskScanInfo>();
@@ -241,8 +370,17 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 	MultiFileReader::GetVirtualColumns(context, multi_file_bind.reader_bind, multi_file_bind.virtual_columns);
 	multi_file_bind.virtual_columns.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
 	                                        TableColumn("file_row_number", LogicalType::BIGINT));
-	for (idx_t i = 0; i < column_indexes.size(); i++) {
-		output_columns.push_back(i);
+	if (projection_ids.empty()) {
+		for (idx_t i = 0; i < column_indexes.size(); i++) {
+			output_columns.push_back(i);
+		}
+	} else {
+		for (auto projection_id : projection_ids) {
+			if (projection_id >= column_indexes.size()) {
+				throw InternalException("Iceberg Parquet task projection index %llu is out of range", projection_id);
+			}
+			output_columns.push_back(projection_id);
+		}
 	}
 	if (row_filter) {
 		vector<ColumnIndex> schema_columns;
@@ -254,8 +392,8 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 		auto schema_filters = IcebergRowFilter::TableFilters(context, *row_filter, schema_columns, always_false);
 		//! Resolve bindings like ColumnBindingResolver: column_indexes maps scan-chunk positions to schema columns.
 		//! Append missing predicate columns, then replace schema bindings with references into
-		//! IcebergTaskLocalState::chunk. The residual ExpressionExecutor uses these positions; output_columns excludes
-		//! the appended columns.
+		//! IcebergParquetTaskLocalState::chunk. The residual ExpressionExecutor uses these positions; output_columns
+		//! excludes the appended columns.
 		ExpressionIterator::VisitExpressionClassMutable(
 		    row_filter, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &expr) {
 			    auto column = expr->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
@@ -297,10 +435,10 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
 	global = function.init_global(context, init);
 }
 
-IcebergTaskExecutor::~IcebergTaskExecutor() = default;
+IcebergParquetTaskExecutor::~IcebergParquetTaskExecutor() = default;
 
-unique_ptr<LocalTableFunctionState> IcebergTaskExecutor::InitializeLocal(ExecutionContext &context) {
-	auto result = make_uniq<IcebergTaskLocalState>();
+unique_ptr<LocalTableFunctionState> IcebergParquetTaskExecutor::InitializeLocal(ExecutionContext &context) {
+	auto result = make_uniq<IcebergParquetTaskLocalState>();
 	TableFunctionInitInput init(bind.get(), column_indexes, {}, filters.get());
 	result->scanner = function.init_local(context, init, global.get());
 	result->chunk.Initialize(context.client, scan_types);
@@ -310,8 +448,8 @@ unique_ptr<LocalTableFunctionState> IcebergTaskExecutor::InitializeLocal(Executi
 	return std::move(result);
 }
 
-bool IcebergTaskExecutor::Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) {
-	auto &state = local.Cast<IcebergTaskLocalState>();
+bool IcebergParquetTaskExecutor::Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) {
+	auto &state = local.Cast<IcebergParquetTaskLocalState>();
 	output.Reset();
 	TableFunctionInput input(bind.get(), state.scanner.get(), global.get());
 	while (true) {
@@ -331,6 +469,156 @@ bool IcebergTaskExecutor::Read(ClientContext &context, LocalTableFunctionState &
 		output.ReferenceColumns(state.chunk, output_columns);
 		return true;
 	}
+}
+
+OperatorPartitionData IcebergParquetTaskExecutor::GetPartitionData(ClientContext &context,
+                                                                   LocalTableFunctionState &local,
+                                                                   const OperatorPartitionInfo &partition_info) const {
+	if (!function.get_partition_data) {
+		throw InternalException("Parquet task executor has no partition-data callback");
+	}
+	auto &state = local.Cast<IcebergParquetTaskLocalState>();
+	TableFunctionGetPartitionInput input(bind.get(), state.scanner.get(), global.get(), partition_info);
+	return function.get_partition_data(context, input);
+}
+
+shared_ptr<IcebergTaskExecutor>
+IcebergTaskExecutor::CreateParquet(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
+                                   vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
+                                   const TableFilterSet &table_filters, unique_ptr<Expression> row_filter,
+                                   vector<idx_t> projection_ids, const char *log_source) {
+	return make_shared_ptr<IcebergParquetTaskExecutor>(context, std::move(execution), std::move(tasks),
+	                                                   std::move(column_indexes), table_filters, std::move(row_filter),
+	                                                   std::move(projection_ids), log_source);
+}
+
+shared_ptr<IcebergTaskExecutor> IcebergTaskExecutor::TryCreateMetadataOnly(
+    ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution, vector<IcebergFileScanTask> tasks,
+    vector<ColumnIndex> column_indexes, const TableFilterSet &table_filters, vector<unique_ptr<Expression>> row_filters,
+    const char *log_source, vector<idx_t> projection_ids) {
+	if (tasks.empty() || tasks.size() != row_filters.size() ||
+	    !IcebergMetadataScan::FiltersEligible(table_filters, column_indexes)) {
+		return nullptr;
+	}
+	auto row_filter_columns = RewriteMetadataRowFilters(row_filters);
+	vector<bool> task_matches;
+	task_matches.reserve(tasks.size());
+	for (idx_t task_index = 0; task_index < tasks.size(); task_index++) {
+		//! Preserve the ordinary reader's descriptor contract without opening the data file.
+		IcebergMultiFileReader::FileInfo(tasks[task_index]);
+		if (!MetadataTaskEligible(*execution, tasks[task_index], column_indexes) ||
+		    !MetadataTaskEligible(*execution, tasks[task_index], row_filter_columns[task_index],
+		                          row_filters[task_index].get())) {
+			return nullptr;
+		}
+		task_matches.push_back(MetadataFiltersMatch(context, *execution, tasks[task_index], column_indexes,
+		                                            table_filters, row_filters[task_index].get(),
+		                                            row_filter_columns[task_index]));
+	}
+	if (projection_ids.empty()) {
+		projection_ids.reserve(column_indexes.size());
+		for (idx_t i = 0; i < column_indexes.size(); i++) {
+			projection_ids.push_back(i);
+		}
+	} else {
+		for (auto projection_id : projection_ids) {
+			if (projection_id >= column_indexes.size()) {
+				throw InternalException("Iceberg metadata-only projection index %llu is out of range", projection_id);
+			}
+		}
+	}
+	return make_shared_ptr<IcebergMetadataTaskExecutor>(context, std::move(execution), std::move(tasks),
+	                                                    std::move(column_indexes), std::move(task_matches), log_source,
+	                                                    std::move(projection_ids));
+}
+
+IcebergMetadataTaskExecutor::IcebergMetadataTaskExecutor(ClientContext &context,
+                                                         shared_ptr<IcebergTaskExecutionContext> execution_p,
+                                                         vector<IcebergFileScanTask> tasks_p,
+                                                         vector<ColumnIndex> column_indexes_p,
+                                                         vector<bool> task_matches_p, const char *log_source,
+                                                         vector<idx_t> output_columns_p)
+    : execution(std::move(execution_p)), tasks(std::move(tasks_p)), column_indexes(std::move(column_indexes_p)),
+      output_columns(std::move(output_columns_p)), task_matches(std::move(task_matches_p)) {
+	DUCKDB_LOG(context, IcebergLogType, "Iceberg %s executor mode=metadata_only task_count=%llu", log_source,
+	           tasks.size());
+}
+
+unique_ptr<LocalTableFunctionState> IcebergMetadataTaskExecutor::InitializeLocal(ExecutionContext &) {
+	return make_uniq<IcebergMetadataTaskLocalState>();
+}
+
+bool IcebergMetadataTaskExecutor::Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) {
+	auto &state = local.Cast<IcebergMetadataTaskLocalState>();
+	output.Reset();
+	while (true) {
+		context.InterruptCheck();
+		if (!state.task_index.IsValid()) {
+			auto task_index = next_task.fetch_add(1);
+			if (task_index >= tasks.size()) {
+				return false;
+			}
+			auto &task = tasks[task_index];
+			state.task_index = task_index;
+			state.emitted = 0;
+			if (task.record_count == 0 || !task_matches[task_index]) {
+				state.task_index = optional_idx();
+				continue;
+			}
+		}
+
+		auto &task = tasks[state.task_index.GetIndex()];
+		auto record_count = NumericCast<idx_t>(task.record_count);
+		if (state.emitted >= record_count) {
+			state.task_index = optional_idx();
+			continue;
+		}
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, record_count - state.emitted);
+		if (output.ColumnCount() != output_columns.size()) {
+			throw InternalException("Iceberg metadata-only executor output column count changed");
+		}
+		for (idx_t i = 0; i < output_columns.size(); i++) {
+			auto &column = column_indexes[output_columns[i]];
+			if (IcebergMetadataScan::IsEmptyColumn(column)) {
+				output.data[i].Reference(Value(LogicalType::BOOLEAN), count_t(count));
+				continue;
+			}
+			auto constant = IcebergMetadataScan::TryGetConstant(execution->metadata, execution->schema, task, column);
+			D_ASSERT(constant);
+			output.data[i].Reference(*constant, count_t(count));
+		}
+		output.SetChildCardinality(count);
+		state.emitted += count;
+		return true;
+	}
+}
+
+OperatorPartitionData IcebergMetadataTaskExecutor::GetPartitionData(ClientContext &, LocalTableFunctionState &local,
+                                                                    const OperatorPartitionInfo &partition_info) const {
+	auto &state = local.Cast<IcebergMetadataTaskLocalState>();
+	if (!state.task_index.IsValid()) {
+		throw InternalException("Iceberg metadata executor has no active task for partition data");
+	}
+	auto task_index = state.task_index.GetIndex();
+	OperatorPartitionData result(task_index);
+	auto &task = tasks[task_index];
+	for (auto partition_column : partition_info.partition_columns) {
+		if (partition_column >= column_indexes.size()) {
+			throw InternalException("Iceberg metadata executor partition column %llu is out of range",
+			                        partition_column);
+		}
+		auto &column = column_indexes[partition_column];
+		if (IcebergMetadataScan::IsEmptyColumn(column)) {
+			result.partition_data.emplace_back(Value(LogicalType::BOOLEAN));
+			continue;
+		}
+		auto constant = IcebergMetadataScan::TryGetConstant(execution->metadata, execution->schema, task, column);
+		if (!constant) {
+			throw InternalException("Iceberg metadata executor lost an eligible partition constant");
+		}
+		result.partition_data.emplace_back(*constant);
+	}
+	return result;
 }
 
 } // namespace duckdb

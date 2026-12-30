@@ -181,6 +181,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "Execute eligible iceberg_scan_tasks descriptor lists through one Parquet multi-file scan.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
+	    ENABLE_METADATA_ONLY_SCANS_CONFIG_VARIABLE,
+	    "Produce eligible iceberg_scan files from identity partition constants and manifest record counts without "
+	    "opening their data files.",
+	    LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_ENABLE_METADATA_ONLY_SCANS), nullptr, SetScope::GLOBAL);
+	config.AddExtensionOption(
 	    ENABLE_SCAN_SERIALIZATION_CONFIG_VARIABLE,
 	    "Enable statement-local serialization of catalog-backed Iceberg scans for logical-plan copying. When disabled, "
 	    "copy-based optimizations retain the original plan.",

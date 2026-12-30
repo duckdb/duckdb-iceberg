@@ -34,6 +34,7 @@
 
 #include "common/iceberg_utils.hpp"
 #include "iceberg_options.hpp"
+#include "execution/scan/iceberg_scan_executor.hpp"
 #include "planning/iceberg_multi_file_reader.hpp"
 #include "planning/iceberg_optimizer.hpp"
 #include "function/iceberg_functions.hpp"
@@ -374,6 +375,7 @@ TableFunctionSet IcebergFunctions::GetIcebergScanFunction(ExtensionLoader &loade
 			options = std::move(without_schema);
 		});
 		AddNamedParameters(function);
+		IcebergScanExecutor::Wrap(function);
 
 		function.SetName("iceberg_scan");
 	});

@@ -1,0 +1,220 @@
+# name: test/sql/local/native_catalog/metadata_only_partition_scan.test
+# description: iceberg_scan emits identity partition columns from manifests without opening Parquet data files
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TEMP MACRO metadata_scan_file_log(message) AS
+    try_cast(replace(message, '\', '/') AS STRUCT(fs VARCHAR, path VARCHAR, op VARCHAR, bytes BIGINT, pos BIGINT));
+
+statement ok
+CREATE TEMP MACRO metadata_data_opens(files) AS (
+    SELECT count(*) FROM (
+        SELECT unnest(metadata_scan_file_log(logs.message)) FROM duckdb_logs() logs WHERE logs.type = 'FileSystem'
+    )
+    WHERE op = 'OPEN' AND list_contains(files, regexp_extract(path, '[^/\\]+$'))
+);
+
+statement ok
+CREATE TABLE my_datalake.default.metadata_only_partition_scan (
+    event_day DATE, hour INTEGER, payload BIGINT
+) PARTITIONED BY (event_day, hour) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.metadata_only_partition_scan
+SELECT event_day, hour, i
+FROM (VALUES
+    (DATE '2026-11-28', 19, 3),
+    (DATE '2026-11-28', 20, 5),
+    (DATE '2026-11-29', 0, 7),
+    (DATE '2026-11-29', 1, 11)
+) partitions(event_day, hour, rows), LATERAL range(rows) r(i);
+
+# Keep the catalog lookup and every direct read of its files in one transaction so vended credentials remain valid.
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE metadata_data_files = (
+    SELECT list(regexp_extract(file_path, '[^/\\]+$'))
+    FROM iceberg_metadata(my_datalake.default.metadata_only_partition_scan)
+    WHERE content = 'DATA' AND status <> 'DELETED'
+);
+
+statement ok
+SET enable_external_file_cache = false;
+
+statement ok
+SET parquet_metadata_cache = false;
+
+statement ok
+CALL enable_logging(['FileSystem', 'Iceberg']);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# LIMIT claims only the first task; metadata execution must not preflight or retain the complete file list.
+query I
+SELECT count(*) FROM (
+    SELECT event_day FROM my_datalake.default.metadata_only_partition_scan LIMIT 1
+);
+----
+1
+
+query II
+SELECT metadata_data_opens(getvariable('metadata_data_files')),
+       (SELECT count(*) FROM duckdb_logs()
+        WHERE type = 'Iceberg' AND message = 'Iceberg scan executor mode=metadata_only task_count=1');
+----
+0	1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT event_day, hour, count(1)
+FROM my_datalake.default.metadata_only_partition_scan
+WHERE (event_day = DATE '2026-11-28' AND hour >= 20)
+   OR (event_day = DATE '2026-11-29' AND hour <= 0)
+GROUP BY event_day, hour
+ORDER BY event_day, hour;
+----
+2026-11-28	20	5
+2026-11-29	0	7
+
+# The positive control proves the metadata executor ran, while the data-file OPEN count proves it did not open Parquet.
+query II
+SELECT metadata_data_opens(getvariable('metadata_data_files')),
+       (SELECT count(*) FROM duckdb_logs()
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%') > 0;
+----
+0	true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Partition columns needed only by the predicate and aggregate are still synthesized and then projected away.
+query I
+SELECT count(hour) FROM my_datalake.default.metadata_only_partition_scan
+WHERE event_day = DATE '2026-11-28' AND hour = 20;
+----
+5
+
+query II
+SELECT metadata_data_opens(getvariable('metadata_data_files')),
+       (SELECT count(*) FROM duckdb_logs()
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%') > 0;
+----
+0	true
+
+statement ok
+SET iceberg_enable_metadata_only_scans = false;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT event_day, hour, count(1)
+FROM my_datalake.default.metadata_only_partition_scan
+WHERE (event_day = DATE '2026-11-28' AND hour >= 20)
+   OR (event_day = DATE '2026-11-29' AND hour <= 0)
+GROUP BY event_day, hour
+ORDER BY event_day, hour;
+----
+2026-11-28	20	5
+2026-11-29	0	7
+
+query I
+SELECT metadata_data_opens(getvariable('metadata_data_files')) > 0;
+----
+true
+
+statement ok
+SET iceberg_enable_metadata_only_scans = true;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Reading a non-partition column still opens the ordinary Parquet reader.
+query I
+SELECT sum(payload) FROM my_datalake.default.metadata_only_partition_scan;
+----
+89
+
+query I
+SELECT metadata_data_opens(getvariable('metadata_data_files')) > 0;
+----
+true
+
+statement ok
+CALL disable_logging();
+
+statement ok
+COMMIT;
+
+statement ok
+DROP TABLE my_datalake.default.metadata_only_partition_scan;
+
+# UUID remains on Parquet even though this source line decodes UUID partition values correctly. This deliberately keeps
+# ordinary scans aligned with the scan-task gate used by DuckScales.
+statement ok
+CREATE TABLE my_datalake.default.metadata_only_uuid_scan (u UUID, v INTEGER)
+PARTITIONED BY (u) WITH ('format-version' = 2);
+
+statement ok
+INSERT INTO my_datalake.default.metadata_only_uuid_scan VALUES
+    ('00000000-0000-0000-0000-000000000000', 1),
+    ('12345678-9abc-def0-1234-56789abcdef0', 2),
+    ('12345678-9abc-def0-1234-56789abcdef0', 3);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE uuid_data_files = (
+    SELECT list(regexp_extract(file_path, '[^/\\]+$'))
+    FROM iceberg_metadata(my_datalake.default.metadata_only_uuid_scan)
+    WHERE content = 'DATA' AND status <> 'DELETED'
+);
+
+statement ok
+CALL enable_logging(['FileSystem', 'Iceberg']);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query TI
+SELECT u, count(*) FROM my_datalake.default.metadata_only_uuid_scan GROUP BY u ORDER BY u;
+----
+00000000-0000-0000-0000-000000000000	1
+12345678-9abc-def0-1234-56789abcdef0	2
+
+query II
+SELECT metadata_data_opens(getvariable('uuid_data_files')) > 0,
+       (SELECT count(*) FROM duckdb_logs()
+        WHERE type = 'Iceberg' AND message LIKE 'Iceberg scan executor mode=metadata_only%');
+----
+true	0
+
+statement ok
+CALL disable_logging();
+
+statement ok
+COMMIT;
+
+statement ok
+DROP TABLE my_datalake.default.metadata_only_uuid_scan;
+
+statement ok
+RESET iceberg_enable_metadata_only_scans;
+
+statement ok
+RESET enable_external_file_cache;
+
+statement ok
+RESET parquet_metadata_cache;

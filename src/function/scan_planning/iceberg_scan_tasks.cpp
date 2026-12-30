@@ -24,9 +24,11 @@ struct IcebergScanTasksBindData : public TableFunctionData {
 	unique_ptr<const IcebergTableMetadata> call_metadata;
 	int32_t schema_id = 0;
 	Value snapshot_id {LogicalType::BIGINT};
+	//! Opt-in only: absent or NULL keeps the existing Parquet execution path.
+	bool allow_metadata_only = false;
 };
 
-enum class IcebergScanTasksExecutionMode : uint8_t { UNSELECTED, SINGLE_FILE, MULTI_FILE };
+enum class IcebergScanTasksExecutionMode : uint8_t { UNSELECTED, SINGLE_FILE, MULTI_FILE, METADATA_ONLY };
 
 enum class IcebergScanTasksListClass : uint8_t { ALL_NULL_FILTERS, COMMON_FILTER, EQUALITY_DELETES, HETEROGENEOUS };
 
@@ -185,6 +187,27 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 			return nullptr;
 		}
 
+		if (execution_mode == IcebergScanTasksExecutionMode::UNSELECTED && bind.allow_metadata_only) {
+			//! Decide once for the complete invocation before any worker can emit rows.
+			vector<IcebergFileScanTask> decoded_tasks;
+			vector<unique_ptr<Expression>> task_filters;
+			decoded_tasks.reserve(tasks.size());
+			task_filters.reserve(tasks.size());
+			for (auto &descriptor : tasks) {
+				context.InterruptCheck();
+				decoded_tasks.push_back(DecodeTask(context, bind, descriptor));
+				auto sql = TaskCodec::ReadValue(descriptor, bind.layout, TaskCodec::ROW_FILTER, true);
+				task_filters.push_back(sql.IsNull() ? nullptr : BindRowFilter(context, bind, StringValue::Get(sql)));
+			}
+			active = IcebergTaskExecutor::TryCreateMetadataOnly(context, execution, std::move(decoded_tasks),
+			                                                    column_indexes, *filters, std::move(task_filters));
+			if (active) {
+				execution_mode = IcebergScanTasksExecutionMode::METADATA_ONLY;
+				next_task = tasks.size();
+				return active;
+			}
+		}
+
 		if (execution_mode == IcebergScanTasksExecutionMode::UNSELECTED) {
 			if (!multi_file_enabled || tasks.size() < 2) {
 				execution_mode = IcebergScanTasksExecutionMode::SINGLE_FILE;
@@ -204,8 +227,8 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 						filter = IcebergRowFilter::Bind(context, classification.common_filter, bind.layout.schema_type);
 					}
 					next_task = tasks.size();
-					active = make_shared_ptr<IcebergTaskExecutor>(context, execution, std::move(decoded_tasks),
-					                                              column_indexes, *filters, std::move(filter));
+					active = IcebergTaskExecutor::CreateParquet(context, execution, std::move(decoded_tasks),
+					                                            column_indexes, *filters, std::move(filter));
 					return active;
 				}
 				execution_mode = IcebergScanTasksExecutionMode::SINGLE_FILE;
@@ -221,8 +244,8 @@ struct IcebergScanTasksGlobalState : public GlobalTableFunctionState {
 		}
 		vector<IcebergFileScanTask> single_task;
 		single_task.push_back(std::move(task));
-		active = make_shared_ptr<IcebergTaskExecutor>(context, execution, std::move(single_task), column_indexes,
-		                                              *filters, std::move(filter));
+		active = IcebergTaskExecutor::CreateParquet(context, execution, std::move(single_task), column_indexes,
+		                                            *filters, std::move(filter));
 		next_task++;
 		return active;
 	}
@@ -300,6 +323,9 @@ static unique_ptr<FunctionData> IcebergScanTasksBind(ClientContext &context, Tab
 	}
 	auto result = make_uniq<IcebergScanTasksBindData>();
 	auto &arguments = input.named_parameters;
+	if (arguments.contains("allow_metadata_only") && !arguments.at("allow_metadata_only").IsNull()) {
+		result->allow_metadata_only = BooleanValue::Get(arguments.at("allow_metadata_only"));
+	}
 	LogicalType call_schema;
 	if (arguments.contains("metadata") || arguments.contains("schema_id") || arguments.contains("snapshot_id") ||
 	    arguments.contains("schema")) {
@@ -465,7 +491,8 @@ TableFunctionSet IcebergFunctions::GetIcebergScanTasksFunction() {
 		options.Add("snapshot_id", LogicalType::BIGINT)
 		    .Add("schema_id", LogicalType::INTEGER)
 		    .Add("metadata", LogicalType::ANY)
-		    .Add("schema", LogicalType::ANY);
+		    .Add("schema", LogicalType::ANY)
+		    .Add("allow_metadata_only", LogicalType::BOOLEAN);
 	});
 	function.get_virtual_columns = IcebergScanTasksVirtualColumns;
 	function.cardinality = IcebergScanTasksCardinality;
