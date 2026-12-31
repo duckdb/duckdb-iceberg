@@ -1,0 +1,146 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/avro_data_test_base.test
+# description: Spark AvroDataTestBase cases: write and read back nested types
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# AvroDataTestBase.testStructWithRequiredFields: struct with required fields
+statement ok
+CREATE TABLE ref_struct_required ("id" BIGINT NOT NULL, "data" VARCHAR NOT NULL, "b" BOOLEAN NOT NULL, "i" INTEGER NOT NULL, "l" BIGINT NOT NULL, "f" FLOAT NOT NULL, "d" DOUBLE NOT NULL, "date" DATE NOT NULL, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" BLOB NOT NULL, "bytes" BLOB NOT NULL, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL);
+
+statement ok
+INSERT INTO ref_struct_required VALUES (1, 'a', true, 2, 3, 1.5, 2.25, DATE '2020-01-02', TIMESTAMPTZ '2020-01-02 03:04:05.123456+00', TIMESTAMP '2020-01-02 03:04:05.123456', 's', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', '\x01\x02\x03\x04\x05\x06\x07'::BLOB, '\xAB'::BLOB, 123456789, 123456789.12, 123456789012345.12345, 1234567890123456789012345678.0123456789), (2, '', false, 0, -3, 0.0, '-0.0'::DOUBLE, DATE '1970-01-01', TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', TIMESTAMP '1969-12-31 23:59:59.999999', '', '00000000-0000-0000-0000-000000000000', '\x00\x00\x00\x00\x00\x00\x00'::BLOB, ''::BLOB, -1, -0.01, -0.00001, -0.0000000001);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.struct_required;
+
+statement ok
+CREATE TABLE my_datalake.default.struct_required ("id" BIGINT NOT NULL, "data" VARCHAR NOT NULL, "b" BOOLEAN NOT NULL, "i" INTEGER NOT NULL, "l" BIGINT NOT NULL, "f" FLOAT NOT NULL, "d" DOUBLE NOT NULL, "date" DATE NOT NULL, "ts" TIMESTAMPTZ NOT NULL, "ts_without_zone" TIMESTAMP NOT NULL, "s" VARCHAR NOT NULL, "uuid" UUID NOT NULL, "fixed" ICEBERG_FIXED(7) NOT NULL, "bytes" BLOB NOT NULL, "dec_9_0" DECIMAL(9,0) NOT NULL, "dec_11_2" DECIMAL(11,2) NOT NULL, "dec_20_5" DECIMAL(20,5) NOT NULL, "dec_38_10" DECIMAL(38,10) NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.struct_required SELECT * FROM ref_struct_required;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.struct_required x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_struct_required x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.struct_required;
+----
+2
+
+# AvroDataTestBase.testArray: list of strings
+statement ok
+CREATE TABLE ref_array_t (id BIGINT NOT NULL, data VARCHAR[]);
+
+statement ok
+INSERT INTO ref_array_t VALUES (1, ['a', NULL, 'c']), (2, []), (3, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.array_t;
+
+statement ok
+CREATE TABLE my_datalake.default.array_t (id BIGINT NOT NULL, data VARCHAR[]) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.array_t SELECT * FROM ref_array_t;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.array_t x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_array_t x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.array_t;
+----
+3
+
+# AvroDataTestBase.testMap: map of strings
+statement ok
+CREATE TABLE ref_map_t (id BIGINT NOT NULL, data MAP(VARCHAR, VARCHAR));
+
+statement ok
+INSERT INTO ref_map_t VALUES (1, MAP {'a': 'x', 'b': NULL}), (2, MAP {}), (3, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_t;
+
+statement ok
+CREATE TABLE my_datalake.default.map_t (id BIGINT NOT NULL, data MAP(VARCHAR, VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_t SELECT * FROM ref_map_t;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_t x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_t x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_t;
+----
+3
+
+# AvroDataTestBase.testNumericMapKey: map with BIGINT keys
+statement ok
+CREATE TABLE ref_map_num_key (id BIGINT NOT NULL, data MAP(BIGINT, VARCHAR));
+
+statement ok
+INSERT INTO ref_map_num_key VALUES (1, MAP {1: 'x', -2: NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_num_key;
+
+statement ok
+CREATE TABLE my_datalake.default.map_num_key (id BIGINT NOT NULL, data MAP(BIGINT, VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_num_key SELECT * FROM ref_map_num_key;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_num_key x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_num_key x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_num_key;
+----
+2
+
+# AvroDataTestBase.testComplexMapKey: map with struct keys
+# Spark declares some nested fields required; DuckDB can't declare NOT NULL inside a STRUCT, LIST or MAP,
+# so they are optional here.
+statement ok
+CREATE TABLE ref_map_struct_key (id BIGINT NOT NULL, data MAP(STRUCT(i INTEGER, s VARCHAR), VARCHAR));
+
+statement ok
+INSERT INTO ref_map_struct_key VALUES (1, MAP {{'i': 1, 's': 'a'}: 'x', {'i': 2, 's': NULL}: NULL}), (2, NULL);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.map_struct_key;
+
+statement ok
+CREATE TABLE my_datalake.default.map_struct_key (id BIGINT NOT NULL, data MAP(STRUCT(i INTEGER, s VARCHAR), VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.map_struct_key SELECT * FROM ref_map_struct_key;
+
+query I
+SELECT (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM my_datalake.default.map_struct_key x)
+     = (SELECT string_agg(x::VARCHAR, '|' ORDER BY x.id) FROM ref_map_struct_key x);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.map_struct_key;
+----
+2

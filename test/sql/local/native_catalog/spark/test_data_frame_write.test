@@ -1,0 +1,30 @@
+# name: test/sql/local/native_catalog/spark/test_data_frame_write.test
+# description: Spark DataFrameWriteTestBase case: data files go under write.data.path
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+# DataFrameWriteTestBase.testAlternateLocation: all data files are written under write.data.path
+# Spark runs this test for Avro, ORC and Parquet data files; DuckDB writes Parquet only.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.alternate_data_location;
+
+statement ok
+CREATE TABLE my_datalake.default.alternate_data_location (id BIGINT NOT NULL)
+WITH ('write.data.path' = '{TEMP_DIR_ABSOLUTE}/alternate_data_location');
+
+statement ok
+INSERT INTO my_datalake.default.alternate_data_location SELECT range FROM range(100);
+
+query I
+SELECT bool_and(starts_with(replace(file_path, chr(92), '/'), replace('{TEMP_DIR_ABSOLUTE}/alternate_data_location/', chr(92), '/')))
+FROM iceberg_files(my_datalake.default.alternate_data_location);
+----
+true
+
+query I
+SELECT count(*) FROM my_datalake.default.alternate_data_location;
+----
+100

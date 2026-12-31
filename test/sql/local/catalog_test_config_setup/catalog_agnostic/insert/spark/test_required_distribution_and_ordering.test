@@ -1,0 +1,130 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/spark/test_required_distribution_and_ordering.test
+# description: Spark TestRequiredDistributionAndOrdering cases (spark-extensions, org.apache.iceberg.spark.extensions): writes into sorted and partitioned tables, rows only
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRequiredDistributionAndOrdering.testSortOrderIncludesPartitionColumns: write into a table sorted by a bucket transform and columns
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_sort_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_sort_part (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, c1));
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_sort_part SET SORTED BY (bucket(2, c3) ASC NULLS FIRST, c1 ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_sort_part VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_sort_part;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testRangeDistributionWithQuotedColumnNames: write into a table sorted by quoted column names
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_quoted;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_quoted ("c.1" INTEGER, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (bucket(2, "c.1"));
+
+statement ok
+ALTER TABLE my_datalake.default.rdo_quoted SET SORTED BY ("c.1" ASC NULLS FIRST, c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdo_quoted VALUES (1, NULL, 'A'), (2, 'BBBBBBBBBB', 'B'), (3, 'BBBBBBBBBB', 'A'), (4, 'BBBBBBBBBB', 'B'), (5, 'BBBBBBBBBB', 'A'), (6, 'BBBBBBBBBB', 'B'), (7, 'BBBBBBBBBB', 'A');
+
+query I
+SELECT count(*) FROM my_datalake.default.rdo_quoted;
+----
+7
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnDecimalBucketedColumn: write into a table bucketed on a DECIMAL(20, 2) column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_dec_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_dec_bucket (c1 INTEGER, c2 DECIMAL(20, 2)) PARTITIONED BY (bucket(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_dec_bucket VALUES (1, 20.2), (2, 40.2), (3, 60.2);
+
+query IT
+SELECT c1, c2::VARCHAR FROM my_datalake.default.rdo_dec_bucket ORDER BY c1;
+----
+1	20.20
+2	40.20
+3	60.20
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnLongTruncatedColumn: write into a table truncated on a BIGINT column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_long_trunc;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_long_trunc (c1 INTEGER, c2 BIGINT) PARTITIONED BY (truncate(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_long_trunc VALUES (1, 22222222222222), (2, 444444444444);
+
+query II
+SELECT * FROM my_datalake.default.rdo_long_trunc ORDER BY c1;
+----
+1	22222222222222
+2	444444444444
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnDecimalTruncatedColumn: write into a table truncated on a DECIMAL column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_dec_trunc;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_dec_trunc (c1 INTEGER, c2 DECIMAL(20, 2)) PARTITIONED BY (truncate(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_dec_trunc VALUES (1, 20.2), (2, 40.2);
+
+query IT
+SELECT c1, c2::VARCHAR FROM my_datalake.default.rdo_dec_trunc ORDER BY c1;
+----
+1	20.20
+2	40.20
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnStringBucketedColumn: write into a table bucketed on a VARCHAR column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_bucket_string;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_bucket_string (c1 INTEGER, c2 VARCHAR) PARTITIONED BY (bucket(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_bucket_string VALUES (1, 'A'), (2, 'B');
+
+query IT
+SELECT * FROM my_datalake.default.rdo_bucket_string ORDER BY c1;
+----
+1	A
+2	B
+
+statement ok
+DROP TABLE my_datalake.default.rdo_bucket_string;
+
+# TestRequiredDistributionAndOrdering.testDefaultSortOnBinaryBucketedColumn: write into a table bucketed on a BLOB column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdo_bucket_binary;
+
+statement ok
+CREATE TABLE my_datalake.default.rdo_bucket_binary (c1 INTEGER, c2 BLOB) PARTITIONED BY (bucket(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rdo_bucket_binary VALUES (1, '\xA1\xB1'::BLOB), (2, '\xA2\xB2'::BLOB);
+
+query IT
+SELECT c1, hex(c2) FROM my_datalake.default.rdo_bucket_binary ORDER BY c1;
+----
+1	A1B1
+2	A2B2
+
+statement ok
+DROP TABLE my_datalake.default.rdo_bucket_binary;
