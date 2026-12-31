@@ -1012,3 +1012,105 @@ DROP VIEW my_datalake.default.sv_alias_v;
 
 statement ok
 DROP TABLE my_datalake.default.sv_alias;
+
+# TestViews.dropView: DROP VIEW drops a view
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_drop;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_drop (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_drop_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_drop_v AS SELECT id FROM my_datalake.default.sv_drop;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_drop_v';
+----
+1
+
+statement ok
+DROP VIEW my_datalake.default.sv_drop_v;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_drop_v';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.sv_drop;
+
+# TestViews.dropNonExistingView: DROP VIEW of a missing view is refused
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_non_existing;
+
+statement error
+DROP VIEW my_datalake.default.sv_non_existing;
+----
+Catalog Error: View with name sv_non_existing does not exist!
+
+# TestViews.createViewUsingNonExistingTable: a view over a missing table is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_missing_table;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_missing_table_v;
+
+statement error
+CREATE VIEW my_datalake.default.sv_missing_table_v AS SELECT id FROM my_datalake.default.sv_missing_table;
+----
+Catalog Error: Table with name sv_missing_table does not exist!
+
+# TestViews.createViewWithConflictingNamesForCTEAndTempView: a CTE wins over a temporary view of the same name
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_cte_temp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_cte_temp (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_cte_temp SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_cte_temp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_cte_name AS SELECT * FROM my_datalake.default.sv_cte_temp;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_cte_temp_v AS WITH sv_cte_name AS (SELECT max(id) AS max FROM my_datalake.default.sv_cte_temp) (SELECT max, count(1) AS count FROM sv_cte_name GROUP BY max);
+
+query II
+SELECT * FROM sv_cte_temp_v;
+----
+10	1
+
+statement ok
+DROP VIEW sv_cte_name;
+
+statement ok
+DROP VIEW my_datalake.default.sv_cte_temp_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_cte_temp;
+
+# TestViews.createViewWithNonExistingQueryColumn: a view that selects a missing column is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_missing_col;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_missing_col (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_missing_col_v;
+
+statement error
+CREATE VIEW my_datalake.default.sv_missing_col_v AS SELECT non_existing FROM my_datalake.default.sv_missing_col WHERE id <= 3;
+----
+Binder Error: Referenced column "non_existing" not found in FROM clause!
+
+statement ok
+DROP TABLE my_datalake.default.sv_missing_col;
