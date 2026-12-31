@@ -292,11 +292,10 @@ IcebergManifestCounts IcebergManifestCounts::Zero() {
 	return result;
 }
 
-vector<IcebergManifestEntry> IcebergManifestFile::PrepareEntriesForRewrite(vector<IcebergManifestEntry> entries) const {
+IcebergManifestEntries IcebergManifestFile::PrepareEntriesForRewrite(IcebergManifestEntries entries) const {
 	auto next_row_id = content == IcebergManifestContentType::DATA ? first_row_id : nullopt;
-	vector<IcebergManifestEntry> result;
-	result.reserve(entries.size());
-	for (auto &entry : entries) {
+	idx_t output = 0;
+	for (auto &entry : entries.entries) {
 		//! Tombstones never consume inherited row IDs, so dropping them leaves the live files' ranges intact.
 		if (entry.status == IcebergManifestEntryStatusType::DELETED) {
 			continue;
@@ -319,9 +318,13 @@ vector<IcebergManifestEntry> IcebergManifestFile::PrepareEntriesForRewrite(vecto
 		if (entry.status == IcebergManifestEntryStatusType::ADDED) {
 			entry.status = IcebergManifestEntryStatusType::EXISTING;
 		}
-		result.push_back(std::move(entry));
+		if (&entries.entries[output] != &entry) {
+			entries.entries[output] = std::move(entry);
+		}
+		output++;
 	}
-	return result;
+	entries.entries.resize(output);
+	return entries;
 }
 
 void IcebergManifest::SetCountsFromEntries(const vector<IcebergManifestEntry> &entries) {
@@ -398,8 +401,17 @@ IcebergManifestListEntry IcebergManifestListEntry::CreateForScan(ClientContext &
                                                                  const IcebergTableMetadata &table_metadata,
                                                                  const IcebergManifestMetadata &manifest_metadata,
                                                                  vector<IcebergManifestEntry> entries) {
+	return CreateForScan(context, sequence_number, table_metadata, manifest_metadata,
+	                     make_shared_ptr<IcebergManifestEntries>(std::move(entries)));
+}
+
+IcebergManifestListEntry IcebergManifestListEntry::CreateForScan(ClientContext &context,
+                                                                 sequence_number_t sequence_number,
+                                                                 const IcebergTableMetadata &table_metadata,
+                                                                 const IcebergManifestMetadata &manifest_metadata,
+                                                                 shared_ptr<IcebergManifestEntries> entries) {
 	auto manifest = IcebergManifest::CreateFromEntries(context, sequence_number, table_metadata, manifest_metadata,
-	                                                   entries, nullopt);
+	                                                   entries->entries, nullopt);
 	return IcebergManifestListEntry(std::move(manifest), manifest_metadata, std::move(entries));
 }
 

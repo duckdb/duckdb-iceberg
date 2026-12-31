@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "core/metadata/manifest/iceberg_manifest_entries.hpp"
+
 #include "execution/operator/iceberg_insert_overwrite.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
@@ -94,18 +96,19 @@ public:
 public:
 	void AddFiles(DataChunk &chunk, const string &table_name, const IcebergTableMetadata &table_metadata);
 	//! Records the files of a chunk the copy returned: they are removed with this state unless it is staged
-	void RecordProducedPaths(DataChunk &chunk);
+	void RecordProducedPaths(DataChunk &chunk, bool cleanup);
+	void ConvertFiles(DataChunk &chunk, const string &table_name, const IcebergTableMetadata &table_metadata);
 
 public:
 	ClientContext &context;
 	mutex lock;
-	vector<IcebergManifestEntry> written_files;
+	IcebergManifestEntries written_files;
 	atomic<idx_t> insert_count;
+	IcebergMetadataReservation path_memory;
 	vector<string> produced_paths;
-	//! INSERT OVERWRITE: what the copy returned for the files it wrote, interpreted by Finalize
-	unique_ptr<ColumnDataCollection> returned_files;
 	//! The catalog's cleanup policy, captured while the table is alive.
-	const bool cleanup_enabled = false;
+	bool cleanup_enabled = false;
+	ErrorData conversion_error;
 	//! Once staged, the transaction owns these files, including when publication has not happened yet.
 	bool staged = false;
 };
@@ -161,7 +164,7 @@ public:
 
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    IcebergTableSchemaVersion &table);
-	static vector<IcebergManifestEntry> GetInsertManifestEntries(IcebergInsertGlobalState &global_state);
+	static IcebergManifestEntries GetInsertManifestEntries(IcebergInsertGlobalState &global_state);
 	static void AddWrittenFiles(IcebergInsertGlobalState &global_state, DataChunk &chunk,
 	                            optional_ptr<TableCatalogEntry> table);
 

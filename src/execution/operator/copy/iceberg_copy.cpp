@@ -101,12 +101,13 @@ SinkResultType IcebergPhysicalCopy::Sink(ExecutionContext &context, DataChunk &c
 	auto &gstate = input.global_state.Cast<IcebergInsertGlobalState>();
 	auto &copy_bind_data = bind_data->Cast<CopyIcebergBindData>();
 
+	gstate.RecordProducedPaths(chunk, true);
 	gstate.AddFiles(chunk, "local_iceberg_table", *copy_bind_data.table_metadata);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
 static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bind_data,
-                                 vector<IcebergManifestEntry> &written_files) {
+                                 IcebergManifestEntries &written_files) {
 	auto last_updated_ms = Timestamp::GetEpochMs(Timestamp::GetCurrentTimestamp());
 
 	auto &table_metadata = *bind_data.table_metadata;
@@ -118,7 +119,7 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 
 	// Everything this COPY writes, so it can be removed again if another COPY commits a table here first
 	vector<string> files_written;
-	for (auto &entry : written_files) {
+	for (auto &entry : written_files.entries) {
 		files_written.push_back(entry.data_file.file_path);
 	}
 	// A table may have been created at this location while the data files were being written
@@ -138,7 +139,7 @@ static void WriteIcebergMetadata(ClientContext &context, CopyIcebergBindData &bi
 	}
 
 	IcebergRowIdAllocator row_ids(0);
-	if (!written_files.empty()) {
+	if (!written_files.entries.empty()) {
 		const auto sequence_number = table_metadata.last_sequence_number + 1;
 		IcebergSnapshotWriter writer(context, table_metadata, table_metadata.GetCurrentSchemaId(),
 		                             IcebergSnapshotOperationType::APPEND, sequence_number, row_ids, files_written);
@@ -179,15 +180,13 @@ SinkFinalizeType IcebergPhysicalCopy::Finalize(Pipeline &pipeline, Event &event,
 	auto &gstate = input.global_state.Cast<IcebergInsertGlobalState>();
 	auto &copy_bind_data = bind_data->Cast<CopyIcebergBindData>();
 
-	vector<IcebergManifestEntry> written_files;
-	{
-		lock_guard<mutex> guard(gstate.lock);
-		written_files = std::move(gstate.written_files);
-	}
+	auto written_files = IcebergInsert::GetInsertManifestEntries(gstate);
 
 	// Write manifest files, manifest list, and metadata.json
 	// This is where we differ from IcebergInsert - we write a complete metadata.json
 	// instead of updating a catalog entry
+	// Publication and its cleanup policy now belong to the metadata writer.
+	gstate.staged = true;
 	WriteIcebergMetadata(context, copy_bind_data, written_files);
 
 	return SinkFinalizeType::READY;

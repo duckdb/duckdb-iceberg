@@ -69,7 +69,7 @@ public:
 protected:
 	virtual IcebergFileRewriteInput GetRewriteInput(const IcebergFileRewriteGlobalState &state) const = 0;
 	virtual void StageRewrite(IcebergTransactionData &transaction_data, const IcebergFileRewriteGlobalState &state,
-	                          IcebergSnapshotOperationType operation, vector<IcebergManifestEntry> &&new_entries,
+	                          IcebergSnapshotOperationType operation, IcebergManifestEntries &&new_entries,
 	                          IcebergManifestDeletes &&replaced_files) const;
 
 private:

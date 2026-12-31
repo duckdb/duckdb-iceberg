@@ -31,6 +31,7 @@
 #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
 #include "execution/operator/iceberg_delete.hpp"
 #include "execution/operator/iceberg_written_files.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -105,11 +106,12 @@ static void StripTrailingSeparator(FileSystem &fs, string &path) {
 }
 
 IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context)
-    : GlobalSinkState(), context(context), insert_count(0) {
+    : GlobalSinkState(), context(context), written_files(context), insert_count(0), path_memory(context) {
 }
 
 IcebergInsertGlobalState::IcebergInsertGlobalState(ClientContext &context, bool cleanup_enabled)
-    : GlobalSinkState(), context(context), insert_count(0), cleanup_enabled(cleanup_enabled) {
+    : GlobalSinkState(), context(context), written_files(context), insert_count(0), path_memory(context),
+      cleanup_enabled(cleanup_enabled) {
 }
 
 IcebergInsertGlobalState::~IcebergInsertGlobalState() { // NOLINT: allow internal exceptions
@@ -126,25 +128,57 @@ IcebergInsertGlobalState::~IcebergInsertGlobalState() { // NOLINT: allow interna
 	}
 }
 
-void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk) {
+void IcebergInsertGlobalState::RecordProducedPaths(DataChunk &chunk, bool cleanup) {
+	if (!cleanup) {
+		return;
+	}
 	lock_guard<mutex> guard(lock);
-	for (idx_t row = 0; row < chunk.size(); row++) {
-		auto path = chunk.GetValue(0, row).GetValue<string>();
-		if (path.empty()) {
-			throw InternalException("Iceberg write: COPY returned an empty file path");
+	cleanup_enabled = true;
+	auto paths = chunk.data[0].Values<string_t>();
+	if (!conversion_error.HasError()) {
+		try {
+			const auto old_capacity = produced_paths.capacity();
+			auto capacity = old_capacity;
+			if (produced_paths.size() + chunk.size() > capacity) {
+				capacity = MaxValue<idx_t>(2 * capacity, produced_paths.size() + chunk.size());
+			}
+			auto budget = path_memory.EmptyLike();
+			idx_t bytes = capacity > old_capacity ? capacity * sizeof(string) : 0;
+			for (idx_t row = 0; row < chunk.size(); row++) {
+				if (!paths[row].IsValid() || !paths[row].GetValueUnsafe().GetSize()) {
+					throw InternalException("Iceberg write: COPY returned an empty file path");
+				}
+				bytes += paths[row].GetValueUnsafe().GetSize() + 32;
+			}
+			budget.Grow(bytes);
+			produced_paths.reserve(capacity);
+			if (capacity > old_capacity) {
+				path_memory.Resize(path_memory.GetSize() - old_capacity * sizeof(string));
+			}
+			path_memory.Merge(std::move(budget));
+			for (idx_t row = 0; row < chunk.size(); row++) {
+				produced_paths.push_back(paths[row].GetValue().GetString());
+			}
+			return;
+		} catch (std::exception &ex) {
+			conversion_error = ErrorData(ex);
 		}
-		produced_paths.push_back(std::move(path));
+	}
+	// Once staging has failed, each later file can be cleaned as COPY returns it.
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (idx_t row = 0; row < chunk.size(); row++) {
+		try {
+			if (paths[row].IsValid() && paths[row].GetValueUnsafe().GetSize()) {
+				fs.TryRemoveFile(paths[row].GetValueUnsafe().GetString());
+			}
+		} catch (...) {
+			DUCKDB_LOG_DEBUG(context, "Failed to clean up an unstaged Iceberg output file");
+		}
 	}
 }
 
 unique_ptr<GlobalSinkState> IcebergInsert::GetGlobalSinkState(ClientContext &context) const {
-	//! Only an INSERT OVERWRITE removes the files of a statement that fails: it is the one that sets 'staged'
-	bool cleanup_enabled = false;
-	if (overwrite) {
-		auto &table_info = table->Cast<IcebergTableSchemaVersion>().table_info;
-		cleanup_enabled = table_info.catalog.attach_options.remove_files_on_delete;
-	}
-	return make_uniq<IcebergInsertGlobalState>(context, cleanup_enabled);
+	return make_uniq<IcebergInsertGlobalState>(context);
 }
 
 //===--------------------------------------------------------------------===//
@@ -271,11 +305,66 @@ static bool CanWriteIdentityPartitionsDirectly(const IcebergPartitionSpec &spec,
 	return true;
 }
 
+using CopyProperties = VectorListType<VectorStructType<string_t, string_t>>;
+using CopyColumnStats = VectorListType<VectorStructType<string_t, CopyProperties>>;
+
+static idx_t CopyStringBytes(const VectorIterator<string_t>::ValueEntry &value) {
+	return value.IsValid() ? value.GetValueUnsafe().GetSize() : 0;
+}
+
+static idx_t PropertyBytes(const VectorIterator<CopyProperties>::ValueEntry &properties) {
+	idx_t size = 0;
+	if (properties.IsValid()) {
+		for (auto property : properties.GetChildValues()) {
+			// A property is materialized as a pair of string Values, parsed, and may become a serialized bound.
+			size += 8 * (sizeof(Value) + sizeof(string)) +
+			        4 * (CopyStringBytes(property.GetChildValue<0>()) + CopyStringBytes(property.GetChildValue<1>()));
+		}
+	}
+	return size;
+}
+
+static idx_t FileConversionBytes(const VectorIterator<CopyColumnStats>::ValueEntry &columns) {
+	idx_t size = 0;
+	if (columns.IsValid()) {
+		for (auto column : columns.GetChildValues()) {
+			// Include the parsed path, temporary statistics, and the six possible metric map nodes/buckets.
+			size += 8 * (sizeof(Value) + sizeof(string) + 4 * sizeof(void *)) +
+			        4 * CopyStringBytes(column.GetChildValue<0>()) + PropertyBytes(column.GetChildValue<1>());
+		}
+	}
+	return size;
+}
+
 void IcebergInsertGlobalState::AddFiles(DataChunk &chunk, const string &table_name,
                                         const IcebergTableMetadata &table_metadata) {
-	// grab lock for written files vector
 	lock_guard<mutex> guard(lock);
+	if (conversion_error.HasError()) {
+		return;
+	}
+	try {
+		ConvertFiles(chunk, table_name, table_metadata);
+	} catch (std::exception &ex) {
+		if (!cleanup_enabled) {
+			throw;
+		}
+		// COPY may already have produced further chunks. Drain their paths before raising the
+		// conversion failure so the sink can remove every definitely unpublished file.
+		conversion_error = ErrorData(ex);
+	}
+}
+
+void IcebergInsertGlobalState::ConvertFiles(DataChunk &chunk, const string &table_name,
+                                            const IcebergTableMetadata &table_metadata) {
+	written_files.ReserveAdditional(chunk.size());
+	auto paths = chunk.data[0].Values<string_t>();
+	auto stats = chunk.data[4].Values<CopyColumnStats>();
+	auto partitions = chunk.data[5].Values<CopyProperties>();
+	auto partition_slots = table_metadata.GetLatestPartitionSpec().fields.size() * (sizeof(IcebergPartitionInfo) + 128);
 	for (idx_t r = 0; r < chunk.size(); r++) {
+		IcebergMetadataReservation budget(context);
+		budget.Grow(sizeof(IcebergManifestEntry) + 3 * CopyStringBytes(paths[r]) + FileConversionBytes(stats[r]) +
+		            partition_slots + PropertyBytes(partitions[r]));
 		IcebergManifestEntry manifest_entry;
 		manifest_entry.status = IcebergManifestEntryStatusType::ADDED;
 
@@ -338,7 +427,7 @@ void IcebergInsertGlobalState::AddFiles(DataChunk &chunk, const string &table_na
 		           "Iceberg INSERT, wrote data_file '%s', record_count=%lld, file_size=%lld bytes", data_file.file_path,
 		           data_file.record_count, data_file.file_size_in_bytes);
 
-		written_files.push_back(std::move(manifest_entry));
+		written_files.AppendWritten(std::move(manifest_entry), std::move(budget));
 	}
 }
 
@@ -369,16 +458,9 @@ SinkResultType IcebergInsert::Sink(ExecutionContext &context, DataChunk &chunk, 
 	// IcebergCopyToFile will create the table, so we can resolve the effective
 	// table from there
 	auto effective_table = GetEffectiveTable();
-	if (overwrite) {
-		//! Record all produced paths before interpreting statistics, which can itself fail. The copy returns its
-		//! files in chunks, so Finalize interprets them, once the paths of every chunk are recorded
-		global_state.RecordProducedPaths(chunk);
-		if (!global_state.returned_files) {
-			global_state.returned_files = make_uniq<ColumnDataCollection>(context.client, chunk.GetTypes());
-		}
-		global_state.returned_files->Append(chunk);
-		return SinkResultType::NEED_MORE_INPUT;
-	}
+	global_state.RecordProducedPaths(
+	    chunk,
+	    effective_table->Cast<IcebergTableSchemaVersion>().table_info.catalog.attach_options.remove_files_on_delete);
 	AddWrittenFiles(global_state, chunk, effective_table);
 
 	return SinkResultType::NEED_MORE_INPUT;
@@ -412,29 +494,24 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 	auto &transaction = IcebergTransaction::Get(context, effective_table->catalog);
 	auto &iceberg_transaction = transaction.Cast<IcebergTransaction>();
 
-	if (global_state.returned_files) {
-		for (auto &returned_chunk : global_state.returned_files->Chunks()) {
-			AddWrittenFiles(global_state, returned_chunk, effective_table);
-		}
-	}
-	vector<IcebergManifestEntry> written_files;
-	{
-		lock_guard<mutex> guard(global_state.lock);
-		written_files = std::move(global_state.written_files);
-	}
-	auto files = IcebergWrittenFiles::Collect(written_files);
+	auto written_files = GetInsertManifestEntries(global_state);
+	auto files = IcebergWrittenFiles::Collect(written_files.entries);
 
 	if (update_delete_op) {
 		// Stage the UPDATE's deletes and replacement rows together, possibly within a shared MERGE snapshot.
 		auto &delete_global_state = update_delete_op->sink_state->Cast<IcebergDeleteGlobalState>();
-		auto delete_manifest_entries = IcebergDelete::GenerateDeleteManifestEntries(delete_global_state);
-		if (!written_files.empty()) {
+		auto delete_manifest_entries = IcebergDelete::GenerateDeleteManifestEntries(context, delete_global_state);
+		if (!written_files.entries.empty()) {
 			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
 				transaction_data.AddUpdateSnapshot(std::move(delete_manifest_entries), std::move(written_files),
 				                                   std::move(delete_global_state.write_result.altered_manifests),
 				                                   merge_action);
 			});
+		}
+		global_state.staged = true;
+		if (!delete_global_state.merge_deletes) {
+			delete_global_state.staged = true;
 		}
 		if (delete_global_state.merge_deletes) {
 			// Replacement files are now staged; even an empty UPDATE must complete its collector participant.
@@ -450,7 +527,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 	} else {
 		// Stage an INSERT statement or a MERGE insert action; the latter may join an overwrite snapshot.
 		// A replacement CTAS publishes an append even for zero rows; later empty INSERTs remain no-ops.
-		if (!written_files.empty() ||
+		if (!written_files.entries.empty() ||
 		    (ctas_copy_op && table_info.transaction_data && table_info.transaction_data->replaces_table)) {
 			ApplyTableUpdate(table_info, iceberg_transaction, [&](IcebergTable &tbl) {
 				auto &transaction_data = tbl.GetOrCreateTransactionData(iceberg_transaction);
@@ -459,6 +536,7 @@ SinkFinalizeType IcebergInsert::Finalize(Pipeline &pipeline, Event &event, Clien
 				                             std::move(empty_deletes), merge_action);
 			});
 		}
+		global_state.staged = true;
 	}
 	auto operation = IcebergWriteOperation::INSERT;
 	if (merge_action) {
@@ -1006,8 +1084,11 @@ static unique_ptr<Expression> GetPartitionPathExpression(ClientContext &context,
 	return function_binder.BindScalarFunction(PathJoinFun::GetFunction(), std::move(components));
 }
 
-vector<IcebergManifestEntry> IcebergInsert::GetInsertManifestEntries(IcebergInsertGlobalState &global_state) {
+IcebergManifestEntries IcebergInsert::GetInsertManifestEntries(IcebergInsertGlobalState &global_state) {
 	lock_guard<mutex> guard(global_state.lock);
+	if (global_state.conversion_error.HasError()) {
+		global_state.conversion_error.Throw();
+	}
 	return std::move(global_state.written_files);
 }
 

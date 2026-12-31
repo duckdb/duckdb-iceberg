@@ -171,7 +171,8 @@ private:
 
 //! Manifest entries grouped by partition spec id, so each group can be written into a manifest declaring
 //! that spec.
-using partitioned_manifest_entry_map_t = map<int32_t, vector<IcebergManifestEntry>>;
+class IcebergManifestEntries;
+using partitioned_manifest_entry_map_t = map<int32_t, IcebergManifestEntries>;
 
 //! A file's partition values looked up by partition field id.
 using partition_value_map_t = unordered_map<uint64_t, reference<const Value>>;

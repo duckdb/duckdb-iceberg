@@ -118,11 +118,11 @@ IcebergFileRewriteInput PhysicalRewriteDataFiles::GetRewriteInput(const IcebergF
 void PhysicalRewriteDataFiles::StageRewrite(IcebergTransactionData &transaction_data,
                                             const IcebergFileRewriteGlobalState &state,
                                             IcebergSnapshotOperationType operation,
-                                            vector<IcebergManifestEntry> &&new_entries,
+                                            IcebergManifestEntries &&new_entries,
                                             IcebergManifestDeletes &&replaced_files) const {
 	auto &plan = state.Cast<RewriteDataFilesGlobalState>().plan;
 	//! Only replace the selected files after verifying that their live rows were preserved.
-	ValidateRewrittenRowCount(plan, new_entries);
+	ValidateRewrittenRowCount(plan, new_entries.entries);
 	ValidateRewriteSnapshot(plan, state.table_info, "commit");
 	ValidateRewriteSnapshot(plan, transaction_data.table_info, "transaction commit");
 	{

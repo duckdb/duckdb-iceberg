@@ -260,8 +260,7 @@ void IcebergTransactionData::CacheExistingManifestList(
 	scan_sequence_number = IcebergSnapshot::NextSequenceNumber(metadata.last_sequence_number);
 }
 
-void IcebergTransactionData::AddSnapshot(IcebergSnapshotOperationType operation,
-                                         vector<IcebergManifestEntry> &&data_files,
+void IcebergTransactionData::AddSnapshot(IcebergSnapshotOperationType operation, IcebergManifestEntries &&data_files,
                                          IcebergManifestDeletes &&altered_manifests, bool merge_action) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);
@@ -286,7 +285,7 @@ void IcebergTransactionData::AddSnapshot(IcebergSnapshotOperationType operation,
 	auto manifest_metadata = IcebergManifestMetadata::FromTableMetadata(table_metadata, manifest_content_type);
 	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
 	//! A REPLACE may only remove fully deleted input files, without adding any data files.
-	if (!data_files.empty()) {
+	if (!data_files.entries.empty()) {
 		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
 	}
 	// make sure we are still inserting into the current schema
@@ -383,7 +382,7 @@ void IcebergTransactionData::AddDeleteFileSnapshot(IcebergSnapshotOperationType 
 	AddSnapshotUpdate(std::move(add_snapshot), std::move(altered_manifests), merge_action);
 }
 
-void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &&data_files,
+void IcebergTransactionData::AddOverwriteSnapshot(IcebergManifestEntries &&data_files,
                                                   IcebergManifestDeletes &&replaced_files, bool replace_partitions,
                                                   optional_ptr<const vector<IcebergManifestListEntry>> manifest_list) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
@@ -395,9 +394,9 @@ void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &
 
 	//! Without written rows the snapshot only removes files, which is a DELETE.
 	auto operation =
-	    data_files.empty() ? IcebergSnapshotOperationType::DELETE : IcebergSnapshotOperationType::OVERWRITE;
+	    data_files.entries.empty() ? IcebergSnapshotOperationType::DELETE : IcebergSnapshotOperationType::OVERWRITE;
 	auto add_snapshot = make_uniq<IcebergAddSnapshot>(table_info, operation);
-	if (!data_files.empty()) {
+	if (!data_files.entries.empty()) {
 		auto manifest_metadata =
 		    IcebergManifestMetadata::FromTableMetadata(table_metadata, IcebergManifestContentType::DATA);
 		add_snapshot->AddPendingManifest(IcebergPendingManifest(manifest_metadata, std::move(data_files)));
@@ -415,7 +414,7 @@ void IcebergTransactionData::AddOverwriteSnapshot(vector<IcebergManifestEntry> &
 }
 
 void IcebergTransactionData::AddUpdateSnapshot(partitioned_manifest_entry_map_t &&delete_files,
-                                               vector<IcebergManifestEntry> &&data_files,
+                                               IcebergManifestEntries &&data_files,
                                                IcebergManifestDeletes &&altered_manifests, bool merge_action) {
 	//! Serialize snapshot operations so transaction scans retain their insertion order.
 	lock_guard<mutex> guard(lock);

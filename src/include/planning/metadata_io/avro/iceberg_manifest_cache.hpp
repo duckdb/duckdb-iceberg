@@ -29,6 +29,12 @@ public:
 	const shared_ptr<const vector<IcebergManifestEntry>> &SharedEntries() const {
 		return entries;
 	}
+	bool HasEntryReservation() const {
+		return payload->reservation.has_value();
+	}
+	IcebergManifestEntries CopyEntries() const {
+		return payload->Copy();
+	}
 	const shared_ptr<const IcebergDeleteCandidateIndex> &DeleteIndex() const {
 		return delete_index;
 	}
@@ -37,6 +43,7 @@ public:
 
 private:
 	const shared_ptr<const vector<IcebergManifestEntry>> entries;
+	const shared_ptr<const IcebergManifestEntries> payload;
 	const InsertionOrderPreservingMap<Value> header;
 	shared_ptr<const IcebergDeleteCandidateIndex> delete_index;
 	idx_t estimated_memory;

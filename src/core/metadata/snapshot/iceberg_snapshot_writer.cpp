@@ -51,14 +51,14 @@ IcebergManifestMetadata IcebergSnapshotWriter::GetWriteMetadata(const IcebergMan
 }
 
 IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergManifestMetadata &source_metadata,
-                                                                  vector<IcebergManifestEntry> entries,
+                                                                  shared_ptr<IcebergManifestEntries> entries,
                                                                   optional<int64_t> first_row_id) {
-	if (entries.empty()) {
+	if (entries->entries.empty()) {
 		throw InternalException("Cannot write an empty Iceberg manifest");
 	}
 	auto metadata = GetWriteMetadata(source_metadata);
 	auto manifest = IcebergManifest::CreateFromEntries(context, *snapshot.sequence_number, table_metadata, metadata,
-	                                                   entries, first_row_id);
+	                                                   entries->entries, first_row_id);
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto path =
 	    fs.JoinPath(table_metadata.GetMetadataPath(fs), UUID::ToString(UUID::GenerateRandomUUID()) + "-m0.avro");
@@ -66,7 +66,7 @@ IcebergManifestListEntry IcebergSnapshotWriter::WriteManifestFile(const IcebergM
 		manifest.min_sequence_number = manifest.sequence_number;
 	}
 	created_metadata_files.push_back(path);
-	auto length = manifest_file::WriteToFile(table_metadata, metadata, entries, path, avro_copy, db, context);
+	auto length = manifest_file::WriteToFile(table_metadata, metadata, entries->entries, path, avro_copy, db, context);
 	IcebergManifestFile file(std::move(path), length, snapshot.snapshot_id, std::move(manifest));
 	return IcebergManifestListEntry(std::move(file), std::move(metadata), std::move(entries));
 }
@@ -76,15 +76,15 @@ void IcebergSnapshotWriter::WriteManifest(const IcebergPendingManifest &pending)
 	if (table_metadata.iceberg_version >= 3) {
 		first_row_id = row_ids.AllocateManifest(pending);
 	}
-	auto manifest = WriteManifestFile(pending.GetMetadata(), pending.GetEntries(), first_row_id);
+	auto manifest = WriteManifestFile(pending.GetMetadata(), pending.SharedEntries(), first_row_id);
 	snapshot.metrics.AddManifestEntries(manifest.GetFile().content, manifest.GetManifestEntries());
 	AddExistingManifest(std::move(manifest));
 }
 
 IcebergManifestListEntry IcebergSnapshotWriter::WriteReplacementManifest(const IcebergManifestMetadata &metadata,
-                                                                         vector<IcebergManifestEntry> entries,
+                                                                         IcebergManifestEntries entries,
                                                                          optional<int64_t> first_row_id) {
-	return WriteManifestFile(metadata, std::move(entries), first_row_id);
+	return WriteManifestFile(metadata, make_shared_ptr<IcebergManifestEntries>(std::move(entries)), first_row_id);
 }
 
 void IcebergSnapshotWriter::RemoveManifestEntry(const IcebergManifestEntry &entry) {

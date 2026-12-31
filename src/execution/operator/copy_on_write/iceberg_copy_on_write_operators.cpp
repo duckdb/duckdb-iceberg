@@ -263,7 +263,7 @@ IcebergFileRewriteInput IcebergCopyOnWriteRewrite::GetRewriteInput(const Iceberg
 void IcebergCopyOnWriteRewrite::StageRewrite(IcebergTransactionData &transaction_data,
                                              const IcebergFileRewriteGlobalState &state,
                                              IcebergSnapshotOperationType operation,
-                                             vector<IcebergManifestEntry> &&new_entries,
+                                             IcebergManifestEntries &&new_entries,
                                              IcebergManifestDeletes &&replaced_files) const {
 	if (!merged_rows) {
 		IcebergFileRewrite::StageRewrite(transaction_data, state, operation, std::move(new_entries),

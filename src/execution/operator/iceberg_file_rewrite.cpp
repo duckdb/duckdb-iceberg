@@ -58,7 +58,7 @@ void IcebergFileRewrite::BuildPipelines(Pipeline &current, MetaPipeline &meta_pi
 SinkResultType IcebergFileRewrite::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &state = input.global_state.Cast<IcebergFileRewriteGlobalState>();
 	//! Record all produced paths before interpreting statistics, which can itself fail.
-	state.RecordProducedPaths(chunk);
+	state.RecordProducedPaths(chunk, state.table_info.catalog.attach_options.remove_files_on_delete);
 	state.AddFiles(chunk, state.table_info.name, state.table_info.GetMetadata());
 	return SinkResultType::NEED_MORE_INPUT;
 }
@@ -67,10 +67,10 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
                                               OperatorSinkFinalizeInput &input) const {
 	auto &state = input.global_state.Cast<IcebergFileRewriteGlobalState>();
 	auto new_entries = IcebergInsert::GetInsertManifestEntries(state);
-	state.added_data_files = new_entries.size();
+	state.added_data_files = new_entries.entries.size();
 	auto rewrite = GetRewriteInput(state);
 	if (rewrite.replaced_files.empty()) {
-		if (!new_entries.empty()) {
+		if (!new_entries.entries.empty()) {
 			throw InternalException("Iceberg file rewrite produced files without replacing any input files");
 		}
 		state.staged = true;
@@ -78,7 +78,7 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
 	}
 
 	if (rewrite.data_sequence_number) {
-		for (auto &entry : new_entries) {
+		for (auto &entry : new_entries.entries) {
 			entry.SetSequenceNumber(*rewrite.data_sequence_number);
 		}
 	}
@@ -88,7 +88,7 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
 	}
 
 	auto &transaction = IcebergTransaction::Get(context, state.table_info.catalog);
-	auto files = IcebergWrittenFiles::Collect(new_entries);
+	auto files = IcebergWrittenFiles::Collect(new_entries.entries);
 	//! ApplyTableUpdate runs the rewrite operators of one statement one at a time
 	ApplyTableUpdate(state.table_info, transaction, [&](IcebergTable &table) {
 		auto &transaction_data = table.GetOrCreateTransactionData(transaction);
@@ -101,11 +101,10 @@ SinkFinalizeType IcebergFileRewrite::Finalize(Pipeline &pipeline, Event &event, 
 
 void IcebergFileRewrite::StageRewrite(IcebergTransactionData &transaction_data,
                                       const IcebergFileRewriteGlobalState &state,
-                                      IcebergSnapshotOperationType operation,
-                                      vector<IcebergManifestEntry> &&new_entries,
+                                      IcebergSnapshotOperationType operation, IcebergManifestEntries &&new_entries,
                                       IcebergManifestDeletes &&replaced_files) const {
 	if (operation == IcebergSnapshotOperationType::DELETE) {
-		if (!new_entries.empty()) {
+		if (!new_entries.entries.empty()) {
 			throw InternalException("A file-removal-only rewrite cannot add data files");
 		}
 		transaction_data.AddDeleteSnapshot(partitioned_manifest_entry_map_t(), std::move(replaced_files));

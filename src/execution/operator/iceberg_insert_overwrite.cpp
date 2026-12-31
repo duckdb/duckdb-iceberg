@@ -432,18 +432,18 @@ void IcebergInsertOverwrite::PlanStaticOverwrite(ClientContext &context, const I
 
 void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &table,
                                    IcebergTransactionData &transaction_data, const IcebergOverwriteSpec &spec,
-                                   vector<IcebergManifestEntry> &&written_files) {
+                                   IcebergManifestEntries &&written_files) {
 	if (spec.missing_static_values) {
 		throw InternalException("INSERT OVERWRITE was executed without the values of its PARTITION clause");
 	}
 	//! The mode of the session that runs the statement, also when it was prepared under another
 	auto mode = GetMode(context);
-	if (mode == IcebergOverwriteMode::DYNAMIC && written_files.empty()) {
+	if (mode == IcebergOverwriteMode::DYNAMIC && written_files.entries.empty()) {
 		//! No partition received rows
 		return;
 	}
 	auto &metadata = table.GetMetadata();
-	ReplacedFileCollector collector(context, metadata, transaction_data, spec, mode, written_files);
+	ReplacedFileCollector collector(context, metadata, transaction_data, spec, mode, written_files.entries);
 
 	//! The manifests read when the statement was planned serve while the transaction reads the same snapshot
 	auto manifests = spec.planned_manifests;
@@ -452,7 +452,7 @@ void IcebergInsertOverwrite::Stage(ClientContext &context, const IcebergTable &t
 		manifests = collector.LoadManifests(context, table);
 	}
 	collector.Collect(context, manifests.get());
-	if (written_files.empty() && collector.replaced_files.IsEmpty()) {
+	if (written_files.entries.empty() && collector.replaced_files.IsEmpty()) {
 		//! Nothing to stage, but that depended on the files of the table the transaction reads
 		lock_guard<mutex> guard(transaction_data.lock);
 		transaction_data.contains_overwrite = true;

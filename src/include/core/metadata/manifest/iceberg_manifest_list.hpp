@@ -12,7 +12,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 
-#include "core/metadata/manifest/iceberg_manifest.hpp"
+#include "core/metadata/manifest/iceberg_manifest_entries.hpp"
 
 #include <variant>
 
@@ -150,7 +150,7 @@ struct IcebergManifestFile : public IcebergManifest {
 	//! Resolve inherited identities against this file before moving entries into a replacement.
 	//! ADDED entries become EXISTING and explicit identities are preserved. Previously DELETED entries are
 	//! dropped: a tombstone belongs only to the snapshot that deleted the file (Apache Iceberg semantics).
-	vector<IcebergManifestEntry> PrepareEntriesForRewrite(vector<IcebergManifestEntry> entries) const;
+	IcebergManifestEntries PrepareEntriesForRewrite(IcebergManifestEntries entries) const;
 
 	string manifest_path;
 	int64_t manifest_length;
@@ -163,6 +163,14 @@ public:
 	}
 	IcebergManifestListEntry(IcebergManifestFile file, IcebergManifestMetadata metadata,
 	                         vector<IcebergManifestEntry> entries)
+	    : IcebergManifestListEntry(std::move(file), std::move(metadata), IcebergManifestEntries(std::move(entries))) {
+	}
+	IcebergManifestListEntry(IcebergManifestFile file, IcebergManifestMetadata metadata, IcebergManifestEntries entries)
+	    : IcebergManifestListEntry(std::move(file), std::move(metadata),
+	                               make_shared_ptr<IcebergManifestEntries>(std::move(entries))) {
+	}
+	IcebergManifestListEntry(IcebergManifestFile file, IcebergManifestMetadata metadata,
+	                         shared_ptr<IcebergManifestEntries> entries)
 	    : manifest_metadata(std::move(metadata)), manifest_entries(std::move(entries)), manifest(std::move(file)) {
 	}
 	IcebergManifestListEntry(const IcebergManifestListEntry &) = default;
@@ -171,7 +179,6 @@ public:
 		if (this != &other) {
 			manifest = other.manifest;
 			manifest_entries = other.manifest_entries;
-			shared_entries = other.shared_entries;
 			parsed_manifest = other.parsed_manifest;
 			manifest_header = other.manifest_header;
 			if (other.manifest_metadata) {
@@ -187,7 +194,6 @@ public:
 		if (this != &other) {
 			manifest = std::move(other.manifest);
 			manifest_entries = std::move(other.manifest_entries);
-			shared_entries = std::move(other.shared_entries);
 			parsed_manifest = std::move(other.parsed_manifest);
 			manifest_header = std::move(other.manifest_header);
 			if (other.manifest_metadata) {
@@ -206,13 +212,19 @@ public:
 	                                              const IcebergTableMetadata &table_metadata,
 	                                              const IcebergManifestMetadata &manifest_metadata,
 	                                              vector<IcebergManifestEntry> entries);
+	static IcebergManifestListEntry CreateForScan(ClientContext &context, sequence_number_t sequence_number,
+	                                              const IcebergTableMetadata &table_metadata,
+	                                              const IcebergManifestMetadata &manifest_metadata,
+	                                              shared_ptr<IcebergManifestEntries> entries);
 	bool HasManifestEntries() const {
-		return manifest_entries.has_value() || shared_entries != nullptr || parsed_manifest != nullptr;
+		return manifest_entries != nullptr || parsed_manifest != nullptr;
 	}
 	const vector<IcebergManifestEntry> &GetManifestEntries() const;
 	//! Explicit copy-on-write; readers never detach the shared payload.
+	IcebergManifestEntries &StartManifestEntries(ClientContext &context);
 	vector<IcebergManifestEntry> &GetOrCreateManifestEntries();
-	vector<IcebergManifestEntry> TakeManifestEntries();
+	IcebergManifestEntries TakeManifestEntries();
+	IcebergManifestEntries TakeForRewrite(ClientContext &context);
 	//! Retain scan ownership while constructing a cache payload, including on failure.
 	shared_ptr<const vector<IcebergManifestEntry>> ShareManifestEntries();
 	void ResetManifestEntries();
@@ -234,16 +246,14 @@ public:
 		return HasFile() ? std::get<IcebergManifestFile>(manifest) : std::get<IcebergManifest>(manifest);
 	}
 	optional<IcebergManifestMetadata> manifest_metadata;
-	optional<vector<IcebergManifestEntry>> manifest_entries;
+	shared_ptr<IcebergManifestEntries> manifest_entries;
 	//! Only completed, unbound content is shared. The descriptor above stays scan-local.
 	shared_ptr<const class IcebergParsedManifest> parsed_manifest;
 	InsertionOrderPreservingMap<Value> manifest_header;
 
 private:
-	shared_ptr<const vector<IcebergManifestEntry>> shared_entries;
-
 	IcebergManifestListEntry(IcebergManifest manifest, IcebergManifestMetadata metadata,
-	                         vector<IcebergManifestEntry> entries)
+	                         shared_ptr<IcebergManifestEntries> entries)
 	    : manifest_metadata(std::move(metadata)), manifest_entries(std::move(entries)), manifest(std::move(manifest)) {
 	}
 
