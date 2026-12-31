@@ -1,9 +1,12 @@
 #include "function/scan_planning/iceberg_row_filter.hpp"
 
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 
@@ -49,12 +52,28 @@ unique_ptr<Expression> IcebergRowFilter::Bind(ClientContext &context, const stri
 	return result;
 }
 
+static void FoldRowFilterConstants(ClientContext &context, unique_ptr<Expression> &expr) {
+	if (expr->IsFoldable()) {
+		Value value;
+		if (ExpressionExecutor::TryEvaluateScalar(context, *expr, value)) {
+			expr = make_uniq<BoundConstantExpression>(std::move(value));
+			return;
+		}
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { FoldRowFilterConstants(context, child); });
+}
+
 TableFilterSet IcebergRowFilter::TableFilters(ClientContext &context, const Expression &expression,
                                               const vector<ColumnIndex> &columns, bool &always_false) {
+	auto prepared = expression.Copy();
+	// SQL row filters are bound outside the optimizer, so fold their typed literal casts before asking
+	// FilterCombiner to recognize OR and IN shapes.
+	FoldRowFilterConstants(context, prepared);
 	FilterCombiner combiner(context);
 	always_false = false;
 	vector<unique_ptr<Expression>> predicates;
-	predicates.push_back(expression.Copy());
+	predicates.push_back(std::move(prepared));
 	LogicalFilter::SplitPredicates(predicates);
 	for (auto &predicate : predicates) {
 		if (combiner.AddFilter(std::move(predicate)) == FilterResult::UNSATISFIABLE) {
