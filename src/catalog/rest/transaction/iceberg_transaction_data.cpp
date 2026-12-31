@@ -624,7 +624,12 @@ void IcebergTransactionData::TableSetRef(IcebergTableMetadata &metadata, const s
                                          rest_api_objects::SnapshotReference ref) {
 	PrepareRefChange(metadata, ref_name);
 	if (!metadata.refs) {
+		//! Metadata from before refs only implies main: keep it, now that there are refs
+		auto main = metadata.GetRef(IcebergConstants::MainBranch);
 		metadata.refs.emplace();
+		if (main) {
+			metadata.refs->additional_properties[IcebergConstants::MainBranch] = std::move(*main);
+		}
 	}
 	updates.push_back(make_uniq<SetSnapshotRef>(ref_name, ref.Copy()));
 	metadata.refs->additional_properties[ref_name] = std::move(ref);

@@ -163,6 +163,10 @@ rest_api_objects::SnapshotReference CreateOrReplaceTag(const IcebergRefBindData 
 			}
 			throw InvalidInputException("Ref %s already exists", ref_name);
 		}
+		//! A table that was replaced has snapshots, but no main until its next write
+		if (StringUtil::CIEquals(ref_name, IcebergConstants::MainBranch)) {
+			throw InvalidInputException("Cannot set %s to a tag, it must be a branch", ref_name);
+		}
 		ref.type = IcebergConstants::RefTypeTag;
 	}
 	if (!metadata.FindSnapshotByIdInternal(*snapshot_id)) {

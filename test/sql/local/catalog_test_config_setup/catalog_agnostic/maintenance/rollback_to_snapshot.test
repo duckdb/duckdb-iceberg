@@ -181,5 +181,38 @@ select count(*) from my_datalake.default.rollback_snap;
 ----
 3
 
+# A prepared rollback binds the table again each time it runs, so it starts from main as committed by then, also by
+# another connection
+statement ok con1
+set variable before_prepared = (
+	select snapshot_id from iceberg_refs('my_datalake.default.rollback_snap') where name = 'main'
+);
+
+statement ok con1
+prepare rollback_snap as
+select current_snapshot_id = $1 from iceberg_rollback_to_snapshot('my_datalake.default.rollback_snap', $1);
+
+loop i 0 2
+
+statement ok con2
+insert into my_datalake.default.rollback_snap values (8, 'h');
+
+query I
+select count(*) from my_datalake.default.rollback_snap;
+----
+4
+
+query I con1
+execute rollback_snap(getvariable('before_prepared'));
+----
+true
+
+query I
+select count(*) from my_datalake.default.rollback_snap;
+----
+3
+
+endloop
+
 statement ok
 drop table if exists my_datalake.default.rollback_snap;

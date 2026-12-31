@@ -184,6 +184,11 @@ optional_ptr<const rest_api_objects::SnapshotReference> IcebergTableMetadata::Fi
 	return &entry->second;
 }
 
+//! Case-insensitive, as the lookup in 'refs'
+static bool IsMainBranch(const string &ref_name) {
+	return StringUtil::CIEquals(ref_name, IcebergConstants::MainBranch);
+}
+
 //! Metadata without refs, written before refs existed, has 'main' at the current snapshot, if there is one
 static optional<rest_api_objects::SnapshotReference> MainWithoutRefs(const IcebergTableMetadata &metadata) {
 	if (metadata.refs || !metadata.current_snapshot_id) {
@@ -200,7 +205,7 @@ optional<rest_api_objects::SnapshotReference> IcebergTableMetadata::GetRef(const
 	if (ref) {
 		return ref->Copy();
 	}
-	if (ref_name == IcebergConstants::MainBranch) {
+	if (IsMainBranch(ref_name)) {
 		return MainWithoutRefs(*this);
 	}
 	return nullopt;
@@ -239,7 +244,7 @@ optional_ptr<const IcebergSnapshot> IcebergTableMetadata::GetRefSnapshot(const s
 	if (ref) {
 		return GetSnapshotById(ref->snapshot_id);
 	}
-	if (ref_name == IcebergConstants::MainBranch) {
+	if (IsMainBranch(ref_name)) {
 		//! Metadata from before refs, or a table without snapshots
 		return GetLatestSnapshot();
 	}
