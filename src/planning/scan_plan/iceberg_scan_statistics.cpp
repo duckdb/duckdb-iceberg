@@ -22,19 +22,20 @@ optional<idx_t> IcebergScanStatistics::CountDataRows() const {
 		if (!counts || !counts->added_rows_count || !counts->existing_rows_count) {
 			return nullopt;
 		}
-		//! The counts come from the manifest list: if they are implausible the cardinality is unknown
+		//! The counts come from the manifest list: if they are implausible the cardinality is unknown. No table holds
+		//! INT64_MAX rows, so a count or a sum that reaches it is implausible as well.
 		static constexpr idx_t MAX_ROW_COUNT = NumericLimits<int64_t>::Maximum();
 		auto added_rows = *counts->added_rows_count;
 		auto existing_rows = *counts->existing_rows_count;
-		if (added_rows > MAX_ROW_COUNT || existing_rows > MAX_ROW_COUNT || count > MAX_ROW_COUNT) {
+		if (added_rows >= MAX_ROW_COUNT || existing_rows >= MAX_ROW_COUNT || count >= MAX_ROW_COUNT) {
 			return nullopt;
 		}
 		count += added_rows;
-		if (count > MAX_ROW_COUNT) {
+		if (count >= MAX_ROW_COUNT) {
 			return nullopt;
 		}
 		count += existing_rows;
-		if (count > MAX_ROW_COUNT) {
+		if (count >= MAX_ROW_COUNT) {
 			return nullopt;
 		}
 	}
