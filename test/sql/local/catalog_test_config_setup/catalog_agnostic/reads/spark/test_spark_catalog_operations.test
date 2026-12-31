@@ -1,0 +1,35 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_spark_catalog_operations.test
+# description: Spark TestSparkCatalogOperations case: a table dropped and created again by another client can be read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSparkCatalogOperations.testInvalidateTable: read, recreate by another client, read again
+# Spark's other catalog client is a second connection (con2). DuckDB has no REFRESH TABLE; the next statement
+# loads the table again. Spark checks only that the reads work; here the counts are checked too.
+statement ok con1
+DROP TABLE IF EXISTS my_datalake.default.sco_invalidate;
+
+statement ok con1
+CREATE TABLE my_datalake.default.sco_invalidate (id BIGINT NOT NULL, data VARCHAR);
+
+query I con1
+SELECT count(1) FROM my_datalake.default.sco_invalidate;
+----
+0
+
+statement ok con2
+DROP TABLE my_datalake.default.sco_invalidate;
+
+statement ok con2
+CREATE TABLE my_datalake.default.sco_invalidate (id BIGINT NOT NULL, data VARCHAR);
+
+query I con1
+SELECT count(1) FROM my_datalake.default.sco_invalidate;
+----
+0
+
+statement ok con1
+DROP TABLE my_datalake.default.sco_invalidate;

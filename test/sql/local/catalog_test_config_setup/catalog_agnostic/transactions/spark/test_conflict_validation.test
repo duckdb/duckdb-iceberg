@@ -1,0 +1,414 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/transactions/spark/test_conflict_validation.test
+# description: Spark TestConflictValidation cases: an overwrite fails when another writer committed to the same partition since its transaction began
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env ATOMIC_COMMIT_CONFLICT_SUPPORT true
+
+include test/sql/init_requires
+
+# Spark validates an overwrite from an older snapshot with the write option validate-from-snapshot-id. Here con1
+# begins a transaction and reads the table at that snapshot, con2 commits the concurrent change, and then con1
+# overwrites and commits. Spark's per-write isolation-level option has no DuckDB equivalent; DuckDB fails the
+# commit in both isolation levels, as Spark does in the cases below.
+
+statement ok con1
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+# TestConflictValidation.testOverwriteFilterSerializableIsolation: a concurrent append to the partition
+# Spark's overwrite(id = 1) is INSERT OVERWRITE ... PARTITION (id = 1), since id is the partition column.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_filter_append;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_filter_append (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_filter_append VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_filter_append;
+----
+3
+
+statement ok con2
+INSERT INTO my_datalake.default.cv_filter_append VALUES (1, 'a');
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_append PARTITION (id = 1) SELECT 'a';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_filter_append ORDER BY ALL;
+----
+1	a
+1	a
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_append PARTITION (id = 1) SELECT 'a';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_filter_append ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_filter_append;
+
+# TestConflictValidation.testOverwriteFilterSerializableIsolation2 and testOverwriteFilterSnapshotIsolation: a concurrent delete file in the partition
+# Spark's overwrite(id = 1) is INSERT OVERWRITE ... PARTITION (id = 1), since id is the partition column.
+# The two Spark tests differ only in the isolation-level option, so they run the same SQL here.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_filter_delete_file;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_filter_delete_file (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_filter_delete_file VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+INSERT INTO my_datalake.default.cv_filter_delete_file VALUES (1, 'a'), (1, 'b');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_filter_delete_file;
+----
+5
+
+statement ok con2
+DELETE FROM my_datalake.default.cv_filter_delete_file WHERE id = 1 AND data = 'b';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_delete_file PARTITION (id = 1) SELECT 'a';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_filter_delete_file ORDER BY ALL;
+----
+1	a
+1	a
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_delete_file PARTITION (id = 1) SELECT 'a';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_filter_delete_file ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_filter_delete_file;
+
+# TestConflictValidation.testOverwriteFilterSerializableIsolation3: a concurrent delete of the whole partition
+# Spark's overwrite(id = 1) is INSERT OVERWRITE ... PARTITION (id = 1), since id is the partition column.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_filter_deleted_file;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_filter_deleted_file (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_filter_deleted_file VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_filter_deleted_file;
+----
+3
+
+statement ok con2
+DELETE FROM my_datalake.default.cv_filter_deleted_file WHERE id = 1;
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_deleted_file PARTITION (id = 1) SELECT 'a';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_filter_deleted_file ORDER BY ALL;
+----
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_filter_deleted_file PARTITION (id = 1) SELECT 'a';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_filter_deleted_file ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_filter_deleted_file;
+
+# TestConflictValidation.testOverwritePartitionSerializableIsolation: a concurrent append to the partition
+# Spark's overwritePartitions() is INSERT OVERWRITE in dynamic partition overwrite mode.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_partition_append;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_partition_append (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_partition_append VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_partition_append;
+----
+3
+
+statement ok con2
+INSERT INTO my_datalake.default.cv_partition_append VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_append VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_partition_append ORDER BY ALL;
+----
+1	a
+1	a
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_append VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_partition_append ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_partition_append;
+
+# TestConflictValidation.testOverwritePartitionSnapshotIsolation: a concurrent delete file in the partition
+# Spark's overwritePartitions() is INSERT OVERWRITE in dynamic partition overwrite mode.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_partition_delete_file;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_partition_delete_file (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_partition_delete_file VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+INSERT INTO my_datalake.default.cv_partition_delete_file VALUES (1, 'a'), (1, 'b');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_partition_delete_file;
+----
+5
+
+statement ok con2
+DELETE FROM my_datalake.default.cv_partition_delete_file WHERE data = 'a';
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_delete_file VALUES (1, 'a'), (1, 'b');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_partition_delete_file ORDER BY ALL;
+----
+1	b
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_delete_file VALUES (1, 'a'), (1, 'b');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_partition_delete_file ORDER BY ALL;
+----
+1	a
+1	b
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_partition_delete_file;
+
+# TestConflictValidation.testOverwritePartitionSnapshotIsolation2: a concurrent delete of the partition and a new append to it
+# Spark's overwritePartitions() is INSERT OVERWRITE in dynamic partition overwrite mode.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cv_partition_deleted_file;
+
+statement ok
+CREATE TABLE my_datalake.default.cv_partition_deleted_file (id INTEGER, data VARCHAR) PARTITIONED BY (id) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.cv_partition_deleted_file VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM my_datalake.default.cv_partition_deleted_file;
+----
+3
+
+statement ok con2
+DELETE FROM my_datalake.default.cv_partition_deleted_file WHERE id = 1;
+
+statement ok con2
+INSERT INTO my_datalake.default.cv_partition_deleted_file VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_deleted_file VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit Iceberg transaction.*Conflict.*
+
+# the commit of con2 is kept, the overwrite is not applied
+query IT
+SELECT * FROM my_datalake.default.cv_partition_deleted_file ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+# the same overwrite from the latest snapshot succeeds
+statement ok con1
+BEGIN;
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'dynamic';
+
+statement ok con1
+INSERT OVERWRITE my_datalake.default.cv_partition_deleted_file VALUES (1, 'a');
+
+statement ok con1
+SET iceberg_partition_overwrite_mode = 'static';
+
+statement ok con1
+COMMIT;
+
+query IT
+SELECT * FROM my_datalake.default.cv_partition_deleted_file ORDER BY ALL;
+----
+1	a
+2	b
+3	c
+
+statement ok
+DROP TABLE my_datalake.default.cv_partition_deleted_file;
