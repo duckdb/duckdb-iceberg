@@ -18,17 +18,10 @@ public:
 	HTTPHeaders SignRequest(RequestType request_type, ClientContext &context, HTTPHeaders &headers,
 	                        const string &data) const;
 
-	//! The path that goes into the SigV4 canonical request. Mirrors
-	//! Aws::Http::URI::GetURLEncodedPath: every byte outside A-Za-z0-9-_.~ is percent-encoded,
-	//! and no segments at all yields "/".
+	//! SigV4 encodes the wire path again, preserving path separators. An empty path signs as "/".
 	string CanonicalPath() const;
-	//! The path that goes on the wire. Mirrors Aws::Http::URI::GetURLEncodedPathRFC3986 in the
-	//! non-RFC mode the SDK defaults to, which additionally leaves $ & , : = @ unescaped -- and
-	//! mirrors GetURIString in emitting nothing at all when there are no segments.
-	//!
-	//! That this differs from CanonicalPath() is the SDK's behaviour, not an oversight here:
-	//! iceberg has always signed one encoding and sent the other. Changing it is a separate
-	//! decision from removing the SDK, so it is preserved verbatim.
+	//! The HTTP path follows the AWS SDK's default encoding, leaving $ & , : = @ unescaped.
+	//! With no segments the URL has no path.
 	string WirePath() const;
 	//! "" when there are no parameters, otherwise "?k=v&k2=v2" in insertion order. Callers must
 	//! add parameters in the order SigV4 signs them; nothing sorts them here. Both the wire URL
