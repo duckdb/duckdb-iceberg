@@ -1,6 +1,8 @@
 #include "common/iceberg_utils.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
 
@@ -27,6 +29,36 @@ namespace duckdb {
 
 bool IcebergUtils::IsIcebergCatalog(Catalog &catalog) {
 	return catalog.GetCatalogType() == "iceberg";
+}
+
+IcebergTableSchemaVersion &IcebergUtils::GetIcebergTable(ClientContext &context, const Value &table_name,
+                                                         const string &function_name) {
+	if (table_name.IsNull()) {
+		throw InvalidInputException("%s: table_name cannot be NULL", function_name);
+	}
+	auto input_string = table_name.ToString();
+	if (QualifiedName::ParseComponents(input_string).size() == 1) {
+		auto &fs = FileSystem::GetFileSystem(context);
+		if (fs.DirectoryExists(input_string) || fs.FileExists(input_string)) {
+			throw InvalidInputException("Cannot call %s() on a file/directory", function_name);
+		}
+	}
+	auto entry = GetTableEntry(context, input_string);
+	if (!IsIcebergCatalog(entry->ParentCatalog()) || entry->type != CatalogType::TABLE_ENTRY) {
+		throw InvalidInputException("Cannot call %s on non-iceberg table", function_name);
+	}
+	return entry->Cast<IcebergTableSchemaVersion>();
+}
+
+void IcebergUtils::RegisterTableChange(ClientContext &context, optional_ptr<Binder> binder, CatalogEntry &table) {
+	if (!binder) {
+		return;
+	}
+	//! The table entry belongs to the transaction that binds it
+	binder->SetAlwaysRequireRebind();
+	DatabaseModificationType modification;
+	modification |= DatabaseModificationType::ALTER_TABLE;
+	binder->GetStatementProperties().RegisterDBModify(table.ParentCatalog(), context, modification);
 }
 
 unique_ptr<Expression> IcebergUtils::ExtractStructField(ClientContext &context, unique_ptr<Expression> column,

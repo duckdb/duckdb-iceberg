@@ -48,9 +48,6 @@ static unique_ptr<FunctionData> IcebergMoveColumnBind(ClientContext &context, Ta
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto ret = make_uniq<IcebergMoveColumnBindData>();
 
-	if (input.inputs[0].IsNull()) {
-		throw InvalidInputException("iceberg_move_column: table_name cannot be NULL");
-	}
 	ret->column_path = ParseColumnPath(input.inputs[1], "column_name");
 	for (auto &entry : input.named_parameters) {
 		if (entry.first == "first") {
@@ -76,21 +73,9 @@ static unique_ptr<FunctionData> IcebergMoveColumnBind(ClientContext &context, Ta
 		throw InvalidInputException("iceberg_move_column: exactly one of 'first', 'after' and 'before' must be given");
 	}
 
-	auto table_name = input.inputs[0].ToString();
-	auto table_entry = IcebergUtils::GetTableEntry(context, table_name);
-	if (!IcebergUtils::IsIcebergCatalog(table_entry->ParentCatalog()) ||
-	    table_entry->type != CatalogType::TABLE_ENTRY) {
-		throw InvalidInputException("Cannot call iceberg_move_column on non-iceberg table");
-	}
-	ret->iceberg_table = table_entry->Cast<IcebergTableSchemaVersion>();
-
-	if (input.binder) {
-		//! The table entry belongs to the transaction that binds it: a prepared statement resolves it again
-		input.binder->SetAlwaysRequireRebind();
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(table_entry->ParentCatalog(), context, modification);
-	}
+	auto &iceberg_table = IcebergUtils::GetIcebergTable(context, input.inputs[0], "iceberg_move_column");
+	ret->iceberg_table = iceberg_table;
+	IcebergUtils::RegisterTableChange(context, input.binder, iceberg_table);
 
 	return_types.push_back(LogicalType::INTEGER);
 	return_types.push_back(LogicalType::INTEGER);

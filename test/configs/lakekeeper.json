@@ -51,6 +51,10 @@
 			"env_value": "true"
 		},
 		{
+			"env_name": "SNAPSHOT_REF_SUPPORT",
+			"env_value": "true"
+		},
+		{
 			"env_name": "UNKNOWN_SUPPORT",
 			"env_value": "true"
 		},

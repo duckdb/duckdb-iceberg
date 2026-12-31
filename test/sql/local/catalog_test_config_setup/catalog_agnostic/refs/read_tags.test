@@ -1,0 +1,181 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/refs/read_tags.test
+# description: Reading tags and main by name with AT (VERSION => 'name')
+# group: [refs]
+
+# Reading branches of other engines by name is in test/python/test_tags_interop.py
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_REF_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.read_tags;
+
+statement ok
+CREATE TABLE my_datalake.default.read_tags (i INTEGER);
+
+# 'main' of a table without snapshots is empty
+query I
+SELECT count(*) FROM my_datalake.default.read_tags AT (VERSION => 'main');
+----
+0
+
+statement ok
+INSERT INTO my_datalake.default.read_tags VALUES (1);
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', 'v1');
+
+statement ok
+SET VARIABLE first = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = 'v1');
+
+statement ok
+ALTER TABLE my_datalake.default.read_tags ADD COLUMN j INTEGER;
+
+# Before main has a snapshot with the new schema: a branch is read with the table schema, a snapshot id with the
+# schema of its snapshot
+query II
+FROM my_datalake.default.read_tags AT (VERSION => 'main');
+----
+1	NULL
+
+query I
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('first'));
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.read_tags VALUES (2, 20);
+
+query II
+FROM my_datalake.default.read_tags ORDER BY i;
+----
+1	NULL
+2	20
+
+# A tag is read with the schema of its snapshot, a branch with the table schema
+query I
+FROM my_datalake.default.read_tags AT (VERSION => 'v1');
+----
+1
+
+query II
+FROM my_datalake.default.read_tags AT (VERSION => 'main') ORDER BY i;
+----
+1	NULL
+2	20
+
+# A string that parses as a number is a snapshot id
+query I
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('first')::VARCHAR);
+----
+1
+
+query I
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('first'));
+----
+1
+
+statement error
+FROM my_datalake.default.read_tags AT (VERSION => 'missing');
+----
+Cannot find matching snapshot ID or reference name for version missing
+
+# A moved tag reads its new snapshot
+statement ok
+FROM iceberg_replace_tag('my_datalake.default.read_tags', 'v1');
+
+query II
+FROM my_datalake.default.read_tags AT (VERSION => 'v1') ORDER BY i;
+----
+1	NULL
+2	20
+
+# A tag whose name is a number can be created, but AT reads the number as a snapshot id
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '2024', snapshot_id := getvariable('first'));
+
+statement error
+FROM my_datalake.default.read_tags AT (VERSION => '2024');
+----
+Could not find snapshot with id 2024
+
+# A tag named after another snapshot's id reads that snapshot, not the tag's
+statement ok
+SET VARIABLE second = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = 'main');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', getvariable('first')::VARCHAR,
+	snapshot_id := getvariable('second'));
+
+query I
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('first')::VARCHAR);
+----
+1
+
+# Such tags are listed, replaced and dropped by name, and read through their snapshot id
+query II
+SELECT name, snapshot_id = getvariable('first')
+FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = '2024';
+----
+2024	true
+
+statement ok
+FROM iceberg_replace_tag('my_datalake.default.read_tags', '2024', snapshot_id := getvariable('second'));
+
+statement ok
+SET VARIABLE numeric_tag_snapshot = (SELECT snapshot_id FROM iceberg_refs('my_datalake.default.read_tags') WHERE name = '2024');
+
+query II
+FROM my_datalake.default.read_tags AT (VERSION => getvariable('numeric_tag_snapshot')) ORDER BY i;
+----
+1	NULL
+2	20
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '2024');
+
+# Only a sign and digits make a snapshot id: other names DuckDB would cast to a number are tags
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '1e3');
+
+statement ok
+FROM iceberg_create_tag('my_datalake.default.read_tags', '0x10');
+
+query I
+SELECT count(*) FROM my_datalake.default.read_tags AT (VERSION => '1e3');
+----
+2
+
+query I
+SELECT count(*) FROM my_datalake.default.read_tags AT (VERSION => '0x10');
+----
+2
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '1e3');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', '0x10');
+
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', getvariable('first')::VARCHAR);
+
+# A dropped tag can't be read
+statement ok
+FROM iceberg_drop_tag('my_datalake.default.read_tags', 'v1');
+
+statement error
+FROM my_datalake.default.read_tags AT (VERSION => 'v1');
+----
+Cannot find matching snapshot ID or reference name for version v1
+
+query I
+SELECT name FROM iceberg_refs('my_datalake.default.read_tags') ORDER BY name;
+----
+main
+
+statement ok
+DROP TABLE my_datalake.default.read_tags;

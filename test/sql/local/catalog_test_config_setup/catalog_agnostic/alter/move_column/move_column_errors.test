@@ -140,7 +140,7 @@ Invalid Input Error: Cannot call iceberg_move_column on non-iceberg table
 statement ok
 DROP TABLE memory.main.move_errors_local;
 
-# a table that does not exist, or a path, fails in the table lookup
+# a table that does not exist fails in the table lookup, a path before it
 statement error
 CALL iceberg_move_column('my_datalake.default.move_errors_missing', 'b', first => true);
 ----
@@ -149,7 +149,7 @@ Catalog Error: Table with name move_errors_missing does not exist!
 statement error
 CALL iceberg_move_column('s3://bucket/warehouse/move_errors', 'b', first => true);
 ----
-Catalog Error: Table with name s3://bucket/warehouse/move_errors does not exist!
+Invalid Input Error: Cannot call iceberg_move_column() on a file/directory
 
 # a table name that is not catalog.schema.table, schema.table or table fails when the name is parsed
 statement error

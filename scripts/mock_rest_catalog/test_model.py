@@ -117,12 +117,24 @@ class SnapshotRemovalTests(unittest.TestCase):
         self.assertEqual(result["next-row-id"], 3)
         self.assertEqual(result["snapshots"][:-1], removed["snapshots"])
 
-    def test_removing_other_refs_is_unsupported_and_does_not_remove_main(self):
+    def test_other_refs_do_not_move_main(self):
         before = copy.deepcopy(self.catalog.tables[self.key])
+        main = before["metadata"]["refs"]["main"]["snapshot-id"]
+        tag = {"action": "set-snapshot-ref", "ref-name": "v1", "type": "tag", "snapshot-id": main}
+        result = self.commit([tag])["metadata"]
+        self.assertEqual(result["refs"]["v1"], {"type": "tag", "snapshot-id": main})
+        self.assertEqual(result["current-snapshot-id"], before["metadata"]["current-snapshot-id"])
+        self.assertEqual(result["snapshot-log"], before["metadata"]["snapshot-log"])
+        result = self.commit([{"action": "remove-snapshot-ref", "ref-name": "v1"}])["metadata"]
+        self.assertNotIn("v1", result["refs"])
+        self.assertEqual(result["refs"]["main"], before["metadata"]["refs"]["main"])
+
+    def test_main_cannot_be_a_tag(self):
+        before = copy.deepcopy(self.catalog.tables[self.key])
+        main = before["metadata"]["refs"]["main"]["snapshot-id"]
         with self.assertRaises(CatalogError) as error:
-            self.commit([{"action": "remove-snapshot-ref", "ref-name": "branch"}])
-        self.assertEqual(error.exception.code, 501)
-        self.assertIn("Only the main branch", str(error.exception))
+            self.commit([{"action": "set-snapshot-ref", "ref-name": "main", "type": "tag", "snapshot-id": main}])
+        self.assertEqual(error.exception.code, 400)
         self.assertEqual(self.catalog.tables[self.key], before)
 
     def test_later_invalid_update_does_not_publish_removal(self):

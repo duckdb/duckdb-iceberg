@@ -751,7 +751,8 @@ optional_ptr<CatalogEntry> IcebergTable::GetSchemaVersion(optional_ptr<BoundAtCl
 
 	int32_t schema_id;
 	if (!snapshot_lookup.IsLatest() && snapshot_info.snapshot) {
-		schema_id = snapshot_info.snapshot->GetSchemaId();
+		//! The schema the lookup chose: a branch is read with the table schema
+		schema_id = snapshot_info.schema_id;
 	} else {
 		schema_id = GetMetadata().GetCurrentSchemaId();
 	}

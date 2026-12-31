@@ -20,6 +20,8 @@
 
 namespace duckdb {
 
+class Binder;
+
 struct IcebergResolvedMetadata {
 	IcebergResolvedMetadata(string table_location_p, shared_ptr<const IcebergTableMetadata> metadata_p,
 	                        IcebergFileSecret file_secret_p = {})
@@ -66,6 +68,13 @@ public:
 	static int64_t AddFileSizeChecked(int64_t total, int64_t file_size_in_bytes);
 	static timestamp_ms_t GetTransactionStartTimeMS(ClientContext &context);
 	static bool IsIcebergCatalog(Catalog &catalog);
+	//! The Iceberg table 'table_name' names, for a function that takes a catalog table. Throws for NULL, a file or
+	//! directory, a table of another catalog and a view.
+	static IcebergTableSchemaVersion &GetIcebergTable(ClientContext &context, const Value &table_name,
+	                                                  const string &function_name);
+	//! Declares that the statement 'binder' binds changes 'table', as ALTER TABLE: it is a write, and a prepared
+	//! statement binds the table again in the transaction that runs it
+	static void RegisterTableChange(ClientContext &context, optional_ptr<Binder> binder, CatalogEntry &table);
 	//! Extract the nested field at 'child_indexes' (0-based, one per struct level) from 'column' with struct_extract_at
 	static unique_ptr<Expression> ExtractStructField(ClientContext &context, unique_ptr<Expression> column,
 	                                                 const vector<idx_t> &child_indexes);

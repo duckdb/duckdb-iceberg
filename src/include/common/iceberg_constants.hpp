@@ -19,6 +19,15 @@ public:
 	static constexpr const char *ViewDuckDBDialect = "duckdb";
 	//! Representation `type` value for SQL views per the Iceberg View Spec.
 	static constexpr const char *ViewSQLRepresentationType = "sql";
+	//! The branch that holds the table's current snapshot
+	static constexpr const char *MainBranch = "main";
+	//! Snapshot reference types, as the table metadata spells them
+	static constexpr const char *RefTypeBranch = "branch";
+	static constexpr const char *RefTypeTag = "tag";
+	//! A ref's retention settings, as the columns of iceberg_refs name them
+	static constexpr const char *RefMaxReferenceAge = "max_reference_age_in_ms";
+	static constexpr const char *RefMinSnapshotsToKeep = "min_snapshots_to_keep";
+	static constexpr const char *RefMaxSnapshotAge = "max_snapshot_age_in_ms";
 };
 
 } // namespace duckdb

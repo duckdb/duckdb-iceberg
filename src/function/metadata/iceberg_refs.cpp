@@ -2,32 +2,48 @@
 #include "duckdb/common/string_util.hpp"
 
 #include "function/iceberg_functions.hpp"
+#include "function/iceberg_ref_columns.hpp"
 #include "iceberg_options.hpp"
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+#include "common/iceberg_constants.hpp"
 
 namespace duckdb {
 
-struct IcebergRefEntry {
-	string name;
-	rest_api_objects::SnapshotReference ref;
-};
-
-//! The table's refs
-static vector<IcebergRefEntry> GetRefs(const IcebergTableMetadata &metadata) {
-	vector<IcebergRefEntry> result;
-	if (metadata.refs) {
-		for (auto &entry : metadata.refs->additional_properties) {
-			result.push_back(IcebergRefEntry {entry.first, entry.second.Copy()});
-		}
-	} else if (metadata.current_snapshot_id) {
-		//! Older metadata has no refs, so 'main' points at the current snapshot
-		rest_api_objects::SnapshotReference main_ref;
-		main_ref.type = "branch";
-		main_ref.snapshot_id = *metadata.current_snapshot_id;
-		result.push_back(IcebergRefEntry {"main", std::move(main_ref)});
+void IcebergRefColumns::Add(vector<Identifier> &names, vector<LogicalType> &types, bool with_retention) {
+	names.emplace_back("name");
+	types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("type");
+	types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("snapshot_id");
+	types.emplace_back(LogicalType::BIGINT);
+	if (!with_retention) {
+		return;
 	}
-	return result;
+	names.emplace_back(IcebergConstants::RefMaxReferenceAge);
+	types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back(IcebergConstants::RefMinSnapshotsToKeep);
+	types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back(IcebergConstants::RefMaxSnapshotAge);
+	types.emplace_back(LogicalType::BIGINT);
+}
+
+void IcebergRefColumns::Write(DataChunk &output, idx_t row, const string &name,
+                              const rest_api_objects::SnapshotReference &ref, bool with_retention) {
+	idx_t col = 0;
+	output.data[col++].SetValue(row, Value(name));
+	//! Upper case: BRANCH and TAG
+	output.data[col++].SetValue(row, Value(StringUtil::Upper(ref.type)));
+	output.data[col++].SetValue(row, Value::BIGINT(ref.snapshot_id));
+	if (!with_retention) {
+		return;
+	}
+	output.data[col++].SetValue(row,
+	                            ref.max_ref_age_ms ? Value::BIGINT(*ref.max_ref_age_ms) : Value(LogicalType::BIGINT));
+	output.data[col++].SetValue(row, ref.min_snapshots_to_keep ? Value::INTEGER(*ref.min_snapshots_to_keep)
+	                                                           : Value(LogicalType::INTEGER));
+	output.data[col++].SetValue(row, ref.max_snapshot_age_ms ? Value::BIGINT(*ref.max_snapshot_age_ms)
+	                                                         : Value(LogicalType::BIGINT));
 }
 
 struct IcebergRefsBindData : public TableFunctionData {
@@ -39,11 +55,11 @@ struct IcebergRefsGlobalState : public GlobalTableFunctionState {
 	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
 		auto &bind_data = input.bind_data->Cast<IcebergRefsBindData>();
 		auto global_state = make_uniq<IcebergRefsGlobalState>();
-		global_state->refs = GetRefs(*bind_data.metadata);
+		global_state->refs = bind_data.metadata->GetRefs();
 		return std::move(global_state);
 	}
 
-	vector<IcebergRefEntry> refs;
+	vector<pair<string, rest_api_objects::SnapshotReference>> refs;
 	//! Position in the list of refs
 	idx_t offset = 0;
 };
@@ -55,23 +71,7 @@ static unique_ptr<FunctionData> IcebergRefsBind(ClientContext &context, TableFun
 	auto bind_data = make_uniq<IcebergRefsBindData>();
 	bind_data->metadata = std::move(IcebergUtils::ResolveTableMetadata(context, input_string, options).metadata);
 
-	names.emplace_back("name");
-	return_types.emplace_back(LogicalType::VARCHAR);
-
-	names.emplace_back("type");
-	return_types.emplace_back(LogicalType::VARCHAR);
-
-	names.emplace_back("snapshot_id");
-	return_types.emplace_back(LogicalType::BIGINT);
-
-	names.emplace_back("max_reference_age_in_ms");
-	return_types.emplace_back(LogicalType::BIGINT);
-
-	names.emplace_back("min_snapshots_to_keep");
-	return_types.emplace_back(LogicalType::INTEGER);
-
-	names.emplace_back("max_snapshot_age_in_ms");
-	return_types.emplace_back(LogicalType::BIGINT);
+	IcebergRefColumns::Add(names, return_types);
 
 	return std::move(bind_data);
 }
@@ -82,19 +82,7 @@ static void IcebergRefsFunction(ClientContext &context, TableFunctionInput &data
 	idx_t out = 0;
 	while (global_state.offset < global_state.refs.size() && out < STANDARD_VECTOR_SIZE) {
 		auto &entry = global_state.refs[global_state.offset++];
-		auto &ref = entry.ref;
-
-		idx_t col = 0;
-		output.data[col++].SetValue(out, Value(entry.name));
-		//! Upper case, matching Iceberg's BRANCH and TAG
-		output.data[col++].SetValue(out, Value(StringUtil::Upper(ref.type)));
-		output.data[col++].SetValue(out, Value::BIGINT(ref.snapshot_id));
-		output.data[col++].SetValue(out, ref.max_ref_age_ms ? Value::BIGINT(*ref.max_ref_age_ms)
-		                                                    : Value(LogicalType::BIGINT));
-		output.data[col++].SetValue(out, ref.min_snapshots_to_keep ? Value::INTEGER(*ref.min_snapshots_to_keep)
-		                                                           : Value(LogicalType::INTEGER));
-		output.data[col++].SetValue(out, ref.max_snapshot_age_ms ? Value::BIGINT(*ref.max_snapshot_age_ms)
-		                                                         : Value(LogicalType::BIGINT));
+		IcebergRefColumns::Write(output, out, entry.first, entry.second);
 		out++;
 	}
 	output.SetChildCardinality(out);

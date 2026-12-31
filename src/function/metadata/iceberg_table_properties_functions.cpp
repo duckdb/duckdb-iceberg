@@ -46,48 +46,15 @@ public:
 	bool properties_removed = false;
 };
 
-static bool CheckTableIsIcebergTable(optional_ptr<CatalogEntry> entry) {
-	auto &catalog_entry = entry->Cast<InCatalogEntry>();
-	auto &catalog = catalog_entry.catalog;
-	if (catalog.GetCatalogType() != "iceberg") {
-		return false;
-	}
-	if (entry->type != CatalogType::TABLE_ENTRY) {
-		return false;
-	}
-	return true;
-}
-
-static void VerifyInputIsNotAFile(ClientContext &context, string &input_string, string function_name) {
-	auto qualified_name = QualifiedName::ParseComponents(input_string);
-	if (qualified_name.size() == 1) {
-		auto &fs = FileSystem::GetFileSystem(context);
-		if (fs.DirectoryExists(input_string) || fs.FileExists(input_string)) {
-			throw InvalidInputException("Cannot call %s() on a file/directory", function_name);
-		}
-	}
-}
-
 static unique_ptr<FunctionData> SetIcebergTablePropertiesBind(ClientContext &context, TableFunctionBindInput &input,
                                                               vector<LogicalType> &return_types,
                                                               vector<Identifier> &names) {
 	// return a TableRef that contains the scans for the
 	auto ret = make_uniq<SetIcebergTablePropertiesBindData>();
 
-	auto input_string = input.inputs[0].ToString();
-	VerifyInputIsNotAFile(context, input_string, "set_iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
-	if (!CheckTableIsIcebergTable(iceberg_table)) {
-		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
-	}
-	ret->iceberg_table = iceberg_table->Cast<IcebergTableSchemaVersion>();
-	// This mutates the catalog: declare the modification so the statement is treated as a write (e.g. so it
-	// is rejected against a read-only transaction, and so catalog-version tracking observes the change).
-	if (input.binder) {
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(iceberg_table->ParentCatalog(), context, modification);
-	}
+	auto &iceberg_table = IcebergUtils::GetIcebergTable(context, input.inputs[0], "set_iceberg_table_properties");
+	ret->iceberg_table = iceberg_table;
+	IcebergUtils::RegisterTableChange(context, input.binder, iceberg_table);
 	auto map = Value(input.inputs[1]).DefaultCastAs(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 
 	auto &map_children = MapValue::GetChildren(map);
@@ -109,20 +76,9 @@ static unique_ptr<FunctionData> RemoveIcebergTablePropertiesBind(ClientContext &
                                                                  vector<Identifier> &names) {
 	// return a TableRef that contains the scans for the
 	auto ret = make_uniq<SetIcebergTablePropertiesBindData>();
-	auto input_string = input.inputs[0].ToString();
-	VerifyInputIsNotAFile(context, input_string, "remove_iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
-	if (!CheckTableIsIcebergTable(iceberg_table)) {
-		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
-	}
-	ret->iceberg_table = iceberg_table->Cast<IcebergTableSchemaVersion>();
-	// This mutates the catalog: declare the modification so the statement is treated as a write (e.g. so it
-	// is rejected against a read-only transaction, and so catalog-version tracking observes the change).
-	if (input.binder) {
-		DatabaseModificationType modification;
-		modification |= DatabaseModificationType::ALTER_TABLE;
-		input.binder->GetStatementProperties().RegisterDBModify(iceberg_table->ParentCatalog(), context, modification);
-	}
+	auto &iceberg_table = IcebergUtils::GetIcebergTable(context, input.inputs[0], "remove_iceberg_table_properties");
+	ret->iceberg_table = iceberg_table;
+	IcebergUtils::RegisterTableChange(context, input.binder, iceberg_table);
 
 	auto &remove_values = input.inputs[1];
 	auto &list_children = ListValue::GetChildren(remove_values);
@@ -142,13 +98,8 @@ static unique_ptr<FunctionData> GetIcebergTablePropertiesBind(ClientContext &con
                                                               vector<Identifier> &names) {
 	// return a TableRef that contains the scans for the
 	auto ret = make_uniq<SetIcebergTablePropertiesBindData>();
-	auto input_string = input.inputs[0].ToString();
-	VerifyInputIsNotAFile(context, input_string, "iceberg_table_properties");
-	auto iceberg_table = IcebergUtils::GetTableEntry(context, input_string);
-	if (!CheckTableIsIcebergTable(iceberg_table)) {
-		throw InvalidInputException("Cannot call set_iceberg_table_properties on non-iceberg table");
-	}
-	ret->iceberg_table = iceberg_table->Cast<IcebergTableSchemaVersion>();
+	auto &iceberg_table = IcebergUtils::GetIcebergTable(context, input.inputs[0], "iceberg_table_properties");
+	ret->iceberg_table = iceberg_table;
 
 	return_types.insert(return_types.end(), LogicalType::VARCHAR);
 	return_types.insert(return_types.end(), LogicalType::VARCHAR);
