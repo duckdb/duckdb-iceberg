@@ -10,6 +10,7 @@
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "planning/snapshot/iceberg_snapshot_scan_info.hpp"
 #include "iceberg_options.hpp"
+#include "maintenance/orphan_scanner.hpp"
 
 #include <algorithm>
 
@@ -56,6 +57,33 @@ void ReadLivePaths(ClientContext &context, const IcebergTableMetadata &metadata,
 vector<string> Sorted(const unordered_set<string> &paths) {
 	vector<string> result(paths.begin(), paths.end());
 	std::sort(result.begin(), result.end());
+	return result;
+}
+
+//! The directories the cleanup may delete from: the location and write paths of the table, before and after the
+//! commit.
+vector<string> CleanupRoots(FileSystem &fs, const IcebergTableMetadata &before, const IcebergTableMetadata &after) {
+	vector<string> roots;
+	for (auto metadata : {&before, &after}) {
+		for (auto &root : {metadata->GetLocation(), metadata->GetDataPath(fs), metadata->GetMetadataPath(fs)}) {
+			if (!root.empty() && !HasParentDirectoryReference(root)) {
+				roots.push_back(root);
+			}
+		}
+	}
+	return roots;
+}
+
+//! Sorted, without the paths that are not under a cleanup root. Those are added to 'outside'.
+vector<string> InsideCleanupRoots(const unordered_set<string> &paths, const vector<string> &roots,
+                                  vector<string> &outside) {
+	vector<string> result;
+	for (auto &path : Sorted(paths)) {
+		const bool inside = !HasParentDirectoryReference(path) &&
+		                    std::any_of(roots.begin(), roots.end(),
+		                                [&](const string &root) { return HasOrphanPathPrefix(path, root); });
+		(inside ? result : outside).push_back(path);
+	}
 	return result;
 }
 
@@ -139,10 +167,11 @@ ExpiredSnapshotFiles PlanExpiredSnapshotFiles(ClientContext &context, const Iceb
 		}
 	}
 
-	result.data_files = Sorted(data_files);
-	result.manifests = Sorted(manifests_to_delete);
-	result.manifest_lists = Sorted(manifest_lists);
-	result.statistics_files = Sorted(statistics_files);
+	const auto roots = CleanupRoots(FileSystem::GetFileSystem(context), before, after);
+	result.data_files = InsideCleanupRoots(data_files, roots, result.outside_files);
+	result.manifests = InsideCleanupRoots(manifests_to_delete, roots, result.outside_files);
+	result.manifest_lists = InsideCleanupRoots(manifest_lists, roots, result.outside_files);
+	result.statistics_files = InsideCleanupRoots(statistics_files, roots, result.outside_files);
 	return result;
 }
 
