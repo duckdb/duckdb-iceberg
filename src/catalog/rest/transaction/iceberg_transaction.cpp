@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "common/iceberg_constants.hpp"
+#include "planning/snapshot/iceberg_snapshot_lookup.hpp"
 #include "planning/metadata_io/manifest/iceberg_manifest_reader.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/api/iceberg_retry.hpp"
@@ -66,6 +67,34 @@ const IcebergTable &IcebergTransactionTableState::GetInfo() const {
 
 bool IcebergTransactionTableState::IsUnmodifiedCatalogTable() const {
 	return IsAlive() && catalog_table && !GetInfo().HasTransactionUpdates();
+}
+
+IcebergTable &IcebergTransactionTableState::ResolveTable(ClientContext &context, IcebergTransaction &transaction,
+                                                         optional_ptr<BoundAtClause> at) {
+	auto &table = GetInfo();
+	if (!loaded_from_cache || !at || table.HasTransactionUpdates()) {
+		return table;
+	}
+	const auto snapshot = IcebergSnapshotLookup::FromAtClause(at);
+	if (!snapshot.IsFromId() || table.GetMetadata().FindSnapshotByIdInternal(snapshot.GetSnapshotId())) {
+		return table;
+	}
+	if (snapshot_table) {
+		return *snapshot_table;
+	}
+
+	// Keep earlier bindings alive. Copy(transaction) selects the metadata visible at BEGIN.
+	auto refreshed = IcebergTable::CreatePlaceholder(table.catalog, table.schema, table.name);
+	refreshed->RefreshFromCatalog(context);
+	if (refreshed->GetMetadata().table_uuid != table.GetMetadata().table_uuid) {
+		throw TransactionException("Iceberg table '%s' was replaced while resolving a snapshot", table.name);
+	}
+	if (transaction.StartedBefore(refreshed->GetMetadata().last_updated_ms)) {
+		refreshed = make_shared_ptr<IcebergTable>(refreshed->Copy(transaction));
+		refreshed->InitSchemaVersions();
+	}
+	snapshot_table = std::move(refreshed);
+	return *snapshot_table;
 }
 
 IcebergTable &IcebergTransactionTableState::GetOrCreateTransactionInfo(IcebergTransaction &transaction) {

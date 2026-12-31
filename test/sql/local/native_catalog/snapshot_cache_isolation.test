@@ -1,0 +1,129 @@
+# name: test/sql/local/native_catalog/snapshot_cache_isolation.test
+# description: Revalidating stale snapshots respects the table metadata visible at transaction start
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.history_test AS SELECT 1 AS id;
+
+statement ok
+ATTACH '' AS cached (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', READ_ONLY, MAX_TABLE_STALENESS '1 hour');
+
+query I
+SELECT id FROM cached.default.history_test;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.history_test VALUES (2);
+
+statement ok
+SET VARIABLE before_id = (
+	SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.history_test') ORDER BY sequence_number DESC LIMIT 1
+);
+
+statement ok
+BEGIN;
+
+query I
+SELECT max(id) FROM cached.default.history_test;
+----
+1
+
+# Cross the millisecond boundary used by Iceberg metadata timestamps.
+sleep 5 milliseconds
+
+statement ok writer
+INSERT INTO my_datalake.default.history_test VALUES (3);
+
+# Ask the mock directly for the new ID, without looking it up through the reader's transaction.
+statement ok
+SET VARIABLE after_id = (
+	SELECT json_extract(body, '$.metadata."current-snapshot-id"')::BIGINT
+	FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/history_test', NULL)
+);
+
+query I
+SELECT getvariable('after_id') <> getvariable('before_id');
+----
+true
+
+statement ok
+CALL enable_logging('HTTP', storage='memory');
+
+# A single refresh returns the third snapshot. The transaction should only see the second.
+query I
+SELECT max(id) FROM cached.default.history_test AT (VERSION => getvariable('before_id'));
+----
+2
+
+query I
+SELECT max(id) FROM cached.default.history_test;
+----
+1
+
+statement error
+SELECT max(id) FROM cached.default.history_test AT (VERSION => getvariable('after_id'));
+----
+Could not find snapshot with id
+
+statement ok
+ROLLBACK;
+
+# The shared cache may keep the latest catalog response for the next transaction.
+query I
+SELECT max(id) FROM cached.default.history_test AT (VERSION => getvariable('after_id'));
+----
+3
+
+query I
+SELECT max(id) FROM cached.default.history_test;
+----
+3
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables/history_test';
+----
+1
+
+statement ok
+DROP TABLE my_datalake.default.history_test;
+
+# A new table at the same name must not supply a snapshot to a transaction bound to the old table.
+statement ok
+CREATE TABLE my_datalake.default.history_test AS SELECT 42 AS id;
+
+statement ok
+SET VARIABLE replacement_id = (
+	SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.history_test')
+);
+
+statement ok
+BEGIN;
+
+query I
+SELECT max(id) FROM cached.default.history_test;
+----
+3
+
+statement error
+SELECT id FROM cached.default.history_test AT (VERSION => getvariable('replacement_id'));
+----
+was replaced while resolving a snapshot
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT id FROM cached.default.history_test;
+----
+42
+
+statement ok
+DROP TABLE my_datalake.default.history_test;

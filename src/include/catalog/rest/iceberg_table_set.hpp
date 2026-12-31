@@ -36,6 +36,7 @@ public:
 	                                const string &property_name, const LogicalType &type);
 
 private:
+	bool LoadEntryFromCatalog(ClientContext &context, IcebergTable &table);
 	bool TryFillEntryFromCache(ClientContext &context, IcebergTable &table);
 	void ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback)
 	    DUCKDB_REQUIRES(entry_lock);

@@ -1,0 +1,159 @@
+# name: test/sql/local/native_catalog/snapshot_cache_miss.test
+# description: Revalidate a cached table once for a missing explicit snapshot without advancing pinned readers
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+ATTACH '' AS cached (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', READ_ONLY, MAX_TABLE_STALENESS '1 hour');
+
+statement ok
+CREATE TABLE my_datalake.default.events AS SELECT 1 AS id;
+
+statement ok
+SET VARIABLE first_id = (SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.events'));
+
+query I
+SELECT id FROM cached.default.events;
+----
+1
+
+# An independent catalog publishes a new schema and snapshot.
+statement ok
+ALTER TABLE my_datalake.default.events ADD COLUMN label VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.events VALUES (2, 'new');
+
+statement ok
+SET VARIABLE second_id = (
+	SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.events') ORDER BY sequence_number DESC LIMIT 1
+);
+
+statement ok
+CALL enable_logging('HTTP', storage='memory');
+
+# A plain read and a known ID must keep using the cached generation.
+query I
+SELECT id FROM cached.default.events;
+----
+1
+
+query I
+SELECT * FROM cached.default.events AT (VERSION => getvariable('first_id'));
+----
+1
+
+statement ok
+BEGIN;
+
+query I
+SELECT id FROM cached.default.events;
+----
+1
+
+# The snapshot predates BEGIN, even though the first statement pinned an older cached head.
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables/events';
+----
+0
+
+loop i 0 2
+
+query IT
+SELECT id, label FROM cached.default.events AT (VERSION => getvariable('second_id')) ORDER BY id;
+----
+1	NULL
+2	new
+
+endloop
+
+query I
+SELECT id FROM cached.default.events;
+----
+1
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, label FROM cached.default.events ORDER BY id;
+----
+1	NULL
+2	new
+
+query I
+SELECT * FROM cached.default.events AT (VERSION => getvariable('first_id'));
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables/events';
+----
+1
+
+# A genuinely absent ID must still fail after a single revalidation.
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SELECT * FROM cached.default.events AT (VERSION => 9223372036854775807);
+----
+Could not find snapshot with id 9223372036854775807
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables/events';
+----
+1
+
+# A cold lookup already contacted the catalog.
+statement ok
+DETACH cached;
+
+statement ok
+ATTACH '' AS cached (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', READ_ONLY, MAX_TABLE_STALENESS '1 hour');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SELECT * FROM cached.default.events AT (VERSION => 9223372036854775807);
+----
+Could not find snapshot with id 9223372036854775807
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables/events';
+----
+1
+
+# Refresh failures propagate. A denied response cannot replace a previously valid cache entry.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	'{"method":"GET","path":"/v1/namespaces/default/tables/events","status":403,
+	  "body":{"error":{"type":"ForbiddenException","message":"Revalidation denied","code":403}}}');
+----
+204
+
+statement error
+SELECT * FROM cached.default.events AT (VERSION => 9223372036854775807);
+----
+Revalidation denied
+
+query I
+SELECT * FROM cached.default.events AT (VERSION => getvariable('first_id'));
+----
+1
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+statement ok
+DROP TABLE my_datalake.default.events;

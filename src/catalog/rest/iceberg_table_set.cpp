@@ -38,9 +38,10 @@ IcebergTableSet::IcebergTableSet(IcebergSchemaEntry &schema) : schema(schema), c
 }
 
 bool IcebergTableSet::FillEntry(ClientContext &context, IcebergTable &table) {
-	if (TryFillEntryFromCache(context, table)) {
-		return true;
-	}
+	return TryFillEntryFromCache(context, table) || LoadEntryFromCatalog(context, table);
+}
+
+bool IcebergTableSet::LoadEntryFromCatalog(ClientContext &context, IcebergTable &table) {
 	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
 	auto &transaction = IcebergTransaction::Get(context, catalog);
 	auto prefetch = transaction.TryGetTablePrefetch();
@@ -626,7 +627,7 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetEntry(ClientContext &context, con
 			// If table has been deleted or is missing within the transaction, return null
 			return nullptr;
 		}
-		auto &table_info = latest_state->GetInfo();
+		auto &table_info = latest_state->ResolveTable(context, iceberg_transaction, at);
 		if (table_info.schema_versions.empty()) {
 			table_info.InitSchemaVersions();
 		}
@@ -642,7 +643,8 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetEntry(ClientContext &context, con
 	}
 	auto new_version = IcebergTable::CreatePlaceholder(ic_catalog, schema, table_name);
 	auto &table_info = *new_version;
-	if (!FillEntry(context, table_info)) {
+	const auto cache_hit = TryFillEntryFromCache(context, table_info);
+	if (!cache_hit && !LoadEntryFromCatalog(context, table_info)) {
 		//! The table doesn't exist in the catalog
 		iceberg_transaction.SetLatestTableState(table_id, IcebergTableStatus::MISSING);
 		return nullptr;
@@ -657,7 +659,10 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetEntry(ClientContext &context, con
 	if (iceberg_transaction.StartedBefore(table_info.GetMetadata().last_updated_ms)) {
 		state.GetOrCreateTransactionInfo(iceberg_transaction);
 	}
-	return state.GetInfo().GetSchemaVersion(at);
+	if (cache_hit) {
+		state.MarkCacheHit();
+	}
+	return state.ResolveTable(context, iceberg_transaction, at).GetSchemaVersion(at);
 }
 
 // ─── View operations ─────────────────────────────────────────────────────────

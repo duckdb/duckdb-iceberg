@@ -12,6 +12,7 @@
 #include "catalog/rest/transaction/iceberg_transaction_update.hpp"
 
 namespace duckdb {
+class BoundAtClause;
 class IcebergCatalog;
 class IcebergTablePrefetch;
 class IcebergSchemaEntry;
@@ -37,6 +38,10 @@ public:
 		return *catalog_table;
 	}
 	const IcebergTable &GetInfo() const;
+	void MarkCacheHit() {
+		loaded_from_cache = true;
+	}
+	IcebergTable &ResolveTable(ClientContext &context, IcebergTransaction &transaction, optional_ptr<BoundAtClause> at);
 	bool IsUnmodifiedCatalogTable() const;
 	IcebergTable &GetOrCreateTransactionInfo(IcebergTransaction &transaction);
 
@@ -66,6 +71,10 @@ private:
 	//! Lazily materialized transaction-local state. Its stable address is referenced by table updates and schema
 	//! entries.
 	unique_ptr<IcebergTable> transaction_table;
+	//! A cold lookup has already consulted the catalog.
+	bool loaded_from_cache = false;
+	//! Keep earlier bindings and the transaction's ordinary reads on their original schema.
+	shared_ptr<IcebergTable> snapshot_table;
 	IcebergTableStatus status;
 	//! True only when snapshot expiration force-refreshed and pinned this state.
 	bool expiration_metadata_initialized = false;
