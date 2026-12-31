@@ -73,6 +73,23 @@ FROM iceberg_scan_tasks(getvariable('or_task_list'));
 ----
 42	12345	click
 
+# Cross-column correlation is not reconstructed from row_filter. The ordinary scan can prune by the full
+# predicate, while scan planning conservatively retains both files and leaves the residual to task execution.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t
+WHERE (partition_col = 42 AND user_id > 100)
+   OR (partition_col > 2000 AND user_id < 5);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query I
+SELECT count(*) FROM iceberg_scan_plan(
+    '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+    row_filter => '(partition_col = 42 AND user_id > 100) OR (partition_col > 2000 AND user_id < 5)'
+);
+----
+2
+
 # != and NOT IN: a file is skipped when every row holds an excluded value
 
 query I
