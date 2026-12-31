@@ -1,0 +1,90 @@
+# name: test/sql/local/native_catalog/table_name_scan_transactions.test
+# description: Name-filtered metadata scans retain transaction-local table definitions
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+require-env STAGED_CREATE_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.scan_target (id INTEGER);
+
+statement ok
+ATTACH '' AS scan_catalog (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', STAGE_CREATE_TABLES true);
+
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE scan_catalog.default.scan_target ADD COLUMN added INTEGER;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT column_name FROM duckdb_columns()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target'
+ORDER BY column_index;
+----
+id
+added
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables%';
+----
+0
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE scan_catalog.default.scan_target;
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+0
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE scan_catalog.default.scan_created (id INTEGER, value VARCHAR);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query TI
+SELECT table_name, column_count FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_created';
+----
+scan_created	2
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/tables%';
+----
+0
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_created';
+----
+0

@@ -51,6 +51,7 @@ public:
 	                                  const vector<Identifier> &column_path, IcebergColumnMove move,
 	                                  const vector<Identifier> &reference_path);
 	void Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
+	void Scan(ClientContext &context, SchemaScanInfo &info) override;
 	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
 	void DropEntry(ClientContext &context, DropInfo &info) override;
 	void DropEntry(ClientContext &context, DropInfo &info, bool delete_entry = false);

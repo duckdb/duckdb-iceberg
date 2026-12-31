@@ -1,0 +1,149 @@
+# name: test/sql/local/native_catalog/table_name_scan.test
+# description: Exact table-name metadata scans avoid listing unrelated tables
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.scan_target (id INTEGER, value VARCHAR);
+
+statement ok
+CREATE TABLE my_datalake.default.scan_other (id INTEGER);
+
+statement ok
+CREATE TABLE my_datalake.default."MixedTable" (id INTEGER);
+
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+CREATE MACRO table_scan_requests() AS TABLE
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables') AS listings,
+	count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables/scan_target') AS target_requests
+FROM duckdb_logs_parsed('HTTP');
+
+foreach resolution lazy eager
+
+statement ok
+ATTACH '' AS scan_catalog (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', TABLE_RESOLUTION '{resolution}');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# A cold scan keeps the configured column-resolution behavior.
+query TI
+SELECT table_name, column_count = CASE WHEN '{resolution}' = 'lazy' THEN 1 ELSE 2 END
+FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target	true
+
+query II
+SELECT listings, target_requests = CASE WHEN '{resolution}' = 'lazy' THEN 1 ELSE 2 END
+FROM table_scan_requests();
+----
+0	true
+
+query I
+SELECT list(column_name ORDER BY ordinal_position) =
+	CASE WHEN '{resolution}' = 'lazy' THEN ['__'] ELSE ['id', 'value'] END
+FROM information_schema.columns
+WHERE table_catalog = 'scan_catalog' AND table_schema = 'default' AND table_name = 'scan_target';
+----
+true
+
+# A point scan does not mark the namespace's complete listing as loaded.
+statement ok
+BEGIN;
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T rowsort
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default';
+----
+MixedTable
+scan_other
+scan_target
+
+query I
+SELECT listings FROM table_scan_requests();
+----
+1
+
+statement ok
+COMMIT;
+
+# Non-equality expressions retain the complete scan and its matching semantics.
+statement ok
+CALL truncate_duckdb_logs();
+
+query T rowsort
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default'
+	AND table_name IN ('scan_target', 'scan_other');
+----
+scan_other
+scan_target
+
+query I
+SELECT listings FROM table_scan_requests();
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND lower(table_name) = 'mixedtable';
+----
+MixedTable
+
+query I
+SELECT listings FROM table_scan_requests();
+----
+1
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'MixedTable';
+----
+MixedTable
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'mixedtable';
+----
+0
+
+# Already resolved columns remain visible in lazy mode too.
+query I
+SELECT count(*) FROM scan_catalog.default.scan_target;
+----
+0
+
+query T
+SELECT column_name FROM duckdb_columns()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target'
+ORDER BY column_index;
+----
+id
+value
+
+statement ok
+DETACH scan_catalog;
+
+endloop

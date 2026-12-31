@@ -118,7 +118,7 @@ public:
 	}
 
 	unique_ptr<HTTPClient> InitializeClient(HTTPParams &params, const string &origin) override {
-		auto client = make_uniq<MetadataHTTPClient>(origin, state);
+		unique_ptr<HTTPClient> client = make_uniq<MetadataHTTPClient>(origin, state);
 		client->Initialize(params);
 		return client;
 	}

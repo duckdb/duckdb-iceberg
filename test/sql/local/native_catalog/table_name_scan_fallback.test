@@ -1,0 +1,245 @@
+# name: test/sql/local/native_catalog/table_name_scan_fallback.test
+# description: Name-filtered discovery preserves listing semantics when probes cannot confirm an entry
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.scan_target (id INTEGER, value VARCHAR);
+
+statement ok
+SET VARIABLE original_config = (SELECT body::JSON FROM iceberg_test_catalog_request('GET', '/v1/config', NULL));
+
+statement ok
+CREATE MACRO scan_response(method, status_code, payload, table_name := 'scan_target') AS TABLE
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', method, 'path', '/v1/namespaces/default/tables/' || table_name,
+		'status', status_code, 'body', payload::JSON)::VARCHAR);
+
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+ATTACH '' AS scan_catalog (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none');
+
+foreach status_code 401 403
+
+query I
+SELECT * FROM scan_response('GET', {status_code},
+	json_object('error', json_object('message', 'scan denied', 'type', 'ForbiddenException', 'code', {status_code})));
+----
+204
+
+# List permission may exist without LoadTable permission.
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+query II
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables'),
+	count(*) FILTER (WHERE request.type = 'GET' AND request.url LIKE '%/tables/scan_target')
+FROM duckdb_logs_parsed('HTTP');
+----
+1	1
+
+statement error
+SELECT * FROM scan_catalog.default.scan_target;
+----
+scan denied
+
+# A denied probe does not establish that a table exists.
+query I
+SELECT * FROM scan_response('GET', {status_code},
+	json_object('error', json_object('message', 'scan denied', 'type', 'ForbiddenException', 'code', {status_code})),
+	table_name := 'hidden_table');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'hidden_table';
+----
+0
+
+query II
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables'),
+	count(*) FILTER (WHERE request.type = 'GET' AND request.url LIKE '%/tables/hidden_table')
+FROM duckdb_logs_parsed('HTTP');
+----
+1	1
+
+endloop
+
+# Glue can list a non-Iceberg table whose LoadTable endpoint returns 404.
+query I
+SELECT * FROM scan_response('GET', 404,
+	'{"error":{"message":"not an Iceberg table","type":"NoSuchIcebergTableException","code":404}}');
+----
+204
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'missing_table';
+----
+0
+
+# Exhausted HTTP retries must not prevent discovery through a successful listing.
+query I
+SELECT * FROM scan_response('GET', 500,
+	'{"error":{"message":"probe unavailable","type":"ServiceFailureException","code":500}}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP')
+WHERE request.url LIKE '%/namespaces/default/tables';
+----
+1
+
+# Lazy discovery does not parse or initialize table metadata from a successful probe.
+query I
+SELECT * FROM scan_response('GET', 200, '{"unreadable-metadata":true}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT column_name FROM duckdb_columns()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+__
+
+query II
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables'),
+	count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables/scan_target')
+FROM duckdb_logs_parsed('HTTP');
+----
+0	1
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
+
+# Catalogs advertising HEAD can confirm the name without transferring metadata.
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'GET', 'path', '/v1/config', 'status', 200,
+		'body', json_merge_patch(getvariable('original_config'), json_object('endpoints',
+			list_append((getvariable('original_config')->'endpoints')::VARCHAR[],
+				'HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}'))))::VARCHAR);
+----
+204
+
+statement ok
+DETACH scan_catalog;
+
+statement ok
+ATTACH '' AS scan_catalog (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
+	AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none');
+
+query I
+SELECT * FROM scan_response('HEAD', 204, NULL);
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+query III
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables'),
+	count(*) FILTER (WHERE request.type = 'GET' AND request.url LIKE '%/tables/scan_target'),
+	count(*) FILTER (WHERE request.type = 'HEAD' AND request.url LIKE '%/tables/scan_target')
+FROM duckdb_logs_parsed('HTTP');
+----
+0	0	1
+
+foreach status_code 401 403 404 405 500
+
+query I
+SELECT * FROM scan_response('HEAD', {status_code}, NULL);
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query T
+SELECT table_name FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'scan_target';
+----
+scan_target
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP')
+WHERE request.url LIKE '%/namespaces/default/tables';
+----
+1
+
+endloop
+
+foreach status_code 401 403
+
+query I
+SELECT * FROM scan_response('HEAD', {status_code}, NULL, table_name := 'hidden_table');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM duckdb_tables()
+WHERE database_name = 'scan_catalog' AND schema_name = 'default' AND table_name = 'hidden_table';
+----
+0
+
+query II
+SELECT count(*) FILTER (WHERE request.url LIKE '%/namespaces/default/tables'),
+	count(*) FILTER (WHERE request.type = 'HEAD' AND request.url LIKE '%/tables/hidden_table')
+FROM duckdb_logs_parsed('HTTP');
+----
+1	1
+
+endloop
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204

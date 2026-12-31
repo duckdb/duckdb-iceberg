@@ -173,6 +173,9 @@ public:
 	                                  const vector<string> &namespace_items);
 	static bool VerifyTableExistence(ClientContext &context, IcebergCatalog &catalog, const IcebergSchemaEntry &schema,
 	                                 const string &table);
+	//! An unconfirmed probe must fall back to listing, which may include unreadable tables.
+	static bool TryVerifyTableExistence(ClientContext &context, IcebergCatalog &catalog,
+	                                    const IcebergSchemaEntry &schema, const string &table);
 	static vector<string> ParseSchemaName(const string &namespace_name);
 	static IcebergLoadTableResult GetTable(ClientContext &context, IcebergCatalog &catalog,
 	                                       const IcebergSchemaEntry &schema, const string &table_name,

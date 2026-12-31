@@ -20,6 +20,9 @@
 
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/catalog/entry_scan_filters.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/rest/iceberg_catalog.hpp"
@@ -1299,6 +1302,36 @@ static bool CatalogTypeIsSupported(CatalogType type) {
 	default:
 		return false;
 	}
+}
+
+static optional_ptr<const string> GetTableScanName(const SchemaScanInfo &info) {
+	if (info.type != CatalogType::TABLE_ENTRY || !info.filter || !info.filter->GetName()) {
+		return nullptr;
+	}
+	auto &filter = ExpressionFilter::GetExpressionFilter(*info.filter->GetName(), "Iceberg table name scan");
+	const auto &expression = *filter.expr;
+	if (!BoundComparisonExpression::IsComparison(expression)) {
+		return nullptr;
+	}
+	ExpressionType comparison_type;
+	auto constant =
+	    ExpressionFilter::TryGetColumnConstantComparison(expression.Cast<BoundFunctionExpression>(), comparison_type);
+	if (!constant || comparison_type != ExpressionType::COMPARE_EQUAL) {
+		return nullptr;
+	}
+	auto &value = constant->GetValue();
+	if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
+	}
+	return StringValue::Get(value);
+}
+
+void IcebergSchemaEntry::Scan(ClientContext &context, SchemaScanInfo &info) {
+	auto table_name = GetTableScanName(info);
+	if (table_name && tables.TryScanEntry(context, *table_name, info.callback)) {
+		return;
+	}
+	SchemaCatalogEntry::Scan(context, info);
 }
 
 void IcebergSchemaEntry::Scan(ClientContext &context, CatalogType type,

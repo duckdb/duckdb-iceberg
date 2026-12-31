@@ -91,6 +91,7 @@ Iceberg table 'my_datalake.default.etag_table' is unchanged (HTTP 304); reusing 
 
 # Prune the listing's resolved entry while retaining the response cache, then
 # report the table again. Eager listing must revalidate its new placeholder.
+# Scan the whole schema so a name-filtered point lookup cannot bypass the listing.
 query I
 SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
 	'{"method":"GET","path":"/v1/namespaces/default/tables","status":200,"body":{"identifiers":[]}}');
@@ -98,7 +99,7 @@ SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
 204
 
 query I
-SELECT count(*) FROM duckdb_columns() WHERE database_name = 'my_datalake' AND table_name = 'etag_table';
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'my_datalake' AND schema_name = 'default';
 ----
 0
 
@@ -111,10 +112,11 @@ SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
 statement ok
 CALL truncate_duckdb_logs();
 
-query I
-SELECT column_name FROM duckdb_columns() WHERE database_name = 'my_datalake' AND table_name = 'etag_table';
+query TT
+SELECT table_name, column_name FROM duckdb_columns()
+WHERE database_name = 'my_datalake' AND schema_name = 'default';
 ----
-id
+etag_table	id
 
 query II
 SELECT request.headers['If-None-Match'], response.reason

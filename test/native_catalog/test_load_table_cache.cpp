@@ -1,6 +1,8 @@
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -11,6 +13,7 @@
 #include "catalog/rest/iceberg_file_credentials.hpp"
 #include "catalog/rest/transaction/iceberg_transaction.hpp"
 #include "catalog/rest/storage/authorization/sigv4.hpp"
+#include "catalog/rest/storage/iceberg_authorization.hpp"
 #include "catalog/rest/storage/iceberg_table_secret_provider.hpp"
 #include "maintenance/orphan_scanner.hpp"
 
@@ -118,7 +121,145 @@ struct LoadTableCacheTest {
 	const IcebergEntryId key {{"default"}, "t"};
 };
 
+struct TableProbeFault {
+	std::function<void(ClientContext &)> raise;
+	atomic<idx_t> probes {0};
+	atomic<idx_t> listings {0};
+};
+
+// Keep catalog requests real, replacing only the selected table probe with a failure.
+class TableProbeFaultAuthorization : public IcebergAuthorization {
+public:
+	TableProbeFaultAuthorization(unique_ptr<IcebergAuthorization> delegate_p, RequestType method_p,
+	                             shared_ptr<TableProbeFault> fault_p)
+	    : IcebergAuthorization(delegate_p->db, delegate_p->type), delegate(std::move(delegate_p)), method(method_p),
+	      fault(std::move(fault_p)) {
+	}
+
+	unique_ptr<HTTPResponse> Request(RequestType request_type, ClientContext &context,
+	                                 const IRCEndpointBuilder &endpoint, HTTPHeaders &headers,
+	                                 const string &data) override {
+		auto url = endpoint.GetURLEncoded();
+		if (request_type == RequestType::GET_REQUEST && StringUtil::EndsWith(url, "/namespaces/default/tables")) {
+			fault->listings++;
+		}
+		if (request_type == method && StringUtil::EndsWith(url, "/namespaces/default/tables/t")) {
+			fault->probes++;
+			fault->raise(context);
+		}
+		return delegate->Request(request_type, context, endpoint, headers, data);
+	}
+
+private:
+	unique_ptr<IcebergAuthorization> delegate;
+	RequestType method;
+	shared_ptr<TableProbeFault> fault;
+};
+
+shared_ptr<TableProbeFault> InjectTableProbeFault(LoadTableCacheTest &test, RequestType method,
+                                                  std::function<void(ClientContext &)> raise) {
+	auto fault = make_shared_ptr<TableProbeFault>();
+	fault->raise = std::move(raise);
+	auto &catalog = test.Catalog();
+	const string head_endpoint = "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+	if (method == RequestType::HEAD_REQUEST) {
+		catalog.supported_urls.insert(head_endpoint);
+	} else {
+		catalog.supported_urls.erase(head_endpoint);
+	}
+	catalog.auth_handler = make_uniq<TableProbeFaultAuthorization>(std::move(catalog.auth_handler), method, fault);
+	return fault;
+}
+
+constexpr char TABLE_NAME_QUERY[] = "SELECT table_name FROM duckdb_tables() "
+                                    "WHERE database_name = 'lake' AND schema_name = 'default' AND table_name = 't'";
+
 } // namespace
+
+TEST_CASE("Table-name discovery falls back after a transport failure", "[iceberg_cache][iceberg_table_name_scan]") {
+	for (auto method : {RequestType::GET_REQUEST, RequestType::HEAD_REQUEST}) {
+		DYNAMIC_SECTION((method == RequestType::GET_REQUEST ? "GET" : "HEAD")) {
+			LoadTableCacheTest test;
+			auto fault = InjectTableProbeFault(
+			    test, method, [](ClientContext &) { throw IOException("table probe connection closed"); });
+			auto result = test.Query(TABLE_NAME_QUERY);
+			REQUIRE((result->Collection().Count() == 1));
+			CHECK((result->Collection().GetValue(0, 0).ToString() == "t"));
+			CHECK((fault->probes.load() == 1));
+			CHECK((fault->listings.load() == 1));
+		}
+	}
+}
+
+TEST_CASE("Table-name discovery propagates cancellation without listing", "[iceberg_cache][iceberg_table_name_scan]") {
+	for (auto method : {RequestType::GET_REQUEST, RequestType::HEAD_REQUEST}) {
+		DYNAMIC_SECTION((method == RequestType::GET_REQUEST ? "GET" : "HEAD")) {
+			LoadTableCacheTest test;
+			std::function<void(ClientContext &)> raise;
+			SECTION("Interrupted transport failure") {
+				raise = [](ClientContext &context) {
+					context.Interrupt();
+					throw IOException("table probe connection closed");
+				};
+			}
+			SECTION("Interrupted HTTP failure") {
+				raise = [](ClientContext &context) {
+					context.Interrupt();
+					throw HTTPException("table probe unavailable");
+				};
+			}
+			SECTION("Interrupt exception") {
+				raise = [](ClientContext &) {
+					throw InterruptException();
+				};
+			}
+			auto fault = InjectTableProbeFault(test, method, std::move(raise));
+			auto result = test.connection.Query(TABLE_NAME_QUERY);
+			REQUIRE(result->HasError());
+			CHECK((result->GetErrorObject().Type() == ExceptionType::INTERRUPT));
+			CHECK((fault->probes.load() == 1));
+			CHECK((fault->listings.load() == 0));
+		}
+	}
+}
+
+TEST_CASE("Table-name discovery propagates serious errors without listing",
+          "[iceberg_cache][iceberg_table_name_scan]") {
+	for (auto method : {RequestType::GET_REQUEST, RequestType::HEAD_REQUEST}) {
+		DYNAMIC_SECTION((method == RequestType::GET_REQUEST ? "GET" : "HEAD")) {
+			LoadTableCacheTest test;
+			std::function<void(ClientContext &)> raise;
+			ExceptionType expected_type = ExceptionType::INVALID;
+#ifndef DUCKDB_CRASH_ON_ASSERT
+			SECTION("Internal error") {
+				raise = [](ClientContext &) {
+					throw InternalException("table probe failed");
+				};
+				expected_type = ExceptionType::INTERNAL;
+			}
+#endif
+			SECTION("Out of memory") {
+				raise = [](ClientContext &) {
+					throw OutOfMemoryException("table probe failed");
+				};
+				expected_type = ExceptionType::OUT_OF_MEMORY;
+			}
+			SECTION("Fatal error") {
+				raise = [](ClientContext &) {
+					throw FatalException("table probe failed");
+				};
+				expected_type = ExceptionType::FATAL;
+			}
+			auto fault = InjectTableProbeFault(test, method, std::move(raise));
+			auto result = test.connection.Query(TABLE_NAME_QUERY);
+			REQUIRE(result->HasError());
+			CHECK((result->GetErrorObject().Type() == expected_type));
+			CHECK_THAT(result->GetError(), Catch::Matchers::Contains("table probe failed"));
+			CHECK((fault->probes.load() == 1));
+			CHECK((fault->listings.load() == 0));
+		}
+	}
+}
 
 TEST_CASE("Iceberg entry IDs preserve identifier boundaries", "[iceberg_cache][iceberg_table_key]") {
 	auto dotted_table = IcebergEntryId({"sales"}, "eu.orders");
