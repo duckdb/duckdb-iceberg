@@ -226,3 +226,47 @@ query IIT
 SELECT * FROM my_datalake.default.fp_evo_truncate WHERE dep LIKE 'd1%' AND id = 1 ORDER BY id;
 ----
 1	100	d1
+
+# TestFilterPushDown.testFilterPushdownWithDecimalValues: filter on a DECIMAL column
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_decimal;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_decimal (id INTEGER, salary DECIMAL(10, 2), dep VARCHAR) PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.fp_decimal VALUES (1, 100.01, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_decimal VALUES (2, 100.05, 'd1');
+
+query IRT
+SELECT * FROM my_datalake.default.fp_decimal WHERE dep = 'd1' AND salary > 100.03 ORDER BY id;
+----
+2	100.05	d1
+
+statement ok
+DROP TABLE my_datalake.default.fp_decimal;
+
+# TestFilterPushDown.testFilterPushdownWithBucketTransform: filter on identity and bucket partition columns
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_bucket (id INTEGER, salary INTEGER, dep VARCHAR) PARTITIONED BY (dep, bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.fp_bucket VALUES (1, 100, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_bucket VALUES (2, 200, 'd2');
+
+query IIT
+SELECT * FROM my_datalake.default.fp_bucket WHERE dep = 'd1' AND id = 1 ORDER BY id;
+----
+1	100	d1
+
+statement ok
+DROP TABLE my_datalake.default.fp_bucket;

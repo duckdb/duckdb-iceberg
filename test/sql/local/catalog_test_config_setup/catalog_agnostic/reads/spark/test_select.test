@@ -149,3 +149,23 @@ query I
 SELECT id FROM my_datalake.default.sel_complex WHERE complex = {'c1': 3, 'c2': 'v1'};
 ----
 1
+
+# TestSelect.testSelect: read all rows, one with a NaN float
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_all;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_all (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_all VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_all ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+statement ok
+DROP TABLE my_datalake.default.sel_all;

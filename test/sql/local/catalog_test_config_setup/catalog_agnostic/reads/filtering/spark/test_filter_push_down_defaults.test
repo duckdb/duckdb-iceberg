@@ -1,0 +1,90 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/spark/test_filter_push_down_defaults.test
+# description: Spark TestFilterPushDown cases: filters on columns that files from before a schema change lack
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env COLUMN_DEFAULT_SUPPORT
+
+require-env FORMAT_V3_SUPPORT
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+# TestFilterPushDown.testFilterPushdownOnInitialDefaultColumnAbsentFromFile: filter pushdown on initial default column absent from file
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_default;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_default (id BIGINT, name VARCHAR) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.fp_default VALUES (1, 'Alice');
+
+statement ok
+ALTER TABLE my_datalake.default.fp_default ADD COLUMN c VARCHAR DEFAULT 'US';
+
+statement ok
+INSERT INTO my_datalake.default.fp_default VALUES (2, 'Bob', 'US'), (3, 'Eve', 'CA');
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c = 'US' ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE upper(c) = 'US' ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c IS NOT NULL ORDER BY id;
+----
+1	Alice	US
+2	Bob	US
+3	Eve	CA
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c = 'CA' ORDER BY id;
+----
+3	Eve	CA
+
+query ITT
+SELECT * FROM my_datalake.default.fp_default WHERE c IS NULL ORDER BY id;
+----
+
+# TestFilterPushDown.testFilterPushdownOnNestedInitialDefaultColumnAbsentFromFile: filter on a struct field added with a default
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+# Spark adds the field through its Java API; here it is ALTER TABLE ... ADD COLUMN ... DEFAULT.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_nested_default;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_nested_default (id BIGINT, loc STRUCT(city VARCHAR)) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.fp_nested_default VALUES (1, {'city': 'San Francisco'}), (2, NULL);
+
+statement ok
+ALTER TABLE my_datalake.default.fp_nested_default ADD COLUMN loc.country VARCHAR DEFAULT 'US';
+
+# only the file from before the change exists; a present loc reads the default country
+query IT
+SELECT * FROM my_datalake.default.fp_nested_default WHERE loc.country = 'US' ORDER BY id;
+----
+1	{'city': San Francisco, 'country': US}
+
+statement ok
+INSERT INTO my_datalake.default.fp_nested_default VALUES (3, {'city': 'Toronto', 'country': 'CA'});
+
+query IT
+SELECT * FROM my_datalake.default.fp_nested_default WHERE loc.country = 'CA' ORDER BY id;
+----
+3	{'city': Toronto, 'country': CA}
+
+statement ok
+DROP TABLE my_datalake.default.fp_nested_default;
