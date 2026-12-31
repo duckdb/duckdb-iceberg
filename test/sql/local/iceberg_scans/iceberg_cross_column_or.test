@@ -1,0 +1,96 @@
+# name: test/sql/local/iceberg_scans/iceberg_cross_column_or.test
+# description: Prune Iceberg files when neither arm of an OR can match
+# group: [iceberg_scans]
+
+require avro
+
+require parquet
+
+require iceberg
+
+statement ok
+CREATE VIEW events AS
+SELECT partition_col AS top_val, user_id AS score, event_type
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/partition_integer');
+
+# There are two input files, each with a distinct score.
+query I
+SELECT count(*) FROM iceberg_metadata('{WORKING_DIRECTORY}/data/persistent/partition_integer')
+WHERE content = 'DATA' AND status != 'DELETED';
+----
+2
+
+query TT
+EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE score = 12345;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+query II
+SELECT top_val, score FROM events WHERE top_val > 2147483648 OR score = 12345;
+----
+42	12345
+
+query TT
+EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 2147483648 OR score = 12345;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+query II
+SELECT top_val, score FROM events WHERE NOT (top_val <= 2147483648) OR score = 12345;
+----
+42	12345
+
+query TT
+EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE NOT (top_val <= 2147483648) OR score = 12345;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+query II
+SELECT top_val, score FROM events WHERE top_val > 1337 OR score = 12345;
+----
+42	12345
+
+query TT
+EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 1337 OR score = 12345;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# The live arms match different files.
+query II
+SELECT top_val, score FROM events WHERE top_val > 42 OR score = 12345 ORDER BY top_val;
+----
+42	12345
+1337	67890
+
+query TT
+EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 42 OR score = 12345 ORDER BY top_val;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
+
+# A row-dependent expression has to be evaluated even in a file ruled out by the other arm.
+query II
+SELECT top_val, score FROM events WHERE score = 12345 OR length(event_type) = 8 ORDER BY top_val;
+----
+42	12345
+1337	67890
+
+statement error
+SELECT top_val FROM events WHERE top_val > 1337 OR CAST(event_type AS INTEGER) = 42;
+----
+<REGEX>:Conversion Error:.*Could not convert string.*
+
+# Older files have no metrics for newly added columns, so their defaults can still match.
+statement ok
+CREATE VIEW defaulted AS SELECT col1, col_integer, col_double
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/add_columns_with_defaults/default.db/add_columns_with_defaults/metadata/00003-3f1801a5-7dfb-4072-b14a-39cd12f9279b.metadata.json');
+
+query T
+SELECT col1 FROM defaulted WHERE col_integer > 453243 OR col_double = 0.342343242342342 ORDER BY col1;
+----
+click
+purchase
+
+query TT
+EXPLAIN ANALYZE SELECT col1 FROM defaulted WHERE col_integer > 453243 OR col_double = 0.342343242342342;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*

@@ -50,7 +50,8 @@ private:
 	IcebergMultiFileList(unique_ptr<IcebergScanPlanner> planner,
 	                     shared_ptr<IcebergDeleteExecutionState> delete_execution);
 	unique_ptr<IcebergMultiFileList> PushdownInternal(TableFilterSet &new_filters,
-	                                                  const vector<ColumnIndex> &column_indexes) const;
+	                                                  const vector<ColumnIndex> &column_indexes,
+	                                                  vector<IcebergFileDisjunction> disjunctions) const;
 	OpenFileInfo GetFileInternal(idx_t file_id) const;
 
 private:

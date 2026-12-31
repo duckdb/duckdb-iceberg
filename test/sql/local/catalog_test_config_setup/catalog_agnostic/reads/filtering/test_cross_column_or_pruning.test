@@ -1,0 +1,86 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/test_cross_column_or_pruning.test
+# description: Prune catalog files only when every arm of a cross-column OR can be ruled out
+# group: [filtering]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+statement ok
+SET threads=1;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.or_pruning;
+
+statement ok
+CREATE TABLE my_datalake.default.or_pruning (i INTEGER, j BIGINT);
+
+# Each append creates one file with disjoint bounds.
+statement ok
+INSERT INTO my_datalake.default.or_pruning VALUES (10, 100), (11, 101);
+
+statement ok
+INSERT INTO my_datalake.default.or_pruning VALUES (20, 200), (21, 201);
+
+# The first file contains a nonmatching row. Keep the residual even when i is not projected.
+query I
+SELECT j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 100;
+----
+100
+
+query TT
+EXPLAIN ANALYZE SELECT j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 100;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
+
+# Each arm needs a different file.
+query II
+SELECT i, j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 201 ORDER BY i;
+----
+10	100
+21	201
+
+query TT
+EXPLAIN ANALYZE SELECT i, j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 201;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
+
+# A new column has no bounds in the old files. Its unknown result must not hide a match on j.
+statement ok
+ALTER TABLE my_datalake.default.or_pruning ADD COLUMN k INTEGER;
+
+statement ok
+INSERT INTO my_datalake.default.or_pruning VALUES (30, 300, 7), (31, 301, NULL);
+
+query II
+SELECT i, k FROM my_datalake.default.or_pruning WHERE k = 7 OR j = 101 ORDER BY i;
+----
+11	NULL
+30	7
+
+# Keep both old files because k has no bounds, even where j cannot match.
+query TT
+EXPLAIN ANALYZE SELECT i FROM my_datalake.default.or_pruning WHERE k = 7 OR j = 101;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
+
+# With a name mapping, the original selective predicate must fall back to scanning all files.
+statement ok
+ALTER TABLE my_datalake.default.or_pruning SET (
+	'schema.name-mapping.default' = '[{"field-id":1,"names":["i"]},{"field-id":2,"names":["j"]},{"field-id":3,"names":["k"]}]'
+);
+
+query I
+SELECT j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 100;
+----
+100
+
+query TT
+EXPLAIN ANALYZE SELECT j FROM my_datalake.default.or_pruning WHERE i = 10 OR j = 100;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
+
+statement ok
+DROP TABLE my_datalake.default.or_pruning;

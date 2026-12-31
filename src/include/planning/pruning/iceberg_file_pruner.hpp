@@ -33,6 +33,8 @@ public:
 	}
 
 	bool ManifestMatchesFilter(const IcebergManifestListEntry &entry) const;
+	//! Inclusive test used only when enumerating files for a scan.
+	bool DataFileMayMatchDisjunctions(const IcebergDataFile &data_file) const;
 	//! Scans only need the inclusive answer; ROWS_MUST_MATCH is only returned when `evaluate_strict`.
 	IcebergMetricsMatch FileMatchesFilter(const IcebergManifest &manifest_file,
 	                                      const IcebergManifestEntry &manifest_entry,
