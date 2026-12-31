@@ -9,43 +9,50 @@ require json
 statement ok
 SET VARIABLE content_schema = '{"schema-id":0,"type":"struct","fields":[{"id":1,"name":"id","type":"int","required":true}]}';
 
-foreach kind data deletes
+foreach kind data deletes tomb
 
 statement ok
-COPY (SELECT i::INTEGER AS id FROM range(1, 4) t(i) WHERE '{kind}' = 'data' OR i = 2)
+COPY (SELECT i::INTEGER AS id FROM range(1, 4) t(i) WHERE '{kind}' != 'deletes' OR i = 2)
 TO '{TEST_DIR}/no_data_{kind}.parquet' (FIELD_IDS {id: 1});
 
-# The data manifest adds IDs 1, 2 and 3. The delete manifest removes ID 2 by equality. Each header names its content.
+# The data manifest adds IDs 1, 2 and 3. The delete manifest removes ID 2 by equality. The tomb manifest is a data
+# manifest whose only entry is deleted. Each header names its content.
 statement ok
-COPY (SELECT 1 AS status, {
-	content: CASE WHEN '{kind}' = 'data' THEN 0 ELSE 2 END,
+COPY (SELECT CASE WHEN '{kind}' = 'tomb' THEN 2 ELSE 1 END AS status, {
+	content: CASE WHEN '{kind}' = 'deletes' THEN 2 ELSE 0 END,
 	file_path: filename, file_format: 'PARQUET', partition: {},
-	record_count: CASE WHEN '{kind}' = 'data' THEN 3 ELSE 1 END::BIGINT, file_size_in_bytes: size::BIGINT,
+	record_count: CASE WHEN '{kind}' = 'deletes' THEN 1 ELSE 3 END::BIGINT, file_size_in_bytes: size::BIGINT,
 	equality_ids: CASE WHEN '{kind}' = 'deletes' THEN [1] END} AS data_file
 	FROM read_blob('{TEST_DIR}/no_data_{kind}.parquet'))
 TO '{TEST_DIR}/no_data_{kind}.avro' (FORMAT AVRO,
 	METADATA {'format-version': '2', 'schema-id': '0', 'schema': getvariable('content_schema'),
-		'partition-spec-id': '0', 'partition-spec': '[]', 'content': '{kind}'},
+		'partition-spec-id': '0', 'partition-spec': '[]', 'content': CASE WHEN '{kind}' = 'deletes' THEN 'deletes' ELSE 'data' END},
 	FIELD_IDS {status: 0, data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
 		partition: 102, record_count: 103, file_size_in_bytes: 104, equality_ids: {__duckdb_field_id: 135, list: 136}}});
 
 endloop
 
-# Each manifest list has one manifest:
+# The manifest lists:
 # - listed_data: the data manifest, as content 0
 # - mislabeled: the data manifest, as content 1 (deletes)
 # - deletes_only: the delete manifest, as content 1
-foreach variant listed_data mislabeled deletes_only
+# - mislabeled_with_tomb: the tomb manifest, as content 0, and the data manifest, as content 1
+foreach variant listed_data mislabeled deletes_only mislabeled_with_tomb
 
 statement ok
 COPY (SELECT filename AS manifest_path, size::BIGINT AS manifest_length, 0 AS partition_spec_id,
-	CASE WHEN '{variant}' = 'listed_data' THEN 0 ELSE 1 END AS content,
+	CASE WHEN '{variant}' = 'listed_data' OR filename.ends_with('_tomb.avro') THEN 0 ELSE 1 END AS content,
 	1::BIGINT AS sequence_number, sequence_number AS min_sequence_number, 1 AS added_snapshot_id,
-	1 AS added_files_count, 0 AS existing_files_count, 0 AS deleted_files_count,
-	CASE WHEN '{variant}' = 'deletes_only' THEN 1 ELSE 3 END::BIGINT AS added_rows_count,
-	0::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count
-	FROM read_blob(['{TEST_DIR}/no_data_data.avro', '{TEST_DIR}/no_data_deletes.avro'])
-	WHERE filename.ends_with(CASE WHEN '{variant}' = 'deletes_only' THEN '_deletes.avro' ELSE '_data.avro' END))
+	CASE WHEN filename.ends_with('_tomb.avro') THEN 0 ELSE 1 END AS added_files_count, 0 AS existing_files_count,
+	CASE WHEN filename.ends_with('_tomb.avro') THEN 1 ELSE 0 END AS deleted_files_count,
+	CASE WHEN filename.ends_with('_tomb.avro') THEN 0 WHEN '{variant}' = 'deletes_only' THEN 1 ELSE 3 END::BIGINT
+		AS added_rows_count,
+	0::BIGINT AS existing_rows_count,
+	CASE WHEN filename.ends_with('_tomb.avro') THEN 3 ELSE 0 END::BIGINT AS deleted_rows_count
+	FROM read_blob(['{TEST_DIR}/no_data_data.avro', '{TEST_DIR}/no_data_deletes.avro', '{TEST_DIR}/no_data_tomb.avro'])
+	WHERE filename.ends_with(CASE WHEN '{variant}' = 'deletes_only' THEN '_deletes.avro' ELSE '_data.avro' END)
+		OR ('{variant}' = 'mislabeled_with_tomb' AND filename.ends_with('_tomb.avro'))
+	ORDER BY content)
 TO '{TEST_DIR}/no_data_{variant}_list.avro' (FORMAT AVRO,
 	FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517,
 		sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504,
@@ -93,6 +100,12 @@ header does not match its manifest-list descriptor
 
 statement error
 SELECT count(*) FROM iceberg_scan('{TEST_DIR}/no_data_mislabeled.metadata.json');
+----
+header does not match its manifest-list descriptor
+
+# The only data manifest has no live files, so it does not read the mislabeled manifest either
+statement error
+SELECT count(*) FROM iceberg_scan('{TEST_DIR}/no_data_mislabeled_with_tomb.metadata.json');
 ----
 header does not match its manifest-list descriptor
 
