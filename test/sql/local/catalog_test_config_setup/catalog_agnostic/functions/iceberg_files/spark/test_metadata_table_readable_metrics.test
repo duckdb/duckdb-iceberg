@@ -1,0 +1,170 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/iceberg_files/spark/test_metadata_table_readable_metrics.test
+# description: Spark TestMetadataTableReadableMetrics cases: column metrics in iceberg_files
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rm_prim;
+
+statement ok
+CREATE TABLE my_datalake.default.rm_prim (
+	"booleanCol" BOOLEAN NOT NULL, "intCol" INTEGER NOT NULL, "longCol" BIGINT NOT NULL,
+	"floatCol" FLOAT NOT NULL, "doubleCol" DOUBLE NOT NULL, "decimalCol" DECIMAL(10,2),
+	"stringCol" VARCHAR, "fixedCol" ICEBERG_FIXED(3), "binaryCol" BLOB);
+
+statement ok
+INSERT INTO my_datalake.default.rm_prim VALUES
+	(false, 1, 1, 0, 1.0, 1.00, '1', '\xD7\x5D\x75'::BLOB, '\xD7\x5D\x75'::BLOB),
+	(true, 2, 2, 0, 2.0, 2.00, '2', '\xDB\x6D\xB6'::BLOB, '\xDB\x6D\xB6'::BLOB),
+	(false, 1, 1, 'NaN'::FLOAT, 'NaN'::DOUBLE, NULL, '1', NULL, NULL),
+	(false, 2, 2, 'NaN'::FLOAT, 2.0, 2.00, '2', NULL, NULL);
+
+# TestMetadataTableReadableMetrics.testPrimitiveColumns: column metrics of primitive columns
+# Spark also checks the exact column sizes and the entries table; the port checks that the sizes are
+# set, and iceberg_metadata has no readable_metrics.
+query IIIIII
+SELECT readable_metrics."binaryCol".column_size IS NOT NULL, readable_metrics."binaryCol".value_count, readable_metrics."binaryCol".null_value_count,
+	readable_metrics."binaryCol".nan_value_count, hex(readable_metrics."binaryCol".lower_bound), hex(readable_metrics."binaryCol".upper_bound)
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	2	NULL	D75D75	DB6DB6
+
+query IIIIII
+SELECT readable_metrics."booleanCol".column_size IS NOT NULL, readable_metrics."booleanCol".value_count, readable_metrics."booleanCol".null_value_count,
+	readable_metrics."booleanCol".nan_value_count, readable_metrics."booleanCol".lower_bound, readable_metrics."booleanCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	NULL	false	true
+
+query IIIIII
+SELECT readable_metrics."decimalCol".column_size IS NOT NULL, readable_metrics."decimalCol".value_count, readable_metrics."decimalCol".null_value_count,
+	readable_metrics."decimalCol".nan_value_count, readable_metrics."decimalCol".lower_bound, readable_metrics."decimalCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	1	NULL	1.00	2.00
+
+query IIIIII
+SELECT readable_metrics."doubleCol".column_size IS NOT NULL, readable_metrics."doubleCol".value_count, readable_metrics."doubleCol".null_value_count,
+	readable_metrics."doubleCol".nan_value_count, readable_metrics."doubleCol".lower_bound, readable_metrics."doubleCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	1	1.0	2.0
+
+query IIIIII
+SELECT readable_metrics."fixedCol".column_size IS NOT NULL, readable_metrics."fixedCol".value_count, readable_metrics."fixedCol".null_value_count,
+	readable_metrics."fixedCol".nan_value_count, hex(readable_metrics."fixedCol".lower_bound), hex(readable_metrics."fixedCol".upper_bound)
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	2	NULL	D75D75	DB6DB6
+
+query IIIIII
+SELECT readable_metrics."floatCol".column_size IS NOT NULL, readable_metrics."floatCol".value_count, readable_metrics."floatCol".null_value_count,
+	readable_metrics."floatCol".nan_value_count, readable_metrics."floatCol".lower_bound, readable_metrics."floatCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	2	0.0	0.0
+
+query IIIIII
+SELECT readable_metrics."intCol".column_size IS NOT NULL, readable_metrics."intCol".value_count, readable_metrics."intCol".null_value_count,
+	readable_metrics."intCol".nan_value_count, readable_metrics."intCol".lower_bound, readable_metrics."intCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	NULL	1	2
+
+query IIIIII
+SELECT readable_metrics."longCol".column_size IS NOT NULL, readable_metrics."longCol".value_count, readable_metrics."longCol".null_value_count,
+	readable_metrics."longCol".nan_value_count, readable_metrics."longCol".lower_bound, readable_metrics."longCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	NULL	1	2
+
+query IIIIII
+SELECT readable_metrics."stringCol".column_size IS NOT NULL, readable_metrics."stringCol".value_count, readable_metrics."stringCol".null_value_count,
+	readable_metrics."stringCol".nan_value_count, readable_metrics."stringCol".lower_bound, readable_metrics."stringCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_prim);
+----
+true	4	0	NULL	1	2
+
+# field order of the struct: sorted by name, as in Spark
+query T
+SELECT struct_keys(readable_metrics) FROM iceberg_files(my_datalake.default.rm_prim);
+----
+[binaryCol, booleanCol, decimalCol, doubleCol, fixedCol, floatCol, intCol, longCol, stringCol]
+
+# TestMetadataTableReadableMetrics.testSelectPrimitiveValues: selected metrics of primitive columns
+# Spark also selects from the entries table; iceberg_metadata has no readable_metrics.
+query II
+SELECT readable_metrics."intCol".lower_bound, readable_metrics."booleanCol".upper_bound FROM iceberg_files(my_datalake.default.rm_prim);
+----
+1	true
+
+query II
+SELECT content, readable_metrics."longCol".value_count FROM iceberg_files(my_datalake.default.rm_prim);
+----
+0	4
+
+query II
+SELECT readable_metrics."longCol".value_count, content FROM iceberg_files(my_datalake.default.rm_prim);
+----
+4	0
+
+statement ok
+DROP TABLE my_datalake.default.rm_prim;
+
+# nested table for testSelectNestedValues and testNestedValues
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rm_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.rm_nested (
+	"nestedStructCol" STRUCT("leafStructCol" STRUCT("leafLongCol" BIGINT, "leafDoubleCol" DOUBLE)) NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.rm_nested VALUES
+	({'leafStructCol': {'leafLongCol': 0, 'leafDoubleCol': 0.0}}),
+	({'leafStructCol': {'leafLongCol': 1, 'leafDoubleCol': 'NaN'::DOUBLE}}),
+	({'leafStructCol': {'leafLongCol': NULL, 'leafDoubleCol': NULL}});
+
+# TestMetadataTableReadableMetrics.testSelectNestedValues: selected metrics of nested columns
+# Spark also selects from the entries table and checks the exact column sizes; neither is ported.
+query II
+SELECT readable_metrics."nestedStructCol.leafStructCol.leafLongCol".lower_bound,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".value_count
+FROM iceberg_files(my_datalake.default.rm_nested);
+----
+0	3
+
+# TestMetadataTableReadableMetrics.testNestedValues: metrics of nested columns
+# Spark also selects from the entries table and checks the exact column sizes; neither is ported.
+query IIIIII
+SELECT readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".column_size IS NOT NULL,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".null_value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".nan_value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".lower_bound,
+	readable_metrics."nestedStructCol.leafStructCol.leafDoubleCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_nested);
+----
+true	3	1	1	0.0	0.0
+
+query IIIIII
+SELECT readable_metrics."nestedStructCol.leafStructCol.leafLongCol".column_size IS NOT NULL,
+	readable_metrics."nestedStructCol.leafStructCol.leafLongCol".value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafLongCol".null_value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafLongCol".nan_value_count,
+	readable_metrics."nestedStructCol.leafStructCol.leafLongCol".lower_bound,
+	readable_metrics."nestedStructCol.leafStructCol.leafLongCol".upper_bound
+FROM iceberg_files(my_datalake.default.rm_nested);
+----
+true	3	1	NULL	0	1
+
+query T
+SELECT struct_keys(readable_metrics) FROM iceberg_files(my_datalake.default.rm_nested);
+----
+[nestedStructCol.leafStructCol.leafDoubleCol, nestedStructCol.leafStructCol.leafLongCol]
+
+statement ok
+DROP TABLE my_datalake.default.rm_nested;

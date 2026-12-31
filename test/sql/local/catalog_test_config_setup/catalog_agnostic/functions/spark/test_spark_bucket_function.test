@@ -1,0 +1,314 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/spark/test_spark_bucket_function.test
+# description: Spark TestSparkBucketFunction cases for iceberg_bucket
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSparkBucketFunction.testBucketIntegers: bucket of TINYINT, SMALLINT and INTEGER values
+query I
+SELECT iceberg_bucket(10, 8::TINYINT);
+----
+3
+
+query I
+SELECT iceberg_bucket(10, 8::SMALLINT);
+----
+3
+
+query I
+SELECT iceberg_bucket(10, 8);
+----
+3
+
+query I
+SELECT iceberg_bucket(100, 34);
+----
+79
+
+query I
+SELECT iceberg_bucket(1, CAST(null AS INT));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketDates: bucket of DATE values
+query I
+SELECT iceberg_bucket(10, DATE '1970-01-09');
+----
+3
+
+query I
+SELECT iceberg_bucket(100, DATE '1970-02-04');
+----
+79
+
+query I
+SELECT iceberg_bucket(1, CAST(null AS DATE));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketLong: bucket of BIGINT values
+query I
+SELECT iceberg_bucket(100, 34::BIGINT);
+----
+79
+
+query I
+SELECT iceberg_bucket(100, 0::BIGINT);
+----
+76
+
+query I
+SELECT iceberg_bucket(100, -34::BIGINT);
+----
+97
+
+query I
+SELECT iceberg_bucket(2, -1::BIGINT);
+----
+0
+
+query I
+SELECT iceberg_bucket(2, CAST(null AS BIGINT));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketDecimal: bucket of DECIMAL values
+query I
+SELECT iceberg_bucket(64, CAST('12.34' AS DECIMAL(9, 2)));
+----
+56
+
+query I
+SELECT iceberg_bucket(18, CAST('12.30' AS DECIMAL(9, 2)));
+----
+13
+
+query I
+SELECT iceberg_bucket(16, CAST('12.999' AS DECIMAL(9, 3)));
+----
+2
+
+query I
+SELECT iceberg_bucket(32, CAST('0.05' AS DECIMAL(5, 2)));
+----
+21
+
+query I
+SELECT iceberg_bucket(128, CAST('0.05' AS DECIMAL(9, 2)));
+----
+85
+
+query I
+SELECT iceberg_bucket(18, CAST('0.05' AS DECIMAL(9, 2)));
+----
+3
+
+query I
+SELECT iceberg_bucket(2, CAST(null AS DECIMAL));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketTimestamp: bucket of TIMESTAMPTZ values
+query I
+SELECT iceberg_bucket(100, TIMESTAMPTZ '1997-01-01 00:00:00+00');
+----
+99
+
+query I
+SELECT iceberg_bucket(100, TIMESTAMPTZ '1997-01-31 09:26:56+00');
+----
+85
+
+query I
+SELECT iceberg_bucket(100, TIMESTAMPTZ '2022-08-08 00:00:00+00');
+----
+62
+
+query I
+SELECT iceberg_bucket(2, CAST(null AS TIMESTAMPTZ));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketString: bucket of VARCHAR values
+query I
+SELECT iceberg_bucket(5, 'abcdefg');
+----
+4
+
+query I
+SELECT iceberg_bucket(128, 'abc');
+----
+122
+
+query I
+SELECT iceberg_bucket(64, 'abcde');
+----
+54
+
+query I
+SELECT iceberg_bucket(12, '测试');
+----
+8
+
+query I
+SELECT iceberg_bucket(16, '测试raul试测');
+----
+1
+
+query I
+SELECT iceberg_bucket(16, CAST('测试raul试测' AS VARCHAR));
+----
+1
+
+query I
+SELECT iceberg_bucket(16, '');
+----
+0
+
+query I
+SELECT iceberg_bucket(16, CAST(null AS VARCHAR));
+----
+NULL
+
+# TestSparkBucketFunction.testBucketBinary: bucket of BLOB values
+query I
+SELECT iceberg_bucket(10, unhex('0102030405060708090a0b0c0d0e0f'));
+----
+1
+
+query I
+SELECT iceberg_bucket(12, encode('abcdefg'));
+----
+10
+
+query I
+SELECT iceberg_bucket(18, 'abc\x00\x00'::BLOB);
+----
+13
+
+query I
+SELECT iceberg_bucket(48, encode('abc'));
+----
+42
+
+query I
+SELECT iceberg_bucket(16, encode('测试_'));
+----
+3
+
+query I
+SELECT iceberg_bucket(100, CAST(null AS BLOB));
+----
+NULL
+
+# TestSparkBucketFunction.testNumBucketsAcceptsShortAndByte: bucket count as TINYINT and SMALLINT
+query I
+SELECT iceberg_bucket(5::SMALLINT, 1::BIGINT);
+----
+1
+
+query I
+SELECT iceberg_bucket(5::TINYINT, 1);
+----
+1
+
+# TestSparkBucketFunction.testWrongNumberOfArguments: wrong number of arguments is refused
+statement error
+SELECT iceberg_bucket();
+----
+No function matches the given name and argument types 'iceberg_bucket()'
+
+statement error
+SELECT iceberg_bucket(1);
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL)'
+
+statement error
+SELECT iceberg_bucket(1, 1::BIGINT, 1);
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BIGINT, INTEGER_LITERAL)'
+
+# TestSparkBucketFunction.testInvalidTypesForBucketColumn: unsupported value types are refused
+statement error
+SELECT iceberg_bucket(10, cast(12.3456 as float));
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, FLOAT)'
+
+statement error
+SELECT iceberg_bucket(10, cast(12.3456 as double));
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, DOUBLE)'
+
+statement error
+SELECT iceberg_bucket(10, true);
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BOOLEAN)'
+
+statement error
+SELECT iceberg_bucket(10, MAP {1: 1});
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, MAP(INTEGER, INTEGER))'
+
+statement error
+SELECT iceberg_bucket(10, [1::BIGINT]);
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BIGINT[])'
+
+statement error
+SELECT iceberg_bucket(10, INTERVAL '100' YEAR);
+----
+No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, INTERVAL)'
+
+# TestSparkBucketFunction.testSpecValues: the bucket hash of the spec examples
+# DuckDB has no function for the hash itself. With 2147483647 buckets, iceberg_bucket returns the hash with its
+# sign bit cleared, so each expected value is the spec hash h, or 2^31 + h for a negative h.
+# Spark also hashes a TIMESTAMP_NTZ value; it is the same TIMESTAMP value in DuckDB.
+# hash(34) = 2017239379
+query I
+SELECT iceberg_bucket(2147483647, 34::INTEGER);
+----
+2017239379
+
+# hash(34L) = 2017239379
+query I
+SELECT iceberg_bucket(2147483647, 34::BIGINT);
+----
+2017239379
+
+# hash(decimal2(14.20)) = -500754589
+query I
+SELECT iceberg_bucket(2147483647, 14.20::DECIMAL(9, 2));
+----
+1646729059
+
+# hash(2017-11-16) = -653330422
+query I
+SELECT iceberg_bucket(2147483647, DATE '2017-11-16');
+----
+1494153226
+
+# hash(2017-11-16T22:31:08) = -2047944441
+query I
+SELECT iceberg_bucket(2147483647, TIMESTAMP '2017-11-16 22:31:08');
+----
+99539207
+
+# hash("iceberg") = 1210000089
+query I
+SELECT iceberg_bucket(2147483647, 'iceberg');
+----
+1210000089
+
+# the raw bytes of "iceberg" hash like the string
+query I
+SELECT iceberg_bucket(2147483647, 'iceberg'::BLOB);
+----
+1210000089
+
+# hash([00 01 02 03]) = -188683207
+query I
+SELECT iceberg_bucket(2147483647, '\x00\x01\x02\x03'::BLOB);
+----
+1958800441

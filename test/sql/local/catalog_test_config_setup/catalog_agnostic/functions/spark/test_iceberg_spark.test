@@ -1,0 +1,121 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/functions/spark/test_iceberg_spark.test
+# description: Spark TestIcebergSpark cases: Iceberg's bucket and truncate transforms as functions
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# Spark compares its bucket UDF with Iceberg's bucket transform; the expected value is that transform's result.
+
+# TestIcebergSpark.testRegisterIntegerBucketUDF: bucket of an INTEGER value
+query I
+SELECT iceberg_bucket(16, 1::INTEGER);
+----
+4
+
+# TestIcebergSpark.testRegisterShortBucketUDF: bucket of a SMALLINT value
+query I
+SELECT iceberg_bucket(16, 1::SMALLINT);
+----
+4
+
+# TestIcebergSpark.testRegisterByteBucketUDF: bucket of a TINYINT value
+query I
+SELECT iceberg_bucket(16, 1::TINYINT);
+----
+4
+
+# TestIcebergSpark.testRegisterLongBucketUDF: bucket of a BIGINT value
+query I
+SELECT iceberg_bucket(16, 1::BIGINT);
+----
+4
+
+# TestIcebergSpark.testRegisterStringBucketUDF: bucket of a VARCHAR value
+query I
+SELECT iceberg_bucket(16, 'hello');
+----
+7
+
+# TestIcebergSpark.testRegisterCharBucketUDF: bucket of a CHAR(5) value
+query I
+SELECT iceberg_bucket(16, 'hello'::VARCHAR(5));
+----
+7
+
+# TestIcebergSpark.testRegisterVarCharBucketUDF: bucket of a VARCHAR(5) value
+query I
+SELECT iceberg_bucket(16, 'hello'::VARCHAR(5));
+----
+7
+
+# TestIcebergSpark.testRegisterDateBucketUDF: bucket of a DATE value
+query I
+SELECT iceberg_bucket(16, DATE '2021-06-30');
+----
+4
+
+# Spark reads the timestamp literal in the session time zone; here it is UTC.
+# TestIcebergSpark.testRegisterTimestampBucketUDF: bucket of a TIMESTAMPTZ value
+query I
+SELECT iceberg_bucket(16, TIMESTAMPTZ '2021-06-30 00:00:00+00');
+----
+9
+
+# TestIcebergSpark.testRegisterBinaryBucketUDF: bucket of a BLOB value
+query I
+SELECT iceberg_bucket(16, '\x00\x20\x00\x1F'::BLOB);
+----
+8
+
+# TestIcebergSpark.testRegisterDecimalBucketUDF: bucket of a DECIMAL value
+query I
+SELECT iceberg_bucket(16, 11.11::DECIMAL(4, 2));
+----
+1
+
+# TestIcebergSpark.testRegisterBooleanBucketUDF: no bucket of a BOOLEAN value
+# Spark refuses to register the bucket UDF for this type; DuckDB has no iceberg_bucket for it.
+statement error
+SELECT iceberg_bucket(16, true);
+----
+Binder Error: No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, BOOLEAN)'. You might need to add explicit type casts.
+
+# TestIcebergSpark.testRegisterDoubleBucketUDF: no bucket of a DOUBLE value
+# Spark refuses to register the bucket UDF for this type; DuckDB has no iceberg_bucket for it.
+statement error
+SELECT iceberg_bucket(16, 1.0::DOUBLE);
+----
+Binder Error: No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, DOUBLE)'. You might need to add explicit type casts.
+
+# TestIcebergSpark.testRegisterFloatBucketUDF: no bucket of a FLOAT value
+# Spark refuses to register the bucket UDF for this type; DuckDB has no iceberg_bucket for it.
+statement error
+SELECT iceberg_bucket(16, 1.0::FLOAT);
+----
+Binder Error: No function matches the given name and argument types 'iceberg_bucket(INTEGER_LITERAL, FLOAT)'. You might need to add explicit type casts.
+
+# TestIcebergSpark.testRegisterIntegerTruncateUDF: truncate of an INTEGER value
+query I
+SELECT iceberg_truncate(4, 1::INTEGER);
+----
+0
+
+# TestIcebergSpark.testRegisterLongTruncateUDF: truncate of a BIGINT value
+query I
+SELECT iceberg_truncate(4, 1::BIGINT);
+----
+0
+
+# TestIcebergSpark.testRegisterDecimalTruncateUDF: truncate of a DECIMAL value
+query I
+SELECT iceberg_truncate(4, 11.11::DECIMAL(4,2));
+----
+11.08
+
+# TestIcebergSpark.testRegisterStringTruncateUDF: truncate of a VARCHAR value
+query T
+SELECT iceberg_truncate(4, 'hello');
+----
+hell
