@@ -27,7 +27,7 @@ optional<idx_t> IcebergScanStatistics::CountDataRows() const {
 		static constexpr idx_t MAX_ROW_COUNT = NumericLimits<int64_t>::Maximum();
 		auto added_rows = *counts->added_rows_count;
 		auto existing_rows = *counts->existing_rows_count;
-		if (added_rows >= MAX_ROW_COUNT || existing_rows >= MAX_ROW_COUNT || count >= MAX_ROW_COUNT) {
+		if (added_rows >= MAX_ROW_COUNT || existing_rows >= MAX_ROW_COUNT) {
 			return nullopt;
 		}
 		count += added_rows;
