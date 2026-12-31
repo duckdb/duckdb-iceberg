@@ -213,10 +213,13 @@ struct RemoveOrphanFilesResult {
 //! Whether the file is directly in the directory, not in a directory below it
 bool IsInOrphanDirectory(const string &file, const string &directory) {
 #ifdef _WIN32
-	const auto separator = file.find_last_of(IsLocalOrphanPath(file) ? "/\\" : "/");
-#else
-	const auto separator = file.find_last_of('/');
+	// Path handles drives, UNC paths and both separators of local Windows paths
+	if (IsLocalOrphanPath(file)) {
+		const auto parent = Path::FromString(file).Parent().ToString();
+		return HasOrphanPathPrefix(parent, directory) && HasOrphanPathPrefix(directory, parent);
+	}
 #endif
+	const auto separator = file.find_last_of('/');
 	if (separator == string::npos) {
 		return false;
 	}
