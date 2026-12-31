@@ -1,5 +1,5 @@
 # name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_position_delete_files_v3.test
-# description: iceberg_rewrite_position_delete_files refuses Iceberg V3 tables
+# description: iceberg_rewrite_position_delete_files converts the position delete files of a table upgraded to v3 into deletion vectors
 # group: [maintenance]
 
 require-env CATALOG_TEST_CONFIG_SETUP
@@ -9,41 +9,126 @@ require-env FORMAT_V3_SUPPORT
 
 include test/sql/init_requires
 
-# V3 tables must not get new position delete files.
-statement ok
-drop table if exists my_datalake.default.rewrite_pd_errors_v3;
+require json
 
 statement ok
-create table my_datalake.default.rewrite_pd_errors_v3 (id INTEGER) with ('format-version' = 3);
+drop table if exists my_datalake.default.rewrite_pd_v3;
 
-statement error
-call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors_v3');
+statement ok
+create table my_datalake.default.rewrite_pd_v3 (id INTEGER, p VARCHAR) partitioned by (p) with ('format-version' = 2);
+
+# Two inserts, each writing one data file per partition.
+statement ok
+insert into my_datalake.default.rewrite_pd_v3 values (1, 'a'), (2, 'a'), (3, 'a'), (4, 'a'), (5, 'b'), (6, 'b');
+
+statement ok
+insert into my_datalake.default.rewrite_pd_v3 values (11, 'a'), (12, 'a'), (15, 'b'), (16, 'b');
+
+# Five file-scoped position delete files for four data files.
+foreach k 1 2 5 11 15
+
+statement ok
+delete from my_datalake.default.rewrite_pd_v3 where id = {k};
+
+endloop
+
+statement ok
+alter table my_datalake.default.rewrite_pd_v3 set ('format-version' = 3);
+
+# A DELETE on v3 writes a deletion vector with all the deletes of its data file and removes that file's two position
+# delete files.
+statement ok
+delete from my_datalake.default.rewrite_pd_v3 where id = 3;
+
+query II
+select count(*) filter (where upper(file_format) = 'PARQUET'), count(*) filter (where upper(file_format) = 'PUFFIN')
+from iceberg_files(my_datalake.default.rewrite_pd_v3) where content = 1;
 ----
-iceberg_rewrite_position_delete_files on Iceberg V3 tables: converting position deletes to deletion vectors is not supported yet
+3	1
 
 statement ok
-drop table if exists my_datalake.default.rewrite_pd_errors_v3;
-
-# A v2 table upgraded to v3 is refused too.
-statement ok
-drop table if exists my_datalake.default.rewrite_pd_errors_upgraded;
+set variable pd_v3_rows = (select list(id order by id) from my_datalake.default.rewrite_pd_v3);
 
 statement ok
-create table my_datalake.default.rewrite_pd_errors_upgraded (id INTEGER) with ('format-version' = 2);
+set variable pd_v3_before = (
+    select {files: count(*), bytes: sum(file_size_in_bytes)}
+    from iceberg_files(my_datalake.default.rewrite_pd_v3) where content = 1 and upper(file_format) = 'PARQUET'
+);
 
-statement ok
-insert into my_datalake.default.rewrite_pd_errors_upgraded values (1), (2);
-
-statement ok
-delete from my_datalake.default.rewrite_pd_errors_upgraded where id = 1;
-
-statement ok
-alter table my_datalake.default.rewrite_pd_errors_upgraded set ('format-version' = 3);
-
-statement error
-call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_errors_upgraded', rewrite_all => true);
+# Every remaining position delete file is converted, whatever its size: one deletion vector each for the three other
+# data files.
+query III
+select rewritten_delete_files_count = getvariable('pd_v3_before').files, added_delete_files_count,
+       rewritten_bytes_count = getvariable('pd_v3_before').bytes
+from iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_v3');
 ----
-on Iceberg V3 tables
+true	3	true
+
+query I
+select list(id order by id) = getvariable('pd_v3_rows') from my_datalake.default.rewrite_pd_v3;
+----
+true
+
+# Only deletion vectors are left, one per data file with deletes, each in its data file's partition.
+query IIII
+select count(*), bool_and(upper(d.file_format) = 'PUFFIN'), count(distinct d.referenced_data_file),
+       bool_and(d.partition is not distinct from f.partition)
+from iceberg_files(my_datalake.default.rewrite_pd_v3) d
+join iceberg_files(my_datalake.default.rewrite_pd_v3) f on f.content = 0 and f.file_path = d.referenced_data_file
+where d.content = 1;
+----
+4	true	4	true
+
+query I
+select sum(record_count) from iceberg_files(my_datalake.default.rewrite_pd_v3) where content = 1;
+----
+6
+
+query I
+select summary->>'operation'
+from (
+    select unnest(metadata::JSON->'snapshots'->'$[*]')->'summary' as summary
+    from iceberg_load_table_response(my_datalake.default.rewrite_pd_v3)
+)
+where summary->>'operation' = 'replace';
+----
+replace
+
+# Deletes after the conversion still apply.
+statement ok
+delete from my_datalake.default.rewrite_pd_v3 where id = 16;
+
+query I
+select list(id order by id) from my_datalake.default.rewrite_pd_v3;
+----
+[4, 6, 12]
+
+# Nothing left to convert.
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_v3', rewrite_all => true);
+----
+0	0	0	0
 
 statement ok
-drop table if exists my_datalake.default.rewrite_pd_errors_upgraded;
+drop table if exists my_datalake.default.rewrite_pd_v3;
+
+# A table created as v3 has deletion vectors only.
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_v3_new;
+
+statement ok
+create table my_datalake.default.rewrite_pd_v3_new (id INTEGER) with ('format-version' = 3);
+
+statement ok
+insert into my_datalake.default.rewrite_pd_v3_new values (1), (2), (3);
+
+statement ok
+delete from my_datalake.default.rewrite_pd_v3_new where id = 1;
+
+query IIII
+call iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_v3_new');
+----
+0	0	0	0
+
+statement ok
+drop table if exists my_datalake.default.rewrite_pd_v3_new;

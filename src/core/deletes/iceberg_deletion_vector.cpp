@@ -3,6 +3,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
@@ -232,6 +233,37 @@ void IcebergDeletionVectorData::ToSet(set<idx_t> &out) const {
 		    },
 		    &ctx);
 	}
+}
+
+vector<data_t> IcebergDeletionVectorData::ToBlob(const set<idx_t> &positions) {
+	// Group row indices by high 32 bits
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+	for (auto row_idx : positions) {
+		auto row_id = static_cast<int64_t>(row_idx);
+		bitmaps[static_cast<int32_t>(row_id >> 32)].add(static_cast<uint32_t>(row_id & 0xFFFFFFFF));
+	}
+	return ToBlob(bitmaps);
+}
+
+vector<data_t> IcebergDeletionVectorData::ToBlob(const roaring::api::roaring64_bitmap_t &positions) {
+	using namespace roaring::api;
+	unique_ptr<roaring64_iterator_t, decltype(&roaring64_iterator_free)> iterator(roaring64_iterator_create(&positions),
+	                                                                              roaring64_iterator_free);
+	if (!iterator) {
+		throw OutOfMemoryException("Failed to allocate Iceberg deletion vector iterator");
+	}
+	unordered_map<int32_t, roaring::Roaring> bitmaps;
+	uint64_t buffer[STANDARD_VECTOR_SIZE];
+	while (true) {
+		auto read = roaring64_iterator_read(iterator.get(), buffer, STANDARD_VECTOR_SIZE);
+		if (read == 0) {
+			break;
+		}
+		for (idx_t i = 0; i < read; i++) {
+			bitmaps[static_cast<int32_t>(buffer[i] >> 32)].add(static_cast<uint32_t>(buffer[i] & 0xFFFFFFFF));
+		}
+	}
+	return ToBlob(bitmaps);
 }
 
 vector<data_t> IcebergDeletionVectorData::ToBlob(const unordered_map<int32_t, roaring::Roaring> &bitmaps) {

@@ -21,6 +21,10 @@ public:
 	int64_t length = 0;
 	optional<string> compression_codec;
 	optional<unordered_map<string, string>> properties;
+
+public:
+	//! The metadata of a deletion-vector-v1 blob for one data file.
+	static IcebergPuffinBlobMetadata DeletionVector(const string &referenced_data_file, idx_t cardinality);
 };
 
 struct IcebergPuffinFileMetadata {
@@ -44,6 +48,10 @@ public:
 	IcebergPuffinFileLayout();
 	//! Account for a blob and return the resulting file size.
 	idx_t AddBlob(idx_t size, IcebergPuffinBlobMetadata metadata);
+	//! Split blobs, in order, into Puffin files of at most 'target_file_size' bytes. Returns the index of the first
+	//! blob of each file. A blob larger than the target gets a file of its own: it is never split.
+	static vector<idx_t> FileStarts(const vector<idx_t> &blob_sizes, const vector<IcebergPuffinBlobMetadata> &metadata,
+	                                idx_t target_file_size);
 
 private:
 	idx_t data_size;

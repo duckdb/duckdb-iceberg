@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "core/deletes/iceberg_delete_data.hpp"
 #include <roaring/roaring.hh>
+#include <roaring/roaring64.h>
 
 namespace duckdb {
 
@@ -18,6 +19,9 @@ public:
 	static shared_ptr<IcebergDeletionVectorData> FromBlob(const IcebergFileIdentity &file, data_ptr_t blob_start,
 	                                                      idx_t blob_length);
 	static vector<data_t> ToBlob(const unordered_map<int32_t, roaring::Roaring> &bitmaps);
+	//! The deletion-vector-v1 blob of a set of row positions.
+	static vector<data_t> ToBlob(const set<idx_t> &positions);
+	static vector<data_t> ToBlob(const roaring::api::roaring64_bitmap_t &positions);
 
 public:
 	unique_ptr<DeleteFilter> ToFilter() const override;

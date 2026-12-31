@@ -296,5 +296,50 @@ CALL iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_dangl
 ----
 0	0	0	0
 
+# After an upgrade to v3, a DELETE gives A a deletion vector with all of A's deletes. The partition-scoped file of
+# partition 'a' stays: it still holds B's record.
+statement ok
+ALTER TABLE my_datalake.default.rewrite_pd_dangling SET ('format-version' = '3');
+
+statement ok
+DELETE FROM my_datalake.default.rewrite_pd_dangling WHERE id = 3;
+
+query III rowsort
+SELECT upper(file_format), referenced_data_file, record_count
+FROM iceberg_files(my_datalake.default.rewrite_pd_dangling) WHERE content = 1;
+----
+PARQUET	NULL	3
+PARQUET	{TEST_DIR}/rewrite_pd_a.parquet	1
+PUFFIN	{TEST_DIR}/rewrite_pd_a.parquet	3
+
+# Partition 'a' is converted: B gets a deletion vector, and A's records are dropped, because readers apply only A's
+# deletion vector. Partition 'b' stays: d6 names A but is in partition 'b', and Iceberg Java applies it while DuckDB
+# does not.
+query II
+SELECT rewritten_delete_files_count, added_delete_files_count
+FROM iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_dangling');
+----
+1	1
+
+query I
+SELECT id FROM my_datalake.default.rewrite_pd_dangling ORDER BY id;
+----
+4
+7
+8
+
+query IIII rowsort
+SELECT upper(file_format), referenced_data_file, record_count, partition
+FROM iceberg_files(my_datalake.default.rewrite_pd_dangling) WHERE content = 1;
+----
+PARQUET	{TEST_DIR}/rewrite_pd_a.parquet	1	{'p': b}
+PUFFIN	{TEST_DIR}/rewrite_pd_a.parquet	3	{'p': a}
+PUFFIN	{TEST_DIR}/rewrite_pd_b.parquet	1	{'p': a}
+
+query IIII
+CALL iceberg_rewrite_position_delete_files('my_datalake.default.rewrite_pd_dangling');
+----
+0	0	0	0
+
 statement ok
 DROP TABLE my_datalake.default.rewrite_pd_dangling;
