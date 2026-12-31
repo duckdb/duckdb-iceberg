@@ -1,0 +1,100 @@
+# name: test/sql/local/native_catalog/compute_table_stats_memory.test
+# description: The sketches of iceberg_compute_table_stats count against the memory limit: a call that needs more than the limit fails with an out-of-memory error, and the memory is returned when a call ends
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+# 200 columns: the sketch of a column can grow to 64 KB, in the operator and in each thread that feeds it
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_memory (
+	c0 INTEGER, c1 INTEGER, c2 INTEGER, c3 INTEGER, c4 INTEGER, c5 INTEGER, c6 INTEGER, c7 INTEGER, c8 INTEGER,
+	c9 INTEGER, c10 INTEGER, c11 INTEGER, c12 INTEGER, c13 INTEGER, c14 INTEGER, c15 INTEGER, c16 INTEGER,
+	c17 INTEGER, c18 INTEGER, c19 INTEGER, c20 INTEGER, c21 INTEGER, c22 INTEGER, c23 INTEGER, c24 INTEGER,
+	c25 INTEGER, c26 INTEGER, c27 INTEGER, c28 INTEGER, c29 INTEGER, c30 INTEGER, c31 INTEGER, c32 INTEGER,
+	c33 INTEGER, c34 INTEGER, c35 INTEGER, c36 INTEGER, c37 INTEGER, c38 INTEGER, c39 INTEGER, c40 INTEGER,
+	c41 INTEGER, c42 INTEGER, c43 INTEGER, c44 INTEGER, c45 INTEGER, c46 INTEGER, c47 INTEGER, c48 INTEGER,
+	c49 INTEGER, c50 INTEGER, c51 INTEGER, c52 INTEGER, c53 INTEGER, c54 INTEGER, c55 INTEGER, c56 INTEGER,
+	c57 INTEGER, c58 INTEGER, c59 INTEGER, c60 INTEGER, c61 INTEGER, c62 INTEGER, c63 INTEGER, c64 INTEGER,
+	c65 INTEGER, c66 INTEGER, c67 INTEGER, c68 INTEGER, c69 INTEGER, c70 INTEGER, c71 INTEGER, c72 INTEGER,
+	c73 INTEGER, c74 INTEGER, c75 INTEGER, c76 INTEGER, c77 INTEGER, c78 INTEGER, c79 INTEGER, c80 INTEGER,
+	c81 INTEGER, c82 INTEGER, c83 INTEGER, c84 INTEGER, c85 INTEGER, c86 INTEGER, c87 INTEGER, c88 INTEGER,
+	c89 INTEGER, c90 INTEGER, c91 INTEGER, c92 INTEGER, c93 INTEGER, c94 INTEGER, c95 INTEGER, c96 INTEGER,
+	c97 INTEGER, c98 INTEGER, c99 INTEGER, c100 INTEGER, c101 INTEGER, c102 INTEGER, c103 INTEGER, c104 INTEGER,
+	c105 INTEGER, c106 INTEGER, c107 INTEGER, c108 INTEGER, c109 INTEGER, c110 INTEGER, c111 INTEGER,
+	c112 INTEGER, c113 INTEGER, c114 INTEGER, c115 INTEGER, c116 INTEGER, c117 INTEGER, c118 INTEGER,
+	c119 INTEGER, c120 INTEGER, c121 INTEGER, c122 INTEGER, c123 INTEGER, c124 INTEGER, c125 INTEGER,
+	c126 INTEGER, c127 INTEGER, c128 INTEGER, c129 INTEGER, c130 INTEGER, c131 INTEGER, c132 INTEGER,
+	c133 INTEGER, c134 INTEGER, c135 INTEGER, c136 INTEGER, c137 INTEGER, c138 INTEGER, c139 INTEGER,
+	c140 INTEGER, c141 INTEGER, c142 INTEGER, c143 INTEGER, c144 INTEGER, c145 INTEGER, c146 INTEGER,
+	c147 INTEGER, c148 INTEGER, c149 INTEGER, c150 INTEGER, c151 INTEGER, c152 INTEGER, c153 INTEGER,
+	c154 INTEGER, c155 INTEGER, c156 INTEGER, c157 INTEGER, c158 INTEGER, c159 INTEGER, c160 INTEGER,
+	c161 INTEGER, c162 INTEGER, c163 INTEGER, c164 INTEGER, c165 INTEGER, c166 INTEGER, c167 INTEGER,
+	c168 INTEGER, c169 INTEGER, c170 INTEGER, c171 INTEGER, c172 INTEGER, c173 INTEGER, c174 INTEGER,
+	c175 INTEGER, c176 INTEGER, c177 INTEGER, c178 INTEGER, c179 INTEGER, c180 INTEGER, c181 INTEGER,
+	c182 INTEGER, c183 INTEGER, c184 INTEGER, c185 INTEGER, c186 INTEGER, c187 INTEGER, c188 INTEGER,
+	c189 INTEGER, c190 INTEGER, c191 INTEGER, c192 INTEGER, c193 INTEGER, c194 INTEGER, c195 INTEGER,
+	c196 INTEGER, c197 INTEGER, c198 INTEGER, c199 INTEGER
+);
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_memory (c0) VALUES (1), (2);
+
+statement ok
+SET VARIABLE statistics_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.stats' FROM iceberg_snapshots(my_datalake.default.compute_table_stats_memory));
+
+statement ok
+SET VARIABLE extension_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION');
+
+# One thread reads the table within 16 MB. The sketches of the operator and of that thread can take 25.6 MB.
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='16MB';
+
+statement error
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_memory');
+----
+failed to reserve memory
+
+statement ok
+RESET memory_limit;
+
+statement ok
+RESET threads;
+
+# Nothing was written or registered, and the reservation is gone
+query III
+SELECT (SELECT count(*) FROM glob(getvariable('statistics_glob'))),
+	(SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_memory)),
+	(SELECT memory_usage_bytes = getvariable('extension_memory') FROM duckdb_memory() WHERE tag = 'EXTENSION');
+----
+0	0	true
+
+# Within the limit the call goes through, and its memory is returned as well
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_memory');
+
+query II
+SELECT (SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats_memory)),
+	(SELECT memory_usage_bytes = getvariable('extension_memory') FROM duckdb_memory() WHERE tag = 'EXTENSION');
+----
+200	true
+
+# The sketches are released when the file is written: the rest of the statement runs without their reservation
+statement ok
+SET threads=1;
+
+query II
+SELECT s.statistics_file IS NOT NULL, m.memory_usage_bytes = getvariable('extension_memory')
+FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_memory') s,
+	LATERAL (SELECT memory_usage_bytes FROM duckdb_memory()
+	         WHERE tag = 'EXTENSION' AND s.statistics_file IS NOT NULL) m;
+----
+true	true
+
+statement ok
+RESET threads;

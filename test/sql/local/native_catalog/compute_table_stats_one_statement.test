@@ -1,0 +1,59 @@
+# name: test/sql/local/native_catalog/compute_table_stats_one_statement.test
+# description: Several iceberg_compute_table_stats calls on one table in the same statement run on different threads; each registers the statistics of its own snapshot
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_calls (id INTEGER);
+
+# One snapshot for each call: snapshot n holds the ids 1 to n
+loop i 1 4
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_calls VALUES ({i});
+
+endloop
+
+statement ok
+SET VARIABLE snapshots = (
+	SELECT list(snapshot_id ORDER BY sequence_number) FROM iceberg_snapshots(my_datalake.default.compute_table_stats_calls));
+
+# Every statement is a transaction of its own, so each of them registers the table again.
+loop i 0 10
+
+# The branches run at the same time only because count(*) is on top: a bare UNION ALL runs them one after the other.
+query I
+SELECT count(*) FROM (
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_calls', snapshot_id => getvariable('snapshots')[1])
+	UNION ALL
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_calls', snapshot_id => getvariable('snapshots')[2])
+	UNION ALL
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_calls', snapshot_id => getvariable('snapshots')[3])
+);
+----
+3
+
+# two scalar subqueries
+query II
+SELECT
+	(SELECT count(*) FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_calls', snapshot_id => getvariable('snapshots')[1])),
+	(SELECT count(*) FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_calls', snapshot_id => getvariable('snapshots')[2]));
+----
+1	1
+
+endloop
+
+# Each snapshot has the statistics of its own rows
+query I
+SELECT list(ndv ORDER BY list_position(getvariable('snapshots'), statistics_snapshot_id)) = [1, 2, 3]
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats_calls);
+----
+true

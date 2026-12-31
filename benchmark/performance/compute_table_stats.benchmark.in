@@ -1,0 +1,91 @@
+# name: ${FILE_PATH}
+# description: iceberg_compute_table_stats over the six columns of an 8,000,000-row table with ${THREADS} threads
+# group: [performance]
+
+name Compute table stats - ${THREADS} threads
+group performance
+subgroup compute_table_stats
+
+require avro
+
+require parquet
+
+require iceberg
+
+require httpfs
+
+# 8,000,000 rows in 8 data files of 1,000,000 rows each. 'id', 'price', 'ts' and 'v' have a different value in every
+# row, which is more than a sketch keeps, so their counts are estimates. 'k' has 1,000 values and 'category' 100, which
+# a sketch keeps, so their counts are exact and every row is looked up in the sketch. A run scans the same snapshot,
+# writes a new statistics file and registers it in place of the one of the run before, so every run does the same
+# work.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.compute_table_stats_t${THREADS};
+CREATE TABLE my_datalake.default.compute_table_stats_t${THREADS} (
+    id BIGINT,
+    k INTEGER,
+    price DECIMAL(18, 3),
+    ts TIMESTAMP,
+    category VARCHAR,
+    v VARCHAR
+);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(0, 1000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(1000000, 2000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(2000000, 3000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(3000000, 4000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(4000000, 5000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(5000000, 6000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(6000000, 7000000) t(i);
+INSERT INTO my_datalake.default.compute_table_stats_t${THREADS}
+SELECT i, i % 1000, i / 8, TIMESTAMP '2024-01-01 00:00:00' + to_seconds(i), 'category-' || (i % 100), 'value-' || i
+FROM range(7000000, 8000000) t(i);
+
+run
+SET threads=${THREADS};
+SET enable_external_file_cache=false;
+SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_t${THREADS}');
+
+# The exact counts, and whether each estimate is within 5% of the 8,000,000 values: a sketch of 4096 entries has a
+# relative standard error of about 1.6%. Last column: the table's statistics file is the one this run returned
+result_query III
+SELECT field_names[1],
+    CASE WHEN field_names[1] IN ('k', 'category') THEN ndv::VARCHAR ELSE (abs(ndv - 8000000) < 400000)::VARCHAR END,
+    statistics_path = (SELECT statistics_file FROM __answer)
+FROM iceberg_table_stats('my_datalake.default.compute_table_stats_t${THREADS}');
+----
+id	true	true
+k	1000	true
+price	true	true
+ts	true	true
+category	100	true
+v	true	true

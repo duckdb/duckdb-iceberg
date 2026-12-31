@@ -1,0 +1,140 @@
+# name: test/sql/local/native_catalog/compute_table_stats.test
+# description: iceberg_compute_table_stats writes a Puffin statistics file with a theta sketch per column and registers it for the current snapshot
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats (id INTEGER, data VARCHAR, nothing INTEGER);
+
+# source: TestComputeTableStatsAction.testComputeTableStatsAction, rows (1,a),(1,a),(2,b),(3,c),(4,d): 4 distinct values
+# in both columns; testComputeTableStatsWithNullValues: a NULL is not counted
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats VALUES
+	(1, 'a', NULL), (1, 'a', NULL), (2, 'b', NULL), (3, 'c', NULL), (4, 'd', NULL), (NULL, NULL, NULL);
+
+statement ok
+SET VARIABLE snapshot = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.compute_table_stats));
+
+statement ok
+SET VARIABLE sequence_number = (SELECT sequence_number FROM iceberg_snapshots(my_datalake.default.compute_table_stats));
+
+statement ok
+SET VARIABLE metadata_location = (SELECT parse_dirpath(manifest_list) FROM iceberg_snapshots(my_datalake.default.compute_table_stats));
+
+query I
+SELECT count(*) FROM iceberg_table_stats(my_datalake.default.compute_table_stats);
+----
+0
+
+# One row: the path of the statistics file
+statement ok
+SET VARIABLE statistics_file = (SELECT statistics_file FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats'));
+
+# source: ComputeTableStatsSparkAction.outputPath, "<snapshot id>-<random UUID>.stats" in the metadata location
+query II
+SELECT parse_dirpath(getvariable('statistics_file')) = getvariable('metadata_location'),
+	regexp_full_match(parse_filename(getvariable('statistics_file')),
+	                  getvariable('snapshot')::VARCHAR || '-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.stats');
+----
+true	true
+
+# The file is registered for the current snapshot with its size. iceberg_table_stats opens the file with the registered
+# file size and footer size and fails when the footer does not describe the registered blobs.
+query IIII
+SELECT DISTINCT statistics_snapshot_id = getvariable('snapshot'), statistics_path = getvariable('statistics_file'),
+	file_size_in_bytes = (SELECT size FROM read_blob(getvariable('statistics_file'))), file_footer_size_in_bytes > 0
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats);
+----
+true	true	true	true
+
+# source: NDVSketchUtil.toBlob: one blob per column, in column order, with the column's field id, the snapshot's id and
+# sequence number, and the property ndv
+query IIIIII
+SELECT blob_type, blob_snapshot_id = getvariable('snapshot'), blob_sequence_number = getvariable('sequence_number'),
+	field_names, ndv, properties
+FROM iceberg_table_stats(my_datalake.default.compute_table_stats);
+----
+apache-datasketches-theta-v1	true	true	[id]	4	{ndv=4}
+apache-datasketches-theta-v1	true	true	[data]	4	{ndv=4}
+apache-datasketches-theta-v1	true	true	[nothing]	0	{ndv=0}
+
+# The counts are the distinct non-NULL values of the snapshot
+query III
+SELECT count(DISTINCT id), count(DISTINCT data), count(DISTINCT nothing) FROM my_datalake.default.compute_table_stats;
+----
+4	4	0
+
+# source: puffin-spec.md "Common properties" (created-by) and "BlobMetadata" (compression-codec is absent for
+# uncompressed blobs). The file's properties follow the list of blobs. The cast of a BLOB to VARCHAR renders a double
+# quote as \x22.
+query II
+SELECT contains(content::VARCHAR, '],\x22properties\x22:{\x22created-by\x22:\x22DuckDB '),
+	contains(content::VARCHAR, 'compression-codec')
+FROM read_blob(getvariable('statistics_file'));
+----
+true	false
+
+# The statistics belong to the existing snapshot; no snapshot is added
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.compute_table_stats);
+----
+1
+
+# The optimizer gets the distinct counts (a count of zero says nothing and is not reported)
+query II
+SELECT s.approx_unique::BIGINT, t.approx_unique::BIGINT
+FROM (SELECT stats(id) s, stats(data) t FROM my_datalake.default.compute_table_stats LIMIT 1);
+----
+4	4
+
+query I
+SELECT count(*) FROM my_datalake.default.compute_table_stats;
+----
+6
+
+# The scan reads the snapshot through the table, so rows that a delete file removes are not counted
+statement ok
+CREATE TABLE my_datalake.default.compute_table_stats_deleted (id INTEGER, data VARCHAR)
+WITH ('format-version' = 2, 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.compute_table_stats_deleted VALUES (1, 'a'), (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+
+statement ok
+DELETE FROM my_datalake.default.compute_table_stats_deleted WHERE id = 1;
+
+query I
+SELECT count(*) FROM iceberg_metadata(my_datalake.default.compute_table_stats_deleted) WHERE content = 'POSITION_DELETES';
+----
+1
+
+statement ok
+SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_deleted');
+
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_deleted) ORDER BY field_ids[1];
+----
+id	3
+data	3
+
+# The call can stand in a macro one of whose parameters has the name of a column: the columns of the table are
+# analysed, not the argument
+statement ok
+CREATE TEMP MACRO compute_table_stats_macro(id) AS TABLE
+	SELECT * FROM iceberg_compute_table_stats('my_datalake.default.compute_table_stats_deleted', columns => ['id']);
+
+query I
+SELECT count(*) FROM compute_table_stats_macro(42);
+----
+1
+
+# Only the statistics of the macro's call are registered now: for the column id, with the table's three ids
+query II
+SELECT field_names[1], ndv FROM iceberg_table_stats(my_datalake.default.compute_table_stats_deleted) ORDER BY field_ids[1];
+----
+id	3
