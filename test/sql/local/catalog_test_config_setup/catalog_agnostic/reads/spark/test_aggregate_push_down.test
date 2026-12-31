@@ -1,0 +1,421 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_aggregate_push_down.test
+# description: Spark TestAggregatePushDown cases, result rows only
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestAggregatePushDown.testDifferentDataTypesAggregatePushDownInPartitionedTable: different data types aggregate pushdown in partitioned table
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_types_part;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_types_part (id BIGINT, int_data INT, boolean_data BOOLEAN, float_data FLOAT, double_data DOUBLE, decimal_data DECIMAL(14, 2), binary_data BLOB) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_types_part VALUES (1, null, false, null, null, 11.11, '\x11\x11'::BLOB), (1, null, true, 2.222, 2.222222, 22.22, '\x22\x22'::BLOB), (2, 33, false, 3.333, 3.333333, 33.33, '\x33\x33'::BLOB), (2, 44, true, null, 4.444444, 44.44, '\x44\x44'::BLOB), (3, 55, false, 5.555, 5.555555, 55.55, '\x55\x55'::BLOB), (3, null, true, null, 6.666666, 66.66, null);
+
+query IIIIIIIIIIIIRRIRRRR
+SELECT count(*), max(id), min(id), count(id), max(int_data), min(int_data), count(int_data), max(boolean_data), min(boolean_data), count(boolean_data), max(float_data), min(float_data), count(float_data), max(double_data), min(double_data), count(double_data), max(decimal_data), min(decimal_data), count(decimal_data) FROM my_datalake.default.agg_types_part;
+----
+6	3	1	6	55	33	3	true	false	6	5.555	2.222	3	6.666666	2.222222	5	66.66	11.11	6
+
+# TestAggregatePushDown.testDifferentDataTypesAggregatePushDownInNonPartitionedTable: different data types aggregate pushdown in non partitioned table
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_types_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_types_unpart (id BIGINT, int_data INT, boolean_data BOOLEAN, float_data FLOAT, double_data DOUBLE, decimal_data DECIMAL(14, 2), binary_data BLOB);
+
+statement ok
+INSERT INTO my_datalake.default.agg_types_unpart VALUES (1, null, false, null, null, 11.11, '\x11\x11'::BLOB), (1, null, true, 2.222, 2.222222, 22.22, '\x22\x22'::BLOB), (2, 33, false, 3.333, 3.333333, 33.33, '\x33\x33'::BLOB), (2, 44, true, null, 4.444444, 44.44, '\x44\x44'::BLOB), (3, 55, false, 5.555, 5.555555, 55.55, '\x55\x55'::BLOB), (3, null, true, null, 6.666666, 66.66, null);
+
+query IIIIIIIIIIIIRRIRRRR
+SELECT count(*), max(id), min(id), count(id), max(int_data), min(int_data), count(int_data), max(boolean_data), min(boolean_data), count(boolean_data), max(float_data), min(float_data), count(float_data), max(double_data), min(double_data), count(double_data), max(decimal_data), min(decimal_data), count(decimal_data) FROM my_datalake.default.agg_types_unpart;
+----
+6	3	1	6	55	33	3	true	false	6	5.555	2.222	3	6.666666	2.222222	5	66.66	11.11	6
+
+# TestAggregatePushDown.testAggregateNotPushDownIfOneCantPushDown: aggregates where one can't use the metrics
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_sum;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_sum (id BIGINT, data DOUBLE);
+
+statement ok
+INSERT INTO my_datalake.default.agg_sum VALUES (1, 1111), (1, 2222), (2, 3333), (2, 4444), (3, 5555), (3, 6666);
+
+query IR
+SELECT COUNT(data), SUM(data) FROM my_datalake.default.agg_sum;
+----
+6	23331.0
+
+# TestAggregatePushDown.testAggregatePushDownWithMetricsMode: aggregate pushdown with metrics mode
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_metrics;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_metrics (id BIGINT, data DOUBLE);
+
+statement ok
+ALTER TABLE my_datalake.default.agg_metrics SET ('write.metadata.metrics.default' = 'none');
+
+statement ok
+ALTER TABLE my_datalake.default.agg_metrics SET ('write.metadata.metrics.column.id' = 'counts');
+
+statement ok
+ALTER TABLE my_datalake.default.agg_metrics SET ('write.metadata.metrics.column.data' = 'none');
+
+statement ok
+INSERT INTO my_datalake.default.agg_metrics VALUES (1, 1111), (1, 2222), (2, 3333), (2, 4444), (3, 5555), (3, 6666);
+
+query I
+SELECT COUNT(data) FROM my_datalake.default.agg_metrics;
+----
+6
+
+query I
+SELECT COUNT(id) FROM my_datalake.default.agg_metrics;
+----
+6
+
+query II
+SELECT COUNT(id), MAX(id) FROM my_datalake.default.agg_metrics;
+----
+6	3
+
+# TestAggregatePushDown.testAggregateNotPushDownForStringType: aggregate not pushdown for string type
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_string;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_string (id BIGINT, data VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.agg_string SET ('write.metadata.metrics.default' = 'truncate(5)');
+
+statement ok
+INSERT INTO my_datalake.default.agg_string VALUES (1, '111111'), (1, '2222'), (2, '3333'), (2, '4444'), (3, '5555'), (3, '666666');
+
+query ITT
+SELECT MAX(id), MAX(data), MIN(data) FROM my_datalake.default.agg_string;
+----
+3	666666	111111
+
+query I
+SELECT COUNT(data) FROM my_datalake.default.agg_string;
+----
+6
+
+statement ok
+ALTER TABLE my_datalake.default.agg_string SET ('write.metadata.metrics.default' = 'full');
+
+query ITT
+SELECT count(data), max(data), min(data) FROM my_datalake.default.agg_string;
+----
+6	666666	111111
+
+# TestAggregatePushDown.testAggregateNotPushDownForBinaryType: aggregate not pushdown for binary type
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_binary;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_binary (id BIGINT, data BLOB);
+
+statement ok
+ALTER TABLE my_datalake.default.agg_binary SET ('write.metadata.metrics.default' = 'truncate(5)');
+
+statement ok
+INSERT INTO my_datalake.default.agg_binary VALUES (1, unhex('111111111111')), (1, unhex('2222')), (2, unhex('3333')), (2, unhex('4444')), (3, unhex('5555')), (3, unhex('555555555555'));
+
+query ITT
+SELECT MAX(id), hex(MAX(data)), hex(MIN(data)) FROM my_datalake.default.agg_binary;
+----
+3	555555555555	111111111111
+
+query I
+SELECT COUNT(data) FROM my_datalake.default.agg_binary;
+----
+6
+
+statement ok
+ALTER TABLE my_datalake.default.agg_binary SET ('write.metadata.metrics.default' = 'full');
+
+query ITT
+SELECT count(data), hex(max(data)), hex(min(data)) FROM my_datalake.default.agg_binary;
+----
+6	555555555555	111111111111
+
+# TestAggregatePushDown.testAggregatePushDownWithDataFilter: aggregate pushdown with data filter
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_filter_data;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_filter_data (id BIGINT, data INT);
+
+statement ok
+INSERT INTO my_datalake.default.agg_filter_data VALUES (1, 11), (1, 22), (2, 33), (2, 44), (3, 55), (3, 66);
+
+query I
+SELECT MIN(data) FROM my_datalake.default.agg_filter_data WHERE id > 1;
+----
+33
+
+# TestAggregatePushDown.testAggregatePushDownWithPartitionFilter: aggregate pushdown with partition filter
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_filter_part;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_filter_part (id BIGINT, data INT) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_filter_part VALUES (1, 11), (1, 22), (2, 33), (2, 44), (3, 55), (3, 66);
+
+query I
+SELECT MIN(data) FROM my_datalake.default.agg_filter_part WHERE id > 1;
+----
+33
+
+# TestAggregatePushDown.testAggregateWithComplexType: aggregate with complex type
+# Spark's max of the whole struct has only a plan check, so it is left out.
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_complex;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_complex (id INT, complex STRUCT(c1 INT, c2 VARCHAR));
+
+statement ok
+INSERT INTO my_datalake.default.agg_complex VALUES (1, {'c1': 3, 'c2': 'v1'}), (2, {'c1': 2, 'c2': 'v2'}), (3, null);
+
+query II
+SELECT count(complex), count(id) FROM my_datalake.default.agg_complex;
+----
+2	3
+
+# TestAggregatePushDown.testAggregationPushdownStructInteger: aggregation pushdown struct integer
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_struct_int;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_struct_int (id BIGINT, struct_with_int STRUCT(c1 BIGINT));
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_int VALUES (1, {'c1': NULL});
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_int VALUES (2, {'c1': 2});
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_int VALUES (3, {'c1': 3});
+
+query III
+SELECT COUNT(struct_with_int.c1), MAX(struct_with_int.c1), MIN(struct_with_int.c1) FROM my_datalake.default.agg_struct_int;
+----
+2	3	2
+
+# TestAggregatePushDown.testAggregationPushdownNestedStruct: aggregation pushdown nested struct
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_nested (id BIGINT, struct_with_int STRUCT(c1 STRUCT(c2 STRUCT(c3 STRUCT(c4 BIGINT)))));
+
+statement ok
+INSERT INTO my_datalake.default.agg_nested VALUES (1, {'c1': {'c2': {'c3': {'c4': NULL}}}});
+
+statement ok
+INSERT INTO my_datalake.default.agg_nested VALUES (2, {'c1': {'c2': {'c3': {'c4': 2}}}});
+
+statement ok
+INSERT INTO my_datalake.default.agg_nested VALUES (3, {'c1': {'c2': {'c3': {'c4': 3}}}});
+
+query III
+SELECT COUNT(struct_with_int.c1.c2.c3.c4), MAX(struct_with_int.c1.c2.c3.c4), MIN(struct_with_int.c1.c2.c3.c4) FROM my_datalake.default.agg_nested;
+----
+2	3	2
+
+# TestAggregatePushDown.testAggregationPushdownStructTimestamp: aggregation pushdown struct timestamp
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_struct_ts;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_struct_ts (id BIGINT, struct_with_ts STRUCT(c1 TIMESTAMPTZ));
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_ts VALUES (1, {'c1': NULL});
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_ts VALUES (2, {'c1': TIMESTAMPTZ '2023-01-30T22:22:22Z'});
+
+statement ok
+INSERT INTO my_datalake.default.agg_struct_ts VALUES (3, {'c1': TIMESTAMPTZ '2023-01-30T22:23:23Z'});
+
+query III
+SELECT COUNT(struct_with_ts.c1), epoch_ms(MAX(struct_with_ts.c1)), epoch_ms(MIN(struct_with_ts.c1)) FROM my_datalake.default.agg_struct_ts;
+----
+2	1675117403000	1675117342000
+
+# TestAggregatePushDown.testAggregationPushdownOnBucketedColumn: aggregation pushdown on bucketed column
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_bucket (id BIGINT, struct_with_int STRUCT(c1 INT)) PARTITIONED BY (bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.agg_bucket VALUES (1, {'c1': NULL});
+
+statement ok
+INSERT INTO my_datalake.default.agg_bucket VALUES (null, {'c1': 2});
+
+statement ok
+INSERT INTO my_datalake.default.agg_bucket VALUES (2, {'c1': 3});
+
+query III
+SELECT COUNT(id), MAX(id), MIN(id) FROM my_datalake.default.agg_bucket;
+----
+2	2	1
+
+# TestAggregatePushDown.testAggregatePushDownInDeleteCopyOnWrite: aggregate pushdown in delete copy on write
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+# Copy-on-write is Spark's default delete mode; in DuckDB it has to be set.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_delete;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_delete (id BIGINT, data INT) WITH ('write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.agg_delete VALUES (1, 1111), (1, 2222), (2, 3333), (2, 4444), (3, 5555), (3, 6666);
+
+statement ok
+DELETE FROM my_datalake.default.agg_delete WHERE data = 1111;
+
+query III
+SELECT max(data), min(data), count(data) FROM my_datalake.default.agg_delete;
+----
+6666	2222	5
+
+# TestAggregatePushDown.testAllNull: all null
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_all_null;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_all_null (id INT, data INT) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_all_null VALUES (1, null), (1, null), (2, null), (2, null), (3, null), (3, null);
+
+query IIII
+SELECT count(*), max(data), min(data), count(data) FROM my_datalake.default.agg_all_null;
+----
+6	NULL	NULL	0
+
+# TestAggregatePushDown.testAllNaN: all NaN
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_all_nan;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_all_nan (id INT, data FLOAT) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_all_nan VALUES (1, 'nan'::FLOAT), (1, 'nan'::FLOAT), (2, 'nan'::FLOAT), (2, 'nan'::FLOAT), (3, 'nan'::FLOAT), (3, 'nan'::FLOAT);
+
+query IRRI
+SELECT count(*), max(data), min(data), count(data) FROM my_datalake.default.agg_all_nan;
+----
+6	nan	nan	6
+
+# TestAggregatePushDown.testNaN: NaN
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_nan;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_nan (id INT, data FLOAT) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_nan VALUES (1, 'nan'::FLOAT), (1, 'nan'::FLOAT), (2, 2), (2, 'nan'::FLOAT), (3, 'nan'::FLOAT), (3, 1);
+
+query IRRI
+SELECT count(*), max(data), min(data), count(data) FROM my_datalake.default.agg_nan;
+----
+6	nan	1.0	6
+
+# TestAggregatePushDown.testNanWithLowerAndUpperBoundMetrics: NaN with lower and upper bound metrics
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_nan_bounds;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_nan_bounds (id INT, data FLOAT) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_nan_bounds VALUES (1, 'nan'::FLOAT), (1, 'nan'::FLOAT), (1, 10.0), (2, 2), (2, 'nan'::FLOAT), (3, 'nan'::FLOAT), (3, 1);
+
+# every data file has a NaN count above 0 and both bounds (iceberg_column_stats)
+query III
+SELECT bool_and(nan_value_count > 0), bool_or(lower_bound IS NULL), bool_or(upper_bound IS NULL) FROM iceberg_column_stats(my_datalake.default.agg_nan_bounds) WHERE column_name = 'data';
+----
+true	false	false
+
+query I
+SELECT count(*) FROM iceberg_column_stats(my_datalake.default.agg_nan_bounds) WHERE column_name = 'data';
+----
+3
+
+query IRRI
+SELECT count(*), max(data), min(data), count(data) FROM my_datalake.default.agg_nan_bounds;
+----
+7	nan	1.0	7
+
+# TestAggregatePushDown.testInfinity: infinity
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_inf;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_inf (id INT, data1 FLOAT, data2 DOUBLE, data3 DOUBLE) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_inf VALUES (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, 1.23), (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, -1.23), (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, 'infinity'::DOUBLE), (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, 2.23), (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, '-infinity'::DOUBLE), (1, '-infinity'::FLOAT, 'infinity'::DOUBLE, -2.23);
+
+query IRRIRRIRRI
+SELECT count(*), max(data1), min(data1), count(data1), max(data2), min(data2), count(data2), max(data3), min(data3), count(data3) FROM my_datalake.default.agg_inf;
+----
+6	-inf	-inf	6	inf	inf	6	inf	-inf	6

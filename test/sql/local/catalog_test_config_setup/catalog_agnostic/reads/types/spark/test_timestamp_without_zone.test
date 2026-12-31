@@ -1,0 +1,82 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/types/spark/test_timestamp_without_zone.test
+# description: Spark TestTimestampWithoutZone cases: reads of TIMESTAMP columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_ntz;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_ntz (id BIGINT NOT NULL, ts TIMESTAMP, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_ntz VALUES
+ (0, '2017-12-22T09:20:44.294658', 'junction'),
+ (1, '2017-12-22T07:15:34.582910', 'alligator'),
+ (2, '2017-12-22T06:02:09.243857', 'forrest'),
+ (3, '2017-12-22T03:10:11.134509', 'clapping'),
+ (4, '2017-12-22T00:34:00.184671', 'brush'),
+ (5, '2017-12-21T22:20:08.935889', 'trap'),
+ (6, '2017-12-21T21:55:30.589712', 'element'),
+ (7, '2017-12-21T17:31:14.532797', 'limited'),
+ (8, '2017-12-21T15:21:51.237521', 'global'),
+ (9, '2017-12-21T15:02:15.230570', 'goldfish');
+
+# TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZone: unpartitioned timestamp without zone
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
+query ITT
+SELECT * FROM my_datalake.default.ts_ntz ORDER BY id;
+----
+0	2017-12-22 09:20:44.294658	junction
+1	2017-12-22 07:15:34.58291	alligator
+2	2017-12-22 06:02:09.243857	forrest
+3	2017-12-22 03:10:11.134509	clapping
+4	2017-12-22 00:34:00.184671	brush
+5	2017-12-21 22:20:08.935889	trap
+6	2017-12-21 21:55:30.589712	element
+7	2017-12-21 17:31:14.532797	limited
+8	2017-12-21 15:21:51.237521	global
+9	2017-12-21 15:02:15.23057	goldfish
+
+query T
+SELECT typeof(ts) FROM my_datalake.default.ts_ntz LIMIT 1;
+----
+TIMESTAMP
+
+# TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZoneProjection: unpartitioned timestamp without zone projection
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
+query IT
+SELECT id, ts FROM my_datalake.default.ts_ntz ORDER BY id;
+----
+0	2017-12-22 09:20:44.294658
+1	2017-12-22 07:15:34.58291
+2	2017-12-22 06:02:09.243857
+3	2017-12-22 03:10:11.134509
+4	2017-12-22 00:34:00.184671
+5	2017-12-21 22:20:08.935889
+6	2017-12-21 21:55:30.589712
+7	2017-12-21 17:31:14.532797
+8	2017-12-21 15:21:51.237521
+9	2017-12-21 15:02:15.23057
+
+# TestTimestampWithoutZone.testUnpartitionedTimestampWithoutZoneAppend: unpartitioned timestamp without zone append
+# Spark also runs this test with Avro data files, which DuckDB doesn't read or write.
+statement ok
+INSERT INTO my_datalake.default.ts_ntz SELECT * FROM my_datalake.default.ts_ntz;
+
+query ITTI
+SELECT id, ts, data, count(*) FROM my_datalake.default.ts_ntz GROUP BY ALL ORDER BY id;
+----
+0	2017-12-22 09:20:44.294658	junction	2
+1	2017-12-22 07:15:34.58291	alligator	2
+2	2017-12-22 06:02:09.243857	forrest	2
+3	2017-12-22 03:10:11.134509	clapping	2
+4	2017-12-22 00:34:00.184671	brush	2
+5	2017-12-21 22:20:08.935889	trap	2
+6	2017-12-21 21:55:30.589712	element	2
+7	2017-12-21 17:31:14.532797	limited	2
+8	2017-12-21 15:21:51.237521	global	2
+9	2017-12-21 15:02:15.23057	goldfish	2

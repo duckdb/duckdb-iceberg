@@ -1,0 +1,31 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/spark/test_runtime_filtering_unpartitioned.test
+# description: Spark TestRuntimeFiltering case: a join filter on an unpartitioned table
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+CREATE TABLE rf_src AS SELECT id, CAST(DATE '1970-01-01' + CAST(id % 4 AS INT) AS VARCHAR) AS data,
+	DATE '1970-01-01' + CAST(id % 4 AS INT) AS date, (DATE '1970-01-01' + CAST(id % 4 AS INT))::TIMESTAMPTZ AS ts
+FROM range(1, 100) t(id);
+
+statement ok
+CREATE TABLE dim1 AS SELECT 1::BIGINT AS id, DATE '1970-01-02' AS date, '1970-01-02' AS data;
+
+# TestRuntimeFiltering.testUnpartitionedTable: unpartitioned table
+# Spark also checks that its plan has no runtime filter; DuckDB's plan is different.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rf_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.rf_unpart (id BIGINT, data VARCHAR, date DATE, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO my_datalake.default.rf_unpart SELECT * FROM rf_src;
+
+query IT
+SELECT f.id, f.date FROM my_datalake.default.rf_unpart f JOIN dim1 d ON f.id = d.id AND d.date = DATE '1970-01-02' ORDER BY date;
+----
+1	1970-01-02

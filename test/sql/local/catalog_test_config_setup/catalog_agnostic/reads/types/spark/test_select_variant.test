@@ -1,0 +1,37 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/types/spark/test_select_variant.test
+# description: Spark TestSelect case: a filter on a VARIANT column
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestSelect.variantTypeInFilter: variant type in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_variant;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_variant (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.sel_variant SELECT 1, '{"a":5}'::JSON::VARIANT, '{"x":15}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.sel_variant SELECT 2, '{"a":10}'::JSON::VARIANT, '{"x":20}'::JSON::VARIANT;
+
+query II
+SELECT id, TRY_CAST(variant_extract(v1, 'a') AS INT) FROM my_datalake.default.sel_variant WHERE TRY_CAST(variant_extract(v1, 'a') AS INT) > 5;
+----
+2	10
+
+query II rowsort
+SELECT id, TRY_CAST(variant_extract(v2, 'x') AS INT) FROM my_datalake.default.sel_variant WHERE TRY_CAST(variant_extract(v2, 'x') AS INT) < 100;
+----
+1	15
+2	20

@@ -1,0 +1,112 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/partitioned_reads/spark/test_partition_pruning.test
+# description: Spark TestPartitionPruning cases: rows and files read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SCAN_PLANNING_MODE client
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.pp_logs;
+
+statement ok
+CREATE TABLE my_datalake.default.pp_logs (id INTEGER, date VARCHAR, level VARCHAR, message VARCHAR, "timestamp" TIMESTAMPTZ)
+PARTITIONED BY (date, level, bucket(3, id), truncate(5, message), hour("timestamp"));
+
+statement ok
+INSERT INTO my_datalake.default.pp_logs VALUES
+	(0, '2020-02-02', 'DEBUG', 'debug event 1', '2020-02-02 00:00:00+00'),
+	(1, '2020-02-02', 'INFO', 'info event 1', '2020-02-02 01:00:00+00'),
+	(2, '2020-02-02', 'DEBUG', 'debug event 2', '2020-02-02 02:00:00+00'),
+	(3, '2020-02-03', 'INFO', 'info event 2', '2020-02-03 00:00:00+00'),
+	(4, '2020-02-03', 'DEBUG', 'debug event 3', '2020-02-03 01:00:00+00'),
+	(5, '2020-02-03', 'INFO', 'info event 3', '2020-02-03 02:00:00+00'),
+	(6, '2020-02-03', 'ERROR', 'error event 1', '2020-02-03 03:00:00+00'),
+	(7, '2020-02-04', 'DEBUG', 'debug event 4', '2020-02-04 01:00:00+00'),
+	(8, '2020-02-04', 'WARN', 'warn event 1', '2020-02-04 02:00:00+00'),
+	(9, '2020-02-04', 'DEBUG', 'debug event 5', '2020-02-04 03:00:00+00');
+
+# TestPartitionPruning.testPartitionPruningIdentityString: partition pruning identity string
+# Spark checks which data files are opened; here the number of files read is checked.
+query I
+SELECT id FROM my_datalake.default.pp_logs WHERE date >= '2020-02-03' AND level = 'DEBUG' ORDER BY id;
+----
+4
+7
+9
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE date >= '2020-02-03' AND level = 'DEBUG';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
+
+# TestPartitionPruning.testPartitionPruningBucketingInteger: partition pruning bucketing integer
+# Spark checks which data files are opened; here the number of files read is checked.
+query I
+SELECT id FROM my_datalake.default.pp_logs WHERE id IN (3, 7) ORDER BY id;
+----
+3
+7
+
+# ids 3 and 7 are both in bucket 0, which has 5 of the 10 files. Spark checks that no file outside the
+# bucket is read; the id bounds also prune 3 files of the bucket, so 2 files are read.
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.pp_logs)
+WHERE partition.id_bucket_3 IN (iceberg_bucket(3, 3), iceberg_bucket(3, 7));
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE id IN (3, 7);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
+
+# TestPartitionPruning.testPartitionPruningTruncatedString: partition pruning truncated string
+# Spark checks which data files are opened; here the number of files read is checked.
+query I
+SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'info event%' ORDER BY id;
+----
+1
+3
+5
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'info event%';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
+
+# TestPartitionPruning.testPartitionPruningTruncatedStringComparingValueShorterThanPartitionValue: partition pruning truncated string comparing value shorter than partition value
+# Spark checks which data files are opened; here the number of files read is checked.
+query I
+SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'inf%' ORDER BY id;
+----
+1
+3
+5
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE message LIKE 'inf%';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s+.*
+
+# TestPartitionPruning.testPartitionPruningHourlyPartition: partition pruning hourly partition
+# Spark checks which data files are opened; here the number of files read is checked.
+query I
+SELECT id FROM my_datalake.default.pp_logs WHERE "timestamp" >= '2020-02-03 01:00:00+00' ORDER BY id;
+----
+4
+5
+6
+7
+8
+9
+
+query II
+EXPLAIN ANALYZE SELECT id FROM my_datalake.default.pp_logs WHERE "timestamp" >= '2020-02-03 01:00:00+00';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 6\s+.*
+
+statement ok
+DROP TABLE my_datalake.default.pp_logs;

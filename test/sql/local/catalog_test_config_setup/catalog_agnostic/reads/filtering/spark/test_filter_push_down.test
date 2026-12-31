@@ -1,0 +1,272 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/spark/test_filter_push_down.test
+# description: Spark TestFilterPushDown cases: filters on identity and truncate partitions, also after partition changes
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestFilterPushDown.testFilterPushdownWithIdentityTransform: filter pushdown with identity transform
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_identity;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_identity (id INT, salary INT, dep VARCHAR) PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (1, 100, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (2, 200, 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (3, 300, 'd3');
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (4, 400, 'd4');
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (5, 500, 'd5');
+
+statement ok
+INSERT INTO my_datalake.default.fp_identity VALUES (6, 600, null);
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep IS NULL ORDER BY id;
+----
+6	600	NULL
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep IS NOT NULL ORDER BY id;
+----
+1	100	d1
+2	200	d2
+3	300	d3
+4	400	d4
+5	500	d5
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep = 'd3' ORDER BY id;
+----
+3	300	d3
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep > 'd3' ORDER BY id;
+----
+4	400	d4
+5	500	d5
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep >= 'd5' ORDER BY id;
+----
+5	500	d5
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep < 'd2' ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep <= 'd2' ORDER BY id;
+----
+1	100	d1
+2	200	d2
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep IS NOT DISTINCT FROM 'd3' ORDER BY id;
+----
+3	300	d3
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep IN (null, 'd1') ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep NOT IN ('d2', 'd4') ORDER BY id;
+----
+1	100	d1
+3	300	d3
+5	500	d5
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep = 'd1' AND dep IS NOT NULL ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep = 'd1' OR dep = 'd2' OR dep = 'd3' ORDER BY id;
+----
+1	100	d1
+2	200	d2
+3	300	d3
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep = 'd1' AND id = 1 ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep = 'd2' OR id = 1 ORDER BY id;
+----
+1	100	d1
+2	200	d2
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep LIKE 'd1%' AND id = 1 ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep NOT LIKE 'd5%' AND (id = 1 OR id = 5) ORDER BY id;
+----
+1	100	d1
+
+query IIT
+SELECT * FROM my_datalake.default.fp_identity WHERE dep LIKE '%d5' AND id IN (1, 5) ORDER BY id;
+----
+5	500	d5
+
+# TestFilterPushDown.testFilterPushdownWithTruncateTransform: filter pushdown with truncate transform
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_truncate;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_truncate (id INT, salary INT, dep VARCHAR) PARTITIONED BY (truncate(1, dep));
+
+statement ok
+INSERT INTO my_datalake.default.fp_truncate VALUES (1, 100, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_truncate VALUES (2, 200, 'd2');
+
+statement ok
+INSERT INTO my_datalake.default.fp_truncate VALUES (3, 300, 'a3');
+
+query IIT
+SELECT * FROM my_datalake.default.fp_truncate WHERE dep LIKE 'd%' ORDER BY id;
+----
+1	100	d1
+2	200	d2
+
+query IIT
+SELECT * FROM my_datalake.default.fp_truncate WHERE dep = 'd1' ORDER BY id;
+----
+1	100	d1
+
+# TestFilterPushDown.testFilterPushdownWithSpecEvolutionAndIdentityTransforms: filter pushdown with spec evolution and identity transforms
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_evo_identity;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_evo_identity (id INT, salary INT, dep VARCHAR, sub_dep VARCHAR) PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.fp_evo_identity VALUES (1, 100, 'd1', 'sd1');
+
+query IITT
+SELECT * FROM my_datalake.default.fp_evo_identity WHERE dep = 'd1' ORDER BY id;
+----
+1	100	d1	sd1
+
+statement ok
+ALTER TABLE my_datalake.default.fp_evo_identity SET PARTITIONED BY (dep, sub_dep);
+
+statement ok
+INSERT INTO my_datalake.default.fp_evo_identity VALUES (2, 200, 'd2', 'sd2');
+
+query IITT
+SELECT * FROM my_datalake.default.fp_evo_identity WHERE dep = 'd1' ORDER BY id;
+----
+1	100	d1	sd1
+
+statement ok
+ALTER TABLE my_datalake.default.fp_evo_identity RESET PARTITIONED BY;
+
+statement ok
+INSERT INTO my_datalake.default.fp_evo_identity VALUES (3, 300, 'd3', 'sd3');
+
+query IITT
+SELECT * FROM my_datalake.default.fp_evo_identity WHERE dep = 'd1' ORDER BY id;
+----
+1	100	d1	sd1
+
+# TestFilterPushDown.testFilterPushdownWithSpecEvolutionAndTruncateTransform: filter pushdown with spec evolution and truncate transform
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_evo_truncate;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_evo_truncate (id INT, salary INT, dep VARCHAR) PARTITIONED BY (truncate(2, dep));
+
+statement ok
+INSERT INTO my_datalake.default.fp_evo_truncate VALUES (1, 100, 'd1');
+
+query IIT
+SELECT * FROM my_datalake.default.fp_evo_truncate WHERE dep LIKE 'd1%' ORDER BY id;
+----
+1	100	d1
+
+statement ok
+ALTER TABLE my_datalake.default.fp_evo_truncate SET PARTITIONED BY (truncate(1, dep));
+
+statement ok
+INSERT INTO my_datalake.default.fp_evo_truncate VALUES (2, 200, 'd2');
+
+query IIT
+SELECT * FROM my_datalake.default.fp_evo_truncate WHERE dep LIKE 'd%' ORDER BY id;
+----
+1	100	d1
+2	200	d2
+
+query IIT
+SELECT * FROM my_datalake.default.fp_evo_truncate WHERE dep LIKE 'd1%' AND id = 1 ORDER BY id;
+----
+1	100	d1
+
+# TestFilterPushDown.testFilterPushdownWithDecimalValues: filter on a DECIMAL column
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_decimal;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_decimal (id INTEGER, salary DECIMAL(10, 2), dep VARCHAR) PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.fp_decimal VALUES (1, 100.01, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_decimal VALUES (2, 100.05, 'd1');
+
+query IRT
+SELECT * FROM my_datalake.default.fp_decimal WHERE dep = 'd1' AND salary > 100.03 ORDER BY id;
+----
+2	100.05	d1
+
+statement ok
+DROP TABLE my_datalake.default.fp_decimal;
+
+# TestFilterPushDown.testFilterPushdownWithBucketTransform: filter on identity and bucket partition columns
+# Spark also checks the filters in its scan plan; DuckDB's plan is different, so only the rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.fp_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.fp_bucket (id INTEGER, salary INTEGER, dep VARCHAR) PARTITIONED BY (dep, bucket(8, id));
+
+statement ok
+INSERT INTO my_datalake.default.fp_bucket VALUES (1, 100, 'd1');
+
+statement ok
+INSERT INTO my_datalake.default.fp_bucket VALUES (2, 200, 'd2');
+
+query IIT
+SELECT * FROM my_datalake.default.fp_bucket WHERE dep = 'd1' AND id = 1 ORDER BY id;
+----
+1	100	d1
+
+statement ok
+DROP TABLE my_datalake.default.fp_bucket;

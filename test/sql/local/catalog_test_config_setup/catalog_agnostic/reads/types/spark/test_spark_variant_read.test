@@ -1,0 +1,593 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/types/spark/test_spark_variant_read.test
+# description: Spark TestSparkVariantRead cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestSparkVariantRead.testVariantColumnProjection_singleVariant: variant column projection single variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_proj;
+
+statement ok
+CREATE TABLE my_datalake.default.var_proj (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.var_proj SELECT 1, '{"a":1}'::JSON::VARIANT, '{"x":10}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_proj SELECT 2, '{"b":2}'::JSON::VARIANT, '{"y":20}'::JSON::VARIANT;
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT id, v1 FROM my_datalake.default.var_proj);
+----
+id	BIGINT
+v1	VARIANT
+
+query III
+SELECT id, variant_extract(v1, 'a')::BIGINT, variant_extract(v1, 'b')::BIGINT FROM my_datalake.default.var_proj ORDER BY id;
+----
+1	1	NULL
+2	NULL	2
+
+# TestSparkVariantRead.testVariantColumnProjectionNoVariant: variant column projection no variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_proj_novar;
+
+statement ok
+CREATE TABLE my_datalake.default.var_proj_novar (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.var_proj_novar SELECT 1, '{"a":1}'::JSON::VARIANT, '{"x":10}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_proj_novar SELECT 2, '{"b":2}'::JSON::VARIANT, '{"y":20}'::JSON::VARIANT;
+
+query I
+SELECT id FROM my_datalake.default.var_proj_novar ORDER BY id;
+----
+1
+2
+
+# TestSparkVariantRead.testFilterOnVariantColumnOnWholeValue: filter on variant column on whole value
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_filter;
+
+statement ok
+CREATE TABLE my_datalake.default.var_filter (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.var_filter SELECT 1, '{"a":1}'::JSON::VARIANT, '{"x":10}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_filter SELECT 2, '{"b":2}'::JSON::VARIANT, '{"y":20}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_filter SELECT 3, NULL, NULL;
+
+query I
+SELECT id FROM my_datalake.default.var_filter WHERE v1 IS NULL;
+----
+3
+
+query I
+SELECT id FROM my_datalake.default.var_filter WHERE v1 IS NOT NULL ORDER BY id;
+----
+1
+2
+
+query IT
+SELECT id, v1::JSON FROM my_datalake.default.var_filter WHERE v1 IS NOT NULL ORDER BY id;
+----
+1	{"a":1}
+2	{"b":2}
+
+# TestSparkVariantRead.testVariantNullValueProjection: variant null value projection
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_nullproj;
+
+statement ok
+CREATE TABLE my_datalake.default.var_nullproj (id BIGINT, v1 VARIANT, v2 VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.var_nullproj SELECT 1, '{"a":1}'::JSON::VARIANT, '{"x":10}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_nullproj SELECT 2, '{"b":2}'::JSON::VARIANT, '{"y":20}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO my_datalake.default.var_nullproj SELECT 10, NULL, NULL;
+
+query IT
+SELECT id, v1 FROM my_datalake.default.var_nullproj WHERE id = 10;
+----
+10	NULL
+
+# TestSparkVariantRead.testVariantReadAfterDelete: variant read after delete
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_delete;
+
+statement ok
+CREATE TABLE my_datalake.default.var_delete (id BIGINT, v1 VARIANT) WITH ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.var_delete SELECT 1, '{"a":1}'::JSON::VARIANT UNION ALL SELECT 2, '{"b":2}'::JSON::VARIANT;
+
+statement ok
+DELETE FROM my_datalake.default.var_delete WHERE id = 1;
+
+query II
+SELECT id, variant_extract(v1, 'b')::BIGINT FROM my_datalake.default.var_delete ORDER BY id;
+----
+2	2
+
+# TestSparkVariantRead.testMergeIntoWithVariant: merge into with variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_merge;
+
+statement ok
+CREATE TABLE my_datalake.default.var_merge (id BIGINT, data VARIANT) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.var_merge VALUES (1, '{"name":"alice","age":30}'::JSON::VARIANT), (2, '{"name":"bob","age":25}'::JSON::VARIANT);
+
+statement ok
+MERGE INTO my_datalake.default.var_merge AS target USING (SELECT 1::BIGINT AS id, '{"name":"alice","age":31}'::JSON::VARIANT AS data) AS source ON target.id = source.id WHEN MATCHED THEN UPDATE SET data = source.data WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query ITI
+SELECT id, variant_extract(data, 'name')::VARCHAR, variant_extract(data, 'age')::BIGINT FROM my_datalake.default.var_merge ORDER BY id;
+----
+1	alice	31
+2	bob	25
+
+# TestSparkVariantRead.testReadShreddedAfterPropertyToggled: read shredded after property toggled
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_toggle;
+
+statement ok
+CREATE TABLE my_datalake.default.var_toggle (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_toggle VALUES (1, '{"name":"alice","age":30}'::JSON::VARIANT), (2, '{"name":"bob","age":25}'::JSON::VARIANT);
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_toggle));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_toggle);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+statement ok
+ALTER TABLE my_datalake.default.var_toggle SET ('write.parquet.shred-variants' = 'false');
+
+query ITI
+SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'age')::BIGINT FROM my_datalake.default.var_toggle ORDER BY id;
+----
+1	alice	30
+2	bob	25
+
+# TestSparkVariantRead.readShreddedWithoutProjectingVariant: read shredded without projecting variant
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_shred_noproj;
+
+statement ok
+CREATE TABLE my_datalake.default.var_shred_noproj (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_shred_noproj VALUES (1, '{"name":"alice","age":30}'::JSON::VARIANT), (2, '{"name":"bob","age":25}'::JSON::VARIANT);
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_noproj));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_noproj);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT id FROM my_datalake.default.var_shred_noproj ORDER BY id;
+----
+1
+2
+
+foreach mm none counts
+
+# TestSparkVariantRead.testReadShreddedWithMetricsDisabled: read shredded with metrics disabled
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_nostats_{mm};
+
+statement ok
+CREATE TABLE my_datalake.default.var_nostats_{mm} (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true', 'write.metadata.metrics.default' = '{mm}');
+
+statement ok
+INSERT INTO my_datalake.default.var_nostats_{mm} VALUES (1, '{"name":"alice","age":30}'::JSON::VARIANT), (2, '{"name":"bob","age":25}'::JSON::VARIANT);
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_nostats_{mm}));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_nostats_{mm});
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, variant_extract(v, 'name')::VARCHAR FROM my_datalake.default.var_nostats_{mm} ORDER BY id;
+----
+1	alice
+2	bob
+
+endloop
+
+# TestSparkVariantRead.readShreddedArrayEnabledBySessionConf: read a shredded array column
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_shred_arr_opt;
+
+statement ok
+CREATE TABLE my_datalake.default.var_shred_arr_opt (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_shred_arr_opt VALUES (1, '{"a": [1, 2]}'::JSON::VARIANT), (2, '{"a": [3]}'::JSON::VARIANT);
+
+query T
+SELECT required FROM iceberg_schemas(my_datalake.default.var_shred_arr_opt) WHERE is_current AND name = 'v';
+----
+false
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_arr_opt));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_arr_opt);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_arr_opt ORDER BY id;
+----
+1	[1, 2]
+2	[3]
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_shred_arr_req;
+
+statement ok
+CREATE TABLE my_datalake.default.var_shred_arr_req (id BIGINT, v VARIANT NOT NULL) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_shred_arr_req VALUES (1, '{"a": [1, 2]}'::JSON::VARIANT), (2, '{"a": [3]}'::JSON::VARIANT);
+
+query T
+SELECT required FROM iceberg_schemas(my_datalake.default.var_shred_arr_req) WHERE is_current AND name = 'v';
+----
+true
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_arr_req));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_arr_req);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_arr_req ORDER BY id;
+----
+1	[1, 2]
+2	[3]
+
+# TestSparkVariantRead.readShreddedEnabledByTableProperty: read shredded enabled by table property
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_shred_prop;
+
+statement ok
+CREATE TABLE my_datalake.default.var_shred_prop (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_shred_prop VALUES (1, '{"a": [1, 2]}'::JSON::VARIANT), (2, '{"a": [3]}'::JSON::VARIANT);
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_prop));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_prop);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_shred_prop ORDER BY id;
+----
+1	[1, 2]
+2	[3]
+
+# TestSparkVariantRead.readMixedObjectShreddedAndUnshreddedFiles: read mixed object shredded and unshredded files
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_mixed_obj;
+
+statement ok
+CREATE TABLE my_datalake.default.var_mixed_obj (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.var_mixed_obj SELECT 1, '{"name":"alice","age":30}'::JSON::VARIANT;
+
+statement ok
+ALTER TABLE my_datalake.default.var_mixed_obj SET ('write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_mixed_obj SELECT 2, NULL::VARIANT UNION ALL SELECT 3, '{"name":"bob","age":25}'::JSON::VARIANT UNION ALL SELECT 4, '{"name":"carol","age":41}'::JSON::VARIANT;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.var_mixed_obj);
+----
+2
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_mixed_obj));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_mixed_obj);
+
+query I
+SELECT count(DISTINCT file_name) FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+1
+
+statement ok
+COMMIT;
+
+query T
+SELECT count(*) > 0 FROM iceberg_files(my_datalake.default.var_mixed_obj) WHERE list_contains(map_keys(lower_bounds), 2);
+----
+true
+
+query ITI
+SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'age')::BIGINT FROM my_datalake.default.var_mixed_obj ORDER BY id;
+----
+1	alice	30
+2	NULL	NULL
+3	bob	25
+4	carol	41
+
+# TestSparkVariantRead.readMixedShreddedAndUnshreddedFiles: read mixed shredded and unshredded files
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_mixed;
+
+statement ok
+CREATE TABLE my_datalake.default.var_mixed (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.var_mixed SELECT 1, '{"name":"alice","age":30}'::JSON::VARIANT;
+
+statement ok
+ALTER TABLE my_datalake.default.var_mixed SET ('write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.var_mixed SELECT 2, NULL::VARIANT UNION ALL SELECT 3, '{"a":[1,2]}'::JSON::VARIANT UNION ALL SELECT 4, '{"a":[3]}'::JSON::VARIANT;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.var_mixed);
+----
+2
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_mixed));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_mixed);
+
+query I
+SELECT count(DISTINCT file_name) FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+1
+
+statement ok
+COMMIT;
+
+query ITT
+SELECT id, variant_extract(v, 'name')::VARCHAR, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_mixed ORDER BY id;
+----
+1	alice	NULL
+2	NULL	NULL
+3	NULL	[1, 2]
+4	NULL	[3]
+
+# TestSparkVariantRead.readShreddedVariantAcrossRowGroups: read shredded variant across row groups
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_row_groups;
+
+statement ok
+CREATE TABLE my_datalake.default.var_row_groups (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true', 'write.parquet.row-group-size-bytes' = '1', 'write.parquet.row-group-check-min-record-count' = '1', 'write.parquet.row-group-check-max-record-count' = '1');
+
+statement ok
+INSERT INTO my_datalake.default.var_row_groups SELECT 1, NULL::VARIANT UNION ALL SELECT 2, '{"a":[1,2]}'::JSON::VARIANT UNION ALL SELECT 3, '{"a":[3]}'::JSON::VARIANT;
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_row_groups));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_row_groups);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.var_row_groups);
+----
+1
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_row_groups));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_row_groups);
+
+query T
+SELECT count(DISTINCT row_group_id) > 1 FROM parquet_metadata(getvariable('vf'));
+----
+true
+
+statement ok
+COMMIT;
+
+query IT
+SELECT id, variant_extract(v, 'a')::BIGINT[] FROM my_datalake.default.var_row_groups ORDER BY id;
+----
+1	NULL
+2	[1, 2]
+3	[3]
+
+# TestSparkVariantRead.readShreddedVariantAfterDelete: read shredded variant after delete
+# Spark runs this test with its vectorized reader on and off and checks the columnar reads; DuckDB has
+# one reader.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.var_shred_delete;
+
+statement ok
+CREATE TABLE my_datalake.default.var_shred_delete (id BIGINT, v VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.var_shred_delete SELECT 1, '{"name":"alice","age":30}'::JSON::VARIANT UNION ALL SELECT 2, '{"name":"bob","age":25}'::JSON::VARIANT UNION ALL SELECT 3, '{"name":"carol","age":41}'::JSON::VARIANT;
+
+statement ok
+DELETE FROM my_datalake.default.var_shred_delete WHERE id = 2;
+
+statement ok
+SET VARIABLE vf = (SELECT list(file_path) FROM iceberg_files(my_datalake.default.var_shred_delete) WHERE content = 0);
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.var_shred_delete);
+
+query T
+SELECT count(*) > 0 FROM parquet_schema(getvariable('vf')) WHERE name = 'typed_value';
+----
+true
+
+statement ok
+COMMIT;
+
+query T
+SELECT summary['added-dvs'] FROM iceberg_snapshots(my_datalake.default.var_shred_delete) ORDER BY sequence_number DESC LIMIT 1;
+----
+1
+
+query I
+SELECT id FROM my_datalake.default.var_shred_delete ORDER BY id;
+----
+1
+3
+
+# Spark compares the variant values of its two readers; here they are compared with the inserted values
+query ITI
+SELECT id, v.name::VARCHAR, v.age::INT FROM my_datalake.default.var_shred_delete ORDER BY id;
+----
+1	alice	30
+3	carol	41

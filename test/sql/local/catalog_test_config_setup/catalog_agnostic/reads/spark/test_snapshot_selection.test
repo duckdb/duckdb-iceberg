@@ -1,0 +1,111 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_snapshot_selection.test
+# description: Spark TestSnapshotSelection cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+# TestSnapshotSelection.testSnapshotSelectionById: snapshot selection by id
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_by_id;
+
+statement ok
+CREATE TABLE my_datalake.default.ss_by_id (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ss_by_id VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+INSERT INTO my_datalake.default.ss_by_id VALUES (4, 'd'), (5, 'e'), (6, 'f');
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ss_by_id);
+----
+2
+
+query IT
+SELECT * FROM my_datalake.default.ss_by_id ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+
+statement ok
+SET VARIABLE ss_parent = (SELECT parent_id FROM iceberg_snapshots(my_datalake.default.ss_by_id) ORDER BY sequence_number DESC LIMIT 1);
+
+query IT
+SELECT * FROM my_datalake.default.ss_by_id AT (VERSION => getvariable('ss_parent')) ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+# TestSnapshotSelection.testSnapshotSelectionByTimestamp: snapshot selection by timestamp
+# Spark runs this test for Avro and ORC files too; DuckDB writes Parquet only.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_by_ts;
+
+statement ok
+CREATE TABLE my_datalake.default.ss_by_ts (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ss_by_ts VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+SET VARIABLE ss_first_ts = (SELECT max(timestamp_ms) FROM iceberg_snapshots(my_datalake.default.ss_by_ts));
+
+statement ok
+INSERT INTO my_datalake.default.ss_by_ts VALUES (4, 'd'), (5, 'e'), (6, 'f');
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ss_by_ts);
+----
+2
+
+query IT
+SELECT * FROM my_datalake.default.ss_by_ts AT (TIMESTAMP => getvariable('ss_first_ts')) ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+# TestSnapshotSelection.testSnapshotSelectionByInvalidSnapshotId: an unknown snapshot id is refused
+# Spark's versionAsOf read option is AT (VERSION => ...) in DuckDB.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_invalid_id;
+
+statement ok
+CREATE TABLE my_datalake.default.ss_invalid_id (id INTEGER, data VARCHAR);
+
+statement error
+SELECT * FROM my_datalake.default.ss_invalid_id AT (VERSION => -10);
+----
+Invalid Configuration Error: Could not find snapshot with id -10
+
+statement ok
+DROP TABLE my_datalake.default.ss_invalid_id;
+
+# TestSnapshotSelection.testSnapshotSelectionByInvalidTimestamp: a time with no older snapshot is refused
+# Spark's timestampAsOf read option is AT (TIMESTAMP => ...) in DuckDB.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ss_invalid_ts;
+
+statement ok
+CREATE TABLE my_datalake.default.ss_invalid_ts (id INTEGER, data VARCHAR);
+
+statement error
+SELECT * FROM my_datalake.default.ss_invalid_ts AT (TIMESTAMP => epoch_ms(epoch_ms(now())));
+----
+<REGEX>:.*Could not find snapshot at or before timestamp '.*'.*
+
+statement ok
+DROP TABLE my_datalake.default.ss_invalid_ts;

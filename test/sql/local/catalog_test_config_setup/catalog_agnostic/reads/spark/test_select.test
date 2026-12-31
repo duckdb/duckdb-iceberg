@@ -1,0 +1,171 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_select.test
+# description: Spark TestSelect cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSelect.testSelectRewrite: select rewrite
+# Spark also checks the filter and the columns of its scan; DuckDB's plan is different, so only the
+# rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_nan;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_nan (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_nan VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_nan WHERE float = 'NaN'::FLOAT;
+----
+3	c	nan
+
+# TestSelect.selectWithLimit: select with limit
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_limit;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_limit (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_limit VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 1;
+----
+1	a	1.0
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 2;
+----
+1	a	1.0
+2	b	2.0
+
+query ITR
+SELECT * FROM my_datalake.default.sel_limit ORDER BY id LIMIT 3;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+# TestSelect.testProjection: projection
+# Spark also checks the filter and the columns of its scan; DuckDB's plan is different, so only the
+# rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_proj;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_proj (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_proj VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query I
+SELECT id FROM my_datalake.default.sel_proj ORDER BY id;
+----
+1
+2
+3
+
+# TestSelect.testExpressionPushdown: expression pushdown
+# Spark also checks the filter and the columns of its scan; DuckDB's plan is different, so only the
+# rows are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_expr;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_expr (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_expr VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query T
+SELECT data FROM my_datalake.default.sel_expr WHERE id = 2;
+----
+b
+
+# TestSelect.testMetadataTables: metadata tables
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_meta;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_meta (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_meta VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query IT
+SELECT parent_id, operation FROM iceberg_snapshots(my_datalake.default.sel_meta);
+----
+NULL	append
+
+# TestSelect.testBinaryInFilter: binary in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_binary;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_binary (id BIGINT, "binary" BLOB);
+
+statement ok
+INSERT INTO my_datalake.default.sel_binary VALUES (1, ''::BLOB), (2, unhex('1111')), (3, unhex('11'));
+
+query IT
+SELECT id, hex("binary") FROM my_datalake.default.sel_binary WHERE "binary" > unhex('11');
+----
+2	1111
+
+# TestSelect.testFixedInFilter: fixed in filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_fixed;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_fixed (id BIGINT NOT NULL, fixed ICEBERG_FIXED(2) NOT NULL);
+
+statement ok
+INSERT INTO my_datalake.default.sel_fixed VALUES (1, unhex('0000')), (2, unhex('1111')), (3, unhex('0011'));
+
+query IT
+SELECT id, hex(fixed::BLOB) FROM my_datalake.default.sel_fixed WHERE fixed > unhex('0011');
+----
+2	1111
+
+# TestSelect.testComplexTypeFilter: complex type filter
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_complex;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_complex (id INT, complex STRUCT(c1 INT, c2 VARCHAR));
+
+statement ok
+INSERT INTO my_datalake.default.sel_complex VALUES (1, {'c1': 3, 'c2': 'v1'});
+
+statement ok
+INSERT INTO my_datalake.default.sel_complex VALUES (2, {'c1': 2, 'c2': 'v2'});
+
+query I
+SELECT id FROM my_datalake.default.sel_complex WHERE complex = {'c1': 3, 'c2': 'v1'};
+----
+1
+
+# TestSelect.testSelect: read all rows, one with a NaN float
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sel_all;
+
+statement ok
+CREATE TABLE my_datalake.default.sel_all (id BIGINT, data VARCHAR, float FLOAT);
+
+statement ok
+INSERT INTO my_datalake.default.sel_all VALUES (1, 'a', 1.0), (2, 'b', 2.0), (3, 'c', 'NaN'::FLOAT);
+
+query ITR
+SELECT * FROM my_datalake.default.sel_all ORDER BY id;
+----
+1	a	1.0
+2	b	2.0
+3	c	nan
+
+statement ok
+DROP TABLE my_datalake.default.sel_all;

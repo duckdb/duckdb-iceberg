@@ -1,0 +1,29 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/spark/test_aggregate_push_down_timestamp.test
+# description: Spark TestAggregatePushDown case: min and max of DATE and TIMESTAMPTZ columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require icu
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestAggregatePushDown.testDateAndTimestampWithPartition: date and timestamp with partition
+# Spark also checks in its plan that the aggregates are pushed down; DuckDB's plan is different, so only
+# the results are checked.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.agg_date_ts;
+
+statement ok
+CREATE TABLE my_datalake.default.agg_date_ts (id BIGINT, data VARCHAR, d DATE, ts TIMESTAMPTZ) PARTITIONED BY (id);
+
+statement ok
+INSERT INTO my_datalake.default.agg_date_ts VALUES (1, '1', DATE '2021-11-10', null), (1, '2', DATE '2021-11-11', TIMESTAMPTZ '2021-11-11 22:22:22'), (2, '3', DATE '2021-11-12', TIMESTAMPTZ '2021-11-12 22:22:22'), (2, '4', DATE '2021-11-13', TIMESTAMPTZ '2021-11-13 22:22:22'), (3, '5', null, TIMESTAMPTZ '2021-11-14 22:22:22'), (3, '6', DATE '2021-11-14', null);
+
+query TTITTI
+SELECT max(d), min(d), count(d), max(ts), min(ts), count(ts) FROM my_datalake.default.agg_date_ts;
+----
+2021-11-14	2021-11-10	5	2021-11-14 22:22:22+00	2021-11-11 22:22:22+00	4

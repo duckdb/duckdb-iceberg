@@ -1,0 +1,60 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/variant/spark/test_variant_shredding.test
+# description: Spark TestVariantShredding cases: the file layout without shredding, and decimals read back
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestVariantShredding.testVariantShreddingDisabled: variant shredding disabled
+# The file has only the metadata and value columns of the variant, no typed_value.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.vs_off;
+
+statement ok
+CREATE TABLE my_datalake.default.vs_off (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.vs_off VALUES (1, '{"city": "NYC", "zip": 10001}'::JSON::VARIANT), (2, NULL);
+
+statement ok
+SET VARIABLE vs_off_file = (SELECT file_path FROM iceberg_files('my_datalake.default.vs_off'));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.vs_off);
+
+query T
+SELECT list(name ORDER BY name) FROM parquet_schema(getvariable('vs_off_file')) WHERE name <> 'duckdb_schema';
+----
+[address, id, metadata, value]
+
+statement ok
+COMMIT;
+
+# TestVariantShredding.testDecimalFallbackAfterBuffer: decimal fallback after buffer
+# Spark sets an inference buffer of 3 rows, which DuckDB doesn't have; Spark checks only the rows.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.vs_decfb;
+
+statement ok
+CREATE TABLE my_datalake.default.vs_decfb (id INT NOT NULL, address VARIANT) WITH ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+
+statement ok
+INSERT INTO my_datalake.default.vs_decfb VALUES (1, '{"val": 123.45}'::JSON::VARIANT), (2, '{"val": 678.90}'::JSON::VARIANT), (3, '{"val": 999.99}'::JSON::VARIANT), (4, '{"val": 123456.78}'::JSON::VARIANT), (5, '{"val": 1.2345}'::JSON::VARIANT), (6, '{"val": 12.3}'::JSON::VARIANT);
+
+query IT
+SELECT id, address.val::DECIMAL(10,4) FROM my_datalake.default.vs_decfb WHERE id IN (1, 4, 5, 6) ORDER BY id;
+----
+1	123.4500
+4	123456.7800
+5	1.2345
+6	12.3000
