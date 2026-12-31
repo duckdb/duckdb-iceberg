@@ -1,0 +1,113 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table_as_select.test
+# description: Spark TestCreateTableAsSelect cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_source;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_source (id BIGINT NOT NULL, data VARCHAR) PARTITIONED BY (truncate(3, id));
+
+statement ok
+INSERT INTO my_datalake.default.ctas_source VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');
+
+# TestCreateTableAsSelect.testPartitionedCTAS: partitioned CTAS
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_part;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_part PARTITIONED BY (id) AS SELECT * FROM my_datalake.default.ctas_source ORDER BY id;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_part) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+
+query IITT
+SELECT spec_id, field_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_part) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+0	1000	id	identity
+
+query IT
+SELECT * FROM my_datalake.default.ctas_part ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+# TestCreateTableAsSelect.testCTASWriteDistributionModeRespected: bucket-partitioned CTAS
+# Spark also checks the write distribution of the CTAS; only the spec and the rows are ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_bucket;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_bucket PARTITIONED BY (bucket(2, id)) AS SELECT * FROM my_datalake.default.ctas_source;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_bucket) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+
+query IITT
+SELECT spec_id, field_id, source_column, transform FROM iceberg_partition_specs(my_datalake.default.ctas_bucket) WHERE is_default AND field_id IS NOT NULL ORDER BY field_id;
+----
+0	1000	id	bucket[2]
+
+query IT
+SELECT * FROM my_datalake.default.ctas_bucket ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+# TestCreateTableAsSelect.testUnpartitionedCTAS: CTAS from a partitioned table makes an unpartitioned table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_unpart;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ctas_unpart_source;
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_unpart_source (id BIGINT NOT NULL, data VARCHAR) PARTITIONED BY (truncate(3, id));
+
+statement ok
+INSERT INTO my_datalake.default.ctas_unpart_source VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');
+
+statement ok
+CREATE TABLE my_datalake.default.ctas_unpart AS SELECT * FROM my_datalake.default.ctas_unpart_source;
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ctas_unpart) WHERE is_current;
+----
+id	1	BIGINT	false
+data	2	VARCHAR	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ctas_unpart) WHERE field_id IS NOT NULL;
+----
+0
+
+query IT
+SELECT * FROM my_datalake.default.ctas_unpart ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+
+statement ok
+DROP TABLE my_datalake.default.ctas_unpart;
+
+statement ok
+DROP TABLE my_datalake.default.ctas_unpart_source;

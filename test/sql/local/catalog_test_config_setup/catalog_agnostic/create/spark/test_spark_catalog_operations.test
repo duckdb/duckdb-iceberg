@@ -1,0 +1,95 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_spark_catalog_operations.test
+# description: Spark TestSparkCatalogOperations cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSparkCatalogOperations.testAlterTable: add a column and set a property in one transaction
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sco_alter;
+
+statement ok
+CREATE TABLE my_datalake.default.sco_alter (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE my_datalake.default.sco_alter ADD COLUMN location VARCHAR;
+
+statement ok
+ALTER TABLE my_datalake.default.sco_alter SET ('note' = 'jazz');
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.sco_alter) WHERE is_current;
+----
+id	1	BIGINT	1
+data	2	VARCHAR	0
+location	3	VARCHAR	0
+
+query II
+SELECT key, value FROM iceberg_table_properties(my_datalake.default.sco_alter) WHERE key = 'note';
+----
+note	jazz
+
+# TestSparkCatalogOperations.testCTASUseNullableQuerySchema: CTAS columns are nullable
+# Spark runs this with spark.sql.iceberg.use-nullable-query-schema true or false; DuckDB has no such
+# setting and behaves like true (the default), so only that run is ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sco_ctas_src;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sco_ctas_table;
+
+statement ok
+CREATE TABLE my_datalake.default.sco_ctas_src (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sco_ctas_src VALUES (1, 'abc'), (2, NULL);
+
+statement ok
+CREATE TABLE my_datalake.default.sco_ctas_table AS SELECT * FROM my_datalake.default.sco_ctas_src;
+
+query IIII
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.sco_ctas_table) WHERE is_current;
+----
+id	1	BIGINT	0
+data	2	VARCHAR	0
+
+# TestSparkCatalogOperations.testRTASUseNullableQuerySchema: CREATE OR REPLACE AS columns are nullable
+# Spark runs this with spark.sql.iceberg.use-nullable-query-schema true or false; DuckDB has no such
+# setting and behaves like true (the default), so only that run is ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sco_rtas_src;
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sco_rtas_table;
+
+statement ok
+CREATE TABLE my_datalake.default.sco_rtas_src (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sco_rtas_src VALUES (1, 'abc'), (2, NULL);
+
+statement ok
+CREATE TABLE my_datalake.default.sco_rtas_table (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.sco_rtas_table AS SELECT * FROM my_datalake.default.sco_rtas_src;
+
+query IIII
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.sco_rtas_table) WHERE is_current;
+----
+id	1	BIGINT	0
+data	2	VARCHAR	0
+
+query IT
+SELECT * FROM my_datalake.default.sco_rtas_table ORDER BY id;
+----
+1	abc
+2	NULL

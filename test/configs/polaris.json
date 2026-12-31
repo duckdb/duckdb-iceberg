@@ -116,7 +116,9 @@
 		{
 			"reason": "Catalog fails with table collisions",
 			"paths": [
-				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/rename_table/rename_table_test.test"
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/rename_table/rename_table_test.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/rename_table/spark/test_unique_table_location.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_unique_table_location_orphans.test"
 			]
 		},
 		{

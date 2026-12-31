@@ -1,0 +1,22 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_data_frame_writer_v2_coercion.test
+# description: Spark TestDataFrameWriterV2Coercion case: CREATE OR REPLACE TABLE AS with TINYINT and SMALLINT columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestDataFrameWriterV2Coercion.testByteAndShortCoercion: CREATE OR REPLACE TABLE AS with a TINYINT or SMALLINT column
+foreach dtype TINYINT SMALLINT
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.spark_coercion_{dtype} AS
+SELECT * FROM (VALUES (1::{dtype}, 'a'), (2::{dtype}, 'b')) v(id, data);
+
+query IT
+SELECT * FROM my_datalake.default.spark_coercion_{dtype} ORDER BY id;
+----
+1	a
+2	b
+
+endloop

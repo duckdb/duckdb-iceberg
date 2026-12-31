@@ -1,0 +1,97 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_spark_table.test
+# description: Spark TestSparkTable cases: schema changes that are allowed or refused
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestSparkTable.missingColumnCannotBecomeNullable: DROP NOT NULL on a missing column is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN missing DROP NOT NULL;
+----
+Binder Error: Table "my_datalake."default".st_changes" does not have a column with name "missing"
+
+# TestSparkTable.collectionElementsCannotBeDeleted: list elements and map keys and values can't be dropped
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN items STRUCT(x INTEGER, y INTEGER)[];
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN m MAP(INTEGER, VARCHAR);
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element;
+----
+Cannot drop field "element" from column "items" - it's not a struct
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.key;
+----
+Cannot drop field "key" from column "m" - it's not a struct
+
+statement error
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN m.value;
+----
+Cannot drop field "value" from column "m" - it's not a struct
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes DROP COLUMN items.element.x;
+
+# TestSparkTable.testMapKeySchemaEvolutionChanges: map key changes are refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_changes;
+
+statement ok
+CREATE TABLE my_datalake.default.st_changes (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN m MAP(INTEGER, VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN value_map MAP(INTEGER, INTEGER);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_key_map MAP(STRUCT(key_field INTEGER), VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map MAP(INTEGER, STRUCT(value_field INTEGER));
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN m.key TYPE BIGINT;
+----
+Cannot alter 'm.key': map keys can't be changed
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN struct_key_map.key.key_field TYPE BIGINT;
+----
+Cannot alter 'struct_key_map.key.key_field': map keys can't be changed
+
+statement error
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_key_map.key.new_field INTEGER;
+----
+Cannot alter 'struct_key_map.key': map keys can't be changed
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ALTER COLUMN value_map.value TYPE BIGINT;
+
+statement ok
+ALTER TABLE my_datalake.default.st_changes ADD COLUMN struct_value_map.value.new_field INTEGER;
+
+foreach t st_changes
+
+statement ok
+DROP TABLE my_datalake.default.{t};
+
+endloop

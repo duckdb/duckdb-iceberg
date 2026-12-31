@@ -1,0 +1,206 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/default/spark/test_spark_default_values.test
+# description: Spark TestSparkDefaultValues cases: column defaults
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env COLUMN_DEFAULT_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# TestSparkDefaultValues.testWriteDefaultWithDefaultKeywordAndReorderedSchema: DEFAULT keyword with columns in another order
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_reorder;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_reorder (id INT NOT NULL, int_col INT DEFAULT 123, string_col VARCHAR DEFAULT 'doom') WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_reorder (int_col, id, string_col) VALUES (DEFAULT, 1, DEFAULT);
+
+query IIT
+SELECT * FROM my_datalake.default.dv_reorder;
+----
+1	123	doom
+
+# TestSparkDefaultValues.testBulkInsertWithDefaults: INSERT of many rows with defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_bulk;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_bulk (id INT NOT NULL, data VARCHAR DEFAULT 'default_data') WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_bulk VALUES (1, DEFAULT), (2, DEFAULT), (3, DEFAULT);
+
+query IT
+SELECT * FROM my_datalake.default.dv_bulk ORDER BY id;
+----
+1	default_data
+2	default_data
+3	default_data
+
+# TestSparkDefaultValues.testCreateTableWithDefaults: column defaults in CREATE TABLE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_create;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_create (id INT DEFAULT -1, data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
+
+query TT
+SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_create);
+----
+-1	-1
+
+query TT
+SELECT metadata."schemas"[1]."fields"[2]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[2]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_create);
+----
+-	-
+
+# TestSparkDefaultValues.testCreateTableWithBoxedDefaults: SMALLINT and other defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_boxed;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_boxed (ti TINYINT DEFAULT -1, s SMALLINT DEFAULT '-2') WITH ('format-version' = '3');
+
+query TT
+SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_boxed);
+----
+-1	-1
+
+query TT
+SELECT metadata."schemas"[1]."fields"[2]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[2]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_boxed);
+----
+-2	-2
+
+# TestSparkDefaultValues.testCreateTableWithBinaryDefaults: BLOB defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_binary;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_binary (b BLOB DEFAULT '\x1A\xBF'::BLOB) WITH ('format-version' = '3');
+
+# the default is stored as hex; catalogs may write it in lower case
+query TT
+SELECT upper(metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR), upper(metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR) FROM iceberg_load_table_response(my_datalake.default.dv_binary);
+----
+1ABF	1ABF
+
+# TestSparkDefaultValues.testCreateTableWithNullDefaults: NULL defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_null;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_null (s VARCHAR DEFAULT null) WITH ('format-version' = '3');
+
+query TT
+SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_null);
+----
+NULL	NULL
+
+# TestSparkDefaultValues.testCtasExcludesDefault: CTAS does not copy defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_ctas_src;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_ctas_src (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_ctas_src VALUES (DEFAULT);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_ctas_dest;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_ctas_dest WITH ('format-version' = '3') AS SELECT * FROM my_datalake.default.dv_ctas_src;
+
+query TT
+SELECT metadata."schemas"[1]."fields"[1]."initial-default"::VARCHAR, metadata."schemas"[1]."fields"[1]."write-default"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.dv_ctas_dest);
+----
+NULL	NULL
+
+query T
+SELECT * FROM my_datalake.default.dv_ctas_dest;
+----
+-
+
+# TestSparkDefaultValues.testRtasExcludesDefault: CREATE OR REPLACE TABLE AS does not copy defaults
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_rtas_src;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_rtas_src (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_rtas_src VALUES (DEFAULT);
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_rtas_dest;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_rtas_dest (data VARCHAR DEFAULT '-') WITH ('format-version' = '3');
+
+statement ok
+CREATE OR REPLACE TABLE my_datalake.default.dv_rtas_dest WITH ('format-version' = '3') AS SELECT * FROM my_datalake.default.dv_rtas_src;
+
+query TT
+SELECT list_filter((j->'schemas')::JSON[], lambda s: s->>'schema-id' = j->>'current-schema-id')[1]->'fields'->0->>'initial-default', list_filter((j->'schemas')::JSON[], lambda s: s->>'schema-id' = j->>'current-schema-id')[1]->'fields'->0->>'write-default'
+FROM (SELECT metadata::JSON AS j FROM iceberg_load_table_response(my_datalake.default.dv_rtas_dest));
+----
+NULL	NULL
+
+query T
+SELECT * FROM my_datalake.default.dv_rtas_dest;
+----
+-
+
+# TestSparkDefaultValues.testWriteDefaultWithSparkDefaultKeyword: INSERT with DEFAULT writes the write defaults
+# Spark creates the table with write defaults only through its Java API; DuckDB's DEFAULT sets the initial default too.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_write_default;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_write_default (id INTEGER NOT NULL, bool_col BOOLEAN DEFAULT true, int_col INTEGER DEFAULT 42, long_col BIGINT DEFAULT 100) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_write_default VALUES (1, DEFAULT, DEFAULT, DEFAULT);
+
+query IIII
+SELECT * FROM my_datalake.default.dv_write_default;
+----
+1	true	42	100
+
+statement ok
+DROP TABLE my_datalake.default.dv_write_default;
+
+# TestSparkDefaultValues.testSchemaEvolutionWithDefaultValueChanges: a column added with a default, old and new rows
+# Spark adds the column through its Java API; here it is ALTER TABLE ... ADD COLUMN ... DEFAULT.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.dv_evolution;
+
+statement ok
+CREATE TABLE my_datalake.default.dv_evolution (id INTEGER NOT NULL) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.dv_evolution VALUES (1), (2);
+
+statement ok
+ALTER TABLE my_datalake.default.dv_evolution ADD COLUMN data VARCHAR DEFAULT 'default_data';
+
+statement ok
+INSERT INTO my_datalake.default.dv_evolution VALUES (3, DEFAULT);
+
+query IT
+SELECT * FROM my_datalake.default.dv_evolution ORDER BY id;
+----
+1	default_data
+2	default_data
+3	default_data
+
+statement ok
+DROP TABLE my_datalake.default.dv_evolution;

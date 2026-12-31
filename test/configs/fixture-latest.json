@@ -102,6 +102,13 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "The fixture gives a new table the location of a renamed table",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/rename_table/spark/test_unique_table_location.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_unique_table_location_orphans.test"
+			]
+		},
+		{
 			"reason": "Disabled due to bugs in the iceberg-rest-fixture scan-planning implementation",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_insert_to_v3_tables.test",

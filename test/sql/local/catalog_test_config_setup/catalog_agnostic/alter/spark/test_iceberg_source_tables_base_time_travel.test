@@ -1,0 +1,144 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_iceberg_source_tables_base_time_travel.test
+# description: Spark TestIcebergSourceTablesBase cases: time travel after schema changes
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env TIMETRAVEL_SUPPORT
+
+include test/sql/init_requires
+
+# TestIcebergSourceTablesBase.testSnapshotReadAfterDropColumn: time travel before and after a dropped column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_drop_col;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_drop_col (id INTEGER, data VARCHAR, category VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_drop_col VALUES (1, 'x', 'A'), (2, 'y', 'A'), (3, 'z', 'B');
+
+statement ok
+SET VARIABLE dc_ts_before = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 MILLISECOND FROM iceberg_snapshots('my_datalake.default.ts_drop_col'));
+
+statement ok
+ALTER TABLE my_datalake.default.ts_drop_col DROP COLUMN data;
+
+statement ok
+SET VARIABLE dc_ts_after = epoch_ms(epoch_ms(now()));
+
+statement ok
+INSERT INTO my_datalake.default.ts_drop_col VALUES (4, 'B'), (5, 'C');
+
+query IT
+SELECT * FROM my_datalake.default.ts_drop_col ORDER BY id;
+----
+1	A
+2	A
+3	B
+4	B
+5	C
+
+query ITT
+SELECT * FROM my_datalake.default.ts_drop_col AT (TIMESTAMP => getvariable('dc_ts_before')) ORDER BY id;
+----
+1	x	A
+2	y	A
+3	z	B
+
+query ITT
+SELECT * FROM my_datalake.default.ts_drop_col AT (TIMESTAMP => getvariable('dc_ts_after')) ORDER BY id;
+----
+1	x	A
+2	y	A
+3	z	B
+
+# TestIcebergSourceTablesBase.testSnapshotReadAfterAddAndDropColumn: time travel after adding and dropping columns
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_add_drop_col;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_add_drop_col (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_drop_col VALUES (1, 'x'), (2, 'y'), (3, 'z');
+
+statement ok
+SET VARIABLE adc_before = (SELECT max(snapshot_id) FROM iceberg_snapshots('my_datalake.default.ts_add_drop_col'));
+
+statement ok
+ALTER TABLE my_datalake.default.ts_add_drop_col ADD COLUMN category VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_drop_col VALUES (4, 'xy', 'B'), (5, 'xyz', 'C');
+
+statement ok
+ALTER TABLE my_datalake.default.ts_add_drop_col DROP COLUMN data;
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_drop_col ORDER BY id;
+----
+1	NULL
+2	NULL
+3	NULL
+4	B
+5	C
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_drop_col AT (VERSION => getvariable('adc_before')) ORDER BY id;
+----
+1	x
+2	y
+3	z
+
+# TestIcebergSourceTablesBase.testSnapshotReadAfterAddColumn: time travel to before a column was added
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ts_add_col;
+
+statement ok
+CREATE TABLE my_datalake.default.ts_add_col (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_col VALUES (1, 'x'), (2, 'y'), (3, 'z');
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_col ORDER BY id;
+----
+1	x
+2	y
+3	z
+
+statement ok
+SET VARIABLE ts_add_col_snap = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.ts_add_col) ORDER BY sequence_number DESC LIMIT 1);
+
+statement ok
+ALTER TABLE my_datalake.default.ts_add_col ADD COLUMN category VARCHAR;
+
+statement ok
+INSERT INTO my_datalake.default.ts_add_col VALUES (4, 'xy', 'B'), (5, 'xyz', 'C');
+
+query ITT
+SELECT * FROM my_datalake.default.ts_add_col ORDER BY id;
+----
+1	x	NULL
+2	y	NULL
+3	z	NULL
+4	xy	B
+5	xyz	C
+
+query IT
+SELECT * FROM my_datalake.default.ts_add_col AT (VERSION => getvariable('ts_add_col_snap')) ORDER BY id;
+----
+1	x
+2	y
+3	z
+
+# the old snapshot has the old schema
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM my_datalake.default.ts_add_col AT (VERSION => getvariable('ts_add_col_snap')));
+----
+id	INTEGER
+data	VARCHAR
+
+statement ok
+DROP TABLE my_datalake.default.ts_add_col;

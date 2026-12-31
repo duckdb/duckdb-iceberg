@@ -1,0 +1,94 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table_timestamp.test
+# description: Spark TestCreateTable case with timestamp partition transforms
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require icu
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+# TestCreateTable.testTransformIgnoreCase: transform names in upper and lower case
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_ignore_case;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+0
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (HOUR(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_ignore_case (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_ignore_case';
+----
+1
+
+# TestCreateTable.testTransformSingularForm: CREATE TABLE IF NOT EXISTS partitioned by hour(ts)
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_singular;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_singular';
+----
+0
+
+statement ok
+CREATE TABLE IF NOT EXISTS my_datalake.default.ct_singular (id BIGINT NOT NULL, ts TIMESTAMPTZ) PARTITIONED BY (hour(ts));
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_singular';
+----
+1
+
+statement ok
+DROP TABLE my_datalake.default.ct_singular;
+
+# TestCreateTable.testCreateTablePartitionedBy: CREATE TABLE partitioned by identity, bucket and day
+# Spark's days(created_at) is day(created_at) in DuckDB, and its TIMESTAMP is TIMESTAMPTZ.
+# DuckDB names the bucket field id_bucket_8; Spark names it id_bucket. The test checks DuckDB's name.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_part_by;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_part_by';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_part_by (id BIGINT NOT NULL, created_at TIMESTAMPTZ, category VARCHAR, data VARCHAR) PARTITIONED BY (category, bucket(8, id), day(created_at));
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_part_by) WHERE is_current;
+----
+id	1	BIGINT	true
+created_at	2	TIMESTAMP WITH TIME ZONE	false
+category	3	VARCHAR	false
+data	4	VARCHAR	false
+
+query ITTT
+SELECT field_id, name, transform, source_column FROM iceberg_partition_specs(my_datalake.default.ct_part_by) WHERE is_default ORDER BY field_id;
+----
+1000	category	identity	category
+1001	id_bucket_8	bucket[8]	id
+1002	created_at_day	day	created_at
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_part_by) WHERE key = 'write.format.default';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.ct_part_by;

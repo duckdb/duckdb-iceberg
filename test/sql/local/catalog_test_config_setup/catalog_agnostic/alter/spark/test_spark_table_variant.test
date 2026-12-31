@@ -1,0 +1,82 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_spark_table_variant.test
+# description: Spark TestSparkTable cases with VARIANT and unknown columns
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+require-env UNKNOWN_SUPPORT
+
+include test/sql/init_requires
+
+# TestSparkTable.addColumnsRespectFormatVersion: VARIANT and unknown columns need format v3
+foreach fv 2 3
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.st_variant_v{fv};
+
+statement ok
+CREATE TABLE my_datalake.default.st_variant_v{fv} (id BIGINT NOT NULL, name VARCHAR NOT NULL, data VARCHAR) WITH ('format-version' = '{fv}');
+
+endloop
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT;
+----
+Column 'new_col' of type VARIANT requires Iceberg format-version 3, the table uses 2
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col "NULL";
+----
+Column 'new_col' of type "NULL" requires Iceberg format-version 3, the table uses 2
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col STRUCT(v VARIANT);
+----
+Column 'new_col' of type STRUCT(v VARIANT) requires Iceberg format-version 3, the table uses 2
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col MAP(VARCHAR, VARIANT);
+----
+Column 'new_col' of type MAP(VARCHAR, VARIANT) requires Iceberg format-version 3, the table uses 2
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ADD COLUMN new_col VARIANT[];
+----
+Column 'new_col' of type VARIANT[] requires Iceberg format-version 3, the table uses 2
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c1 VARIANT;
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c2 "NULL";
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c3 STRUCT(v VARIANT);
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c4 MAP(VARCHAR, VARIANT);
+
+statement ok
+ALTER TABLE my_datalake.default.st_variant_v3 ADD COLUMN c5 VARIANT[];
+
+# TestSparkTable.variantTypeUpdatesAreNotSupported: a column can't change its type to VARIANT
+statement error
+ALTER TABLE my_datalake.default.st_variant_v2 ALTER COLUMN data TYPE VARIANT;
+----
+Column 'data' of type 'VARCHAR' can't be altered to type 'VARIANT'
+
+statement error
+ALTER TABLE my_datalake.default.st_variant_v3 ALTER COLUMN data TYPE VARIANT;
+----
+Column 'data' of type 'VARCHAR' can't be altered to type 'VARIANT'
+
+foreach t st_variant_v2 st_variant_v3
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.{t};
+
+endloop

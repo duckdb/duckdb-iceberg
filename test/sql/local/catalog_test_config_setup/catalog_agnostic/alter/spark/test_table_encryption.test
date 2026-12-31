@@ -1,0 +1,24 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_table_encryption.test
+# description: Spark TestTableEncryption case: a key id is not added to an unencrypted table
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestTableEncryption.addKeyIdToUnencryptedTable: setting encryption.key-id on a plain table is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.te_add_key;
+
+statement ok
+CREATE TABLE my_datalake.default.te_add_key (id BIGINT) WITH ('format-version' = '3');
+
+statement error
+ALTER TABLE my_datalake.default.te_add_key SET ('encryption.key-id' = 'keyA');
+----
+Not implemented Error: Iceberg table encryption is not supported (encryption.key-id is set)
+
+statement ok
+DROP TABLE my_datalake.default.te_add_key;

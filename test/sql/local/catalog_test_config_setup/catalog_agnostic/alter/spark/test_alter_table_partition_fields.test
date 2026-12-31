@@ -1,0 +1,372 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/alter/spark/test_alter_table_partition_fields.test
+# description: Spark TestAlterTablePartitionFields cases: partition spec changes with SET PARTITIONED BY and RESET PARTITIONED BY
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestAlterTablePartitionFields.testAddIdentityPartition: add an identity partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add0;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add0 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add0') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add0 SET PARTITIONED BY (category);
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add0') WHERE is_default;
+----
+1	1000	category	identity	2
+
+# TestAlterTablePartitionFields.testAddBucketPartition: add a bucket partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add1;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add1 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add1') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add1 SET PARTITIONED BY (bucket(16, id));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add1') WHERE is_default;
+----
+1	1000	id_bucket_16	bucket[16]	1
+
+# TestAlterTablePartitionFields.testAddTruncatePartition: add a truncate partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add2;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add2 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add2') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add2 SET PARTITIONED BY (truncate(4, data));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add2') WHERE is_default;
+----
+1	1000	data_trunc_4	truncate[4]	4
+
+# TestAlterTablePartitionFields.testAddYearPartition: add a year partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add7;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add7 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add7') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add7 SET PARTITIONED BY (year(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add7') WHERE is_default;
+----
+1	1000	ts_year	year	3
+
+# TestAlterTablePartitionFields.testAddMonthPartition: add a month partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add8;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add8 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add8') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add8 SET PARTITIONED BY (month(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add8') WHERE is_default;
+----
+1	1000	ts_month	month	3
+
+# TestAlterTablePartitionFields.testAddDayPartition: add a day partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add9;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add9 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add9') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add9 SET PARTITIONED BY (day(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add9') WHERE is_default;
+----
+1	1000	ts_day	day	3
+
+# TestAlterTablePartitionFields.testAddHourPartition: add an hour partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_add10;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_add10 (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_add10') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_add10 SET PARTITIONED BY (hour(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_add10') WHERE is_default;
+----
+1	1000	ts_hour	hour	3
+
+# TestAlterTablePartitionFields.testDropIdentityPartition: drop an identity partition
+# Spark also runs this on a format v1 table (void transform); DuckDB doesn't evolve v1 partition specs,
+# so only the v2 run is ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_drop0;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_drop0 (id BIGINT NOT NULL, category VARCHAR, data VARCHAR) PARTITIONED BY (category) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop0') WHERE is_default AND field_id IS NOT NULL;
+----
+1
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop0 RESET PARTITIONED BY;
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop0') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+# TestAlterTablePartitionFields.testDropDaysPartition: drop a day partition
+# Spark also runs this on a format v1 table (void transform); DuckDB doesn't evolve v1 partition specs,
+# so only the v2 run is ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_drop1;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_drop1 (id BIGINT NOT NULL, ts TIMESTAMPTZ, data VARCHAR) PARTITIONED BY (day(ts)) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop1') WHERE is_default AND field_id IS NOT NULL;
+----
+1
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop1 RESET PARTITIONED BY;
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop1') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+# TestAlterTablePartitionFields.testDropBucketPartition: drop a bucket partition
+# Spark also runs this on a format v1 table (void transform); DuckDB doesn't evolve v1 partition specs,
+# so only the v2 run is ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_drop2;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_drop2 (id BIGINT NOT NULL, data VARCHAR) PARTITIONED BY (bucket(16, id)) WITH ('format-version' = '2');
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop2') WHERE is_default AND field_id IS NOT NULL;
+----
+1
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop2 RESET PARTITIONED BY;
+
+query I
+SELECT count(*) FROM iceberg_partition_specs('my_datalake.default.atpf_drop2') WHERE is_default AND field_id IS NOT NULL;
+----
+0
+
+# TestAlterTablePartitionFields.testReplacePartition: replace a day partition with an hour partition
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_repl;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_repl (id BIGINT NOT NULL, category VARCHAR, ts TIMESTAMPTZ, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_repl SET PARTITIONED BY (day(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_repl') WHERE is_default;
+----
+1	1000	ts_day	day	3
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_repl SET PARTITIONED BY (hour(ts));
+
+query IITTI
+SELECT spec_id, field_id, name, transform, source_id FROM iceberg_partition_specs('my_datalake.default.atpf_repl') WHERE is_default;
+----
+2	1001	ts_hour	hour	3
+
+# TestAlterTablePartitionFields.testDropColumnOfOldPartitionFieldV2: drop the source column of an old partition field
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_dropcol;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_dropcol (id BIGINT NOT NULL, ts TIMESTAMPTZ, day_of_ts DATE) PARTITIONED BY (day_of_ts) WITH ('format-version' = '2');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_dropcol SET PARTITIONED BY (day(ts));
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_dropcol DROP COLUMN day_of_ts;
+
+# TestAlterTablePartitionFields.deleteAfterDroppingPartitionAndSourceColumn: DELETE after dropping a partition field and its source column
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_delafter;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_delafter (id INTEGER, data VARCHAR) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.atpf_delafter VALUES (1, 'data1');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_delafter SET PARTITIONED BY (data);
+
+statement ok
+INSERT INTO my_datalake.default.atpf_delafter VALUES (2, 'data2');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_delafter RESET PARTITIONED BY;
+
+statement ok
+INSERT INTO my_datalake.default.atpf_delafter VALUES (3, 'data3');
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_delafter DROP COLUMN data;
+
+query I
+SELECT * FROM my_datalake.default.atpf_delafter WHERE id >= 1 ORDER BY id;
+----
+1
+2
+3
+
+statement ok
+DELETE FROM my_datalake.default.atpf_delafter WHERE id >= 1;
+
+query I
+SELECT count(*) FROM my_datalake.default.atpf_delafter WHERE id >= 1;
+----
+0
+
+# TestAlterTablePartitionFields.testDropPartitionAndSourceColumnLong: drop a timestamp partition field and its source column, then filter on another column
+foreach partition_field col_ts year(col_ts) month(col_ts) day(col_ts)
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_drop_source_ts;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_drop_source_ts (col_int INTEGER, col_ts TIMESTAMP, col_long BIGINT) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_ts VALUES (1000, TIMESTAMP '2024-03-01 19:25:00', 2100);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_ts SET PARTITIONED BY ({partition_field});
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_ts VALUES (2000, TIMESTAMP '2024-04-01 19:25:00', 2200);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_ts RESET PARTITIONED BY;
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_ts VALUES (3000, TIMESTAMP '2024-05-01 19:25:00', 2300);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_ts DROP COLUMN col_ts;
+
+query II
+SELECT * FROM my_datalake.default.atpf_drop_source_ts WHERE col_long >= 2200 ORDER BY col_int;
+----
+2000	2200
+3000	2300
+
+endloop
+
+# TestAlterTablePartitionFields.testDropPartitionAndSourceColumnTimestamp: drop a BIGINT partition field and its source column, then filter on another column
+foreach partition_field col_long truncate(2,col_long) bucket(16,col_long)
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.atpf_drop_source_long;
+
+statement ok
+CREATE TABLE my_datalake.default.atpf_drop_source_long (col_int INTEGER, col_ts TIMESTAMP, col_long BIGINT) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_long VALUES (1000, TIMESTAMP '2024-03-01 19:25:00', 2100);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_long SET PARTITIONED BY ({partition_field});
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_long VALUES (2000, TIMESTAMP '2024-04-01 19:25:00', 2200);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_long RESET PARTITIONED BY;
+
+statement ok
+INSERT INTO my_datalake.default.atpf_drop_source_long VALUES (3000, TIMESTAMP '2024-05-01 19:25:00', 2300);
+
+statement ok
+ALTER TABLE my_datalake.default.atpf_drop_source_long DROP COLUMN col_long;
+
+query IT
+SELECT * FROM my_datalake.default.atpf_drop_source_long WHERE col_ts >= TIMESTAMP '2024-04-01 19:25:00' ORDER BY col_int;
+----
+2000	2024-04-01 19:25:00
+3000	2024-05-01 19:25:00
+
+endloop

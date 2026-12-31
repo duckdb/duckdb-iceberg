@@ -1,0 +1,133 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/nested_namespaces/spark/test_namespace_sql.test
+# description: Spark TestNamespaceSQL cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestNamespaceSQL.testDropNonEmptyNamespace: dropping a schema with tables is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.ns_drop_nonempty.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_drop_nonempty;
+
+statement ok
+CREATE SCHEMA my_datalake.ns_drop_nonempty;
+
+statement ok
+CREATE TABLE my_datalake.ns_drop_nonempty.tbl (id BIGINT);
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_nonempty';
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_nonempty' AND table_name = 'tbl';
+----
+1
+
+statement error
+DROP SCHEMA my_datalake.ns_drop_nonempty;
+----
+<REGEX>:.*Namespace.*not empty.*
+
+statement ok
+DROP TABLE my_datalake.ns_drop_nonempty.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_drop_nonempty;
+
+# TestNamespaceSQL.testListTables: list the tables of a schema
+statement ok
+DROP TABLE IF EXISTS my_datalake.ns_list_tables.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list_tables;
+
+statement ok
+CREATE SCHEMA my_datalake.ns_list_tables;
+
+query T
+SHOW TABLES FROM my_datalake.ns_list_tables;
+----
+
+statement ok
+CREATE TABLE my_datalake.ns_list_tables.tbl (id BIGINT);
+
+query T
+SHOW TABLES FROM my_datalake.ns_list_tables;
+----
+tbl
+
+statement ok
+DROP TABLE my_datalake.ns_list_tables.tbl;
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list_tables;
+
+# TestNamespaceSQL.testListNamespace: list the schemas
+# Spark lists exactly two namespaces and no child namespaces of the new one; on a shared catalog
+# the port checks that both are listed. Listing child namespaces needs a nested-namespace attach, so
+# that check is not ported.
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list;
+
+statement ok
+CREATE SCHEMA my_datalake.ns_list;
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name IN ('default', 'ns_list') ORDER BY 1;
+----
+default
+ns_list
+
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_list;
+
+# TestNamespaceSQL.testCreateNamespace: create a namespace
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_create;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_create';
+----
+0
+
+statement ok
+CREATE SCHEMA my_datalake.ns_create;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_create';
+----
+1
+
+statement ok
+DROP SCHEMA my_datalake.ns_create;
+
+# TestNamespaceSQL.testDropEmptyNamespace: drop an empty namespace
+statement ok
+DROP SCHEMA IF EXISTS my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+0
+
+statement ok
+CREATE SCHEMA my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+1
+
+statement ok
+DROP SCHEMA my_datalake.ns_drop_empty;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'my_datalake' AND schema_name = 'ns_drop_empty';
+----
+0

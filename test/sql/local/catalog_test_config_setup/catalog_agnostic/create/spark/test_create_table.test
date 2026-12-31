@@ -1,0 +1,151 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_create_table.test
+# description: Spark TestCreateTable cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestCreateTable.testCreateTableColumnComments: column comments
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_col_comments;
+
+statement ok
+CREATE TABLE my_datalake.default.ct_col_comments (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.ct_col_comments.id IS 'Unique identifier';
+
+statement ok
+COMMENT ON COLUMN my_datalake.default.ct_col_comments.data IS 'Data value';
+
+query TITT
+SELECT name, field_id, required, doc FROM iceberg_schemas(my_datalake.default.ct_col_comments) WHERE is_current;
+----
+id	1	true	Unique identifier
+data	2	false	Data value
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_col_comments) WHERE field_id IS NOT NULL;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_col_comments) WHERE key = 'write.format.default';
+----
+0
+
+# TestCreateTable.testCreateTableComment: CREATE TABLE with a table comment
+# Spark's COMMENT 'Table doc' is WITH ('comment' = 'Table doc'); COMMENT ON TABLE is refused for Iceberg tables.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_comment;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_comment';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_comment (id BIGINT NOT NULL, data VARCHAR) WITH ('comment' = 'Table doc');
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_comment) WHERE is_current;
+----
+id	1	BIGINT	true
+data	2	VARCHAR	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_comment) WHERE field_id IS NOT NULL;
+----
+0
+
+query I
+SELECT count(*) FROM iceberg_table_properties(my_datalake.default.ct_comment) WHERE key = 'write.format.default';
+----
+0
+
+query T
+SELECT value FROM iceberg_table_properties(my_datalake.default.ct_comment) WHERE key = 'comment';
+----
+Table doc
+
+statement ok
+DROP TABLE my_datalake.default.ct_comment;
+
+# TestCreateTable.testCreateTableProperties: CREATE TABLE with table properties
+# Spark's TBLPROPERTIES is WITH in DuckDB.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_props;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_props';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_props (id BIGINT NOT NULL, data VARCHAR) WITH ('p1' = '2', 'p2' = 'x');
+
+query TITT
+SELECT name, field_id, type, required FROM iceberg_schemas(my_datalake.default.ct_props) WHERE is_current;
+----
+id	1	BIGINT	true
+data	2	VARCHAR	false
+
+query I
+SELECT count(*) FROM iceberg_partition_specs(my_datalake.default.ct_props) WHERE field_id IS NOT NULL;
+----
+0
+
+query TT
+SELECT key, value FROM iceberg_table_properties(my_datalake.default.ct_props) WHERE key IN ('p1', 'p2') ORDER BY key;
+----
+p1	2
+p2	x
+
+statement ok
+DROP TABLE my_datalake.default.ct_props;
+
+# TestCreateTable.testCreateTableWithFormatV2ThroughTableProperty: format-version 2 through a table property
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_v2;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_v2';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_v2 (id BIGINT NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT metadata."format-version"::INTEGER FROM iceberg_load_table_response(my_datalake.default.ct_v2);
+----
+2
+
+statement ok
+DROP TABLE my_datalake.default.ct_v2;
+
+# TestCreateTable.testDowngradeTableToFormatV1ThroughTablePropertyFails: a v2 table can't go back to v1
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ct_downgrade;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'my_datalake' AND schema_name = 'default' AND table_name = 'ct_downgrade';
+----
+0
+
+statement ok
+CREATE TABLE my_datalake.default.ct_downgrade (id BIGINT NOT NULL, data VARCHAR) WITH ('format-version' = '2');
+
+query I
+SELECT metadata."format-version"::INTEGER FROM iceberg_load_table_response(my_datalake.default.ct_downgrade);
+----
+2
+
+statement error
+ALTER TABLE my_datalake.default.ct_downgrade SET ('format-version' = '1');
+----
+Invalid Input Error: Cannot downgrade format-version from 2 to 1
+
+statement ok
+DROP TABLE my_datalake.default.ct_downgrade;
