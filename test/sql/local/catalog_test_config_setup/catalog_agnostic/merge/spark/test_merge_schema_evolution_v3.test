@@ -1,0 +1,60 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_merge_schema_evolution_v3.test
+# description: Spark TestMergeSchemaEvolution cases on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestMergeSchemaEvolution.testMergeWithSchemaEvolutionSourceHasFewerColumns: source with fewer columns than the target
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mse_fewer_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.mse_fewer_v3 (id INTEGER, dep VARCHAR, salary INTEGER) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.mse_fewer_v3 VALUES (1, 'hr', 100), (2, 'software', 200);
+
+statement ok
+MERGE INTO my_datalake.default.mse_fewer_v3 AS t USING (VALUES (1, 'hr-updated'), (3, 'finance')) AS s(id, dep)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query ITI
+SELECT id, dep, salary FROM my_datalake.default.mse_fewer_v3 ORDER BY id;
+----
+1	hr-updated	100
+2	software	200
+3	finance	NULL
+
+# TestMergeSchemaEvolution.mergeWithSchemaEvolutionCastsSmallIntToInt: SMALLINT source into an INTEGER column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mse_smallint_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.mse_smallint_v3 (id INTEGER, value INTEGER) WITH ('format-version' = '3');
+
+statement ok
+INSERT INTO my_datalake.default.mse_smallint_v3 VALUES (1, 100), (2, 200);
+
+statement ok
+MERGE INTO my_datalake.default.mse_smallint_v3 AS t USING (VALUES (1, 10::SMALLINT), (3, 30::SMALLINT)) AS s(id, value)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query T
+SELECT column_type FROM (DESCRIBE my_datalake.default.mse_smallint_v3) WHERE column_name = 'value';
+----
+INTEGER
+
+query II
+SELECT id, value FROM my_datalake.default.mse_smallint_v3 ORDER BY id;
+----
+1	10
+2	200
+3	30

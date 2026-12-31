@@ -1,0 +1,301 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_row_level_operations_with_lineage.test
+# description: Spark TestRowLevelOperationsWithLineage cases: row ids and sequence numbers after DELETE, UPDATE and MERGE
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestRowLevelOperationsWithLineage.testMergeIntoWithBothMatchedAndNonMatched: MERGE with UPDATE and INSERT
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m1;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m1 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m1 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+SET VARIABLE next_row_id = (SELECT max(_row_id) + 1 FROM my_datalake.default.lin_m1);
+
+statement ok
+MERGE INTO my_datalake.default.lin_m1 AS t USING (VALUES (101,'updated_b'),(200,'f')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+statement ok
+SET VARIABLE upd = (SELECT {seq: sequence_number, first_row_id: getvariable('next_row_id')} FROM iceberg_snapshots(my_datalake.default.lin_m1) ORDER BY sequence_number DESC LIMIT 1);
+
+query IITI
+SELECT s._last_updated_sequence_number, s.id, s.data, s._row_id FROM my_datalake.default.lin_m1 s
+WHERE s._row_id < getvariable('upd').first_row_id ORDER BY s._row_id;
+----
+1	100	a	0
+2	101	updated_b	1
+1	102	c	2
+1	103	d	3
+1	104	e	4
+
+query IITI
+SELECT s._last_updated_sequence_number = getvariable('upd').seq, s.id, s.data, s._row_id = f.first_row_id + s.file_row_number
+FROM my_datalake.default.lin_m1 s JOIN iceberg_files(my_datalake.default.lin_m1) f ON f.file_path = s.filename
+WHERE s._row_id >= getvariable('upd').first_row_id;
+----
+true	200	f	true
+
+# TestRowLevelOperationsWithLineage.testMergeIntoWithBothMatchedAndNonMatchedPartitioned: MERGE with UPDATE and INSERT, partitioned
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m2;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m2 (id INT NOT NULL, data VARCHAR NOT NULL) PARTITIONED BY (bucket(2, id)) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m2 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+SET VARIABLE next_row_id = (SELECT max(_row_id) + 1 FROM my_datalake.default.lin_m2);
+
+# The row id values depend on how the INSERT splits the rows into one file per bucket, so they are read here.
+statement ok
+CREATE OR REPLACE TEMP TABLE lin_m2_row_ids AS SELECT id, _row_id FROM my_datalake.default.lin_m2;
+
+statement ok
+MERGE INTO my_datalake.default.lin_m2 AS t USING (VALUES (101,'updated_b'),(200,'f')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+statement ok
+SET VARIABLE upd = (SELECT {seq: sequence_number, first_row_id: getvariable('next_row_id')} FROM iceberg_snapshots(my_datalake.default.lin_m2) ORDER BY sequence_number DESC LIMIT 1);
+
+query IITI
+SELECT s._last_updated_sequence_number, s.id, s.data, s._row_id = r._row_id
+FROM my_datalake.default.lin_m2 s JOIN lin_m2_row_ids r ON r.id = s.id
+WHERE s._row_id < getvariable('upd').first_row_id ORDER BY s.id;
+----
+1	100	a	true
+2	101	updated_b	true
+1	102	c	true
+1	103	d	true
+1	104	e	true
+
+query IITI
+SELECT s._last_updated_sequence_number = getvariable('upd').seq, s.id, s.data, s._row_id = f.first_row_id + s.file_row_number
+FROM my_datalake.default.lin_m2 s JOIN iceberg_files(my_datalake.default.lin_m2) f ON f.file_path = s.filename
+WHERE s._row_id >= getvariable('upd').first_row_id;
+----
+true	200	f	true
+
+# TestRowLevelOperationsWithLineage.testMergeIntoWithOnlyNonMatched: MERGE with INSERT only
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m3;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m3 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m3 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+SET VARIABLE next_row_id = (SELECT max(_row_id) + 1 FROM my_datalake.default.lin_m3);
+
+statement ok
+MERGE INTO my_datalake.default.lin_m3 AS t USING (VALUES (101,'updated_b'),(200,'f')) AS s(id, data) ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+statement ok
+SET VARIABLE upd = (SELECT {seq: sequence_number, first_row_id: getvariable('next_row_id')} FROM iceberg_snapshots(my_datalake.default.lin_m3) ORDER BY sequence_number DESC LIMIT 1);
+
+query IITI
+SELECT s._last_updated_sequence_number, s.id, s.data, s._row_id FROM my_datalake.default.lin_m3 s
+WHERE s._row_id < getvariable('upd').first_row_id ORDER BY s._row_id;
+----
+1	100	a	0
+1	101	b	1
+1	102	c	2
+1	103	d	3
+1	104	e	4
+
+query IITI
+SELECT s._last_updated_sequence_number = getvariable('upd').seq, s.id, s.data, s._row_id = f.first_row_id + s.file_row_number
+FROM my_datalake.default.lin_m3 s JOIN iceberg_files(my_datalake.default.lin_m3) f ON f.file_path = s.filename
+WHERE s._row_id >= getvariable('upd').first_row_id;
+----
+true	200	f	true
+
+# TestRowLevelOperationsWithLineage.testMergeIntoWithOnlyMatched: MERGE with UPDATE only
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m4;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m4 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m4 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+MERGE INTO my_datalake.default.lin_m4 AS t USING (VALUES (101,'updated_b'),(102,'updated_c')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data;
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_m4 ORDER BY _row_id;
+----
+100	a	0	1
+101	updated_b	1	2
+102	updated_c	2	2
+103	d	3	1
+104	e	4	1
+
+# TestRowLevelOperationsWithLineage.testMergeMatchedDelete: MERGE with DELETE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m5;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m5 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m5 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+MERGE INTO my_datalake.default.lin_m5 AS t USING (VALUES (101,'delete_101'),(102,'delete_102')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_m5 ORDER BY _row_id;
+----
+100	a	0	1
+103	d	3	1
+104	e	4	1
+
+# TestRowLevelOperationsWithLineage.testMergeWhenNotMatchedBySource: MERGE with NOT MATCHED BY SOURCE UPDATE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m6;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m6 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m6 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+MERGE INTO my_datalake.default.lin_m6 AS t USING (VALUES (101,'updated_b'),(200,'f')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data
+WHEN NOT MATCHED BY SOURCE THEN UPDATE SET data = 'not_matched_by_source';
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_m6 ORDER BY _row_id;
+----
+100	not_matched_by_source	0	2
+101	updated_b	1	2
+102	not_matched_by_source	2	2
+103	not_matched_by_source	3	2
+104	not_matched_by_source	4	2
+
+# TestRowLevelOperationsWithLineage.testMergeWhenNotMatchedBySourceDelete: MERGE with NOT MATCHED BY SOURCE DELETE
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_m7;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_m7 (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_m7 VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+MERGE INTO my_datalake.default.lin_m7 AS t USING (VALUES (101,'updated_b'),(102,'updated_c')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data
+WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_m7 ORDER BY _row_id;
+----
+101	updated_b	1	2
+102	updated_c	2	2
+
+# TestRowLevelOperationsWithLineage.testUpdate: UPDATE keeps the row id and sets the new sequence number
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_u;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_u (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_u VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+UPDATE my_datalake.default.lin_u AS t SET data = 'updated_b' WHERE id = 101;
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_u ORDER BY _row_id;
+----
+100	a	0	1
+101	updated_b	1	2
+102	c	2	1
+103	d	3	1
+104	e	4	1
+
+# TestRowLevelOperationsWithLineage.testDelete: DELETE keeps the row lineage of the other rows
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_d;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_d (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_d VALUES (100,'a'),(101,'b'),(102,'c'),(103,'d'),(104,'e');
+
+statement ok
+DELETE FROM my_datalake.default.lin_d WHERE id = 101;
+
+query ITII
+SELECT id, data, _row_id, _last_updated_sequence_number FROM my_datalake.default.lin_d ORDER BY _row_id;
+----
+100	a	0	1
+102	c	2	1
+103	d	3	1
+104	e	4	1
+
+# TestRowLevelOperationsWithLineage.testMergeWithManyRecords: MERGE into a table with many rows
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lin_many;
+
+statement ok
+CREATE TABLE my_datalake.default.lin_many (id INT NOT NULL, data VARCHAR NOT NULL) WITH ('format-version' = '3', 'write.merge.mode' = '{mode}', 'write.update.mode' = '{mode}', 'write.delete.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lin_many SELECT i::INT, 'data_' || i FROM range(100, 25100) r(i) ORDER BY i;
+
+statement ok
+SET VARIABLE next_row_id = (SELECT max(_row_id) + 1 FROM my_datalake.default.lin_many);
+
+statement ok
+MERGE INTO my_datalake.default.lin_many AS t USING (VALUES (101,'updated_data_101'),(26000,'data_26000')) AS s(id, data) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET data = s.data
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+statement ok
+SET VARIABLE upd = (SELECT {seq: sequence_number, first_row_id: getvariable('next_row_id')} FROM iceberg_snapshots(my_datalake.default.lin_many) ORDER BY sequence_number DESC LIMIT 1);
+
+# carried-over rows keep row id = id - 100 and seq 1; the updated row keeps row id 1 and gets the new seq
+query IIII
+SELECT count(*),
+  count(*) FILTER (WHERE _row_id = id - 100),
+  count(*) FILTER (WHERE _last_updated_sequence_number = 1 AND data = 'data_' || id),
+  count(*) FILTER (WHERE id = 101 AND _row_id = 1 AND data = 'updated_data_101' AND _last_updated_sequence_number = getvariable('upd').seq)
+FROM my_datalake.default.lin_many WHERE _row_id < getvariable('upd').first_row_id;
+----
+25000	25000	24999	1
+
+query IITI
+SELECT s._last_updated_sequence_number = getvariable('upd').seq, s.id, s.data, s._row_id = f.first_row_id + s.file_row_number
+FROM my_datalake.default.lin_many s JOIN iceberg_files(my_datalake.default.lin_many) f ON f.file_path = s.filename
+WHERE s._row_id >= getvariable('upd').first_row_id;
+----
+true	26000	data_26000	true
+
+endloop

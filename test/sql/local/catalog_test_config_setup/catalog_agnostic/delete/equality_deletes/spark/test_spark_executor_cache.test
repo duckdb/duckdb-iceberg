@@ -1,0 +1,146 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/equality_deletes/spark/test_spark_executor_cache.test
+# description: Spark TestSparkExecutorCache cases: DELETE, UPDATE and MERGE over a table with position and equality deletes
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestSparkExecutorCache.testCopyOnWriteDelete and testMergeOnReadDelete: DELETE over position and equality deletes
+# Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sec_delete;
+
+statement ok
+CREATE TABLE my_datalake.default.sec_delete (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sec_delete VALUES (0, 'hr'), (1, 'hr'), (2, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.sec_delete VALUES (3, 'hr'), (4, 'hr'), (5, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.sec_delete WHERE id IN (0, 3);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.sec_delete WHERE id IN (2, 5);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+statement ok
+ALTER TABLE my_datalake.default.sec_delete SET ('write.delete.mode' = '{mode}');
+
+query I
+SELECT content FROM iceberg_metadata(my_datalake.default.sec_delete) WHERE content LIKE '%DELETES' GROUP BY content ORDER BY content;
+----
+EQUALITY_DELETES
+POSITION_DELETES
+
+statement ok
+DELETE FROM my_datalake.default.sec_delete WHERE id = 1 OR id = 4;
+
+query IT
+SELECT * FROM my_datalake.default.sec_delete ORDER BY id ASC;
+----
+
+# TestSparkExecutorCache.testCopyOnWriteUpdate and testMergeOnReadUpdate: UPDATE over position and equality deletes
+# Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sec_update;
+
+statement ok
+CREATE TABLE my_datalake.default.sec_update (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sec_update VALUES (0, 'hr'), (1, 'hr'), (2, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.sec_update VALUES (3, 'hr'), (4, 'hr'), (5, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.sec_update WHERE id IN (0, 3);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.sec_update WHERE id IN (2, 5);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+statement ok
+ALTER TABLE my_datalake.default.sec_update SET ('write.update.mode' = '{mode}');
+
+query I
+SELECT content FROM iceberg_metadata(my_datalake.default.sec_update) WHERE content LIKE '%DELETES' GROUP BY content ORDER BY content;
+----
+EQUALITY_DELETES
+POSITION_DELETES
+
+statement ok
+UPDATE my_datalake.default.sec_update SET id = -1 WHERE id IN (SELECT * FROM (VALUES (1), (4)) s(value));
+
+query IT
+SELECT * FROM my_datalake.default.sec_update ORDER BY id ASC;
+----
+-1	hr
+-1	hr
+
+# TestSparkExecutorCache.testCopyOnWriteMerge and testMergeOnReadMerge: MERGE over position and equality deletes
+# Two data files; a position delete removes the first row of each, an equality delete removes ids 2 and 5.
+# Spark also counts how often each delete file is opened; that check is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sec_merge;
+
+statement ok
+CREATE TABLE my_datalake.default.sec_merge (id INTEGER, dep VARCHAR) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.sec_merge VALUES (0, 'hr'), (1, 'hr'), (2, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.sec_merge VALUES (3, 'hr'), (4, 'hr'), (5, 'hr');
+
+statement ok
+DELETE FROM my_datalake.default.sec_merge WHERE id IN (0, 3);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = true;
+
+statement ok
+DELETE FROM my_datalake.default.sec_merge WHERE id IN (2, 5);
+
+statement ok
+SET __iceberg_unsafe_enable_equality_deletes = false;
+
+statement ok
+ALTER TABLE my_datalake.default.sec_merge SET ('write.merge.mode' = '{mode}');
+
+query I
+SELECT content FROM iceberg_metadata(my_datalake.default.sec_merge) WHERE content LIKE '%DELETES' GROUP BY content ORDER BY content;
+----
+EQUALITY_DELETES
+POSITION_DELETES
+
+statement ok
+MERGE INTO my_datalake.default.sec_merge t USING (VALUES (1), (4)) s(value) ON t.id = s.value
+WHEN MATCHED THEN UPDATE SET id = 100
+WHEN NOT MATCHED THEN INSERT (id, dep) VALUES (-1, 'unknown');
+
+query IT
+SELECT * FROM my_datalake.default.sec_merge ORDER BY id ASC;
+----
+100	hr
+100	hr
+
+endloop

@@ -1,0 +1,44 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/merge/spark/test_merge_timestamp.test
+# description: Spark TestMerge cases with timestamps, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require icu
+
+include test/sql/init_requires
+
+statement ok
+SET TimeZone = 'UTC';
+
+foreach mode copy-on-write merge-on-read
+
+# TestMerge.testMergeWithDaysTransform: target partitioned by day(ts)
+# Spark repeats the case for each write.distribution-mode; that loop is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.m_days;
+
+statement ok
+CREATE TABLE my_datalake.default.m_days (id INTEGER, ts TIMESTAMPTZ) WITH ('format-version' = '2', 'write.merge.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.m_days SET PARTITIONED BY (day(ts));
+
+statement ok
+INSERT INTO my_datalake.default.m_days VALUES (1, '2000-01-01 00:00:00'), (6, '2000-01-06 00:00:00');
+
+statement ok
+MERGE INTO my_datalake.default.m_days AS t
+USING (VALUES (2, '2001-01-02 00:00:00'::TIMESTAMPTZ), (1, '2001-01-01 00:00:00'::TIMESTAMPTZ), (6, '2001-01-06 00:00:00'::TIMESTAMPTZ)) AS s(id, ts)
+ON t.id = s.id
+WHEN MATCHED AND t.id = 1 THEN UPDATE SET *
+WHEN MATCHED AND t.id = 6 THEN DELETE
+WHEN NOT MATCHED AND s.id = 2 THEN INSERT *;
+
+query IT
+SELECT id, strftime(ts, '%Y-%m-%d %H:%M:%S') FROM my_datalake.default.m_days ORDER BY id;
+----
+1	2001-01-01 00:00:00
+2	2001-01-02 00:00:00
+
+endloop

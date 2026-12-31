@@ -1,0 +1,48 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/update/spark/test_merge_on_read_update.test
+# description: Spark TestMergeOnReadUpdate cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestMergeOnReadUpdate.testMergeOnReadUpdateSetsSortOrderIdOnNewDataFiles: data files written by a merge-on-read UPDATE carry the table sort order id
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.mor_update_sort_order_id;
+
+statement ok
+CREATE TABLE my_datalake.default.mor_update_sort_order_id (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '2', 'write.update.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.mor_update_sort_order_id VALUES (1, 'hr'), (2, 'hr');
+
+statement ok
+ALTER TABLE my_datalake.default.mor_update_sort_order_id SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE sort_order_id = (
+	SELECT metadata."default-sort-order-id"::INTEGER
+	FROM iceberg_load_table_response(my_datalake.default.mor_update_sort_order_id)
+);
+
+query I
+SELECT getvariable('sort_order_id') > 0;
+----
+true
+
+statement ok
+UPDATE my_datalake.default.mor_update_sort_order_id SET id = id + 10 WHERE id = 1;
+
+# the data files added by the last commit
+query I
+SELECT count(*) > 0 AND bool_and(f.sort_order_id = getvariable('sort_order_id'))
+FROM iceberg_files(my_datalake.default.mor_update_sort_order_id) f
+JOIN iceberg_metadata(my_datalake.default.mor_update_sort_order_id) m ON m.file_path = f.file_path
+WHERE m.status = 'ADDED' AND m.manifest_content = 'DATA'
+  AND m.manifest_sequence_number = (SELECT max(manifest_sequence_number) FROM iceberg_metadata(my_datalake.default.mor_update_sort_order_id));
+----
+true
+
+statement ok
+DROP TABLE my_datalake.default.mor_update_sort_order_id;

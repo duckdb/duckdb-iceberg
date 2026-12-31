@@ -1,0 +1,656 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/update/spark/test_update.test
+# description: Spark TestUpdate cases, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestUpdate.testUpdateAlignsAssignments: assignments in another order than the table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_align;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_align (id INT, c1 INT, c2 INT) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_align VALUES (1, 11, 111), (2, 22, 222);
+
+statement ok
+UPDATE my_datalake.default.upd_align SET "c2" = c2 - 2, c1 = "c1" - 1 WHERE id IS NOT DISTINCT FROM 1;
+
+query III
+SELECT * FROM my_datalake.default.upd_align ORDER BY id;
+----
+1	10	109
+2	22	222
+
+# TestUpdate.testUpdateWithUnsupportedPartitionPredicate: LIKE condition on a partition column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_like;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_like (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_like SET PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.upd_like VALUES (1, 'software'), (2, 'hr');
+
+statement ok
+UPDATE my_datalake.default.upd_like t SET "id" = -1 WHERE t.dep LIKE '%r';
+
+query IT
+SELECT * FROM my_datalake.default.upd_like ORDER BY id;
+----
+-1	hr
+1	software
+
+# TestUpdate.testUpdateWithNullConditions: NULL in conditions
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_nullcond;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_nullcond (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_nullcond VALUES (0, NULL), (1, 'hr'), (2, 'hardware');
+
+statement ok
+UPDATE my_datalake.default.upd_nullcond SET id = -1 WHERE dep = NULL;
+
+query IT
+SELECT * FROM my_datalake.default.upd_nullcond ORDER BY id;
+----
+0	NULL
+1	hr
+2	hardware
+
+statement ok
+UPDATE my_datalake.default.upd_nullcond SET id = -1 WHERE dep = 'software';
+
+query IT
+SELECT * FROM my_datalake.default.upd_nullcond ORDER BY id;
+----
+0	NULL
+1	hr
+2	hardware
+
+statement ok
+UPDATE my_datalake.default.upd_nullcond SET dep = 'invalid', id = -1 WHERE dep IS NOT DISTINCT FROM NULL;
+
+query IT
+SELECT * FROM my_datalake.default.upd_nullcond ORDER BY id;
+----
+-1	invalid
+1	hr
+2	hardware
+
+# TestUpdate.testUpdateWithInAndNotInConditions: IN and NOT IN conditions with NULLs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_in;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_in (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_in VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+UPDATE my_datalake.default.upd_in SET id = -1 WHERE id IN (1, NULL);
+
+query IT
+SELECT * FROM my_datalake.default.upd_in ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_in SET id = 100 WHERE id NOT IN (NULL, 1);
+
+query IT
+SELECT * FROM my_datalake.default.upd_in ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_in SET id = 100 WHERE id NOT IN (1, 10);
+
+query IT
+SELECT * FROM my_datalake.default.upd_in ORDER BY id ASC NULLS LAST, dep;
+----
+100	hardware
+100	hr
+NULL	hr
+
+# TestUpdate.testUpdateWithMultipleRowGroupsParquet: data file with many row groups
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_rowgroups;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_rowgroups (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_rowgroups SET PARTITIONED BY (dep);
+
+statement ok
+ALTER TABLE my_datalake.default.upd_rowgroups SET ('write.parquet.row-group-size-bytes' = '100', 'read.split.target-size' = '100');
+
+statement ok
+INSERT INTO my_datalake.default.upd_rowgroups SELECT i::INT, 'hr' FROM range(1, 201) r(i);
+
+query I
+SELECT count(*) FROM my_datalake.default.upd_rowgroups;
+----
+200
+
+statement ok
+UPDATE my_datalake.default.upd_rowgroups SET id = -1 WHERE id IN (200, 201);
+
+query I
+SELECT count(*) FROM my_datalake.default.upd_rowgroups;
+----
+200
+
+query II
+SELECT count(*) FILTER (WHERE id = -1), count(*) FILTER (WHERE id = 200) FROM my_datalake.default.upd_rowgroups;
+----
+1	0
+
+# TestUpdate.testUpdateNestedStructFields: UPDATE of nested struct fields
+# Spark assigns single fields (s.c1, s.c2.a, s.c2.m); DuckDB assigns the whole struct.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_nested;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_nested (id INT, s STRUCT(c1 INT, c2 STRUCT(a INT[], m MAP(VARCHAR, VARCHAR)))) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_nested VALUES (1, {'c1': 2, 'c2': {'a': [1, 2], 'm': MAP {'a': 'b'}}});
+
+statement ok
+UPDATE my_datalake.default.upd_nested SET s = {'c1': -1, 'c2': {'a': [-1], 'm': MAP {'k': 'v'}}};
+
+query IT
+SELECT * FROM my_datalake.default.upd_nested;
+----
+1	{'c1': -1, 'c2': {'a': [-1], 'm': {k=v}}}
+
+statement ok
+UPDATE my_datalake.default.upd_nested SET s = {'c1': NULL, 'c2': NULL} WHERE id IN (1);
+
+query IT
+SELECT * FROM my_datalake.default.upd_nested;
+----
+1	{'c1': NULL, 'c2': NULL}
+
+statement ok
+UPDATE my_datalake.default.upd_nested SET s = {'c1': 1, 'c2': {'a': [1], 'm': NULL}};
+
+query IT
+SELECT * FROM my_datalake.default.upd_nested;
+----
+1	{'c1': 1, 'c2': {'a': [1], 'm': NULL}}
+
+# TestUpdate.testUpdateWithUserDefinedDistribution: UPDATE of a bucketed table whose sort order changes
+# Spark's last step also sets WRITE DISTRIBUTED BY PARTITION; that step is not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_dist;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_dist (id INT, c2 INT, c3 INT) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_dist SET PARTITIONED BY (bucket(8, c3));
+
+statement ok
+INSERT INTO my_datalake.default.upd_dist VALUES (1, 11, 1), (2, 22, 1), (3, 33, 1);
+
+statement ok
+ALTER TABLE my_datalake.default.upd_dist SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+UPDATE my_datalake.default.upd_dist SET c2 = -22 WHERE id NOT IN (1, 3);
+
+query III
+SELECT * FROM my_datalake.default.upd_dist ORDER BY id ASC NULLS LAST;
+----
+1	11	1
+2	-22	1
+3	33	1
+
+statement ok
+ALTER TABLE my_datalake.default.upd_dist SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+UPDATE my_datalake.default.upd_dist SET c2 = -33 WHERE id = 3;
+
+query III
+SELECT * FROM my_datalake.default.upd_dist ORDER BY id ASC NULLS LAST;
+----
+1	11	1
+2	-22	1
+3	-33	1
+
+statement ok
+UPDATE my_datalake.default.upd_dist SET c2 = -11 WHERE id = 1;
+
+query III
+SELECT * FROM my_datalake.default.upd_dist ORDER BY id ASC NULLS LAST;
+----
+1	-11	1
+2	-22	1
+3	-33	1
+
+# TestUpdate.testUpdateWithInferredCasts: values are cast to the column type
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_cast;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_cast (id INT, s VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_cast VALUES (1, 'value');
+
+statement ok
+UPDATE my_datalake.default.upd_cast SET s = -1 WHERE id = 1;
+
+query IT
+SELECT * FROM my_datalake.default.upd_cast;
+----
+1	-1
+
+# TestUpdate.testUpdateModifiesNullStruct: UPDATE of a field in a NULL struct
+# Spark assigns the single field s.n1; DuckDB assigns the whole struct.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_nullstruct;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_nullstruct (id INT, s STRUCT(n1 INT, n2 INT)) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_nullstruct VALUES (1, NULL);
+
+statement ok
+UPDATE my_datalake.default.upd_nullstruct SET s = {'n1': -1, 'n2': s.n2} WHERE id = 1;
+
+query IT
+SELECT * FROM my_datalake.default.upd_nullstruct;
+----
+1	{'n1': -1, 'n2': NULL}
+
+# TestUpdate.testUpdateWithInSubquery: IN subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_insub;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_insub (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_insub VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (0), (1), (NULL)) v(value);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_dep AS SELECT * FROM (VALUES ('software'), ('hr')) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_insub SET id = -1 WHERE id IN (SELECT * FROM updated_id) AND dep IN (SELECT * FROM updated_dep);
+
+query IT
+SELECT * FROM my_datalake.default.upd_insub ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_insub SET id = 5 WHERE id IS NULL OR id IN (SELECT value + 1 FROM updated_id);
+
+query IT
+SELECT * FROM my_datalake.default.upd_insub ORDER BY id, dep;
+----
+-1	hr
+5	hardware
+5	hr
+
+statement ok
+INSERT INTO my_datalake.default.upd_insub VALUES (NULL, 'hr'), (2, 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.upd_insub ORDER BY id ASC NULLS LAST, dep;
+----
+-1	hr
+2	hr
+5	hardware
+5	hr
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_insub SET id = 10 WHERE id IN (SELECT value + 2 FROM updated_id) AND dep = 'hr';
+
+query IT
+SELECT * FROM my_datalake.default.upd_insub ORDER BY id ASC NULLS LAST, dep;
+----
+-1	hr
+5	hardware
+5	hr
+10	hr
+NULL	hr
+
+# TestUpdate.testUpdateWithSelfSubquery: subquery on the target table
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_self;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_self (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_self VALUES (1, 'hr'), (2, 'hr');
+
+statement ok
+UPDATE my_datalake.default.upd_self SET dep = 'x' WHERE id IN (SELECT id + 1 FROM my_datalake.default.upd_self);
+
+query IT
+SELECT * FROM my_datalake.default.upd_self ORDER BY id;
+----
+1	hr
+2	x
+
+statement ok
+UPDATE my_datalake.default.upd_self SET dep = 'y' WHERE id = (SELECT count(*) FROM (SELECT DISTINCT id FROM my_datalake.default.upd_self) AS t);
+
+query IT
+SELECT * FROM my_datalake.default.upd_self ORDER BY id;
+----
+1	hr
+2	y
+
+statement ok
+UPDATE my_datalake.default.upd_self SET id = (SELECT id - 2 FROM my_datalake.default.upd_self WHERE id = 1);
+
+query IT
+SELECT * FROM my_datalake.default.upd_self ORDER BY id, dep;
+----
+-1	hr
+-1	y
+
+# TestUpdate.testUpdateWithMultiColumnInSubquery: multi-column IN subquery
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_multicol;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_multicol (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_multicol VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE deleted_employee AS SELECT * FROM (VALUES (NULL::INT, 'hr'), (1, 'hr')) v(id, dep);
+
+statement ok
+UPDATE my_datalake.default.upd_multicol SET dep = 'x', id = -1 WHERE (id, dep) IN (SELECT id, dep FROM deleted_employee);
+
+query IT
+SELECT * FROM my_datalake.default.upd_multicol ORDER BY id ASC NULLS LAST;
+----
+-1	x
+2	hardware
+NULL	hr
+
+# TestUpdate.testUpdateWithNotInSubquery: NOT IN subquery with NULLs
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_notin;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_notin (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_notin VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (-1), (-2), (NULL)) v(value);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_dep AS SELECT * FROM (VALUES ('software'), ('hr')) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_notin SET id = -1 WHERE id NOT IN (SELECT * FROM updated_id);
+
+query IT
+SELECT * FROM my_datalake.default.upd_notin ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_notin SET id = -1 WHERE id NOT IN (SELECT * FROM updated_id WHERE value IS NOT NULL);
+
+query IT
+SELECT * FROM my_datalake.default.upd_notin ORDER BY id ASC NULLS LAST, dep;
+----
+-1	hardware
+-1	hr
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_notin SET id = 5 WHERE id NOT IN (SELECT * FROM updated_id) OR dep IN ('software', 'hr');
+
+query IT
+SELECT * FROM my_datalake.default.upd_notin ORDER BY id ASC NULLS LAST, dep;
+----
+-1	hardware
+5	hr
+5	hr
+
+# TestUpdate.testUpdateWithExistSubquery: EXISTS subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_exists;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_exists (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_exists VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (-1), (-2), (NULL)) v(value);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_dep AS SELECT * FROM (VALUES ('hr'), (NULL)) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_exists t SET id = -1 WHERE EXISTS (SELECT 1 FROM updated_id u WHERE t.id = u.value);
+
+query IT
+SELECT * FROM my_datalake.default.upd_exists ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_exists t SET dep = 'x', id = -1 WHERE EXISTS (SELECT 1 FROM updated_id u WHERE t.id = u.value + 2);
+
+query IT
+SELECT * FROM my_datalake.default.upd_exists ORDER BY id ASC NULLS LAST;
+----
+-1	x
+2	hardware
+NULL	hr
+
+statement ok
+UPDATE my_datalake.default.upd_exists t SET id = -2 WHERE EXISTS (SELECT 1 FROM updated_id u WHERE t.id = u.value) OR t.id IS NULL;
+
+query IT
+SELECT * FROM my_datalake.default.upd_exists ORDER BY id, dep;
+----
+-2	hr
+-2	x
+2	hardware
+
+statement ok
+UPDATE my_datalake.default.upd_exists t SET id = 1 WHERE EXISTS (SELECT 1 FROM updated_id ui WHERE t.id = ui.value) AND EXISTS (SELECT 1 FROM updated_dep ud WHERE t.dep = ud.value);
+
+query IT
+SELECT * FROM my_datalake.default.upd_exists ORDER BY id, dep;
+----
+-2	x
+1	hr
+2	hardware
+
+# TestUpdate.testUpdateWithNotExistsSubquery: NOT EXISTS subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_notexists;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_notexists (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_notexists VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (-1), (-2), (NULL)) v(value);
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_dep AS SELECT * FROM (VALUES ('hr'), ('software')) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_notexists t SET id = -1 WHERE NOT EXISTS (SELECT 1 FROM updated_id u WHERE t.id = u.value + 2);
+
+query IT
+SELECT * FROM my_datalake.default.upd_notexists ORDER BY id, dep;
+----
+-1	hardware
+-1	hr
+1	hr
+
+statement ok
+UPDATE my_datalake.default.upd_notexists t SET id = 5 WHERE NOT EXISTS (SELECT 1 FROM updated_id u WHERE t.id = u.value) OR t.id = 1;
+
+query IT
+SELECT * FROM my_datalake.default.upd_notexists ORDER BY id, dep;
+----
+-1	hardware
+-1	hr
+5	hr
+
+statement ok
+UPDATE my_datalake.default.upd_notexists t SET id = 10 WHERE NOT EXISTS (SELECT 1 FROM updated_id ui WHERE t.id = ui.value) AND EXISTS (SELECT 1 FROM updated_dep ud WHERE t.dep = ud.value);
+
+query IT
+SELECT * FROM my_datalake.default.upd_notexists ORDER BY id, dep;
+----
+-1	hardware
+-1	hr
+10	hr
+
+# TestUpdate.testUpdateWithScalarSubquery: scalar subquery in the condition
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_scalar;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_scalar (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_scalar VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (1), (100), (NULL)) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_scalar SET id = -1 WHERE id <= (SELECT min(value) FROM updated_id);
+
+query IT
+SELECT * FROM my_datalake.default.upd_scalar ORDER BY id ASC NULLS LAST;
+----
+-1	hr
+2	hardware
+NULL	hr
+
+# TestUpdate.testUpdateThatRequiresGroupingBeforeWrite: UPDATE of many rows spread over the files
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_grouping;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_grouping (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_grouping SET PARTITIONED BY (dep);
+
+statement ok
+INSERT INTO my_datalake.default.upd_grouping VALUES (0, 'hr'), (1, 'hr'), (2, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.upd_grouping VALUES (0, 'ops'), (1, 'ops'), (2, 'ops');
+
+statement ok
+INSERT INTO my_datalake.default.upd_grouping VALUES (0, 'hr'), (1, 'hr'), (2, 'hr');
+
+statement ok
+INSERT INTO my_datalake.default.upd_grouping VALUES (0, 'ops'), (1, 'ops'), (2, 'ops');
+
+statement ok
+CREATE OR REPLACE TEMP TABLE updated_id AS SELECT * FROM (VALUES (1), (100)) v(value);
+
+statement ok
+UPDATE my_datalake.default.upd_grouping t SET id = -1 WHERE id IN (SELECT * FROM updated_id);
+
+query I
+SELECT count(*) FROM my_datalake.default.upd_grouping;
+----
+12
+
+# TestUpdate.testUpdateModifyPartitionSourceField: UPDATE of a partition source column
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_partsrc;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_partsrc (id INT, dep VARCHAR, country VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_partsrc SET PARTITIONED BY (bucket(4, id), dep);
+
+statement ok
+INSERT INTO my_datalake.default.upd_partsrc SELECT i::INT, 'hr', 'usa' FROM range(1, 101) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.upd_partsrc SELECT i::INT, 'software', 'usa' FROM range(1, 101) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.upd_partsrc SELECT i::INT, 'hardware', 'usa' FROM range(1, 101) r(i);
+
+statement ok
+UPDATE my_datalake.default.upd_partsrc SET id = -1 WHERE id IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+
+query I
+SELECT count(*) FROM my_datalake.default.upd_partsrc WHERE id = -1;
+----
+30
+
+# TestUpdate.testUpdateWithConflictingAssignments: two assignments to the same column are refused
+# Spark also checks conflicting assignments to nested fields (c.n1); DuckDB has no assignment to a
+# single struct field, so only the top-level case is ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_conflict;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_conflict (id INT, c STRUCT(n1 INT, n2 STRUCT(dn1 INT, dn2 INT))) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_conflict VALUES (0, NULL);
+
+statement error
+UPDATE my_datalake.default.upd_conflict t SET id = 1, c = {'n1': 2, 'n2': NULL}, id = 2;
+----
+Multiple assignments to same column "id"
+
+endloop

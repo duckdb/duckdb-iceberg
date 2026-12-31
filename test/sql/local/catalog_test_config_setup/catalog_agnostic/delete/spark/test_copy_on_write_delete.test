@@ -1,0 +1,41 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/spark/test_copy_on_write_delete.test
+# description: Spark TestCopyOnWriteDelete cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestCopyOnWriteDelete.testCopyOnWriteDeleteSetsSortOrderIdOnRewrittenDataFiles: files rewritten by a copy-on-write DELETE carry the current sort order id
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.cow_delete_sort_order_id;
+
+statement ok
+CREATE TABLE my_datalake.default.cow_delete_sort_order_id (id INTEGER, dep VARCHAR) PARTITIONED BY (dep)
+WITH ('format-version' = '2', 'write.delete.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.cow_delete_sort_order_id VALUES (1, 'hr'), (2, 'hr');
+
+statement ok
+ALTER TABLE my_datalake.default.cow_delete_sort_order_id SET SORTED BY (id ASC NULLS FIRST);
+
+statement ok
+SET VARIABLE sort_order_id = (
+	SELECT metadata."default-sort-order-id"::INTEGER
+	FROM iceberg_load_table_response(my_datalake.default.cow_delete_sort_order_id)
+);
+
+query I
+SELECT getvariable('sort_order_id') > 0;
+----
+true
+
+statement ok
+DELETE FROM my_datalake.default.cow_delete_sort_order_id WHERE id = 1;
+
+query I
+SELECT count(*) > 0 AND bool_and(sort_order_id = getvariable('sort_order_id'))
+FROM iceberg_files(my_datalake.default.cow_delete_sort_order_id) WHERE content = 0;
+----
+true

@@ -1,0 +1,67 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/update/spark/test_update_snapshot_history.test
+# description: Spark TestUpdate cases that count snapshots, with copy-on-write and merge-on-read
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+foreach mode copy-on-write merge-on-read
+
+# TestUpdate.testExplain: EXPLAIN does not write a snapshot
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_explain;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_explain (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_explain VALUES (1, 'hr'), (2, 'hardware'), (NULL, 'hr');
+
+statement ok
+EXPLAIN UPDATE my_datalake.default.upd_explain SET dep = 'invalid' WHERE id IS NOT DISTINCT FROM 1;
+
+statement ok
+EXPLAIN UPDATE my_datalake.default.upd_explain SET dep = 'invalid' WHERE true;
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.upd_explain);
+----
+1
+
+query IT
+SELECT * FROM my_datalake.default.upd_explain ORDER BY id ASC NULLS LAST;
+----
+1	hr
+2	hardware
+NULL	hr
+
+# TestUpdate.testUpdateWithAlias: target table alias
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.upd_alias;
+
+statement ok
+CREATE TABLE my_datalake.default.upd_alias (id INT, dep VARCHAR) WITH ('format-version' = '2', 'write.update.mode' = '{mode}');
+
+statement ok
+INSERT INTO my_datalake.default.upd_alias VALUES (1, 'a');
+
+statement ok
+ALTER TABLE my_datalake.default.upd_alias SET PARTITIONED BY (dep);
+
+statement ok
+UPDATE my_datalake.default.upd_alias AS t SET dep = 'invalid';
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.upd_alias);
+----
+2
+
+query IT
+SELECT * FROM my_datalake.default.upd_alias;
+----
+1	invalid
+
+endloop
