@@ -5,6 +5,9 @@ using namespace duckdb;
 
 TEST_CASE("SigV4 signs the encoded Iceberg REST path", "[iceberg_sigv4]") {
 	AWSInput input;
+	CHECK(input.WirePath().empty());
+	CHECK(input.CanonicalPath() == "/");
+
 	input.path_segments = {"tables", "example_基本"};
 	CHECK(input.WirePath() == "/tables/example_%E5%9F%BA%E6%9C%AC");
 	CHECK(input.CanonicalPath() == "/tables/example_%25E5%259F%25BA%25E6%259C%25AC");
