@@ -340,9 +340,9 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	if (!parquet_rows) {
 		return nullptr;
 	}
-	auto cardinality = IcebergScanStatistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
-	                                         delete_manifest_matches)
-	                       .EstimateCardinality(*parquet_rows);
+	IcebergScanStatistics statistics(data_scan.manifests, data_scan.matching_manifests, delete_manifests,
+	                                 delete_manifest_matches);
+	auto cardinality = statistics.EstimateCardinality(*parquet_rows);
 	if (!cardinality) {
 		return nullptr;
 	}
@@ -350,7 +350,14 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 		// Matching delete summaries can overlap or refer to other files. The estimate is not an upper bound.
 		return make_uniq<NodeStatistics>(*cardinality);
 	}
-	return make_uniq<NodeStatistics>(*cardinality, *cardinality);
+	auto max_cardinality = statistics.MaxCardinality(*parquet_rows);
+	if (!max_cardinality) {
+		return nullptr;
+	}
+	// The estimate subtracts delete records, which is not a bound: delete records can overlap (two position delete
+	// files that delete the same rows) or match nothing (an equality delete record for a key with no older row).
+	// A maximum below the real row count lets the optimizer remove a LIMIT.
+	return make_uniq<NodeStatistics>(*cardinality, *max_cardinality);
 }
 
 static bool TableStatisticsEnabled(ClientContext &context) {

@@ -68,6 +68,10 @@ optional<idx_t> IcebergScanStatistics::EstimateCardinality(idx_t parquet_rows) c
 	return cardinality;
 }
 
+optional<idx_t> IcebergScanStatistics::MaxCardinality(idx_t parquet_rows) const {
+	return CountDataRows(parquet_rows);
+}
+
 optional<idx_t> IcebergScanStatistics::ExactManifestListRowCount() const {
 	D_ASSERT(data_manifests.size() == data_manifest_matches.size());
 	for (auto matches : delete_manifest_matches) {
