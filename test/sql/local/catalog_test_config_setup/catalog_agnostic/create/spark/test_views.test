@@ -1,0 +1,1116 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/create/spark/test_views.test
+# description: Spark TestViews cases: create, read, list and describe Iceberg views
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env VIEW_SUPPORT
+
+include test/sql/init_requires
+
+require json
+
+# Spark's base table is (id INT, data STRING) with rows (i, i * 2). DuckDB requires the tables in an Iceberg view
+# to name their namespace, so the view queries use qualified names. Spark runs each test in three catalogs; here
+# it runs in the attached catalog.
+
+statement ok
+USE my_datalake.default;
+
+# TestViews.readFromView: read a view
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+# Spark also stores a trino representation that must not be read; DuckDB writes one representation.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_read;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_read (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_read SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_read_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_read_v AS SELECT id FROM my_datalake.default.sv_read;
+
+query I rowsort
+SELECT * FROM sv_read_v;
+----
+1
+10
+2
+3
+4
+5
+6
+7
+8
+9
+
+statement ok
+DROP VIEW my_datalake.default.sv_read_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_read;
+
+# TestViews.readFromMultipleViews: read two views of the same table
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_multi;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_multi (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_multi SELECT i, (i * 2)::VARCHAR FROM range(1, 7) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_multi_first;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_multi_second;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_multi_first AS SELECT id FROM my_datalake.default.sv_multi WHERE id <= 3;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_multi_second AS SELECT id FROM my_datalake.default.sv_multi WHERE id > 3;
+
+query I rowsort
+SELECT * FROM sv_multi_first;
+----
+1
+2
+3
+
+query I rowsort
+SELECT * FROM sv_multi_second;
+----
+4
+5
+6
+
+statement ok
+DROP VIEW my_datalake.default.sv_multi_first;
+
+statement ok
+DROP VIEW my_datalake.default.sv_multi_second;
+
+statement ok
+DROP TABLE my_datalake.default.sv_multi;
+
+# TestViews.readFromViewWithStaleSchema: a view fails after a column it reads is dropped
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_stale;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_stale (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_stale SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_stale_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_stale_v AS SELECT id, data FROM my_datalake.default.sv_stale;
+
+statement ok
+ALTER TABLE my_datalake.default.sv_stale DROP COLUMN data;
+
+statement error
+SELECT * FROM sv_stale_v;
+----
+Binder Error: Referenced column "data" not found in FROM clause!
+
+statement ok
+DROP VIEW my_datalake.default.sv_stale_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_stale;
+
+# TestViews.readFromSelectStarViewFailsAfterDroppingColumn: a * view fails after a column is dropped
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_star_drop;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_star_drop (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_star_drop SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_star_drop_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_star_drop_v AS SELECT * FROM my_datalake.default.sv_star_drop;
+
+statement ok
+ALTER TABLE my_datalake.default.sv_star_drop DROP COLUMN data;
+
+statement error
+SELECT * FROM sv_star_drop_v;
+----
+Binder Error: table "unnamed_subquery" has 1 columns available but 2 columns specified
+
+statement ok
+DROP VIEW my_datalake.default.sv_star_drop_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_star_drop;
+
+# TestViews.readFromSelectStarViewFailsAfterRenamingColumn: a * view fails after a column is renamed
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_star_rename;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_star_rename (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_star_rename SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_star_rename_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_star_rename_v AS SELECT * FROM my_datalake.default.sv_star_rename;
+
+statement ok
+ALTER TABLE my_datalake.default.sv_star_rename RENAME COLUMN data TO payload;
+
+statement error
+SELECT * FROM sv_star_rename_v;
+----
+Not implemented Error: Querying Iceberg view 'sv_star_rename_v' is not supported: its query selects *, and column 2 of the query is 'payload' where the view stores 'data'. Recreate the view, listing its columns instead of *
+
+statement ok
+DROP VIEW my_datalake.default.sv_star_rename_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_star_rename;
+
+# TestViews.readFromViewHiddenByTempView: a temporary view with the same name is read first
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_hidden;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_hidden (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_hidden SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_hidden_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_hidden_v AS SELECT id FROM my_datalake.default.sv_hidden WHERE id <= 5;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_hidden_v AS SELECT id FROM my_datalake.default.sv_hidden WHERE id > 5;
+
+query I rowsort
+SELECT * FROM sv_hidden_v;
+----
+1
+2
+3
+4
+5
+
+statement ok
+DROP VIEW temp.main.sv_hidden_v;
+
+statement ok
+DROP VIEW my_datalake.default.sv_hidden_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_hidden;
+
+# TestViews.readFromViewReferencingAnotherView: a view that reads another view
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_ref;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_ref (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_ref SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_ref_outer;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_ref_inner;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_ref_inner AS SELECT id FROM my_datalake.default.sv_ref WHERE id <= 5;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_ref_outer AS SELECT id FROM my_datalake.default.sv_ref_inner WHERE id > 4;
+
+query I
+SELECT * FROM sv_ref_outer;
+----
+5
+
+statement ok
+DROP VIEW my_datalake.default.sv_ref_outer;
+
+statement ok
+DROP VIEW my_datalake.default.sv_ref_inner;
+
+statement ok
+DROP TABLE my_datalake.default.sv_ref;
+
+# TestViews.readFromViewReferencingTempView: a view that reads a temporary view
+# Spark creates the view through its Java API and fails when it is read. DuckDB refuses to create it, so the
+# error is checked at CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_reftemp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_reftemp (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_reftemp SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_reftemp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_reftemp_tmp AS SELECT id FROM my_datalake.default.sv_reftemp WHERE id <= 5;
+
+query I rowsort
+SELECT * FROM sv_reftemp_tmp;
+----
+1
+2
+3
+4
+5
+
+statement error
+CREATE VIEW my_datalake.default.sv_reftemp_v AS SELECT id FROM sv_reftemp_tmp;
+----
+Not implemented Error: Creating Iceberg view 'sv_reftemp_v' is not supported: its query names a table without a namespace. Qualify the table names in the view's query with their namespace
+
+statement ok
+DROP VIEW sv_reftemp_tmp;
+
+statement ok
+DROP TABLE my_datalake.default.sv_reftemp;
+
+# TestViews.readFromViewReferencingAnotherViewHiddenByTempView: a view reads the Iceberg view, not a temporary view with the same name
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+# Spark also checks this after switching to another catalog; here the outer view is read with its full name.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_hid2;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_hid2 (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_hid2 SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_hid2_outer;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_hid2_inner;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_hid2_inner AS SELECT * FROM my_datalake.default.sv_hid2 WHERE id > 5;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_hid2_outer AS SELECT id FROM my_datalake.default.sv_hid2_inner;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_hid2_inner AS SELECT id FROM my_datalake.default.sv_hid2 WHERE id <= 5;
+
+query I rowsort
+SELECT * FROM sv_hid2_inner;
+----
+1
+2
+3
+4
+5
+
+query I rowsort
+SELECT * FROM my_datalake.default.sv_hid2_outer;
+----
+10
+6
+7
+8
+9
+
+statement ok
+DROP VIEW temp.main.sv_hid2_inner;
+
+statement ok
+DROP VIEW my_datalake.default.sv_hid2_outer;
+
+statement ok
+DROP VIEW my_datalake.default.sv_hid2_inner;
+
+statement ok
+DROP TABLE my_datalake.default.sv_hid2;
+
+# TestViews.readFromViewWithCTE and createViewWithCTE: a view with a CTE
+# Spark creates the view through its Java API in the first test and with SQL in the second; here both use SQL.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_cte;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_cte (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_cte SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_cte_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_cte_v AS WITH max_by_data AS (SELECT max(id) AS max FROM my_datalake.default.sv_cte) SELECT max, count(1) AS count FROM max_by_data GROUP BY max;
+
+query II
+SELECT * FROM sv_cte_v;
+----
+10	1
+
+statement ok
+DROP VIEW my_datalake.default.sv_cte_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_cte;
+
+# TestViews.readFromViewWithGroupByOrdinal and createViewWithGroupByOrdinal: a view that groups by an ordinal
+# Spark creates the view through its Java API in the first test and with SQL in the second; here both use SQL.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_gb;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_gb (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_gb SELECT i, (i * 2)::VARCHAR FROM range(1, 4) r(i);
+
+statement ok
+INSERT INTO my_datalake.default.sv_gb SELECT i, (i * 2)::VARCHAR FROM range(1, 3) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_gb_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_gb_v AS SELECT id, count(1) AS count FROM my_datalake.default.sv_gb GROUP BY 1;
+
+query II
+SELECT * FROM sv_gb_v ORDER BY id;
+----
+1	2
+2	2
+3	1
+
+statement ok
+DROP VIEW my_datalake.default.sv_gb_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_gb;
+
+# TestViews.builtinFunctionIdentifierNotRewritten: a view that calls a built-in function
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+# Spark sets the view's default namespace to system; DuckDB has no such namespace.
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_builtin;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_builtin AS SELECT trim('  abc   ') AS result;
+
+query T
+SELECT * FROM sv_builtin;
+----
+abc
+
+statement ok
+DROP VIEW my_datalake.default.sv_builtin;
+
+# TestViews.rewriteFunctionIdentifierWithNamespace and fullFunctionIdentifier: a view that calls the bucket function
+# Spark's system.bucket and catalog.system.bucket are iceberg_bucket in DuckDB. Spark checks that the view keeps
+# the function's namespace when it is read from another catalog; DuckDB functions have no namespace, so that
+# part is left out and both tests run the same SQL.
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_bucket;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_bucket AS SELECT iceberg_bucket(100, 'a') AS bucket_result, 'a' AS value;
+
+statement ok
+USE memory;
+
+query IT
+SELECT * FROM my_datalake.default.sv_bucket;
+----
+50	a
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+DROP VIEW my_datalake.default.sv_bucket;
+
+# TestViews.createViewWithInvalidSQL: a view with invalid SQL is refused
+statement error
+CREATE VIEW sv_invalid AS invalid SQL;
+----
+Parser Error: syntax error at or near "invalid"
+
+# TestViews.createViewReferencingTempView: a view that reads a temporary view is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_ctemp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_ctemp (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_ctemp SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_ctemp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_ctemp_tmp AS SELECT id FROM my_datalake.default.sv_ctemp WHERE id <= 5;
+
+statement error
+CREATE VIEW my_datalake.default.sv_ctemp_v AS SELECT id FROM sv_ctemp_tmp;
+----
+Not implemented Error: Creating Iceberg view 'sv_ctemp_v' is not supported: its query names a table without a namespace. Qualify the table names in the view's query with their namespace
+
+statement ok
+DROP VIEW sv_ctemp_tmp;
+
+statement ok
+DROP TABLE my_datalake.default.sv_ctemp;
+
+# TestViews.createViewWithCommaInQueryColumnName: a column name with a comma
+# Spark also checks its view property spark.query-column-names-json, which DuckDB doesn't write.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_comma;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_comma (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_comma SELECT i, (i * 2)::VARCHAR FROM range(1, 4) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_comma_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_comma_v AS SELECT id AS "id,data" FROM my_datalake.default.sv_comma;
+
+query I rowsort
+SELECT "id,data" FROM sv_comma_v;
+----
+1
+2
+3
+
+statement ok
+DROP VIEW my_datalake.default.sv_comma_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_comma;
+
+# TestViews.createViewWithCTEReferencingTempView: a view with a CTE that reads a temporary view is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_ctetemp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_ctetemp (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_ctetemp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_ctetemp_tmp AS SELECT id FROM my_datalake.default.sv_ctetemp WHERE id <= 5;
+
+statement error
+CREATE VIEW my_datalake.default.sv_ctetemp_v AS WITH max_by_data AS (SELECT max(id) AS max FROM sv_ctetemp_tmp) SELECT max, count(1) AS count FROM max_by_data GROUP BY max;
+----
+Not implemented Error: Creating Iceberg view 'sv_ctetemp_v' is not supported: its query names a table without a namespace. Qualify the table names in the view's query with their namespace
+
+statement ok
+DROP VIEW sv_ctetemp_tmp;
+
+statement ok
+DROP TABLE my_datalake.default.sv_ctetemp;
+
+# TestViews.createViewWithSubqueryExpressionUsingTempView: a view with a subquery on a temporary view is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_subtemp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_subtemp (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_subtemp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_subtemp_tmp AS SELECT id FROM my_datalake.default.sv_subtemp WHERE id = 5;
+
+statement error
+CREATE VIEW my_datalake.default.sv_subtemp_v AS SELECT * FROM my_datalake.default.sv_subtemp WHERE id = (SELECT id FROM sv_subtemp_tmp);
+----
+Not implemented Error: Creating Iceberg view 'sv_subtemp_v' is not supported: its query names a table without a namespace. Qualify the table names in the view's query with their namespace
+
+statement ok
+DROP VIEW sv_subtemp_tmp;
+
+statement ok
+DROP TABLE my_datalake.default.sv_subtemp;
+
+# TestViews.createViewWithSubqueryExpressionInFilterThatIsRewritten: a view with a subquery in the filter
+# Spark checks that the view's SQL gets the catalog and namespace added; the SQL here names them already, so the view is also read from another catalog.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_subf;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_subf (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_subf SELECT i, (i * 2)::VARCHAR FROM range(1, 6) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_subf_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_subf_v AS SELECT id FROM my_datalake.default.sv_subf WHERE id = (SELECT max(id) FROM my_datalake.default.sv_subf);
+
+query I
+SELECT * FROM sv_subf_v;
+----
+5
+
+statement ok
+USE memory;
+
+query I
+SELECT * FROM my_datalake.default.sv_subf_v;
+----
+5
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+DROP VIEW my_datalake.default.sv_subf_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_subf;
+
+# TestViews.createViewWithSubqueryExpressionInQueryThatIsRewritten: a view with a subquery in the select list
+# Spark checks that the view's SQL gets the catalog and namespace added; the SQL here names them already, so the view is also read from another catalog.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_subq;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_subq (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_subq SELECT i, (i * 2)::VARCHAR FROM range(1, 4) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_subq_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_subq_v AS SELECT (SELECT max(id) FROM my_datalake.default.sv_subq) max_id FROM my_datalake.default.sv_subq;
+
+query I
+SELECT * FROM sv_subq_v;
+----
+3
+3
+3
+
+statement ok
+USE memory;
+
+query I
+SELECT * FROM my_datalake.default.sv_subq_v;
+----
+3
+3
+3
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+DROP VIEW my_datalake.default.sv_subq_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_subq;
+
+# TestViews.describeView: the columns of a view
+# Spark's DESCRIBE has a comment column; DuckDB's has other columns, so names and types are compared.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_desc;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_desc (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_desc_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_desc_v AS SELECT id, data FROM my_datalake.default.sv_desc WHERE id <= 3;
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE sv_desc_v);
+----
+id	INTEGER
+data	VARCHAR
+
+statement ok
+DROP VIEW my_datalake.default.sv_desc_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_desc;
+
+# TestViews.showViews: list views
+# SHOW VIEWS is duckdb_views(); temporary views are in the temp catalog. Spark's global temporary views have
+# no DuckDB equivalent and are left out, as is the listing after switching to Spark's session catalog.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_show;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_show (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_show SELECT i, (i * 2)::VARCHAR FROM range(1, 7) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_show_v1;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_show_prefix_v2;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_show_prefix_v3;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_show_v1 AS SELECT * FROM my_datalake.default.sv_show;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_show_prefix_v2 AS SELECT * FROM my_datalake.default.sv_show;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_show_prefix_v3 AS SELECT * FROM my_datalake.default.sv_show;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_show_temp AS SELECT * FROM my_datalake.default.sv_show;
+
+query TTT
+SELECT database_name, schema_name, view_name FROM duckdb_views() WHERE view_name LIKE 'sv_show%' ORDER BY ALL;
+----
+my_datalake	default	sv_show_prefix_v2
+my_datalake	default	sv_show_prefix_v3
+my_datalake	default	sv_show_v1
+temp	main	sv_show_temp
+
+query TTT
+SELECT database_name, schema_name, view_name FROM duckdb_views() WHERE view_name LIKE 'sv_show%' AND view_name LIKE 'sv_show_pref%' ORDER BY ALL;
+----
+my_datalake	default	sv_show_prefix_v2
+my_datalake	default	sv_show_prefix_v3
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name LIKE 'non-existing';
+----
+0
+
+statement ok
+DROP VIEW sv_show_temp;
+
+statement ok
+DROP VIEW my_datalake.default.sv_show_v1;
+
+statement ok
+DROP VIEW my_datalake.default.sv_show_prefix_v2;
+
+statement ok
+DROP VIEW my_datalake.default.sv_show_prefix_v3;
+
+statement ok
+DROP TABLE my_datalake.default.sv_show;
+
+# TestViews.showViewsWithCurrentNamespace: list the views of each namespace
+# SHOW VIEWS IN a namespace is duckdb_views() filtered on schema_name; after USE, SHOW TABLES lists the views.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_showns;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_showns (id INTEGER, data VARCHAR);
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS my_datalake.show_views_ns1;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.show_views_ns1.view_one;
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS my_datalake.show_views_ns2;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.show_views_ns2.view_two;
+
+statement ok
+CREATE VIEW my_datalake.show_views_ns1.view_one AS SELECT * FROM my_datalake.default.sv_showns;
+
+statement ok
+CREATE VIEW my_datalake.show_views_ns2.view_two AS SELECT * FROM my_datalake.default.sv_showns;
+
+query T
+SELECT view_name FROM duckdb_views() WHERE database_name = 'my_datalake' AND schema_name = 'show_views_ns1';
+----
+view_one
+
+query T
+SELECT view_name FROM duckdb_views() WHERE database_name = 'my_datalake' AND schema_name = 'show_views_ns2';
+----
+view_two
+
+statement ok
+USE my_datalake.show_views_ns1;
+
+query T
+SHOW TABLES;
+----
+view_one
+
+statement ok
+USE my_datalake.show_views_ns2;
+
+query T
+SHOW TABLES;
+----
+view_two
+
+statement ok
+USE my_datalake.default;
+
+statement ok
+DROP VIEW my_datalake.show_views_ns1.view_one;
+
+statement ok
+DROP SCHEMA my_datalake.show_views_ns1;
+
+statement ok
+DROP VIEW my_datalake.show_views_ns2.view_two;
+
+statement ok
+DROP SCHEMA my_datalake.show_views_ns2;
+
+statement ok
+DROP TABLE my_datalake.default.sv_showns;
+
+# TestViews.alterViewIsNotSupported: ALTER VIEW ... AS is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_alter;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_alter (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_alter SELECT i, (i * 2)::VARCHAR FROM range(1, 7) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_alter_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_alter_v AS SELECT id, data FROM my_datalake.default.sv_alter WHERE id <= 3;
+
+query I rowsort
+SELECT id FROM sv_alter_v;
+----
+1
+2
+3
+
+statement error
+ALTER VIEW my_datalake.default.sv_alter_v AS SELECT id FROM my_datalake.default.sv_alter WHERE id > 3;
+----
+Parser Error: syntax error at or near "AS"
+
+query I rowsort
+SELECT id FROM sv_alter_v;
+----
+1
+2
+3
+
+statement ok
+DROP VIEW my_datalake.default.sv_alter_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_alter;
+
+# TestViews.readFromViewWithExplicitColumnsAfterAddingColumnFirst: a view that names its columns after a column is added first
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_named_first;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_named_first (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_named_first SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_named_first_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_named_first_v AS SELECT id, data FROM my_datalake.default.sv_named_first;
+
+statement ok
+ALTER TABLE my_datalake.default.sv_named_first ADD COLUMN new_col INTEGER;
+
+statement ok
+CALL iceberg_move_column('my_datalake.default.sv_named_first', 'new_col', first => true);
+
+query IT rowsort
+SELECT * FROM sv_named_first_v;
+----
+1	2
+10	20
+2	4
+3	6
+4	8
+5	10
+6	12
+7	14
+8	16
+9	18
+
+statement ok
+DROP VIEW my_datalake.default.sv_named_first_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_named_first;
+
+# TestViews.dropViewIfExists: DROP VIEW IF EXISTS drops a view, and does nothing when it is gone
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_dropif;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_dropif (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_dropif_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_dropif_v AS SELECT id FROM my_datalake.default.sv_dropif;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_dropif_v';
+----
+1
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_dropif_v;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_dropif_v';
+----
+0
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_dropif_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_dropif;
+
+# TestViews.createViewIfNotExists: CREATE VIEW fails for an existing view, CREATE VIEW IF NOT EXISTS does not
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_ifnot;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_ifnot (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_ifnot_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_ifnot_v AS SELECT id FROM my_datalake.default.sv_ifnot;
+
+statement error
+CREATE VIEW my_datalake.default.sv_ifnot_v AS SELECT id FROM my_datalake.default.sv_ifnot;
+----
+Catalog Error: View with name "sv_ifnot_v" already exists!
+
+statement ok
+CREATE VIEW IF NOT EXISTS my_datalake.default.sv_ifnot_v AS SELECT id FROM my_datalake.default.sv_ifnot;
+
+statement ok
+DROP VIEW my_datalake.default.sv_ifnot_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_ifnot;
+
+# TestViews.createViewWithColumnAliases: a column list renames the columns of the query
+# Spark also gives each column a comment and checks its view properties spark.query-column-names and
+# spark.query-column-names-json; DuckDB's column list has no comments and it doesn't write those properties.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_alias;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_alias (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_alias SELECT i, (i * 2)::VARCHAR FROM range(1, 7) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_alias_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_alias_v (new_id, new_data) AS SELECT id, data FROM my_datalake.default.sv_alias WHERE id <= 3;
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE sv_alias_v);
+----
+new_id	INTEGER
+new_data	VARCHAR
+
+query I rowsort
+SELECT new_id FROM sv_alias_v;
+----
+1
+2
+3
+
+statement ok
+DROP VIEW my_datalake.default.sv_alias_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_alias_v (new_data, new_id) AS SELECT data, id FROM my_datalake.default.sv_alias WHERE id <= 3;
+
+query I rowsort
+SELECT new_id FROM sv_alias_v;
+----
+1
+2
+3
+
+statement ok
+DROP VIEW my_datalake.default.sv_alias_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_alias;
+
+# TestViews.dropView: DROP VIEW drops a view
+# Spark writes this view through its Java view API in the spark dialect; here it is a DuckDB CREATE VIEW.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_drop;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_drop (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_drop_v;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_drop_v AS SELECT id FROM my_datalake.default.sv_drop;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_drop_v';
+----
+1
+
+statement ok
+DROP VIEW my_datalake.default.sv_drop_v;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'my_datalake' AND view_name = 'sv_drop_v';
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.sv_drop;
+
+# TestViews.dropNonExistingView: DROP VIEW of a missing view is refused
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_non_existing;
+
+statement error
+DROP VIEW my_datalake.default.sv_non_existing;
+----
+Catalog Error: View with name sv_non_existing does not exist!
+
+# TestViews.createViewUsingNonExistingTable: a view over a missing table is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_missing_table;
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_missing_table_v;
+
+statement error
+CREATE VIEW my_datalake.default.sv_missing_table_v AS SELECT id FROM my_datalake.default.sv_missing_table;
+----
+Catalog Error: Table with name sv_missing_table does not exist!
+
+# TestViews.createViewWithConflictingNamesForCTEAndTempView: a CTE wins over a temporary view of the same name
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_cte_temp;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_cte_temp (id INTEGER, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.sv_cte_temp SELECT i, (i * 2)::VARCHAR FROM range(1, 11) r(i);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_cte_temp_v;
+
+statement ok
+CREATE OR REPLACE TEMP VIEW sv_cte_name AS SELECT * FROM my_datalake.default.sv_cte_temp;
+
+statement ok
+CREATE VIEW my_datalake.default.sv_cte_temp_v AS WITH sv_cte_name AS (SELECT max(id) AS max FROM my_datalake.default.sv_cte_temp) (SELECT max, count(1) AS count FROM sv_cte_name GROUP BY max);
+
+query II
+SELECT * FROM sv_cte_temp_v;
+----
+10	1
+
+statement ok
+DROP VIEW sv_cte_name;
+
+statement ok
+DROP VIEW my_datalake.default.sv_cte_temp_v;
+
+statement ok
+DROP TABLE my_datalake.default.sv_cte_temp;
+
+# TestViews.createViewWithNonExistingQueryColumn: a view that selects a missing column is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.sv_missing_col;
+
+statement ok
+CREATE TABLE my_datalake.default.sv_missing_col (id INTEGER, data VARCHAR);
+
+statement ok
+DROP VIEW IF EXISTS my_datalake.default.sv_missing_col_v;
+
+statement error
+CREATE VIEW my_datalake.default.sv_missing_col_v AS SELECT non_existing FROM my_datalake.default.sv_missing_col WHERE id <= 3;
+----
+Binder Error: Referenced column "non_existing" not found in FROM clause!
+
+statement ok
+DROP TABLE my_datalake.default.sv_missing_col;
