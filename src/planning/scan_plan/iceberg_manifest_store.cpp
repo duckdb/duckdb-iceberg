@@ -73,6 +73,21 @@ IcebergManifestStore::IcebergManifestStore(annotated_mutex &lock_p, IcebergScanP
     : lock(lock_p), context(std::move(context_p)) {
 }
 
+void IcebergManifestStore::ReadManifests(vector<IcebergManifestListEntry> &manifests,
+                                         const vector<idx_t> &manifest_indexes) {
+	if (manifest_indexes.empty()) {
+		return;
+	}
+	auto scan =
+	    AvroScan::ScanManifest(context.snapshot, manifests, context.options, context.fs, context.path, context.metadata,
+	                           context.context, nullptr, manifest_indexes, context.file_secret);
+	auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
+	while (!reader->Finished()) {
+		reader->Read();
+	}
+	scan->Complete();
+}
+
 void IcebergManifestStore::LoadManifestList() {
 	if (manifest_list_loaded) {
 		return;
@@ -114,6 +129,28 @@ void IcebergManifestStore::LoadManifestList() {
 				D_ASSERT(content == IcebergManifestContentType::DELETE);
 				committed_delete_manifests.push_back(std::move(manifest_list_entry));
 			}
+		}
+
+		//! A delete manifest is read only for the data files it can apply to, and that read checks its header against
+		//! the manifest list. If no data manifest can have live files, nothing reads it, so read the delete manifests
+		//! here: a data manifest that the list marks as a delete manifest then fails the scan instead of returning no
+		//! rows.
+		bool data_manifest_may_have_live_files = false;
+		for (auto &data_manifest : committed_data_manifests) {
+			auto &counts = data_manifest.GetManifest().counts;
+			if (!counts || !counts->HasNoLiveFiles()) {
+				data_manifest_may_have_live_files = true;
+				break;
+			}
+		}
+		if (!data_manifest_may_have_live_files) {
+			vector<idx_t> delete_manifests_to_read;
+			for (idx_t manifest_idx = 0; manifest_idx < committed_delete_manifests.size(); manifest_idx++) {
+				if (!committed_delete_manifests[manifest_idx].HasManifestEntries()) {
+					delete_manifests_to_read.push_back(manifest_idx);
+				}
+			}
+			ReadManifests(committed_delete_manifests, delete_manifests_to_read);
 		}
 
 		auto &data_manifests = committed_data_manifests;
@@ -162,14 +199,7 @@ void IcebergManifestStore::LoadManifestList() {
 		}
 
 		if (!manifests_to_eagerly_load.empty()) {
-			auto scan = AvroScan::ScanManifest(context.snapshot, data_manifests, context.options, context.fs,
-			                                   context.path, context.metadata, context.context, nullptr,
-			                                   manifests_to_eagerly_load, context.file_secret);
-			auto reader = make_uniq<manifest_file::ManifestReader>(*scan);
-			while (!reader->Finished()) {
-				reader->Read();
-			}
-			scan->Complete();
+			ReadManifests(data_manifests, manifests_to_eagerly_load);
 			for (auto manifest_idx : manifests_to_eagerly_load) {
 				auto &manifest = data_manifests[manifest_idx];
 				manifest.GetManifest().SetCountsFromEntries(manifest.GetManifestEntries());

@@ -36,6 +36,9 @@ public:
 	annotated_mutex &lock;
 
 private:
+	//! Read the entries of the manifests at these indexes, which also checks their headers against the manifest list.
+	void ReadManifests(vector<IcebergManifestListEntry> &manifests, const vector<idx_t> &manifest_indexes);
+
 	IcebergScanPlanContext context;
 	annotated_mutex delete_manifest_lock DUCKDB_ACQUIRED_AFTER(lock);
 	ManifestEntryReadState read_state;

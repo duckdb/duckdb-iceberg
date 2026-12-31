@@ -1,0 +1,29 @@
+# name: test/sql/local/iceberg_scans/manifest_content_mislabeled.test
+# description: a manifest list that marks its only data manifest as a delete manifest fails the scan
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+# A copy of partition_bool whose manifest list lists the data manifest as content 1 (deletes)
+foreach cache false true
+
+statement ok
+SET iceberg_enable_manifest_cache = {cache};
+
+statement error
+FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/manifest_content_mislabeled/metadata/mislabeled.metadata.json');
+----
+header does not match its manifest-list descriptor
+
+statement error
+SELECT count(*) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/manifest_content_mislabeled/metadata/mislabeled.metadata.json');
+----
+header does not match its manifest-list descriptor
+
+endloop
+
+# The table it was copied from reads its rows
+query I
+SELECT count(*) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/partition_bool/metadata/v2.metadata.json');
+----
+2
