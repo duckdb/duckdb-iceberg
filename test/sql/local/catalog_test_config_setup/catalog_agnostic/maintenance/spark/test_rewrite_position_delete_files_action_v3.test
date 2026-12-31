@@ -1,0 +1,132 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_position_delete_files_action_v3.test
+# description: Spark TestRewritePositionDeleteFilesAction cases on format v3: deletion vectors and data file rewrites
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestRewritePositionDeleteFilesAction.testRemoveDanglingDVsAfterCompaction: deletion vectors of rewritten files are removed
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_dv_compact;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_dv_compact (s VARCHAR, id VARCHAR) PARTITIONED BY (bucket(8, id))
+WITH ('format-version' = '3', 'write.update.mode' = 'merge-on-read', 'write.delete.mode' = 'merge-on-read', 'write.merge.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_compact SELECT * FROM (VALUES ('foo', '1'), ('bar', '1')) ORDER BY 1;
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_compact SELECT * FROM (VALUES ('foo', '1'), ('bat', '1')) ORDER BY 1;
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_compact SELECT * FROM (VALUES ('bar', '1'), ('bat', '1')) ORDER BY 1;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact);
+----
+3
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_dv_compact WHERE s = 'foo';
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact);
+----
+5
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_dv_compact WHERE s = 'bar';
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact);
+----
+6
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact) WHERE content = 0;
+----
+3
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact) WHERE content = 1;
+----
+3
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, removed_delete_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.rpdfa_dv_compact', rewrite_all => true);
+----
+3	1	3
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_compact) WHERE content = 1;
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_dv_compact;
+
+# TestRewritePositionDeleteFilesAction.testValidDVsAreNotRemovedDuringDanglingDeletesRemoval: deletion vectors of files that are kept stay
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rpdfa_dv_valid;
+
+statement ok
+CREATE TABLE my_datalake.default.rpdfa_dv_valid (s VARCHAR, id VARCHAR) PARTITIONED BY (bucket(8, id))
+WITH ('format-version' = '3', 'write.update.mode' = 'merge-on-read', 'write.delete.mode' = 'merge-on-read', 'write.merge.mode' = 'merge-on-read');
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_valid SELECT * FROM (VALUES ('foo', '1'), ('bar', '1')) ORDER BY 1;
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_valid SELECT * FROM (VALUES ('foo', '1'), ('bat', '1')) ORDER BY 1;
+
+statement ok
+INSERT INTO my_datalake.default.rpdfa_dv_valid SELECT * FROM (VALUES ('bar', '1'), ('bat', '1')) ORDER BY 1;
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_valid);
+----
+3
+
+statement ok
+DELETE FROM my_datalake.default.rpdfa_dv_valid WHERE s = 'foo';
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_valid);
+----
+5
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_valid) WHERE content = 0;
+----
+3
+
+query I
+SELECT count(*) FROM iceberg_files(my_datalake.default.rpdfa_dv_valid) WHERE content = 1;
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rpdfa_dv_valid_dv_before AS
+SELECT file_path, content_offset FROM iceberg_files(my_datalake.default.rpdfa_dv_valid) WHERE content = 1;
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, removed_delete_files_count
+FROM iceberg_rewrite_data_files('my_datalake.default.rpdfa_dv_valid', min_file_size_bytes => 0, delete_ratio_threshold => 1.0);
+----
+0	0	0
+
+query I
+SELECT count(*) FROM ((FROM rpdfa_dv_valid_dv_before EXCEPT ALL
+        SELECT file_path, content_offset FROM iceberg_files(my_datalake.default.rpdfa_dv_valid) WHERE content = 1)
+    UNION ALL (SELECT file_path, content_offset FROM iceberg_files(my_datalake.default.rpdfa_dv_valid) WHERE content = 1
+        EXCEPT ALL FROM rpdfa_dv_valid_dv_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rpdfa_dv_valid;

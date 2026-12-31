@@ -186,6 +186,10 @@
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_sort_order.test",
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_target_file_size.test",
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_data_files_temporal_partitions.test",
+        "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_action_bin_pack.test",
+        "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_action_sort.test",
+        "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure_partitioned.test",
+        "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure_sort.test",
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rollback_to_snapshot.test",
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rollback_to_snapshot_partition_transforms.test",
         "test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rollback_to_snapshot_schema_retained.test"

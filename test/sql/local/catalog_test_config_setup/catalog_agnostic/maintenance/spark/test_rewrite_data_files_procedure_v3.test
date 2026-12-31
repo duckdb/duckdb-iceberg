@@ -1,0 +1,44 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure_v3.test
+# description: Spark TestRewriteDataFilesProcedure cases on format v3
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+include test/sql/init_requires
+
+# TestRewriteDataFilesProcedure.testRewriteDataFilesPreservesLineage: a rewrite keeps row ids and sequence numbers
+# Spark writes the 10 rows as 10 files in one commit; here one INSERT with a 1-byte target file size does that.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_lineage;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_lineage (c1 INTEGER, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3', 'write.target-file-size-bytes' = '1');
+
+statement ok
+INSERT INTO my_datalake.default.rdf_lineage SELECT range::INTEGER, NULL, NULL FROM range(10);
+
+statement ok
+CALL set_iceberg_table_properties(my_datalake.default.rdf_lineage, {'write.target-file-size-bytes': '536870912'});
+
+statement ok
+CREATE OR REPLACE TABLE rdf_lineage_before AS SELECT c1, _row_id, _last_updated_sequence_number FROM my_datalake.default.rdf_lineage;
+
+query II
+SELECT list(_row_id ORDER BY _row_id) = range(10), bool_and(_last_updated_sequence_number = 1) FROM rdf_lineage_before;
+----
+true	true
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rdf_lineage');
+----
+10	1
+
+query I
+SELECT count(*) FROM ((FROM rdf_lineage_before EXCEPT ALL SELECT c1, _row_id, _last_updated_sequence_number FROM my_datalake.default.rdf_lineage) UNION ALL (SELECT c1, _row_id, _last_updated_sequence_number FROM my_datalake.default.rdf_lineage EXCEPT ALL FROM rdf_lineage_before));
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.rdf_lineage;

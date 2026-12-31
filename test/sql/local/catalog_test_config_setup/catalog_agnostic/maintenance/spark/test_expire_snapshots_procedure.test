@@ -1,0 +1,214 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_expire_snapshots_procedure.test
+# description: Spark TestExpireSnapshotsProcedure cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+include test/sql/init_requires
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsUsingPositionalArgs: expire with positional arguments
+# Spark returns six deleted-file counts; DuckDB returns deleted_snapshots and retained_snapshots, so the
+# file counts are not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.exp_pos;
+
+statement ok
+CREATE TABLE my_datalake.default.exp_pos (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.exp_pos VALUES (1, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.exp_pos VALUES (2, 'b');
+
+statement ok
+SET VARIABLE exp_ts2 = (SELECT timestamp_ms::TIMESTAMP FROM iceberg_snapshots('my_datalake.default.exp_pos') WHERE sequence_number = 2);
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.exp_pos', older_than => getvariable('exp_ts2'));
+----
+1	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.exp_pos');
+----
+1
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+statement ok
+INSERT OVERWRITE my_datalake.default.exp_pos VALUES (3, 'c');
+
+statement ok
+INSERT INTO my_datalake.default.exp_pos VALUES (4, 'd');
+
+query IT
+SELECT * FROM my_datalake.default.exp_pos ORDER BY id;
+----
+3	c
+4	d
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.exp_pos');
+----
+3
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.exp_pos', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 SECOND, retain_last => 2);
+----
+1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots('my_datalake.default.exp_pos');
+----
+2
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsWithSnapshotId: expire one snapshot by id
+# Spark returns six deleted-file counts; DuckDB returns deleted_snapshots and retained_snapshots, so the
+# file counts are not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.exp_id;
+
+statement ok
+CREATE TABLE my_datalake.default.exp_id (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.exp_id VALUES (1, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.exp_id VALUES (2, 'b');
+
+statement ok
+SET VARIABLE exp_first = (SELECT snapshot_id FROM iceberg_snapshots('my_datalake.default.exp_id') WHERE sequence_number = 1);
+
+statement ok
+CALL iceberg_expire_snapshots('my_datalake.default.exp_id', snapshot_ids => [getvariable('exp_first')]);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_id = getvariable('exp_first')) FROM iceberg_snapshots('my_datalake.default.exp_id');
+----
+1	0
+
+# TestExpireSnapshotsProcedure.testNoExpiredMetadataCleanupByDefault: expire keeps old schemas
+# Spark returns six deleted-file counts; DuckDB returns deleted_snapshots and retained_snapshots, so the
+# file counts are not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.exp_meta;
+
+statement ok
+CREATE TABLE my_datalake.default.exp_meta (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.exp_meta VALUES (1, 'a');
+
+statement ok
+ALTER TABLE my_datalake.default.exp_meta ADD COLUMN extra_col INT;
+
+statement ok
+INSERT INTO my_datalake.default.exp_meta VALUES (2, 'b', 21);
+
+query II
+SELECT (SELECT count(*) FROM iceberg_snapshots('my_datalake.default.exp_meta')), (SELECT count(DISTINCT schema_id) FROM iceberg_schemas('my_datalake.default.exp_meta'));
+----
+2	2
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.exp_meta', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 SECOND);
+----
+1	1
+
+query I
+SELECT count(DISTINCT schema_id) FROM iceberg_schemas('my_datalake.default.exp_meta');
+----
+2
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotUsingNamedArgs: expire with named arguments
+# Spark returns six deleted-file counts; DuckDB returns deleted_snapshots and retained_snapshots, so the
+# file counts are not ported.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.expire_snapshots_named_args;
+
+statement ok
+CREATE TABLE my_datalake.default.expire_snapshots_named_args (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.expire_snapshots_named_args VALUES (1, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.expire_snapshots_named_args VALUES (2, 'b');
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.expire_snapshots_named_args', older_than => epoch_ms(epoch_ms(now())));
+----
+1	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.expire_snapshots_named_args);
+----
+1
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsInEmptyTable: expiry on an empty table
+# Spark returns six deleted-file counts; DuckDB returns the deleted and retained snapshot counts.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_empty (id BIGINT NOT NULL, data VARCHAR);
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_empty');
+----
+0	0
+
+statement ok
+DROP TABLE my_datalake.default.esp_empty;
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotsGCDisabled: expiry is refused with gc.enabled false
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_gc_disabled;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_gc_disabled (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.esp_gc_disabled SET ('gc.enabled' = 'false');
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_gc_disabled');
+----
+Invalid Input Error: iceberg_expire_snapshots: cannot run when table property 'gc.enabled' is false
+
+statement ok
+DROP TABLE my_datalake.default.esp_gc_disabled;
+
+# TestExpireSnapshotsProcedure.testExpireSnapshotShouldFailForCurrentSnapshot: the current snapshot can't be expired
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.esp_current;
+
+statement ok
+CREATE TABLE my_datalake.default.esp_current (id BIGINT NOT NULL, data VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.esp_current VALUES (1, 'a');
+
+statement ok
+INSERT INTO my_datalake.default.esp_current VALUES (2, 'b');
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.esp_current);
+----
+2
+
+statement ok
+SET VARIABLE ids_esp_current = (SELECT list(snapshot_id ORDER BY sequence_number DESC) FROM iceberg_snapshots(my_datalake.default.esp_current));
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.esp_current', snapshot_ids => getvariable('ids_esp_current'));
+----
+<REGEX>:.*iceberg_expire_snapshots: cannot expire snapshot [0-9]+ because it is still referenced.*
+
+statement ok
+DROP TABLE my_datalake.default.esp_current;

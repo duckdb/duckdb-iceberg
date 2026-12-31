@@ -1,0 +1,463 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_action_v3.test
+# description: Spark TestRemoveOrphanFilesAction cases on format v3 (dry runs: DuckDB only deletes orphans older than 3 days)
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FORMAT_V3_SUPPORT
+
+require-env FILE_CLEANUP_SUPPORT
+
+require-env METADATA_FILE_READ_SUPPORT
+
+include test/sql/init_requires
+
+# TestRemoveOrphanFilesAction.testDryRun: dry run lists exactly the orphan file and keeps it
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_dry_run_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_dry_run_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_dry_run = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_dry_run_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run_v3);
+
+statement ok
+SET VARIABLE pre_ro_dry_run = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_dry_run') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_dry_run = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_dry_run_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_dry_run_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+INSERT INTO my_datalake.default.ro_dry_run_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet') (FORMAT parquet);
+
+statement ok
+COMMIT;
+
+query I
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_dry_run'), x))) FROM iceberg_remove_orphan_files('my_datalake.default.ro_dry_run_v3', dry_run => true);
+----
+0
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_dry_run'), x))), parse_filename(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_dry_run'), x))[1]) FROM iceberg_remove_orphan_files('my_datalake.default.ro_dry_run_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+1	orphan-dry-run.parquet
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_dry_run_v3);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_ro_dry_run') || '/data/orphan-dry-run.parquet') WHERE NOT list_contains(getvariable('pre_ro_dry_run'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM my_datalake.default.ro_dry_run_v3;
+----
+2
+
+# TestRemoveOrphanFilesAction.testOlderThanTimestamp: only orphans older than the cutoff are found
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_older_than_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_older_than_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_older_than_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than_v3);
+
+statement ok
+SET VARIABLE pre_ro_older_than = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_older_than') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o1') AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o2') AND NOT starts_with(file, getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA/o3'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_older_than_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_older_than_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o2{i}', overwrite_or_ignore true);
+
+statement ok
+COMMIT;
+
+sleep 1100 milliseconds
+
+statement ok
+SET VARIABLE cut_ro_older_than = epoch_ms(epoch_ms(now()));
+
+sleep 1100 milliseconds
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_older_than_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_older_than') || '/data/c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o3{i}', overwrite_or_ignore true);
+
+statement ok
+COMMIT;
+
+query I
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_older_than'), x))) FROM iceberg_remove_orphan_files('my_datalake.default.ro_older_than_v3', older_than => getvariable('cut_ro_older_than'), dry_run => true);
+----
+2
+
+# TestRemoveOrphanFilesAction.testManyTopLevelPartitions: no orphans in a table with 20 partitions
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_many_top_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_many_top_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_many_top_v3 = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_many_top_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_many_top_v3);
+
+statement ok
+SET VARIABLE pre_ro_many_top_v3 = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_many_top_v3') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO my_datalake.default.ro_many_top_v3 SELECT i, i::VARCHAR, i::VARCHAR FROM range(20) r(i);
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_many_top_v3'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_many_top_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+0	SUCCESS
+
+query I
+SELECT count(*) FROM my_datalake.default.ro_many_top_v3;
+----
+20
+
+# TestRemoveOrphanFilesAction.testManyLeafPartitions: no orphans in a table with many leaf partitions
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_many_leaf_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_many_leaf_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_many_leaf_v3 = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_many_leaf_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_many_leaf_v3);
+
+statement ok
+SET VARIABLE pre_ro_many_leaf_v3 = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_many_leaf_v3') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO my_datalake.default.ro_many_leaf_v3 SELECT i, (i % 3)::VARCHAR, i::VARCHAR FROM range(36) r(i);
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_many_leaf_v3'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_many_leaf_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+0	SUCCESS
+
+query I
+SELECT count(*) FROM my_datalake.default.ro_many_leaf_v3;
+----
+36
+
+# TestRemoveOrphanFilesAction.testHiddenPartitionPaths: a partition folder whose name starts with _ is not hidden
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_hidden_part_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_hidden_part_v3 (c1 INT, _c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, _c2), c3) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_hidden_part = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_part_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_part_v3);
+
+statement ok
+SET VARIABLE pre_ro_hidden_part = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_hidden_part') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA/o1') AND NOT starts_with(file, getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA/o2'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_hidden_part = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_part_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_hidden_part_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_part_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_part') || '/data/_c2_trunc_2=AA/c3=AAAA') (FORMAT parquet, per_thread_output true, filename_pattern 'o2{i}', overwrite_or_ignore true);
+
+statement ok
+COMMIT;
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_hidden_part'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_hidden_part_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+2	SUCCESS
+
+# TestRemoveOrphanFilesAction.testHiddenPartitionPathsWithPartitionEvolution: partition folders starting with _ after a partition change
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_hidden_evol_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_hidden_evol_v3 (_c1 INT, _c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, _c2)) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_hidden_evol = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_evol_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol_v3);
+
+statement ok
+SET VARIABLE pre_ro_hidden_evol = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_hidden_evol') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/_c1=1/o2') AND NOT starts_with(file, getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/o1'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_hidden_evol = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_hidden_evol_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_hidden_evol_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA') (FORMAT parquet, per_thread_output true, filename_pattern 'o1{i}', overwrite_or_ignore true);
+
+statement ok
+COMMIT;
+
+statement ok
+ALTER TABLE my_datalake.default.ro_hidden_evol_v3 SET PARTITIONED BY (truncate(2, _c2), _c1);
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_hidden_evol_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_hidden_evol') || '/data/_c2_trunc_2=AA/_c1=1') (FORMAT parquet, per_thread_output true, filename_pattern 'o2{i}', overwrite_or_ignore true);
+
+statement ok
+COMMIT;
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_hidden_evol'), x))), error_code FROM iceberg_remove_orphan_files('my_datalake.default.ro_hidden_evol_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+2	SUCCESS
+
+# TestRemoveOrphanFilesAction.testRemoveOrphanFilesWithRelativeFilePath: orphan in the data folder of an unpartitioned table
+# Spark's case is about relative paths in a Hadoop table; DuckDB has no relative data paths.
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_relative_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_relative_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_relative = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_relative_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative_v3);
+
+statement ok
+SET VARIABLE pre_ro_relative = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_relative') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_relative') || '/data/orphan-rel.parquet'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_relative = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_relative_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_relative_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_relative') || '/data/orphan-rel.parquet') (FORMAT parquet);
+
+statement ok
+COMMIT;
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_relative'), x))), parse_filename(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_relative'), x))[1]) FROM iceberg_remove_orphan_files('my_datalake.default.ro_relative_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+1	orphan-rel.parquet
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_relative_v3);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_ro_relative') || '/data/orphan-rel.parquet') WHERE NOT list_contains(getvariable('pre_ro_relative'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestRemoveOrphanFilesAction.testHiveCatalogTable and TestRemoveOrphanFilesAction3.testSparkCatalogTable: a file without extension is an orphan
+# DuckDB only deletes orphans older than 3 days, so this is a dry run; the Spark step that deletes
+# the orphans is not ported.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.ro_trashfile_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.ro_trashfile_v3 (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (truncate(2, c2), c3) WITH ('format-version' = '3');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_ro_trashfile = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_trashfile_v3));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_trashfile_v3);
+
+statement ok
+SET VARIABLE pre_ro_trashfile = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_ro_trashfile') || '/' || '**') WHERE true AND NOT starts_with(file, getvariable('loc_ro_trashfile') || '/data/trashfile'));
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_ro_trashfile = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.ro_trashfile_v3));
+
+statement ok
+INSERT INTO my_datalake.default.ro_trashfile_v3 VALUES (1,'AAAAAAAAAA','AAAA');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.ro_trashfile_v3);
+
+statement ok
+COPY (SELECT 2 AS c1, 'AAAAAAAAAA' AS c2, 'AAAA' AS c3) TO (getvariable('loc_ro_trashfile') || '/data/trashfile') (FORMAT csv);
+
+statement ok
+COMMIT;
+
+query IT
+SELECT len(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_trashfile'), x))), parse_filename(list_filter(orphan_file_locations, lambda x: NOT list_contains(getvariable('pre_ro_trashfile'), x))[1]) FROM iceberg_remove_orphan_files('my_datalake.default.ro_trashfile_v3', older_than => epoch_ms(epoch_ms(now())) + INTERVAL 1 second, dry_run => true);
+----
+1	trashfile

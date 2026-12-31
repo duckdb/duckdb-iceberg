@@ -1,0 +1,142 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_action_bin_pack.test
+# description: Spark TestRewriteDataFilesAction cases: bin-pack rewrites of unpartitioned and partitioned tables
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+require json
+
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
+
+# TestRewriteDataFilesAction.testBinPackUnpartitionedTable: 4 files into 1
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_binpack_unpart;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_binpack_unpart (c1 INT, c2 VARCHAR, c3 VARCHAR);
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 1;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 2;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_unpart SELECT c1, c2, c3 FROM spark_grid(400, 0) WHERE idx % 4 = 3;
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_unpart) WHERE content = 0);
+----
+4
+
+statement ok
+CREATE TEMP TABLE before_rw_binpack_unpart AS SELECT * FROM my_datalake.default.rw_binpack_unpart;
+
+statement ok
+SET VARIABLE size_rw_binpack_unpart = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_binpack_unpart) WHERE content = 0);
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, rewritten_bytes_count = getvariable('size_rw_binpack_unpart') FROM iceberg_rewrite_data_files('my_datalake.default.rw_binpack_unpart', min_input_files => 1);
+----
+4	1	true
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_unpart) WHERE content = 0);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_binpack_unpart EXCEPT ALL SELECT * FROM before_rw_binpack_unpart)) + (SELECT count(*) FROM (SELECT * FROM before_rw_binpack_unpart EXCEPT ALL SELECT * FROM my_datalake.default.rw_binpack_unpart));
+----
+0
+
+# TestRewriteDataFilesAction.testBinPackPartitionedTable: 8 files in 4 partitions into 4
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_binpack_part;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_binpack_part (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2));
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_binpack_part SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+----
+8
+
+statement ok
+CREATE TEMP TABLE before_rw_binpack_part AS SELECT * FROM my_datalake.default.rw_binpack_part;
+
+statement ok
+SET VARIABLE size_rw_binpack_part = (SELECT sum(file_size_in_bytes) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+
+query III
+SELECT rewritten_data_files_count, added_data_files_count, rewritten_bytes_count = getvariable('size_rw_binpack_part') FROM iceberg_rewrite_data_files('my_datalake.default.rw_binpack_part', min_input_files => 1);
+----
+8	4	true
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_binpack_part) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_binpack_part EXCEPT ALL SELECT * FROM before_rw_binpack_part)) + (SELECT count(*) FROM (SELECT * FROM before_rw_binpack_part EXCEPT ALL SELECT * FROM my_datalake.default.rw_binpack_part));
+----
+0
+
+# TestRewriteDataFilesAction.testBinPackWithStartingSequenceNumber: rewritten files keep the data sequence number
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rw_starting_seq;
+
+statement ok
+CREATE TABLE my_datalake.default.rw_starting_seq (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1, truncate(2, c2)) WITH ('format-version' = '2');
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.rw_starting_seq SELECT c1, c2, c3 FROM spark_grid(400, 4) WHERE idx % 2 = 1;
+
+statement ok
+CREATE TEMP TABLE before_rw_starting_seq AS SELECT * FROM my_datalake.default.rw_starting_seq;
+
+statement ok
+SET VARIABLE seq_rw_starting_seq = (SELECT max(sequence_number) FROM iceberg_snapshots(my_datalake.default.rw_starting_seq));
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM iceberg_rewrite_data_files('my_datalake.default.rw_starting_seq', min_input_files => 1);
+----
+8	4
+
+query I
+SELECT (SELECT count(*) FROM iceberg_files(my_datalake.default.rw_starting_seq) WHERE content = 0);
+----
+4
+
+query I
+SELECT (SELECT count(*) FROM (SELECT * FROM my_datalake.default.rw_starting_seq EXCEPT ALL SELECT * FROM before_rw_starting_seq)) + (SELECT count(*) FROM (SELECT * FROM before_rw_starting_seq EXCEPT ALL SELECT * FROM my_datalake.default.rw_starting_seq));
+----
+0
+
+query I
+SELECT max(sequence_number) > getvariable('seq_rw_starting_seq') FROM iceberg_snapshots(my_datalake.default.rw_starting_seq);
+----
+true
+
+query I
+SELECT bool_and(data_sequence_number = getvariable('seq_rw_starting_seq')) FROM iceberg_metadata(my_datalake.default.rw_starting_seq) WHERE status = 'ADDED' AND content = 'DATA';
+----
+true

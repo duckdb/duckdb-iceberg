@@ -1,0 +1,45 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rollback_to_snapshot_procedure_errors.test
+# description: Spark TestRollbackToSnapshotProcedure case: invalid arguments are refused
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+# TestRollbackToSnapshotProcedure.testInvalidRollbackToSnapshotCases: invalid arguments are refused
+# Spark also refuses mixed named and positional arguments and a custom namespace; DuckDB takes
+# positional arguments only, so those cases are not ported.
+statement error
+CALL iceberg_rollback_to_snapshot('my_datalake.default.rb_invalid');
+----
+No function matches the given name and argument types 'iceberg_rollback_to_snapshot(STRING_LITERAL)'
+
+statement error
+CALL iceberg_rollback_to_snapshot(1);
+----
+No function matches the given name and argument types 'iceberg_rollback_to_snapshot(INTEGER_LITERAL)'
+
+statement error
+CALL iceberg_rollback_to_snapshot('my_datalake.default.rb_invalid', '2.2');
+----
+Could not choose a best candidate function for the function call "iceberg_rollback_to_snapshot(STRING_LITERAL, STRING_LITERAL)"
+
+statement error
+CALL iceberg_rollback_to_snapshot('', 1);
+----
+Table name is empty
+
+# TestRollbackToSnapshotProcedure.testRollbackToInvalidSnapshot: an unknown snapshot id is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rts_invalid;
+
+statement ok
+CREATE TABLE my_datalake.default.rts_invalid (id BIGINT NOT NULL, data VARCHAR);
+
+statement error
+SELECT * FROM iceberg_rollback_to_snapshot('my_datalake.default.rts_invalid', -1);
+----
+Invalid Input Error: Cannot roll back to unknown snapshot id: -1
+
+statement ok
+DROP TABLE my_datalake.default.rts_invalid;

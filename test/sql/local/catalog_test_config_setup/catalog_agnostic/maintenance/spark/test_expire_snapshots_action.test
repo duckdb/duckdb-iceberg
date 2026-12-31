@@ -1,0 +1,1456 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_expire_snapshots_action.test
+# description: Spark TestExpireSnapshotsAction cases
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SNAPSHOT_HISTORY_SUPPORT
+
+require-env METADATA_FILE_READ_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+SET active_grammar_extensions = ['iceberg_insert_overwrite'];
+
+# TestExpireSnapshotsAction.testNoFilesDeletedWhenNoSnapshotsExpired: expire on one fresh snapshot deletes nothing
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_no_files_deleted;
+
+statement ok
+CREATE TABLE my_datalake.default.es_no_files_deleted (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_no_files_deleted = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_files_deleted));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_files_deleted);
+
+statement ok
+SET VARIABLE pre_es_no_files_deleted = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_no_files_deleted') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_no_files_deleted = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_files_deleted));
+
+statement ok
+INSERT INTO my_datalake.default.es_no_files_deleted VALUES (0,'x','x');
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_no_files_deleted');
+----
+0	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_files_deleted);
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_files_deleted);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_files_deleted') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_no_files_deleted'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_files_deleted') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_no_files_deleted'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_files_deleted') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_no_files_deleted'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_no_files_deleted));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireTwoSnapshotsById: expire two snapshots by id
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_two_by_id;
+
+statement ok
+CREATE TABLE my_datalake.default.es_two_by_id (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_two_by_id = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_two_by_id));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_two_by_id);
+
+statement ok
+SET VARIABLE pre_es_two_by_id = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_two_by_id') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_two_by_id = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_two_by_id));
+
+statement ok
+INSERT INTO my_datalake.default.es_two_by_id VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_two_by_id VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_two_by_id VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE ids_es_two_by_id = (SELECT list(snapshot_id ORDER BY sequence_number)[1:2] FROM iceberg_snapshots(my_datalake.default.es_two_by_id));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_two_by_id', snapshot_ids => getvariable('ids_es_two_by_id'));
+----
+2	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_two_by_id);
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_two_by_id);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_two_by_id') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_two_by_id'), file));
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_two_by_id') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_two_by_id'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_two_by_id') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_two_by_id'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_two_by_id));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireOlderThan: expire keeps the current snapshot and removes only the old manifest list
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_older_than;
+
+statement ok
+CREATE TABLE my_datalake.default.es_older_than (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than);
+
+statement ok
+SET VARIABLE pre_es_older_than = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_older_than = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than));
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than VALUES (1,'x','x');
+
+statement ok
+SET VARIABLE cur_es_older_than = (SELECT arg_max(snapshot_id, sequence_number) FROM iceberg_snapshots(my_datalake.default.es_older_than));
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_older_than));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_older_than', older_than => getvariable('t1'));
+----
+1	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than) WHERE snapshot_id = getvariable('cur_es_older_than');
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_older_than'), file));
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_older_than));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testCleanupRepeatedOverwrites: expire after many overwrites keeps only the live files
+# Spark rewrites the same file paths and counts one deleted data file; DuckDB writes new files, so
+# the port checks that only the live data file is left.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_repeated_overwrites;
+
+statement ok
+CREATE TABLE my_datalake.default.es_repeated_overwrites (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_repeated_overwrites = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_repeated_overwrites));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites);
+
+statement ok
+SET VARIABLE pre_es_repeated_overwrites = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_repeated_overwrites') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_repeated_overwrites = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_repeated_overwrites));
+
+statement ok
+INSERT INTO my_datalake.default.es_repeated_overwrites VALUES (0,'x','x');
+
+loop i 0 10
+
+statement ok
+INSERT OVERWRITE my_datalake.default.es_repeated_overwrites VALUES (1,'x','x');
+
+statement ok
+INSERT OVERWRITE my_datalake.default.es_repeated_overwrites VALUES (0,'x','x');
+
+endloop
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_repeated_overwrites', older_than => getvariable('t1'));
+----
+20	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites);
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_repeated_overwrites);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_repeated_overwrites') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_repeated_overwrites'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_repeated_overwrites') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_repeated_overwrites'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testRetainLastWithTooFewSnapshots: retain_last larger than the number of snapshots keeps them all
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_too_few;
+
+statement ok
+CREATE TABLE my_datalake.default.es_too_few (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_too_few = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_too_few));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_too_few);
+
+statement ok
+SET VARIABLE pre_es_too_few = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_too_few') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_too_few = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_too_few));
+
+statement ok
+INSERT INTO my_datalake.default.es_too_few VALUES (0,'x','x'), (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_too_few VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_too_few));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_too_few', older_than => getvariable('t1'), retain_last => 3);
+----
+0	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_too_few);
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_too_few);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_too_few') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_too_few'), file));
+----
+2
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testRetainLastKeepsExpiringSnapshot: retain_last keeps a snapshot that older_than would expire
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_keeps_expiring;
+
+statement ok
+CREATE TABLE my_datalake.default.es_keeps_expiring (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_keeps_expiring = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_keeps_expiring));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring);
+
+statement ok
+SET VARIABLE pre_es_keeps_expiring = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_keeps_expiring') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_keeps_expiring = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_keeps_expiring));
+
+statement ok
+INSERT INTO my_datalake.default.es_keeps_expiring VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_keeps_expiring VALUES (1,'x','x');
+
+statement ok
+SET VARIABLE t2_es_keeps_expiring = (SELECT max(timestamp_ms)::TIMESTAMP FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring));
+
+statement ok
+SET VARIABLE s2_es_keeps_expiring = (SELECT arg_max(snapshot_id, sequence_number) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring));
+
+statement ok
+INSERT INTO my_datalake.default.es_keeps_expiring VALUES (2,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_keeps_expiring VALUES (3,'x','x');
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_keeps_expiring', older_than => getvariable('t2_es_keeps_expiring'), retain_last => 2);
+----
+1	3
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring);
+----
+3
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring) WHERE snapshot_id = getvariable('s2_es_keeps_expiring');
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_keeps_expiring);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_keeps_expiring') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_keeps_expiring'), file));
+----
+3
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireOlderThanMultipleCalls: older_than at the third snapshot
+# Spark calls expireOlderThan twice and the second value wins; DuckDB takes one older_than, which is
+# set to the second value.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_older_than_multi;
+
+statement ok
+CREATE TABLE my_datalake.default.es_older_than_multi (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_older_than_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_multi));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_multi);
+
+statement ok
+SET VARIABLE pre_es_older_than_multi = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than_multi') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_older_than_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_multi));
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than_multi VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than_multi VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than_multi VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE t3_es_older_than_multi = (SELECT max(timestamp_ms)::TIMESTAMP FROM iceberg_snapshots(my_datalake.default.es_older_than_multi));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_older_than_multi', older_than => getvariable('t3_es_older_than_multi'));
+----
+2	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_multi);
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_multi);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_multi') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than_multi'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_multi') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than_multi'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_older_than_multi));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testRetainLastMultipleCalls: retain_last 1
+# Spark calls retainLast twice and the second value wins; DuckDB takes one retain_last, which is set
+# to the second value.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_retain_multi;
+
+statement ok
+CREATE TABLE my_datalake.default.es_retain_multi (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_retain_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_retain_multi));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_multi);
+
+statement ok
+SET VARIABLE pre_es_retain_multi = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_retain_multi') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_retain_multi = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_retain_multi));
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_multi VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_multi VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_multi VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_retain_multi));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_retain_multi', older_than => getvariable('t1'), retain_last => 1);
+----
+2	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_multi);
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_multi);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_retain_multi') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_retain_multi'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_retain_multi') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_retain_multi'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_retain_multi));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testScanExpiredManifestInValidSnapshotAppend: files deleted by an overwrite are removed after expiry
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_scan_expired_append;
+
+statement ok
+CREATE TABLE my_datalake.default.es_scan_expired_append (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_scan_expired_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_append));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_append);
+
+statement ok
+SET VARIABLE pre_es_scan_expired_append = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_scan_expired_append') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_scan_expired_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_append));
+
+statement ok
+INSERT INTO my_datalake.default.es_scan_expired_append VALUES (0,'x','x'), (1,'x','x');
+
+statement ok
+MERGE INTO my_datalake.default.es_scan_expired_append USING (VALUES (0), (2)) s(k) ON my_datalake.default.es_scan_expired_append.c1 = s.k WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.k, 'x', 'x');
+
+statement ok
+INSERT INTO my_datalake.default.es_scan_expired_append VALUES (3,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_scan_expired_append));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_scan_expired_append', older_than => getvariable('t1'));
+----
+2	1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_append);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_append') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_append'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_append') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_append'), file));
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_append') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_scan_expired_append'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_append') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_scan_expired_append'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_scan_expired_append));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testScanExpiredManifestInValidSnapshotFastAppend: files deleted by an overwrite are removed after expiry, with fast appends
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_scan_expired_fast_append;
+
+statement ok
+CREATE TABLE my_datalake.default.es_scan_expired_fast_append (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write', 'commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_scan_expired_fast_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_fast_append));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_fast_append);
+
+statement ok
+SET VARIABLE pre_es_scan_expired_fast_append = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_scan_expired_fast_append = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_scan_expired_fast_append));
+
+statement ok
+INSERT INTO my_datalake.default.es_scan_expired_fast_append VALUES (0,'x','x'), (1,'x','x');
+
+statement ok
+MERGE INTO my_datalake.default.es_scan_expired_fast_append USING (VALUES (0), (2)) s(k) ON my_datalake.default.es_scan_expired_fast_append.c1 = s.k WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.k, 'x', 'x');
+
+statement ok
+INSERT INTO my_datalake.default.es_scan_expired_fast_append VALUES (3,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_scan_expired_fast_append));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_scan_expired_fast_append', older_than => getvariable('t1'));
+----
+2	1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_scan_expired_fast_append);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_fast_append'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_scan_expired_fast_append'), file));
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_scan_expired_fast_append'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_scan_expired_fast_append') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_scan_expired_fast_append'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_scan_expired_fast_append));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireOlderThanWithDelete: expire after a delete removes the deleted data file
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_older_than_delete;
+
+statement ok
+CREATE TABLE my_datalake.default.es_older_than_delete (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_older_than_delete = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_delete));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete);
+
+statement ok
+SET VARIABLE pre_es_older_than_delete = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_older_than_delete') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_older_than_delete = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_older_than_delete));
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than_delete VALUES (0,'x','x');
+
+statement ok
+DELETE FROM my_datalake.default.es_older_than_delete WHERE c1 = 0;
+
+statement ok
+INSERT INTO my_datalake.default.es_older_than_delete VALUES (1,'x','x');
+
+statement ok
+SET VARIABLE cur_es_older_than_delete = (SELECT arg_max(snapshot_id, sequence_number) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete));
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_older_than_delete));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_older_than_delete', older_than => getvariable('t1'));
+----
+2	1
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete) WHERE snapshot_id = getvariable('cur_es_older_than_delete');
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_older_than_delete);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_delete') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_older_than_delete'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_delete') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_older_than_delete'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_delete') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than_delete'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_older_than_delete') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_older_than_delete'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_older_than_delete));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireOlderThanWithDeleteInMergedManifests: expire after a delete with merged manifests
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_delete_merged;
+
+statement ok
+CREATE TABLE my_datalake.default.es_delete_merged (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write', 'commit.manifest-merge.enabled' = 'true', 'commit.manifest.min-count-to-merge' = '1');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_delete_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_merged));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_merged);
+
+statement ok
+SET VARIABLE pre_es_delete_merged = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_delete_merged') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_delete_merged = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_merged));
+
+statement ok
+INSERT INTO my_datalake.default.es_delete_merged VALUES (0,'x','x'), (1,'x','x');
+
+# Spark: one manifest
+query I
+SELECT count(*) FROM iceberg_manifests(my_datalake.default.es_delete_merged) WHERE content = 0;
+----
+1
+
+statement ok
+DELETE FROM my_datalake.default.es_delete_merged WHERE c1 = 0;
+
+# Spark: the manifest is replaced by a rewritten manifest
+query I
+SELECT count(*) FROM iceberg_manifests(my_datalake.default.es_delete_merged) WHERE content = 0;
+----
+1
+
+statement ok
+INSERT INTO my_datalake.default.es_delete_merged VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_delete_merged));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_delete_merged', older_than => getvariable('t1'));
+----
+2	1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_merged);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/data/c1=1/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file));
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file));
+----
+1
+
+# no manifest is left that the remaining snapshot doesn't use
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_merged') || '/metadata/*-m*.avro') WHERE NOT list_contains(getvariable('pre_es_delete_merged'), file)) g
+WHERE parse_filename(g.file) NOT LIKE 'snap-%' AND parse_filename(g.file) NOT IN (SELECT parse_filename(path) FROM iceberg_manifests(my_datalake.default.es_delete_merged));
+----
+0
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireOlderThanWithDeleteFile: expire removes position delete files that are no longer used
+# Spark also expires equality delete files; DuckDB doesn't write equality deletes for this table, so
+# only the position delete part is ported. Spark's deleted-file counts per type are checked with the files left.
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_delete_file;
+
+statement ok
+CREATE TABLE my_datalake.default.es_delete_file (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('format-version' = '2', 'write.delete.mode' = 'merge-on-read', 'commit.manifest-merge.enabled' = 'false');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_delete_file = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_file));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file);
+
+statement ok
+SET VARIABLE pre_es_delete_file = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_delete_file') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_delete_file = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_delete_file));
+
+statement ok
+INSERT INTO my_datalake.default.es_delete_file VALUES (0,'x','x'), (0,'y','y');
+
+statement ok
+DELETE FROM my_datalake.default.es_delete_file WHERE c2 = 'x';
+
+statement ok
+ALTER TABLE my_datalake.default.es_delete_file SET ('write.delete.mode' = 'copy-on-write');
+
+statement ok
+DELETE FROM my_datalake.default.es_delete_file;
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_delete_file));
+
+statement ok
+INSERT INTO my_datalake.default.es_delete_file VALUES (1,'x','x');
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_file') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_file'), file));
+----
+2
+
+statement ok
+COMMIT;
+
+query II
+SELECT deleted_snapshots > 0, retained_snapshots FROM iceberg_expire_snapshots('my_datalake.default.es_delete_file', older_than => getvariable('t1'));
+----
+true	1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_delete_file);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_file') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_file'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_delete_file') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_delete_file'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireFileDeletionMostExpired: expire when most snapshots expire
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_most_expired;
+
+statement ok
+CREATE TABLE my_datalake.default.es_most_expired (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_most_expired = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_expired));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_expired);
+
+statement ok
+SET VARIABLE pre_es_most_expired = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_most_expired') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_most_expired = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_expired));
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.es_most_expired VALUES (1,'x','x');
+
+endloop
+
+statement ok
+DELETE FROM my_datalake.default.es_most_expired;
+
+statement ok
+DELETE FROM my_datalake.default.es_most_expired;
+
+loop i 0 2
+
+statement ok
+INSERT INTO my_datalake.default.es_most_expired VALUES (1,'x','x');
+
+endloop
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_most_expired));
+
+query I
+SELECT retained_snapshots FROM iceberg_expire_snapshots('my_datalake.default.es_most_expired', older_than => getvariable('t1'));
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_expired);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_expired') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_most_expired'), file));
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_expired') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_most_expired'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireFileDeletionMostRetained: expire when most snapshots are kept
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_most_retained;
+
+statement ok
+CREATE TABLE my_datalake.default.es_most_retained (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_most_retained = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_retained));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_retained);
+
+statement ok
+SET VARIABLE pre_es_most_retained = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_most_retained') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_most_retained = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_most_retained));
+
+loop i 0 2
+
+statement ok
+INSERT INTO my_datalake.default.es_most_retained VALUES (1,'x','x');
+
+endloop
+
+statement ok
+DELETE FROM my_datalake.default.es_most_retained;
+
+statement ok
+DELETE FROM my_datalake.default.es_most_retained;
+
+loop i 0 5
+
+statement ok
+INSERT INTO my_datalake.default.es_most_retained VALUES (1,'x','x');
+
+endloop
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_most_retained));
+
+query I
+SELECT retained_snapshots FROM iceberg_expire_snapshots('my_datalake.default.es_most_retained', older_than => getvariable('t1'));
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_most_retained);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_retained') || '/data/**/*.parquet') WHERE NOT list_contains(getvariable('pre_es_most_retained'), file));
+----
+5
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_most_retained') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_most_retained'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testExpireSomeCheckFilesDeleted: expire up to a cutoff deletes only the files of the expired snapshots
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_some_files;
+
+statement ok
+CREATE TABLE my_datalake.default.es_some_files (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_some_files = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_some_files));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_some_files);
+
+statement ok
+SET VARIABLE pre_es_some_files = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_some_files') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_some_files = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_some_files));
+
+statement ok
+INSERT INTO my_datalake.default.es_some_files VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_some_files VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_some_files VALUES (2,'x','x');
+
+statement ok
+DELETE FROM my_datalake.default.es_some_files WHERE c1 = 0;
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_some_files));
+
+sleep 5 milliseconds
+
+statement ok
+INSERT INTO my_datalake.default.es_some_files VALUES (3,'x','x');
+
+statement ok
+DELETE FROM my_datalake.default.es_some_files WHERE c1 = 1;
+
+statement ok
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_some_files', older_than => getvariable('t1'));
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_some_files);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_some_files') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_some_files'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_some_files') || '/data/c1=1/*.parquet') WHERE NOT list_contains(getvariable('pre_es_some_files'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_some_files') || '/data/c1=2/*.parquet') WHERE NOT list_contains(getvariable('pre_es_some_files'), file));
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_some_files') || '/data/c1=3/*.parquet') WHERE NOT list_contains(getvariable('pre_es_some_files'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testNoExpiredMetadataCleanupByDefault: expire keeps old schemas
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_no_metadata_cleanup;
+
+statement ok
+CREATE TABLE my_datalake.default.es_no_metadata_cleanup (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_no_metadata_cleanup = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_metadata_cleanup));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_metadata_cleanup);
+
+statement ok
+SET VARIABLE pre_es_no_metadata_cleanup = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_no_metadata_cleanup') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE loc_es_no_metadata_cleanup = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_no_metadata_cleanup));
+
+statement ok
+INSERT INTO my_datalake.default.es_no_metadata_cleanup VALUES (0,'x','x');
+
+statement ok
+DELETE FROM my_datalake.default.es_no_metadata_cleanup WHERE c1 = 0;
+
+statement ok
+SET VARIABLE t1 = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_no_metadata_cleanup));
+
+sleep 5 milliseconds
+
+statement ok
+ALTER TABLE my_datalake.default.es_no_metadata_cleanup ADD COLUMN extra_col INT;
+
+statement ok
+INSERT INTO my_datalake.default.es_no_metadata_cleanup VALUES (1,'x','x',1);
+
+query I
+SELECT count(DISTINCT schema_id) FROM iceberg_schemas(my_datalake.default.es_no_metadata_cleanup);
+----
+2
+
+statement ok
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_no_metadata_cleanup', older_than => getvariable('t1'));
+
+query I
+SELECT count(DISTINCT schema_id) FROM iceberg_schemas(my_datalake.default.es_no_metadata_cleanup);
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_no_metadata_cleanup);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_metadata_cleanup') || '/data/c1=0/*.parquet') WHERE NOT list_contains(getvariable('pre_es_no_metadata_cleanup'), file));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_no_metadata_cleanup') || '/data/c1=1/*.parquet') WHERE NOT list_contains(getvariable('pre_es_no_metadata_cleanup'), file));
+----
+1
+
+statement ok
+COMMIT;
+
+# TestExpireSnapshotsAction.testRetainLastWithExpireOlderThan: retain_last keeps two snapshots that older_than would expire
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_retain_last_older_than;
+
+statement ok
+CREATE TABLE my_datalake.default.es_retain_last_older_than (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_older_than VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_older_than VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_older_than VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE first_es_retain_last_older_than = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.es_retain_last_older_than) ORDER BY sequence_number LIMIT 1);
+
+statement ok
+SET VARIABLE t3_es_retain_last_older_than = (SELECT max(timestamp_ms)::TIMESTAMP + INTERVAL 1 millisecond FROM iceberg_snapshots(my_datalake.default.es_retain_last_older_than));
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_retain_last_older_than', older_than => getvariable('t3_es_retain_last_older_than'), retain_last => 2);
+----
+1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_older_than);
+----
+2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_older_than) WHERE snapshot_id = getvariable('first_es_retain_last_older_than');
+----
+0
+
+statement ok
+DROP TABLE my_datalake.default.es_retain_last_older_than;
+
+# TestExpireSnapshotsAction.testRetainLastWithExpireById: an explicit snapshot id is expired although retain_last keeps three
+# Spark counts one deleted manifest list and no other deleted file; DuckDB returns snapshot counts, so the manifest
+# lists are counted in the table's metadata folder.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_retain_last_by_id;
+
+statement ok
+CREATE TABLE my_datalake.default.es_retain_last_by_id (c1 INT, c2 VARCHAR, c3 VARCHAR) PARTITIONED BY (c1) WITH ('write.delete.mode' = 'copy-on-write', 'write.update.mode' = 'copy-on-write', 'write.merge.mode' = 'copy-on-write');
+
+# files left at this location by an earlier run are not counted
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE loc_es_retain_last_by_id = (SELECT metadata."location"::VARCHAR FROM iceberg_load_table_response(my_datalake.default.es_retain_last_by_id));
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_by_id);
+
+statement ok
+SET VARIABLE pre_es_retain_last_by_id = (SELECT coalesce(list(file), []::VARCHAR[]) FROM glob(getvariable('loc_es_retain_last_by_id') || '/' || '**') WHERE true);
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_by_id VALUES (0,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_by_id VALUES (1,'x','x');
+
+statement ok
+INSERT INTO my_datalake.default.es_retain_last_by_id VALUES (2,'x','x');
+
+statement ok
+SET VARIABLE first_es_retain_last_by_id = (SELECT snapshot_id FROM iceberg_snapshots(my_datalake.default.es_retain_last_by_id) ORDER BY sequence_number LIMIT 1);
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_retain_last_by_id', snapshot_ids => [getvariable('first_es_retain_last_by_id')], retain_last => 3);
+----
+1	2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_by_id);
+----
+2
+
+query I
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_by_id) WHERE snapshot_id = getvariable('first_es_retain_last_by_id');
+----
+0
+
+statement ok
+BEGIN;
+
+statement ok
+SELECT count(*) FROM iceberg_snapshots(my_datalake.default.es_retain_last_by_id);
+
+query I
+SELECT count(*) FROM (SELECT * FROM glob(getvariable('loc_es_retain_last_by_id') || '/metadata/snap-*.avro') WHERE NOT list_contains(getvariable('pre_es_retain_last_by_id'), file));
+----
+2
+
+statement ok
+COMMIT;
+
+statement ok
+DROP TABLE my_datalake.default.es_retain_last_by_id;
+
+# TestExpireSnapshotsAction.testExpireSnapshotsWithDisabledGarbageCollection: expiry is refused with gc.enabled false
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_gc_disabled;
+
+statement ok
+CREATE TABLE my_datalake.default.es_gc_disabled (c1 INT, c2 VARCHAR, c3 VARCHAR) WITH ('gc.enabled' = 'false');
+
+statement ok
+INSERT INTO my_datalake.default.es_gc_disabled VALUES (0,'x','x');
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_gc_disabled');
+----
+Invalid Input Error: iceberg_expire_snapshots: cannot run when table property 'gc.enabled' is false
+
+statement ok
+DROP TABLE my_datalake.default.es_gc_disabled;
+
+# TestExpireSnapshotsAction.testRetainZeroSnapshots: retain_last 0 is refused
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_retain_zero;
+
+statement ok
+CREATE TABLE my_datalake.default.es_retain_zero (c1 INT, c2 VARCHAR, c3 VARCHAR);
+
+statement error
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_retain_zero', retain_last => 0);
+----
+Invalid Input Error: iceberg_expire_snapshots: 'retain_last' must be >= 1, got 0
+
+statement ok
+DROP TABLE my_datalake.default.es_retain_zero;
+
+# TestExpireSnapshotsAction.testExpireOnEmptyTable: expiry on a table without snapshots
+# Spark counts the deleted files (all 0); DuckDB returns the deleted and retained snapshot counts.
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.es_empty;
+
+statement ok
+CREATE TABLE my_datalake.default.es_empty (c1 INT, c2 VARCHAR, c3 VARCHAR);
+
+query II
+SELECT * FROM iceberg_expire_snapshots('my_datalake.default.es_empty', older_than => epoch_ms(epoch_ms(now())));
+----
+0	0
+
+statement ok
+DROP TABLE my_datalake.default.es_empty;

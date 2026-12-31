@@ -97,6 +97,13 @@
 	],
 	"skip_tests": [
 		{
+			"reason": "Polaris answers HTTP 500 when write.data.path is set to the table location",
+			"paths": [
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_metadata_folder.test",
+				"test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_remove_orphan_files_metadata_folder_v3.test"
+			]
+		},
+		{
 			"reason": "Not yet supported with Polaris",
 			"paths": [
 				"test/sql/local/catalog_test_config_setup/catalog_agnostic/delete/test_no_head_request_for_deletes.test",

@@ -1,0 +1,49 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/spark/test_rewrite_data_files_procedure_sort.test
+# description: Spark TestRewriteDataFilesProcedure case: rewrite in the default sort order
+# group: [spark]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+include test/sql/init_requires
+
+statement ok
+set threads=1;
+
+include test/sql/local/catalog_test_config_setup/catalog_agnostic/setup/spark_grid.test_setup
+
+# TestRewriteDataFilesProcedure.testDefaultSortOrder: rewrite uses the table's sort order
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rdf_sort;
+
+statement ok
+CREATE TABLE my_datalake.default.rdf_sort (c1 INTEGER, c2 VARCHAR, c3 VARCHAR);
+
+statement ok
+ALTER TABLE my_datalake.default.rdf_sort SET SORTED BY (c2 ASC NULLS FIRST);
+
+statement ok
+INSERT INTO my_datalake.default.rdf_sort SELECT * FROM (VALUES (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL));
+
+statement ok
+INSERT INTO my_datalake.default.rdf_sort SELECT * FROM (VALUES (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL), (1, 'foo', NULL), (2, 'bar', NULL));
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_sort_before AS FROM my_datalake.default.rdf_sort;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rdf_sort_out AS FROM iceberg_rewrite_data_files('my_datalake.default.rdf_sort', min_input_files := 2);
+
+query II
+SELECT rewritten_data_files_count, added_data_files_count FROM rdf_sort_out;
+----
+2	1
+
+query I
+SELECT (SELECT rewritten_bytes_count FROM rdf_sort_out) = (SELECT summary['removed-files-size']::BIGINT FROM iceberg_snapshots(my_datalake.default.rdf_sort) ORDER BY sequence_number DESC LIMIT 1);
+----
+true
+
+query I
+SELECT count(*) FROM ((FROM rdf_sort_before EXCEPT ALL FROM my_datalake.default.rdf_sort) UNION ALL (FROM my_datalake.default.rdf_sort EXCEPT ALL FROM rdf_sort_before));
+----
+0
