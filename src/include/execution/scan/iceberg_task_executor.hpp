@@ -21,35 +21,29 @@ struct IcebergTaskExecutionContext {
 	IcebergDeleteExecutionState deletes;
 };
 
-//! Executes one or more already-decoded file tasks through one Parquet scan.
-//! No SQL task layout or planner is needed. Workers share the executor and each
-//! own a separate local scanner.
+//! Executes already-decoded file tasks through either their Parquet files or validated identity-partition metadata.
+//! Workers share an executor and each own separate local execution state.
 class IcebergTaskExecutor {
 public:
-	//! A task that carries its partition tuple (partition_values) is skipped before its file is opened when the table
-	//! filters reject the tuple.
-	IcebergTaskExecutor(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
-	                    vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
-	                    const TableFilterSet &table_filters, unique_ptr<Expression> row_filter);
-	~IcebergTaskExecutor();
+	virtual ~IcebergTaskExecutor() = default;
 
-	//! Creates a private scanner that claims work from the shared Parquet scan.
-	unique_ptr<LocalTableFunctionState> InitializeLocal(ExecutionContext &context);
-	//! Produces one chunk, or false when this worker has exhausted its scanner.
-	bool Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output);
+	static shared_ptr<IcebergTaskExecutor>
+	CreateParquet(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
+	              vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
+	              const TableFilterSet &table_filters, unique_ptr<Expression> row_filter);
 
-private:
-	//! Reverse destruction order releases the global scanner before bind data and
-	//! the function info that owns the task and shared execution context.
-	TableFunction function;
-	unique_ptr<FunctionData> bind;
-	vector<ColumnIndex> column_indexes;
-	vector<column_t> output_columns;
-	vector<LogicalType> scan_types;
-	unique_ptr<Expression> row_filter;
-	//! Descriptor filters are added to a private copy of the invocation's table filters.
-	unique_ptr<TableFilterSet> filters;
-	unique_ptr<GlobalTableFunctionState> global;
+	//! Metadata-only execution is all-or-nothing for one invocation. Returns null when any task needs the ordinary
+	//! reader; scan-task descriptors name whole files, so a manifest record count covers the complete data file. The
+	//! direct caller vouches that each descriptor's constants and count describe its file.
+	static shared_ptr<IcebergTaskExecutor>
+	TryCreateMetadataOnly(ClientContext &context, shared_ptr<IcebergTaskExecutionContext> execution,
+	                      vector<IcebergFileScanTask> tasks, vector<ColumnIndex> column_indexes,
+	                      const TableFilterSet &table_filters, vector<unique_ptr<Expression>> row_filters);
+
+	//! Creates private state for one worker.
+	virtual unique_ptr<LocalTableFunctionState> InitializeLocal(ExecutionContext &context) = 0;
+	//! Produces one chunk, or false when this worker has exhausted the shared executor.
+	virtual bool Read(ClientContext &context, LocalTableFunctionState &local, DataChunk &output) = 0;
 };
 
 } // namespace duckdb

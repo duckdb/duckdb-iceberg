@@ -1,0 +1,179 @@
+# name: test/sql/local/scan_tasks_metadata_only.test
+# description: iceberg_scan_tasks emits partition-only rows from task metadata without opening data files
+# group: [local]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+CREATE TEMP TABLE metadata_tasks AS
+SELECT
+    '{TEST_DIR}/no_such_metadata_' || label || '.parquet'::VARCHAR file_path,
+    'PARQUET'::VARCHAR file_format,
+    0::BIGINT file_size_in_bytes,
+    task_rows::BIGINT record_count,
+    NULL::BIGINT sequence_number,
+    NULL::BIGINT first_row_id,
+    0::INTEGER partition_spec_id,
+    {'1': event_day::DATE, '2': hour::INTEGER,
+     '4': '12345678-9abc-def0-1234-56789abcdef0'::UUID, '6': 7::INTEGER,
+     '7': 0.0::DOUBLE, '8': 'bad'::VARCHAR} partition_constants,
+    []::STRUCT(file_path VARCHAR, file_format VARCHAR, content INTEGER, file_size_in_bytes BIGINT,
+              record_count BIGINT, equality_ids INTEGER[], referenced_data_file VARCHAR,
+              content_offset BIGINT, content_size_in_bytes BIGINT)[] delete_files
+FROM (VALUES
+    ('before', DATE '2026-11-28', 19, 3),
+    ('first',  DATE '2026-11-28', 20, 5),
+    ('second', DATE '2026-11-29',  0, 7),
+    ('after',  DATE '2026-11-29',  1, 11),
+    ('null',   NULL::DATE,          2, 13)
+) t(label, event_day, hour, task_rows);
+
+statement ok
+SET VARIABLE metadata_task_list = (SELECT list(t ORDER BY file_path) FROM metadata_tasks t);
+
+statement ok
+CREATE MACRO metadata_scan(tasks, enabled) AS TABLE
+FROM iceberg_scan_tasks(
+    tasks,
+    snapshot_id := NULL::BIGINT,
+    schema_id := 0,
+    metadata := CAST('{"format-version":2,"table-uuid":"00000000-0000-0000-0000-000000000004","location":"{TEST_DIR}","last-updated-ms":0,"last-column-id":8,"last-sequence-number":0,"current-schema-id":0,"schemas":[{"schema-id":0,"type":"struct","fields":[{"id":1,"name":"event_day","required":false,"type":"date"},{"id":2,"name":"hour","required":false,"type":"int"},{"id":3,"name":"payload","required":false,"type":"long"},{"id":4,"name":"uuid_key","required":false,"type":"uuid"},{"id":5,"name":"nested","required":false,"type":{"type":"struct","fields":[{"id":6,"name":"child","required":false,"type":"int"}]}},{"id":7,"name":"double_key","required":false,"type":"double"},{"id":8,"name":"text_key","required":false,"type":"string"}]}],"partition-specs":[{"spec-id":0,"fields":[{"name":"event_day","transform":"identity","source-id":1,"field-id":1000},{"name":"hour","transform":"identity","source-id":2,"field-id":1001},{"name":"uuid_key","transform":"identity","source-id":4,"field-id":1002},{"name":"nested.child","transform":"identity","source-id":6,"field-id":1003},{"name":"double_key","transform":"identity","source-id":7,"field-id":1004},{"name":"text_key","transform":"identity","source-id":8,"field-id":1005}]}],"default-spec-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"default-sort-order-id":0}' AS JSON),
+    "schema" := NULL::STRUCT(event_day DATE, hour INTEGER, payload BIGINT, uuid_key UUID,
+                              nested STRUCT(child INTEGER), double_key DOUBLE, text_key VARCHAR),
+    allow_metadata_only := enabled);
+
+# Explicitly disabling metadata execution preserves the ordinary data-file path.
+statement error
+SELECT count(hour) FROM metadata_scan(getvariable('metadata_task_list'), false);
+----
+<REGEX>:.*no_such_metadata_.*
+
+statement ok
+CALL enable_logging('Iceberg');
+
+# The complete rolling-hours predicate stays above the scan. Derived single-column filters may reach it.
+query III
+SELECT event_day, hour, count(1)
+FROM metadata_scan(getvariable('metadata_task_list'), true)
+WHERE (event_day = DATE '2026-11-28' AND hour >= 20)
+   OR (event_day = DATE '2026-11-29' AND hour <= 0)
+GROUP BY event_day, hour
+ORDER BY event_day, hour;
+----
+2026-11-28	20	5
+2026-11-29	0	7
+
+query I
+SELECT count(*) FROM duckdb_logs()
+WHERE type = 'Iceberg' AND message = 'Iceberg scan tasks executor mode=metadata_only task_count=5';
+----
+1
+
+query III
+SELECT hour, count(event_day), count(*)
+FROM metadata_scan(getvariable('metadata_task_list'), true)
+WHERE event_day IS NULL
+GROUP BY hour;
+----
+2	0	13
+
+# A projected data column and any applicable delete descriptor retain the ordinary reader.
+statement error
+SELECT count(payload) FROM metadata_scan(getvariable('metadata_task_list'), true);
+----
+<REGEX>:.*no_such_metadata_.*
+
+# A direct caller cannot make a non-partition column eligible by adding a same-typed constant to the descriptor.
+statement ok
+SET VARIABLE spoofed_payload_tasks = (
+    SELECT list(struct_update(t, partition_constants := {
+        '1': t.partition_constants."1", '2': t.partition_constants."2", '3': 42::BIGINT,
+        '4': t.partition_constants."4", '6': t.partition_constants."6",
+        '7': t.partition_constants."7", '8': t.partition_constants."8"
+    })) FROM metadata_tasks t
+);
+
+statement error
+SELECT count(payload) FROM metadata_scan(getvariable('spoofed_payload_tasks'), true);
+----
+<REGEX>:.*no_such_metadata_.*
+
+statement ok
+SET VARIABLE metadata_delete_tasks = (
+    SELECT list(struct_update(t, delete_files := [{
+        'file_path': '{TEST_DIR}/no_such_delete.parquet'::VARCHAR,
+        'file_format': 'PARQUET'::VARCHAR,
+        'content': 1::INTEGER,
+        'file_size_in_bytes': 0::BIGINT,
+        'record_count': 1::BIGINT,
+        'equality_ids': []::INTEGER[],
+        'referenced_data_file': t.file_path,
+        'content_offset': NULL::BIGINT,
+        'content_size_in_bytes': NULL::BIGINT
+    }])) FROM metadata_tasks t
+);
+
+statement error
+SELECT event_day, count(*) FROM metadata_scan(getvariable('metadata_delete_tasks'), true) GROUP BY event_day;
+----
+<REGEX>:.*no_such_(delete|metadata).*
+
+# UUID stays on Parquet to preserve the same gate as the DuckScales worker patch.
+statement error
+SELECT uuid_key, count(*) FROM metadata_scan(getvariable('metadata_task_list'), true) GROUP BY uuid_key;
+----
+<REGEX>:.*no_such_metadata_.*
+
+# Nested projections and floating-point constants also retain the ordinary reader.
+statement error
+SELECT nested.child FROM metadata_scan(getvariable('metadata_task_list'), true) LIMIT 1;
+----
+<REGEX>:.*no_such_metadata_.*
+
+statement error
+SELECT double_key, count(*) FROM metadata_scan(getvariable('metadata_task_list'), true) GROUP BY double_key;
+----
+<REGEX>:.*no_such_metadata_.*
+
+statement ok
+SET VARIABLE metadata_throwing_filter = (
+    SELECT list(struct_insert(t, row_filter := 'CAST(text_key AS INTEGER) > 0 AND hour = 99'::VARCHAR))
+    FROM metadata_tasks t
+);
+
+# A throwing descriptor filter falls back so its evaluation order remains the ordinary reader's.
+statement error
+SELECT count(*) FROM metadata_scan(getvariable('metadata_throwing_filter'), true);
+----
+<REGEX>:.*no_such_metadata_.*
+
+# Metadata execution preserves the ordinary reader's descriptor validation contract.
+statement ok
+SET VARIABLE metadata_empty_path = (SELECT list(struct_update(t, file_path := ''::VARCHAR)) FROM metadata_tasks t);
+
+statement error
+SELECT count(event_day) FROM metadata_scan(getvariable('metadata_empty_path'), true);
+----
+<REGEX>:.*Iceberg data file requires a path and nonnegative size.*
+
+statement ok
+SET VARIABLE metadata_negative_size = (SELECT list(struct_update(t, file_size_in_bytes := -1::BIGINT))
+                                       FROM metadata_tasks t);
+
+statement error
+SELECT count(event_day) FROM metadata_scan(getvariable('metadata_negative_size'), true);
+----
+<REGEX>:.*Iceberg data file requires a path and nonnegative size.*
+
+statement ok
+SET VARIABLE metadata_bad_format = (SELECT list(struct_update(t, file_format := 'ORC'::VARCHAR)) FROM metadata_tasks t);
+
+statement error
+SELECT count(event_day) FROM metadata_scan(getvariable('metadata_bad_format'), true);
+----
+<REGEX>:.*File format 'ORC' not supported.*
+
+statement ok
+CALL disable_logging();

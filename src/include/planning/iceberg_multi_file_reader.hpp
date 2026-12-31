@@ -57,9 +57,11 @@ struct IcebergEqualityDeleteReadState {
 
 struct IcebergMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 public:
-	explicit IcebergMultiFileReaderGlobalState(const MultiFileList &file_list_p)
-	    : MultiFileReaderGlobalState({}, file_list_p, true) {
+	explicit IcebergMultiFileReaderGlobalState(const MultiFileList &file_list_p, bool allow_metadata_only_p)
+	    : MultiFileReaderGlobalState({}, file_list_p, true), allow_metadata_only(allow_metadata_only_p) {
 	}
+
+	const bool allow_metadata_only;
 
 	void CacheEqualityDeleteReadState(idx_t file_list_idx, unique_ptr<IcebergEqualityDeleteReadState> read_state) {
 		lock_guard<mutex> guard(equality_delete_read_state_lock);
@@ -122,6 +124,9 @@ public:
 	                      const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
 	                      const vector<MultiFileColumnDefinition> &global_columns,
 	                      const vector<ColumnIndex> &global_column_ids) override;
+	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &global_state,
+	                                        const OpenFileInfo &file, idx_t file_idx,
+	                                        const MultiFileBindData &bind_data) override;
 	ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
 	                                      const vector<MultiFileColumnDefinition> &global_columns,
 	                                      const vector<ColumnIndex> &global_column_ids,
@@ -148,10 +153,11 @@ protected:
 	                                          const vector<MultiFileColumnDefinition> &global_columns,
 	                                          const vector<ColumnIndex> &global_column_ids,
 	                                          optional_ptr<TableFilterSet> table_filters, ClientContext &context,
-	                                          MultiFileGlobalState &gstate, const IcebergTableMetadataSchemas &schemas,
+	                                          MultiFileGlobalState &gstate, const IcebergTableMetadata &metadata,
+	                                          const IcebergTableMetadataSchemas &schemas,
 	                                          const vector<IcebergFieldMapping> &mappings,
-	                                          IcebergDeletePlan delete_plan,
-	                                          const unordered_map<int32_t, Value> &partition_constants);
+	                                          IcebergDeletePlan delete_plan, const IcebergTableSchema &schema,
+	                                          const IcebergFileScanTask &task, bool allow_metadata_only);
 
 private:
 	static unique_ptr<Expression> CreateEqualityDeleteExpression(

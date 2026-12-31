@@ -33,6 +33,11 @@ static constexpr uint64_t MAX_MAX_RESERVED_MANIFEST_ENTRIES = 100000000;
 static constexpr const char *ENABLE_MULTI_FILE_SCAN_TASKS_CONFIG_VARIABLE = "iceberg_enable_multi_file_scan_tasks";
 static constexpr bool DEFAULT_ENABLE_MULTI_FILE_SCAN_TASKS = true;
 
+// Controls metadata-only execution for ordinary iceberg_scan data files whose requested columns are all identity
+// partition constants and whose manifest record counts need no delete adjustment.
+static constexpr const char *ENABLE_METADATA_ONLY_SCANS_CONFIG_VARIABLE = "iceberg_enable_metadata_only_scans";
+static constexpr bool DEFAULT_ENABLE_METADATA_ONLY_SCANS = true;
+
 // Operational kill switch for statement-local copies of catalog-backed Iceberg scans.
 static constexpr const char *ENABLE_SCAN_SERIALIZATION_CONFIG_VARIABLE = "iceberg_enable_scan_serialization";
 static constexpr bool DEFAULT_ENABLE_SCAN_SERIALIZATION = true;
