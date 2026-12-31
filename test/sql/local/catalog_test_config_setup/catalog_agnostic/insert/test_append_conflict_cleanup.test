@@ -1,0 +1,65 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/insert/test_append_conflict_cleanup.test
+# description: An append that loses a commit conflict with retries disabled leaves no new Avro metadata
+# group: [insert]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FILE_CLEANUP_SUPPORT
+
+include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.append_conflict_cleanup;
+
+statement ok
+CREATE TABLE my_datalake.default.append_conflict_cleanup (id INTEGER)
+WITH ('commit.retry.num-retries' = '0');
+
+statement ok
+INSERT INTO my_datalake.default.append_conflict_cleanup VALUES (1);
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+INSERT INTO my_datalake.default.append_conflict_cleanup VALUES (2);
+
+# Advance the table before the writer submits its stale snapshot requirement.
+statement ok
+INSERT INTO my_datalake.default.append_conflict_cleanup VALUES (3);
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE metadata_glob = (
+	SELECT parse_dirpath(manifest_list) || '/*.avro'
+	FROM iceberg_snapshots('my_datalake.default.append_conflict_cleanup')
+	ORDER BY sequence_number DESC LIMIT 1
+);
+
+statement ok
+SET VARIABLE before_files = (SELECT list(file ORDER BY file) FROM glob(getvariable('metadata_glob')));
+
+statement error writer
+COMMIT;
+----
+Conflict_409
+
+# Keep the winner's manifests and manifest lists, and remove everything the rejected attempt wrote.
+query I
+SELECT list(file ORDER BY file) = getvariable('before_files') FROM glob(getvariable('metadata_glob'));
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT id FROM my_datalake.default.append_conflict_cleanup ORDER BY id;
+----
+1
+3
+
+statement ok
+DROP TABLE my_datalake.default.append_conflict_cleanup;
