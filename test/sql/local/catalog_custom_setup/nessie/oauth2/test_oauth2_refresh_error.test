@@ -100,5 +100,65 @@ DETACH fallback_lake;
 statement ok
 DROP SECRET fallback_secret;
 
+# Test 3: Fallback to client_credentials when the server refuses the refresh_token
+# The given token is not valid either, so the first catalog request triggers the refresh.
+statement ok
+CREATE SECRET refused_secret (
+    TYPE ICEBERG,
+    TOKEN 'invalid-token',
+    REFRESH_TOKEN 'invalid-refresh-token',
+    CLIENT_ID 'client1',
+    CLIENT_SECRET 's3cr3t',
+    OAUTH2_SCOPE 'catalog sign',
+    OAUTH2_SERVER_URI 'http://127.0.0.1:8080/realms/iceberg/protocol/openid-connect/token'
+);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+ATTACH '' AS refused_lake (
+    TYPE ICEBERG,
+    SECRET refused_secret,
+    URI 'http://127.0.0.1:19120/iceberg/',
+    ACCESS_DELEGATION_MODE 'none'
+);
+
+# Only the client_credentials request authenticates with an Authorization header
+query II
+SELECT response.status, request.headers['Authorization'] IS NOT NULL
+FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'POST' AND request.url LIKE '%token%'
+ORDER BY timestamp;
+----
+BadRequest_400	false
+OK_200	true
+
+# The next refresh uses client_credentials
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SET iceberg_test_force_token_expiry=true;
+
+statement ok
+show all tables;
+
+query II
+SELECT DISTINCT response.status, request.headers['Authorization'] IS NOT NULL
+FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'POST' AND request.url LIKE '%token%';
+----
+OK_200	true
+
+statement ok
+SET iceberg_test_force_token_expiry=false;
+
+statement ok
+DETACH refused_lake;
+
+statement ok
+DROP SECRET refused_secret;
+
 statement ok
 DROP SECRET storage_secret;

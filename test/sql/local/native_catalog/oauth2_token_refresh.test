@@ -1,0 +1,190 @@
+# name: test/sql/local/native_catalog/oauth2_token_refresh.test
+# description: The refresh token survives a failed OAuth2 token refresh, and refreshes keep the extra HTTP headers
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET http_retries = 0;
+
+statement ok
+CALL enable_logging(level='debug');
+
+statement ok
+SET redact_http_logs = false;
+
+statement ok
+CREATE MACRO token_response(code, body) AS TABLE
+SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
+	json_object('method', 'POST', 'path', '/refresh/token', 'status', code, 'body', body::JSON)::VARCHAR);
+
+# The grant of every token request since the logs were last truncated. Only client_credentials
+# requests have a Basic Authorization header. The extra headers replace neither that one nor the
+# Content-Type of a token request.
+statement ok
+CREATE VIEW token_requests AS
+SELECT DISTINCT request.headers['X-Realm'] AS realm,
+	if(request.headers['Authorization'] LIKE 'Basic %', 'client_credentials', 'refresh_token') AS grant_type
+FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/refresh/token'
+	AND request.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+
+query I
+FROM token_response(200, '{"access_token":"access-1","token_type":"bearer","refresh_token":"refresh-1"}');
+----
+204
+
+statement ok
+CREATE SECRET refresh_secret (TYPE ICEBERG, CLIENT_ID 'client', CLIENT_SECRET 'secret', REFRESH_TOKEN 'refresh-0',
+	OAUTH2_SERVER_URI 'http://iceberg-mock.invalid/refresh/token',
+	EXTRA_HTTP_HEADERS MAP {'X-Realm': 'realm-a', 'Authorization': 'Bearer extra', 'Content-Type': 'text/plain'});
+
+statement ok
+ATTACH '' AS refresh_lake (TYPE ICEBERG, SECRET refresh_secret, URI 'http://iceberg-mock.invalid');
+
+# Refresh on every catalog request from here on
+statement ok
+SET iceberg_test_force_token_expiry = true;
+
+# The server rotates the refresh token. The extra headers are still sent with the new one.
+query I
+FROM token_response(200, '{"access_token":"access-1","token_type":"bearer","refresh_token":"refresh-2"}');
+----
+204
+
+statement ok
+SHOW ALL TABLES;
+
+query II
+FROM token_requests;
+----
+realm-a	refresh_token
+
+# An answer that does not refuse the refresh token fails the query. There is no fallback to
+# client_credentials, and the refresh token is used again once the server recovers.
+foreach code,body 503,{} 400,{"error":"temporarily_unavailable"} 400,{"error":"invalid_scope"} 403,{"message":"blocked"} 200,{}
+
+query I
+FROM token_response({code}, '{body}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SHOW ALL TABLES;
+----
+<REGEX>:.*token.*
+
+query I
+FROM token_response(200, '{"access_token":"access-2","token_type":"bearer"}');
+----
+204
+
+statement ok
+SHOW ALL TABLES;
+
+query II
+FROM token_requests;
+----
+realm-a	refresh_token
+
+endloop
+
+# A refused refresh token falls back to client_credentials with a warning. This server refuses that
+# as well, so the refresh token stays in place. Some servers send the optional members as null.
+foreach response 400,'{"error":"invalid_grant"}' 403,'{"error":"invalid_grant","error_uri":null}'
+
+query I
+FROM token_response({response});
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SHOW ALL TABLES;
+----
+<REGEX>:.*(OAuth2 token request failed \(BadRequest_400\): invalid_grant|"error_uri":null).*
+
+query II rowsort
+FROM token_requests;
+----
+realm-a	client_credentials
+realm-a	refresh_token
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs
+WHERE log_level = 'WARNING' AND message LIKE '%falling back to client_credentials: %invalid_grant%';
+----
+true
+
+query I
+FROM token_response(200, '{"access_token":"access-3","token_type":"bearer"}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SHOW ALL TABLES;
+
+query II
+FROM token_requests;
+----
+realm-a	refresh_token
+
+endloop
+
+# There is no fallback when warnings are errors
+statement ok
+SET warnings_as_errors = true;
+
+query I
+FROM token_response(400, '{"error":"invalid_grant"}');
+----
+204
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement error
+SHOW ALL TABLES;
+----
+<REGEX>:.*falling back to client_credentials: .*invalid_grant.*
+
+query II
+FROM token_requests;
+----
+realm-a	refresh_token
+
+statement ok
+SET warnings_as_errors = false;
+
+# Each replaced refresh token was used once. All other refreshes used the last one.
+query II
+SELECT regexp_extract(request, 'refresh_token=(refresh-\d)', 1) AS refresh_token, count(*) = 1
+FROM read_json_auto('{TEMP_DIR}/iceberg-native/*/requests.jsonl')
+WHERE path = '/refresh/token' AND request LIKE 'grant_type=refresh_token&%'
+GROUP BY ALL ORDER BY ALL;
+----
+refresh-0	true
+refresh-1	true
+refresh-2	false
+
+statement ok
+SET iceberg_test_force_token_expiry = false;
+
+statement ok
+DETACH refresh_lake;
+
+query I
+SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
+----
+204
