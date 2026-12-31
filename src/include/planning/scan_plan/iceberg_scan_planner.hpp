@@ -95,6 +95,7 @@ private:
 	FileSystem &fs;
 	IcebergTableFilters table_filters;
 
+	mutable IcebergMetadataReservation view_memory;
 	mutable bool view_initialized DUCKDB_GUARDED_BY(shared_state->lock) = false;
 	//! Written only by InitializeView under the planning lock, then immutable.
 	//! Completed delete content is owned by index handles, not these descriptors.
@@ -110,7 +111,7 @@ private:
 	mutable unordered_map<idx_t, unordered_map<idx_t, unique_ptr<DeletePredicateResult>>> delete_entry_matches;
 	mutable atomic<bool> has_matching_delete_manifests {true};
 	mutable IcebergDataViewCursor data_view_cursor DUCKDB_GUARDED_BY(shared_state->lock);
-	mutable vector<BoundIcebergManifestEntry> data_manifest_entries DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable IcebergBoundFileList data_manifest_entries DUCKDB_GUARDED_BY(shared_state->lock);
 	//! Like delete_manifests, the descriptor vector is frozen after initialization.
 	mutable vector<BoundIcebergManifestListEntry> data_manifests;
 	mutable vector<bool> data_manifest_matches DUCKDB_GUARDED_BY(shared_state->lock);

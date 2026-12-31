@@ -70,7 +70,7 @@ private:
 } // namespace
 
 IcebergManifestStore::IcebergManifestStore(annotated_mutex &lock_p, IcebergScanPlanContext context_p)
-    : lock(lock_p), context(std::move(context_p)) {
+    : lock(lock_p), context(std::move(context_p)), descriptor_memory(context.context) {
 }
 
 void IcebergManifestStore::LoadManifestList() {
@@ -85,11 +85,28 @@ void IcebergManifestStore::LoadManifestList() {
 		auto &metadata = context.metadata;
 		auto &fs = context.fs;
 
+		IcebergMetadataReservation load_memory(context.context);
 		vector<IcebergManifestListEntry> manifest_list_entries;
+		vector<IcebergManifestListEntry> data_manifests, delete_manifests;
+		vector<bool> loaded_eagerly;
 		if (context.transaction_data && !context.transaction_data->alters.empty()) {
-			manifest_list_entries = context.transaction_data->existing_manifest_list;
+			const auto &existing = context.transaction_data->existing_manifest_list;
+			idx_t bytes = existing.size() * sizeof(IcebergManifestListEntry);
+			for (auto &entry : existing) {
+				auto &file = entry.GetFile();
+				// Value copies share the bound payload with the transaction.
+				bytes += file.manifest_path.size() + sizeof(string) +
+				         file.partitions.field_summary.size() * sizeof(FieldSummary);
+			}
+			load_memory.Grow(bytes);
+			manifest_list_entries = existing;
 		} else {
 			if (!snapshot.manifests.empty()) {
+				idx_t bytes = snapshot.manifests.size() * sizeof(IcebergManifestListEntry);
+				for (auto &path : snapshot.manifests) {
+					bytes += path.size() + sizeof(string);
+				}
+				load_memory.Grow(bytes);
 				IcebergManifestList::LoadManifestFiles(snapshot_info, metadata, context.context, manifest_list_entries,
 				                                       context.file_secret);
 			} else {
@@ -98,7 +115,7 @@ void IcebergManifestStore::LoadManifestList() {
 				                                   : snapshot.manifest_list;
 				auto scan =
 				    AvroScan::ScanManifestList(snapshot_info, metadata, context.context, manifest_list_full_path,
-				                               manifest_list_entries, context.file_secret);
+				                               manifest_list_entries, context.file_secret, &load_memory);
 				auto manifest_list_reader = make_uniq<manifest_list::ManifestListReader>(*scan);
 				while (!manifest_list_reader->Finished()) {
 					manifest_list_reader->Read();
@@ -106,18 +123,30 @@ void IcebergManifestStore::LoadManifestList() {
 			}
 		}
 
-		for (auto &manifest_list_entry : manifest_list_entries) {
-			auto content = manifest_list_entry.GetFile().content;
-			if (content == IcebergManifestContentType::DATA) {
-				committed_data_manifests.push_back(std::move(manifest_list_entry));
-			} else {
-				D_ASSERT(content == IcebergManifestContentType::DELETE);
-				committed_delete_manifests.push_back(std::move(manifest_list_entry));
+		const idx_t delete_count = std::count_if(
+		    manifest_list_entries.begin(), manifest_list_entries.end(), [](const IcebergManifestListEntry &entry) {
+			    return entry.GetFile().content == IcebergManifestContentType::DELETE;
+		    });
+		if (!delete_count) {
+			data_manifests = std::move(manifest_list_entries);
+		} else if (delete_count == manifest_list_entries.size()) {
+			delete_manifests = std::move(manifest_list_entries);
+		} else {
+			// Only the descriptor slots overlap. The path and summary payloads move into the store.
+			load_memory.Grow(manifest_list_entries.size() * sizeof(IcebergManifestListEntry));
+			data_manifests.reserve(manifest_list_entries.size() - delete_count);
+			delete_manifests.reserve(delete_count);
+			for (auto &entry : manifest_list_entries) {
+				auto &destination =
+				    entry.GetFile().content == IcebergManifestContentType::DATA ? data_manifests : delete_manifests;
+				destination.push_back(std::move(entry));
 			}
+			auto old_capacity = manifest_list_entries.capacity();
+			vector<IcebergManifestListEntry>().swap(manifest_list_entries);
+			load_memory.Resize(load_memory.GetSize() - old_capacity * sizeof(IcebergManifestListEntry));
 		}
 
-		auto &data_manifests = committed_data_manifests;
-		eagerly_loaded_data_manifests.resize(data_manifests.size(), false);
+		loaded_eagerly.resize(data_manifests.size(), false);
 		vector<idx_t> manifests_to_eagerly_load;
 		idx_t max_reserved_entries = DEFAULT_MAX_RESERVED_MANIFEST_ENTRIES;
 		Value max_reserved_setting;
@@ -129,7 +158,7 @@ void IcebergManifestStore::LoadManifestList() {
 			auto &list_entry = data_manifests[manifest_idx];
 			auto &manifest = list_entry.GetManifest();
 			if (list_entry.HasManifestEntries()) {
-				eagerly_loaded_data_manifests[manifest_idx] = true;
+				loaded_eagerly[manifest_idx] = true;
 				if (!manifest.counts || !manifest.counts->Complete()) {
 					manifest.SetCountsFromEntries(list_entry.GetManifestEntries());
 				}
@@ -173,9 +202,14 @@ void IcebergManifestStore::LoadManifestList() {
 			for (auto manifest_idx : manifests_to_eagerly_load) {
 				auto &manifest = data_manifests[manifest_idx];
 				manifest.GetManifest().SetCountsFromEntries(manifest.GetManifestEntries());
-				eagerly_loaded_data_manifests[manifest_idx] = true;
+				loaded_eagerly[manifest_idx] = true;
 			}
 		}
+		committed_data_manifests = std::move(data_manifests);
+		committed_delete_manifests = std::move(delete_manifests);
+		eagerly_loaded_data_manifests = std::move(loaded_eagerly);
+		descriptor_memory.Resize(0);
+		descriptor_memory.Merge(std::move(load_memory));
 	}
 
 	if (context.transaction_data) {
