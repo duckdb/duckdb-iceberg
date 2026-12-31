@@ -1,0 +1,95 @@
+# name: test/sql/local/iceberg_scans/iceberg_required_statistics.test
+# description: Expose required Iceberg fields to the optimizer without a table statistics file
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+statement ok
+CREATE VIEW items AS
+SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/iceberg_verification/v2/simple-append-parquet-data',
+                           version = '3', allow_moved_paths = true);
+
+query I
+SELECT s.has_null FROM (SELECT stats(id) s FROM items LIMIT 1);
+----
+false
+
+query II
+EXPLAIN SELECT * FROM items WHERE id IS NULL;
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT id FROM items WHERE data IS NULL;
+----
+4
+
+query I
+SELECT id FROM items WHERE data = 'alpha' OR id IS NULL;
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT id FROM items WHERE data = 'alpha' OR id IS NULL;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# The optional column can still match independently of the other arm.
+query I
+SELECT id FROM items WHERE id = 1 OR data IS NULL ORDER BY id;
+----
+1
+4
+
+statement ok
+CREATE VIEW albums AS
+SELECT * FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/iceberg_verification/v2/partitioned-parquet-data',
+                           version = '3', allow_moved_paths = true);
+
+query II
+EXPLAIN ANALYZE SELECT id FROM albums WHERE id IS NULL OR category = 'music';
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query I
+SELECT id FROM albums WHERE category IS NULL OR id IS NULL;
+----
+
+# Keep an explicit estimate alongside the schema constraint.
+query II
+SELECT s.approx_unique::BIGINT, s.has_null FROM (
+    SELECT stats(id) s FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/iceberg_verification/v2/simple-append-parquet-data',
+        version = '3', allow_moved_paths = true, column_statistics := MAP {'id': MAP {'distinct_count': '4'}})
+    LIMIT 1
+);
+----
+4	false
+
+# Disabling Puffin distinct counts does not change the schema.
+statement ok
+SET iceberg_enable_table_statistics = false;
+
+query I
+SELECT s.has_null FROM (SELECT stats(id) s FROM items LIMIT 1);
+----
+false
+
+statement ok
+RESET iceberg_enable_table_statistics;
+
+# A variant null is read as SQL NULL even when the Iceberg field is required.
+statement ok
+COPY (
+    SELECT replace(content, '"name":"v","required":false', '"name":"v","required":true')
+    FROM read_text('data/persistent/variant_null_value/metadata/v2.metadata.json')
+) TO '{TEST_DIR}/required.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT required FROM iceberg_schemas('{TEST_DIR}/required.metadata.json') WHERE name = 'v';
+----
+true
+
+query I
+SELECT id FROM iceberg_scan('{TEST_DIR}/required.metadata.json') WHERE v IS NULL;
+----
+2

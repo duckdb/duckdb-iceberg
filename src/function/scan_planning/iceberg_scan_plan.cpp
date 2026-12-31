@@ -61,9 +61,15 @@ struct IcebergScanPlanGlobalState : public GlobalTableFunctionState {
 			auto filters = IcebergRowFilter::TableFilters(context, *bind.filter_expression, columns, done);
 			IcebergTableFilters planning_filters;
 			for (auto &entry : filters) {
-				planning_filters.PushFilter(
-				    columns[entry.GetIndex().GetIndex()],
-				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "iceberg_scan_plan").Copy());
+				auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "iceberg_scan_plan");
+				auto expression = filter.expr->Copy();
+				// Optional filters are necessary conditions whose original row predicate remains on every
+				// task. Planning needs the condition itself; the wrapper only controls per-row evaluation.
+				while (auto child = ExpressionFilter::GetOptionalFilterChild(*expression)) {
+					expression = child->Copy();
+				}
+				planning_filters.PushFilter(columns[entry.GetIndex().GetIndex()],
+				                            make_uniq<ExpressionFilter>(std::move(expression)));
 			}
 			planner = planner->CreateView(std::move(planning_filters));
 		}

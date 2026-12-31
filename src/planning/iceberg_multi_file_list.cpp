@@ -4,12 +4,18 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 
 #include "common/iceberg_utils.hpp"
 #include "core/metadata/iceberg_table_metadata.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -36,7 +42,8 @@ const IcebergScanPlanner &IcebergMultiFileList::GetScanPlanner() const {
 }
 
 bool IcebergMultiFileList::SupportsLateMaterialization() const {
-	return planner->GetMetadata().iceberg_version == 2;
+	const auto version = planner->GetMetadata().iceberg_version;
+	return version == 2 || version == 3;
 }
 
 unique_ptr<MultiFileList> IcebergMultiFileList::Copy() const {
@@ -147,6 +154,39 @@ IcebergMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdo
 	return filters_changed ? PushdownInternal(*filters_copy, column_indexes) : nullptr;
 }
 
+// Statistics propagation runs after pushdown. Remove impossible IS NULL arms while the scan can still prune files.
+static void SimplifyNullDisjunction(unique_ptr<Expression> &filter, const MultiFilePushdownInfo &info,
+                                    const IcebergScanPlanner &planner) {
+	if (filter->GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		return;
+	}
+	auto impossible = [&](const unique_ptr<Expression> &arm) {
+		if (arm->GetExpressionType() != ExpressionType::OPERATOR_IS_NULL) {
+			return false;
+		}
+		auto &child = *arm->Cast<BoundOperatorExpression>().GetChildren()[0];
+		if (child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return false;
+		}
+		auto &ref = child.Cast<BoundColumnRefExpression>();
+		auto &binding = ref.Binding();
+		if (ref.Depth() != 0 || binding.table_index != info.table_index ||
+		    binding.column_index >= info.column_indexes.size()) {
+			return false;
+		}
+		auto stats = planner.GetColumnStatistics(info.column_indexes[binding.column_index]);
+		return stats && !stats->CanHaveNull();
+	};
+	auto &arms = filter->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+	arms.erase(std::remove_if(arms.begin(), arms.end(), impossible), arms.end());
+	if (arms.empty()) {
+		filter = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	} else if (arms.size() == 1) {
+		auto remaining = std::move(arms.front());
+		filter = std::move(remaining);
+	}
+}
+
 unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &,
                                                                       MultiFilePushdownInfo &info,
                                                                       vector<unique_ptr<Expression>> &filters) const {
@@ -154,7 +194,8 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
 		return nullptr;
 	}
 	FilterCombiner combiner(context);
-	for (const auto &filter : filters) {
+	for (auto &filter : filters) {
+		SimplifyNullDisjunction(filter, info, *planner);
 		combiner.AddFilter(filter->Copy());
 	}
 	vector<FilterPushdownResult> unused;

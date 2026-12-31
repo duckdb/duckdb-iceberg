@@ -1,41 +1,92 @@
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/types/row/tuple_data_iterator.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "planning/pruning/iceberg_file_pruner.hpp"
 
 namespace duckdb {
 
+struct IcebergDeleteCandidateIndex::Probe {
+	Probe(IcebergMetadataReservation charge, Allocator &allocator, const vector<LogicalType> &types)
+	    : memory(std::move(charge)) {
+		groups.Initialize(allocator, types, 1);
+	}
+
+	IcebergMetadataReservation memory;
+	AggregateHTLookupState state;
+	DataChunk groups;
+};
+
 struct IcebergDeleteCandidateIndex::PartitionIndex {
 	PartitionIndex(ClientContext &context, const vector<LogicalType> &types, idx_t entry_count)
 	    : table(context, BufferAllocator::Get(context), types, {}, vector<AggregateObject>(),
-	            NextPowerOfTwo(MaxValue<idx_t>(2, MinValue<idx_t>(STANDARD_VECTOR_SIZE, entry_count) * 2))) {
+	            NextPowerOfTwo(MaxValue<idx_t>(2, MinValue<idx_t>(STANDARD_VECTOR_SIZE, entry_count) * 2))),
+	      entries_by_group(BufferAllocator::Get(context)) {
 	}
 
-	void Add(DataChunk &groups, const vector<idx_t> &entry_indexes) {
-		Vector addresses(LogicalType::POINTER);
+	// The scalar group layout has one tuple format and row-matcher metadata per column
+	// (plus the hash column). Allow for vector capacity growth in the native directories.
+	static idx_t ColumnMetadata(idx_t key_columns) {
+		return 2 * (key_columns + 1) *
+		       (sizeof(TupleDataVectorFormat) + sizeof(Vector) + sizeof(LogicalType) + sizeof(column_t) +
+		        sizeof(MatchFunction) + sizeof(TupleDataGatherFunction));
+	}
+
+	static idx_t TableScratchBytes(idx_t key_columns) {
+		// GroupedAggregateHashTable's append state has four probe vectors, two dictionary vectors,
+		// and two partition append states with four word vectors each. It owns eight selections.
+		return sizeof(PartitionIndex) + STANDARD_VECTOR_SIZE * (14 * sizeof(uint64_t) + 8 * sizeof(sel_t)) +
+		       ColumnMetadata(key_columns);
+	}
+
+	void Add(DataChunk &groups, const EntryIndexes &entry_indexes, const IcebergMetadataReservation &table_memory) {
+		auto rehash_memory = table_memory.EmptyLike();
+		if (table.Count() && table.Count() + entry_indexes.size() > table.ResizeThreshold()) {
+			// ReinsertTuples walks the existing rows with one temporary TupleDataChunkIterator.
+			rehash_memory.Grow(sizeof(TupleDataChunkIterator) +
+			                   STANDARD_VECTOR_SIZE * (2 * sizeof(data_ptr_t) + sizeof(idx_t) + sizeof(sel_t)));
+		}
+		auto address_storage =
+		    entries_by_group.get_allocator().GetAllocator().Allocate(entry_indexes.size() * sizeof(data_ptr_t));
+		Vector addresses(LogicalType::POINTER, address_storage.get(), entry_indexes.size());
+		groups.CheckCardinality(entry_indexes.size());
 		table.FindOrCreateGroups(groups, addresses);
 		auto rows = addresses.Values<data_ptr_t>();
 		for (idx_t i = 0; i < entry_indexes.size(); i++) {
-			entries_by_group[rows[i].GetValue()].push_back(entry_indexes[i]);
+			auto bucket =
+			    entries_by_group.try_emplace(rows[i].GetValue(), entries_by_group.get_allocator().GetAllocator());
+			bucket.first->second.push_back(entry_indexes[i]);
 		}
+		// The native append state still references these vectors after FindOrCreateGroups.
+		groups.Reset();
 	}
 
-	optional_ptr<const vector<idx_t>> Lookup(const vector<Value> &key, const vector<LogicalType> &types) const {
-		DataChunk groups;
-		groups.InitializeEmpty(types);
+	optional_ptr<const EntryIndexes> Lookup(const PartitionKey &key, const vector<LogicalType> &types,
+	                                        const IcebergMetadataReservation &table_memory,
+	                                        unique_ptr<Probe> &saved) const {
+		// The reader only gets its scratch back after a successful, complete probe.
+		auto probe = std::move(saved);
+		if (!probe) {
+			auto charge = table_memory.EmptyLike();
+			// Four probe vectors, three tuple vectors, and four selections in AggregateHTLookupState.
+			charge.Grow(sizeof(Probe) + STANDARD_VECTOR_SIZE * (7 * sizeof(uint64_t) + 4 * sizeof(sel_t)) +
+			            ColumnMetadata(types.size()));
+			probe = make_uniq<Probe>(std::move(charge), entries_by_group.get_allocator().GetAllocator(), types);
+		}
 		for (idx_t i = 0; i < key.size(); i++) {
-			groups.data[i].Reference(key[i], count_t(1));
+			probe->groups.data[i].Append(key[i]);
 		}
-		groups.CheckCardinality(1);
-		// LookupGroups never mutates the table. Every concurrent caller owns its scratch.
-		AggregateHTLookupState state;
-		SelectionVector found(1);
-		if (!table.LookupGroups(groups, state, found)) {
-			return nullptr;
+		probe->groups.CheckCardinality(1);
+		sel_t row;
+		SelectionVector found(&row, 1);
+		optional_ptr<const EntryIndexes> result;
+		if (table.LookupGroups(probe->groups, probe->state, found)) {
+			result = entries_by_group.at(probe->state.addresses.Values<data_ptr_t>()[0].GetValue());
 		}
-		auto address = state.addresses.Values<data_ptr_t>()[0].GetValue();
-		return entries_by_group.at(address);
+		probe->groups.Reset();
+		saved = std::move(probe);
+		return result;
 	}
 
 	// Group rows stay pinned and stable across table growth. This map associates
@@ -45,35 +96,24 @@ struct IcebergDeleteCandidateIndex::PartitionIndex {
 	// are no aggregate destructors). Buffers use the database allocator, which
 	// outlives ObjectCache; no connection or credential owner is retained here.
 	GroupedAggregateHashTable table;
-	unordered_map<data_ptr_t, vector<idx_t>> entries_by_group;
+	unordered_map<data_ptr_t, EntryIndexes, std::hash<data_ptr_t>, std::equal_to<data_ptr_t>,
+	              stl_allocator<pair<const data_ptr_t, EntryIndexes>>>
+	    entries_by_group;
 };
 
 IcebergDeleteCandidateIndex::~IcebergDeleteCandidateIndex() = default;
+IcebergDeleteCandidateIndex::Reader::Reader() = default;
+IcebergDeleteCandidateIndex::Reader::~Reader() = default;
 
-idx_t IcebergDeleteCandidateIndex::EstimatedIndexMemory() const {
-	idx_t size = sizeof(*this) + partition_fields.capacity() * sizeof(uint64_t) +
-	             partition_types.capacity() * sizeof(LogicalType) +
-	             (unreferenced.capacity() + fallback.capacity()) * sizeof(idx_t);
-	for (auto &type : partition_types) {
-		size += 64 + type.ToString().size();
+vector<reference<const IcebergDeleteCandidateIndex::EntryIndexes>>
+IcebergDeleteCandidateIndex::Reader::Lookup(const shared_ptr<const IcebergDeleteCandidateIndex> &next,
+                                            const string &path, int32_t spec_id, const partition_value_map_t &values) {
+	if (index.get() != next.get()) {
+		// DuckDB binds an initialized lookup state to its table and row layout.
+		probe.reset();
+		index = next;
 	}
-	size += by_referenced_path.bucket_count() * sizeof(void *);
-	for (auto &bucket : by_referenced_path) {
-		size += sizeof(bucket) + 3 * sizeof(void *) + bucket.first.capacity() + 1 +
-		        bucket.second.capacity() * sizeof(idx_t);
-	}
-	if (by_partition) {
-		// The frozen native table's tuples, hash slots and arena are buffer-managed;
-		// include them conservatively in the cache weight as well as the directory.
-		size += sizeof(PartitionIndex) + by_partition->table.GetSizeInBytes();
-		size += by_partition->entries_by_group.bucket_count() * sizeof(void *);
-		for (auto &bucket : by_partition->entries_by_group) {
-			size += sizeof(bucket) + 3 * sizeof(void *) + bucket.second.capacity() * sizeof(idx_t);
-		}
-		// Native build/probe scratch and row-layout metadata retained by the frozen table.
-		size += STANDARD_VECTOR_SIZE * (128 + 64 * partition_types.size());
-	}
-	return size;
+	return index->Lookup(path, spec_id, values, probe);
 }
 
 static bool CanGroupPartitionType(const LogicalType &type) {
@@ -109,13 +149,20 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
                                                          shared_ptr<const vector<IcebergManifestEntry>> entries_p,
                                                          const IcebergPartitionSpec &spec)
-    : entries(std::move(entries_p)), spec_id(spec.spec_id) {
+    : entries(std::move(entries_p)), spec_id(spec.spec_id), allocator(BufferAllocator::Get(context)),
+      native_memory(context), partition_fields(allocator), by_referenced_path(allocator), unreferenced(allocator),
+      fallback(allocator) {
 	if (!spec.IsUnpartitioned()) {
+		// DataChunk and GroupedAggregateHashTable take DuckDB's default-allocator type vector.
+		native_memory.Grow(spec.fields.size() * sizeof(LogicalType));
+		partition_types.reserve(spec.fields.size());
+		partition_fields.reserve(spec.fields.size());
 		for (auto &field : spec.fields) {
 			partition_fields.push_back(field.partition_field_id);
 			partition_types.emplace_back(LogicalType::SQLNULL);
 		}
 	}
+	IcebergMetadataReservation key_scratch(context);
 	for (idx_t entry_idx = 0; entry_idx < entries->size(); entry_idx++) {
 		auto &entry = (*entries)[entry_idx];
 		if (entry.status == IcebergManifestEntryStatusType::DELETED) {
@@ -124,13 +171,19 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 		auto &file = entry.data_file;
 		auto referenced_data_file = file.SingleReferencedDataFile();
 		if (referenced_data_file) {
-			by_referenced_path[*referenced_data_file].push_back(entry_idx);
+			auto bucket = by_referenced_path.try_emplace(string_t(*referenced_data_file), allocator);
+			bucket.first->second.push_back(entry_idx);
 			continue;
 		}
 		unreferenced.push_back(entry_idx);
 		if (partition_fields.empty()) {
 			continue;
 		}
+		// Each pass uses a temporary field-id directory.
+		// Retain the high-water charge across rows so repeated keys of the same width reuse admission.
+		auto directory_bytes =
+		    file.partition_info.size() * (sizeof(partition_value_map_t::value_type) + 6 * sizeof(void *));
+		key_scratch.Resize(MaxValue<idx_t>(key_scratch.GetSize(), directory_bytes));
 		auto values = IcebergFilePruner::PartitionValueMap(file);
 		for (idx_t i = 0; i < partition_fields.size(); i++) {
 			auto value = values.find(partition_fields[i]);
@@ -140,30 +193,37 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 			}
 		}
 	}
-	if (partition_fields.empty()) {
+	if (partition_fields.empty() || unreferenced.empty()) {
 		return;
 	}
 
 	// Fix the type of every column before inserting any keys, including keys
 	// whose first entries were NULL. Unsupported or inconsistent entries stay local.
 	DataChunk groups;
-	vector<idx_t> entry_indexes;
+	EntryIndexes entry_indexes(allocator);
+	const auto batch_size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, unreferenced.size());
+	PartitionKey key(allocator);
+	key.reserve(partition_fields.size());
 	for (auto entry_idx : unreferenced) {
 		auto values = IcebergFilePruner::PartitionValueMap((*entries)[entry_idx].data_file);
-		vector<Value> key;
+		key.clear();
 		if (TryPartitionKey(values, key)) {
 			if (!by_partition) {
+				// The native table owns its tuple blocks, hash slots and aggregate arena through the
+				// buffer manager. Its build/probe vectors and row-layout metadata use the general
+				// allocator. Reserve their working set before constructing the table.
+				native_memory.Grow(PartitionIndex::TableScratchBytes(partition_types.size()));
 				by_partition = make_uniq<PartitionIndex>(context, partition_types, unreferenced.size());
-				groups.Initialize(context, partition_types);
+				// Nullable build vectors allocate their validity masks outside the buffer pool.
+				key_scratch.Grow(partition_types.size() * ValidityMask::ValidityMaskSize(batch_size));
+				groups.Initialize(allocator, partition_types, batch_size);
 			}
 			for (idx_t i = 0; i < key.size(); i++) {
 				groups.data[i].Append(key[i]);
 			}
 			entry_indexes.push_back(entry_idx);
-			if (entry_indexes.size() == STANDARD_VECTOR_SIZE) {
-				groups.CheckCardinality(entry_indexes.size());
-				by_partition->Add(groups, entry_indexes);
-				groups.Reset();
+			if (entry_indexes.size() == batch_size) {
+				by_partition->Add(groups, entry_indexes, native_memory);
 				entry_indexes.clear();
 			}
 		} else {
@@ -171,12 +231,11 @@ IcebergDeleteCandidateIndex::IcebergDeleteCandidateIndex(ClientContext &context,
 		}
 	}
 	if (!entry_indexes.empty()) {
-		groups.CheckCardinality(entry_indexes.size());
-		by_partition->Add(groups, entry_indexes);
+		by_partition->Add(groups, entry_indexes, native_memory);
 	}
 }
 
-bool IcebergDeleteCandidateIndex::TryPartitionKey(const partition_value_map_t &values, vector<Value> &key) const {
+bool IcebergDeleteCandidateIndex::TryPartitionKey(const partition_value_map_t &values, PartitionKey &key) const {
 	for (idx_t i = 0; i < partition_fields.size(); i++) {
 		auto value = values.find(partition_fields[i]);
 		if (value == values.end()) {
@@ -194,10 +253,17 @@ bool IcebergDeleteCandidateIndex::TryPartitionKey(const partition_value_map_t &v
 	return true;
 }
 
-vector<reference<const vector<idx_t>>>
+vector<reference<const IcebergDeleteCandidateIndex::EntryIndexes>>
 IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t data_spec_id,
                                     const partition_value_map_t &partition_values) const {
-	vector<reference<const vector<idx_t>>> result;
+	unique_ptr<Probe> probe;
+	return Lookup(original_data_path, data_spec_id, partition_values, probe);
+}
+
+vector<reference<const IcebergDeleteCandidateIndex::EntryIndexes>>
+IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t data_spec_id,
+                                    const partition_value_map_t &partition_values, unique_ptr<Probe> &probe) const {
+	vector<reference<const EntryIndexes>> result;
 	auto referenced = by_referenced_path.find(original_data_path);
 	if (referenced != by_referenced_path.end()) {
 		result.push_back(referenced->second);
@@ -208,11 +274,12 @@ IcebergDeleteCandidateIndex::Lookup(const string &original_data_path, int32_t da
 	if (partition_fields.empty()) {
 		result.push_back(unreferenced);
 	} else if (data_spec_id == spec_id) {
-		vector<Value> key;
+		PartitionKey key(allocator);
+		key.reserve(partition_fields.size());
 		if (!TryPartitionKey(partition_values, key)) {
 			result.push_back(unreferenced);
 		} else {
-			auto partition = by_partition ? by_partition->Lookup(key, partition_types) : nullptr;
+			auto partition = by_partition ? by_partition->Lookup(key, partition_types, native_memory, probe) : nullptr;
 			if (partition) {
 				result.push_back(*partition);
 			}

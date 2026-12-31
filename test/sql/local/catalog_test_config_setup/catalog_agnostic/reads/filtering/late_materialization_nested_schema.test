@@ -103,23 +103,13 @@ onlyif mode==on
 statement ok
 SET disabled_optimizers = '';
 
-# V2 opts in, while V3 keeps its existing scan path.
 onlyif mode==on
-onlyif version==2
 query II
 EXPLAIN (FORMAT JSON)
 SELECT * FROM my_datalake.default.lm_nested_schema
 ORDER BY k DESC NULLS FIRST, id DESC LIMIT 3 OFFSET 1;
 ----
 logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
-
-onlyif version==3
-query II
-EXPLAIN (FORMAT JSON)
-SELECT * FROM my_datalake.default.lm_nested_schema
-ORDER BY k DESC NULLS FIRST, id DESC LIMIT 3 OFFSET 1;
-----
-logical_opt	<!REGEX>:(?s).*COMPARISON_JOIN.*
 
 query IITTTIT nosort lm_nested_payload
 SELECT * FROM lm_nested_expected
@@ -134,7 +124,6 @@ reset label lm_nested_payload
 # Project selected nested children and filter a different child. User columns
 # named like virtual keys remain safe filters; maps and lists retain their values.
 onlyif mode==on
-onlyif version==2
 query II
 EXPLAIN (FORMAT JSON)
 SELECT id, payload.items, attrs, extra

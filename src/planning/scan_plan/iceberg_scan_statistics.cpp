@@ -61,6 +61,10 @@ optional<idx_t> IcebergScanStatistics::EstimateCardinality() const {
 	return cardinality;
 }
 
+optional<idx_t> IcebergScanStatistics::MaxCardinality() const {
+	return CountDataRows();
+}
+
 optional<idx_t> IcebergScanStatistics::ExactRowCount() const {
 	for (auto matches : delete_manifest_matches) {
 		if (matches) {

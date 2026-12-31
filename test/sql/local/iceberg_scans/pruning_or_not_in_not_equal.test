@@ -30,6 +30,66 @@ EXPLAIN ANALYZE SELECT count(*) FROM t WHERE partition_col = 42 OR partition_col
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
+# iceberg_scan_plan binds row_filter outside the optimizer. Fold its typed constants and unwrap optional scan
+# filters before metadata pruning, while retaining the original expression as the task residual.
+# Explicit typed casts exercise the row-filter constant-folding path before IN recognition.
+query I
+SELECT count(*) FROM iceberg_scan_plan(
+    '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+    row_filter => 'partition_col IN (CAST(42 AS INTEGER), CAST(7 AS INTEGER))'
+);
+----
+1
+
+query I
+SELECT count(*) FROM iceberg_scan_plan(
+    '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+    row_filter => 'partition_col = 42 OR partition_col > 2000'
+);
+----
+1
+
+# The retained task is the matching partition, and it carries the original residual unchanged.
+query ITT
+SELECT partition_values."1000", contains(file_path, 'partition_col=42/')::VARCHAR, row_filter
+FROM iceberg_scan_plan(
+    '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+    row_filter => 'partition_col = 42 OR partition_col > 2000'
+);
+----
+42	true	partition_col = 42 OR partition_col > 2000
+
+statement ok
+SET VARIABLE or_task_list = (SELECT list(task) FROM (
+    SELECT * FROM iceberg_scan_plan(
+        '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+        row_filter => 'partition_col = 42 OR partition_col > 2000'
+    )
+) task);
+
+query IIT
+SELECT partition_col, user_id, event_type
+FROM iceberg_scan_tasks(getvariable('or_task_list'));
+----
+42	12345	click
+
+# Cross-column correlation is not reconstructed from row_filter. The ordinary scan can prune by the full
+# predicate, while scan planning conservatively retains both files and leaves the residual to task execution.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t
+WHERE (partition_col = 42 AND user_id > 100)
+   OR (partition_col > 2000 AND user_id < 5);
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query I
+SELECT count(*) FROM iceberg_scan_plan(
+    '{WORKING_DIRECTORY}/data/persistent/partition_integer',
+    row_filter => '(partition_col = 42 AND user_id > 100) OR (partition_col > 2000 AND user_id < 5)'
+);
+----
+2
+
 # != and NOT IN: a file is skipped when every row holds an excluded value
 
 query I

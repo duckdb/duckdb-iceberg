@@ -138,7 +138,7 @@ private:
 	const IcebergTransactionAlterUpdate *GetAlterUpdate() const;
 	bool CanUseMultiTableCommit(const IcebergTransactionAlterUpdate &alter_update) const;
 	void VerifyAlterUpdateAtomicity(const IcebergTransactionAlterUpdate &alter_update) const;
-	void CleanupMetadataFiles(ClientContext &context, const vector<string> &paths);
+	void CleanupMetadataFiles(ClientContext &context);
 	//! After a committed snapshot expiration: delete the files only the expired snapshots reached
 	void CleanupExpiredSnapshotFiles(IcebergTransactionAlterUpdate &alter_update, ClientContext &context);
 	void RefreshRetryTables(IcebergTransactionAlterUpdate &alter_update,
@@ -151,6 +151,8 @@ private:
 	void EvictCachedTables();
 	//! A table commit was sent and may have published the pending files and tables.
 	bool commit_may_have_succeeded = false;
+	//! Manifests and lists written so far in this attempt, including partially staged tables.
+	vector<string> attempt_metadata_files;
 
 	struct CreatedTable {
 		IcebergEntryId id;

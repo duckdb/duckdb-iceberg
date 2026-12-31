@@ -1,0 +1,88 @@
+# name: test/sql/local/native_catalog/overlapping_position_delete_cardinality.test
+# description: Overlapping position delete files must not lower the maximum cardinality of a scan
+# group: [native_catalog]
+
+require-env CATALOG_TEST_CONFIG_SETUP mock
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET iceberg_use_server_side_scan_planning=false;
+
+statement ok
+CREATE TABLE my_datalake.default.overlap (id INTEGER) WITH ('format-version'=2);
+
+statement ok
+INSERT INTO my_datalake.default.overlap SELECT range FROM range(10);
+
+statement ok
+SET VARIABLE data_file = (SELECT file_path FROM iceberg_metadata(my_datalake.default.overlap));
+
+statement ok
+SET VARIABLE data_list = (SELECT manifest_list FROM iceberg_snapshots(my_datalake.default.overlap));
+
+# Two writers each deleted rows 0-4 of the same data file (e.g. two concurrent merge-on-read DELETEs).
+foreach n 1 2
+
+statement ok
+COPY (SELECT getvariable('data_file') AS file_path, range::BIGINT AS pos FROM range(5))
+TO '{TEST_DIR}/overlap_pos_{n}.parquet' (FORMAT PARQUET, FIELD_IDS {file_path: 2147483546, pos: 2147483545});
+
+endloop
+
+statement ok
+COPY (
+	SELECT 1::INTEGER AS status, 3::BIGINT AS snapshot_id, NULL::BIGINT AS sequence_number, 3::BIGINT AS file_sequence_number,
+		{content: 1::INTEGER, file_path: '{TEST_DIR}/overlap_pos_' || n || '.parquet', file_format: 'PARQUET',
+		 partition: {}, record_count: 5::BIGINT, file_size_in_bytes: 1000::BIGINT} AS data_file
+	FROM range(1, 3) t(n)
+) TO '{TEST_DIR}/overlap_deletes.avro' (
+	FORMAT AVRO,
+	METADATA {'schema-id': '0', 'partition-spec-id': '0', 'format-version': '2', 'content': 'deletes'},
+	FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4,
+		data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101,
+			partition: {__duckdb_field_id: 102}, record_count: 103, file_size_in_bytes: 104}}
+);
+
+statement ok
+COPY (
+	SELECT manifest_path, manifest_length, partition_spec_id, content, sequence_number, min_sequence_number,
+		added_snapshot_id, added_files_count, existing_files_count, deleted_files_count,
+		added_rows_count, existing_rows_count, deleted_rows_count
+	FROM read_avro(getvariable('data_list'))
+	UNION ALL
+	SELECT '{TEST_DIR}/overlap_deletes.avro', 1000::BIGINT, 0, 1, 3::BIGINT, 3::BIGINT, 3::BIGINT, 2, 0, 0,
+		10::BIGINT, 0::BIGINT, 0::BIGINT
+) TO '{TEST_DIR}/overlap_list.avro' (
+	FORMAT AVRO,
+	FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517, sequence_number: 515,
+		min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504, existing_files_count: 505,
+		deleted_files_count: 506, added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514}
+);
+
+query I
+SELECT status FROM iceberg_test_catalog_request('POST', '/v1/namespaces/default/tables/overlap',
+	json_object('requirements', json_array(), 'updates', json_array(
+		json_object('action', 'add-snapshot', 'snapshot', json_object(
+			'snapshot-id', 3,
+			'sequence-number', 3, 'schema-id', 0,
+			'timestamp-ms', epoch_ms(current_timestamp), 'manifest-list', '{TEST_DIR}/overlap_list.avro',
+			'summary', json_object('operation', 'delete'))),
+		json_object('action', 'set-snapshot-ref', 'ref-name', 'main', 'type', 'branch', 'snapshot-id', 3))));
+----
+200
+
+query I
+SELECT list(id ORDER BY id) FROM my_datalake.default.overlap;
+----
+[5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM (SELECT * FROM my_datalake.default.overlap LIMIT 3);
+----
+3
+
+statement ok
+DROP TABLE my_datalake.default.overlap;

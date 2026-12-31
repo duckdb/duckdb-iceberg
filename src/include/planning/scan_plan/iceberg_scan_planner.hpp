@@ -61,8 +61,9 @@ public:
 	optional<IcebergDataFileDescriptor> GetDataFileDescriptor(idx_t file_id) const;
 	idx_t GetTotalFileCount() const;
 	unique_ptr<NodeStatistics> GetCardinality() const;
-	//! Statistics of a column of the scan, from the table statistics file of the scanned snapshot
-	unique_ptr<BaseStatistics> GetColumnStatistics(column_t column_index) const;
+	//! Column nullability from the scan schema and distinct counts from the snapshot statistics file
+	unique_ptr<BaseStatistics> GetColumnStatistics(const ColumnIndex &index,
+	                                               unique_ptr<BaseStatistics> stats = nullptr) const;
 	void GetStatistics(vector<PartitionStatistics> &result) const;
 	IcebergPartition GetPartitionForDataFile(const string &file_path) const;
 
@@ -115,6 +116,7 @@ private:
 	mutable vector<BoundIcebergManifestListEntry> data_manifests;
 	mutable vector<bool> data_manifest_matches DUCKDB_GUARDED_BY(shared_state->lock);
 	mutable IcebergScanOrder scan_order DUCKDB_GUARDED_BY(shared_state->lock);
+	mutable IcebergDeleteCandidateIndex::Reader idle_delete_reader DUCKDB_GUARDED_BY(shared_state->lock);
 	//! Lifetime totals for this filtered planner view, emitted once on destruction.
 	//! Visits are added once per lookup; predicates count only cache initialization.
 	mutable idx_t scan_tasks DUCKDB_GUARDED_BY(shared_state->lock) = 0;

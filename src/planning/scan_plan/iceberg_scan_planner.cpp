@@ -348,13 +348,16 @@ unique_ptr<NodeStatistics> IcebergScanPlanner::GetCardinality() const {
 	}
 	annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 	InitializeView(guard);
-	auto cardinality =
-	    IcebergScanStatistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches)
-	        .EstimateCardinality();
-	if (!cardinality) {
+	IcebergScanStatistics statistics(data_manifests, data_manifest_matches, delete_manifests, delete_manifest_matches);
+	auto cardinality = statistics.EstimateCardinality();
+	auto max_cardinality = statistics.MaxCardinality();
+	if (!cardinality || !max_cardinality) {
 		return nullptr;
 	}
-	return make_uniq<NodeStatistics>(*cardinality, *cardinality);
+	// The estimate subtracts delete records, which is not a bound: delete records can overlap (two position delete
+	// files that delete the same rows) or match nothing (an equality delete record for a key with no older row).
+	// A maximum below the real row count lets the optimizer remove a LIMIT.
+	return make_uniq<NodeStatistics>(*cardinality, *max_cardinality);
 }
 
 static bool TableStatisticsEnabled(ClientContext &context) {
@@ -365,31 +368,41 @@ static bool TableStatisticsEnabled(ClientContext &context) {
 	return DEFAULT_ENABLE_TABLE_STATISTICS;
 }
 
-unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(column_t column_index) const {
-	//! Changes made earlier in this transaction are not in any statistics file
-	if (!HasScanInfo() || HasTransactionData() || !TableStatisticsEnabled(context)) {
-		return nullptr;
+unique_ptr<BaseStatistics> IcebergScanPlanner::GetColumnStatistics(const ColumnIndex &index,
+                                                                   unique_ptr<BaseStatistics> stats) const {
+	if (!index.HasPrimaryIndex() || index.IsVirtualColumn() || index.HasChildren()) {
+		return stats;
 	}
-	auto snapshot = GetSnapshot().snapshot;
-	if (!snapshot) {
-		return nullptr;
-	}
-	auto statistics_file = GetMetadata().FindStatisticsFile(snapshot->snapshot_id);
-	if (!statistics_file) {
-		return nullptr;
+	if (!HasScanInfo() || HasTransactionData() || !GetSnapshot().snapshot) {
+		return stats;
 	}
 	auto &columns = GetSchema().columns;
+	const auto column_index = index.GetPrimaryIndex();
 	if (column_index >= columns.size()) {
-		return nullptr;
+		return stats;
 	}
 	auto &column = *columns[column_index];
-	auto distinct_count = statistics_file->GetDistinctCount(column.id);
-	if (!distinct_count || *distinct_count == 0) {
-		return nullptr;
+	// Unmapped fields and variant nulls can both be read as SQL NULL.
+	const bool not_null =
+	    column.required && GetMetadata().mappings.empty() && column.type.id() != LogicalTypeId::VARIANT;
+	if (!stats) {
+		int64_t distinct_count = 0;
+		if (TableStatisticsEnabled(context)) {
+			auto file = GetMetadata().FindStatisticsFile(GetSnapshot().snapshot->snapshot_id);
+			if (file) {
+				distinct_count = file->GetDistinctCount(column.id).value_or(0);
+			}
+		}
+		if (!not_null && distinct_count == 0) {
+			return nullptr;
+		}
+		stats = BaseStatistics::CreateUnknown(column.type).ToUnique();
+		stats->SetDistinctCount(NumericCast<idx_t>(distinct_count));
 	}
-	auto result = BaseStatistics::CreateUnknown(column.type);
-	result.SetDistinctCount(NumericCast<idx_t>(*distinct_count));
-	return result.ToUnique();
+	if (not_null && stats->CanHaveNoNull()) {
+		stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
+	return stats;
 }
 
 void IcebergScanPlanner::GetStatistics(vector<PartitionStatistics> &result) const {
@@ -443,17 +456,19 @@ IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry
 		return result;
 	}
 	provider->ReadDeleteManifests(manifest_indexes, table_filters.FilterCount());
+	IcebergDeleteCandidateIndex::Reader reader;
 	vector<IcebergDeleteManifestHandle> indexes;
 	{
 		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
 		indexes = provider->GetDeleteIndexes(manifest_indexes);
+		reader.Swap(idle_delete_reader);
 	}
 	auto &data_file = data_manifest_entry.entry.data_file;
 	auto partition_values = IcebergFilePruner::PartitionValueMap(data_file);
 	auto spec_id = data_manifests[data_manifest_entry.manifest_file_idx].entry.GetManifest().partition_spec_id;
 	idx_t candidates_visited = 0;
 	for (auto &handle : indexes) {
-		auto buckets = handle.index->Lookup(data_file.file_path, spec_id, partition_values);
+		auto buckets = reader.Lookup(handle.index, data_file.file_path, spec_id, partition_values);
 		for (auto &bucket : buckets) {
 			candidates_visited += bucket.get().size();
 			for (auto entry_idx : bucket.get()) {
@@ -476,6 +491,13 @@ IcebergScanPlanner::ResolveApplicableDeleteFiles(const BoundIcebergManifestEntry
 					result.emplace_back(delete_entry.data_file);
 				}
 			}
+		}
+	}
+	// Keep one warm probe for this scan. Excess workers release their reservations at return.
+	if (reader.HasProbe()) {
+		annotated_lock_guard<annotated_mutex> guard(shared_state->lock);
+		if (!idle_delete_reader.HasProbe()) {
+			reader.Swap(idle_delete_reader);
 		}
 	}
 	delete_candidate_visits += candidates_visited;
