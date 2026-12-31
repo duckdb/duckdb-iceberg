@@ -36,7 +36,8 @@ const IcebergScanPlanner &IcebergMultiFileList::GetScanPlanner() const {
 }
 
 bool IcebergMultiFileList::SupportsLateMaterialization() const {
-	return planner->GetMetadata().iceberg_version == 2;
+	const auto version = planner->GetMetadata().iceberg_version;
+	return version == 2 || version == 3;
 }
 
 unique_ptr<MultiFileList> IcebergMultiFileList::Copy() const {

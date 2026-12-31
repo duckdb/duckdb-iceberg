@@ -1,0 +1,272 @@
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/reads/filtering/late_materialization_topn_v3.test
+# description: Iceberg V3 TopN late materialization: deletion vectors, row lineage, VARIANT, defaults and upgraded tables
+# group: [filtering]
+
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env SCAN_PLANNING_MODE client
+
+require-env FORMAT_V3_SUPPORT
+
+require-env VARIANT_SUPPORT
+
+require-env COLUMN_DEFAULT_SUPPORT
+
+require avro
+
+require parquet
+
+require iceberg
+
+require httpfs
+
+# Do not ignore 'HTTP' error messages!
+set ignore_error_messages
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+
+statement ok
+SET late_materialization_max_rows = 100;
+
+statement ok
+SET explain_output = 'optimized_only';
+
+foreach write_mode merge-on-read copy-on-write
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lm_topn_v3;
+
+statement ok
+CREATE TABLE my_datalake.default.lm_topn_v3 (id BIGINT, k INTEGER, p VARCHAR, v VARIANT, s STRUCT(a INTEGER, b VARCHAR))
+WITH ('format-version' = '3', 'write.delete.mode' = '{write_mode}', 'write.update.mode' = '{write_mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lm_topn_v3
+SELECT i, (i * 7919) % 1009, 'p' || i, CASE WHEN i % 2 = 0 THEN i::VARIANT ELSE ('v' || i)::VARIANT END, {'a': i::INTEGER, 'b': 'b' || i}
+FROM range(3000) t(i);
+
+# The second DELETE merges with the deletion vector of the first one, and the UPDATE stores
+# the row ids of the updated rows in the new data file.
+statement ok
+DELETE FROM my_datalake.default.lm_topn_v3 WHERE id % 10 = 3;
+
+statement ok
+UPDATE my_datalake.default.lm_topn_v3 SET p = 'updated' || id WHERE id % 10 = 4;
+
+statement ok
+DELETE FROM my_datalake.default.lm_topn_v3 WHERE id % 10 = 5;
+
+# Files written before the ADD COLUMN read the default.
+statement ok
+ALTER TABLE my_datalake.default.lm_topn_v3 ADD COLUMN d INTEGER DEFAULT 42;
+
+statement ok
+INSERT INTO my_datalake.default.lm_topn_v3 SELECT i, i % 1009, 'late' || i, NULL, NULL, i::INTEGER FROM range(3000, 3500) t(i);
+
+# Uncommitted changes are visible to both scans.
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM my_datalake.default.lm_topn_v3 WHERE id % 10 = 7;
+
+statement ok
+INSERT INTO my_datalake.default.lm_topn_v3 (id, k, p) SELECT i, 1000, 'pending' FROM range(4000, 4010) t(i);
+
+foreach state pending committed
+
+onlyif state==committed
+statement ok
+COMMIT;
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+# Order by a column
+statement ok
+SET disabled_optimizers = '';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
+
+query IIIITTTI nosort topn_key
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
+query IIIITTTI nosort topn_key
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+
+reset label topn_key
+
+# With a filter
+statement ok
+SET disabled_optimizers = '';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+WHERE k > 500 AND id % 2 = 0
+ORDER BY k, id LIMIT 37;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
+
+query IIIITTTI nosort topn_filter
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+WHERE k > 500 AND id % 2 = 0
+ORDER BY k, id LIMIT 37;
+
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
+query IIIITTTI nosort topn_filter
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+WHERE k > 500 AND id % 2 = 0
+ORDER BY k, id LIMIT 37;
+
+reset label topn_filter
+
+# Order by the row id
+statement ok
+SET disabled_optimizers = '';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _row_id DESC, id LIMIT 37;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
+
+query IIIITTTI nosort topn_row_id
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _row_id DESC, id LIMIT 37;
+
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
+query IIIITTTI nosort topn_row_id
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _row_id DESC, id LIMIT 37;
+
+reset label topn_row_id
+
+# Order by the last updated sequence number
+statement ok
+SET disabled_optimizers = '';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _last_updated_sequence_number DESC, id LIMIT 37;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
+
+query IIIITTTI nosort topn_sequence
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _last_updated_sequence_number DESC, id LIMIT 37;
+
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
+query IIIITTTI nosort topn_sequence
+SELECT _row_id, _last_updated_sequence_number, id, k, p, v::VARCHAR, s, d
+FROM my_datalake.default.lm_topn_v3
+ORDER BY _last_updated_sequence_number DESC, id LIMIT 37;
+
+reset label topn_sequence
+
+endloop
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.lm_topn_v3;
+
+# A V2 table with position deletes that is upgraded to V3
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.lm_topn_upgraded;
+
+statement ok
+CREATE TABLE my_datalake.default.lm_topn_upgraded (id BIGINT, k INTEGER, p VARCHAR)
+WITH ('format-version' = '2', 'write.delete.mode' = '{write_mode}', 'write.update.mode' = '{write_mode}');
+
+statement ok
+INSERT INTO my_datalake.default.lm_topn_upgraded SELECT i, (i * 7919) % 1009, 'p' || i FROM range(3000) t(i);
+
+statement ok
+DELETE FROM my_datalake.default.lm_topn_upgraded WHERE id % 10 = 3;
+
+statement ok
+ALTER TABLE my_datalake.default.lm_topn_upgraded SET ('format-version' = '3');
+
+foreach state upgraded changed
+
+onlyif state==changed
+statement ok
+INSERT INTO my_datalake.default.lm_topn_upgraded SELECT i, i % 1009, 'late' || i FROM range(3000, 3500) t(i);
+
+onlyif state==changed
+statement ok
+DELETE FROM my_datalake.default.lm_topn_upgraded WHERE id % 10 = 5;
+
+# Before the first V3 commit the row ids are NULL
+statement ok
+SET disabled_optimizers = '';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT _row_id, _last_updated_sequence_number, id, k, p
+FROM my_datalake.default.lm_topn_upgraded
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN.*TOP_N.*
+
+query IIIIT nosort topn_upgraded
+SELECT _row_id, _last_updated_sequence_number, id, k, p
+FROM my_datalake.default.lm_topn_upgraded
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
+query IIIIT nosort topn_upgraded
+SELECT _row_id, _last_updated_sequence_number, id, k, p
+FROM my_datalake.default.lm_topn_upgraded
+ORDER BY k DESC, id LIMIT 37 OFFSET 3;
+
+reset label topn_upgraded
+
+endloop
+
+statement ok
+DROP TABLE my_datalake.default.lm_topn_upgraded;
+
+endloop
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+RESET late_materialization_max_rows;
+
+statement ok
+RESET explain_output;
+
+statement ok
+RESET threads;
