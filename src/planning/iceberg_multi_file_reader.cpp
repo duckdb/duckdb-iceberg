@@ -511,8 +511,8 @@ ReaderInitializeType IcebergMultiFileReader::InitializeTaskReader(
 		           task.file_path, task.record_count);
 	} else {
 		auto file = reader_data.reader->file;
-		reader_data.reader = MultiFileReader::CreateReader(context, *gstate.global_state, file, file_id, bind_data);
-		reader_data.reader->file_list_idx = file_id;
+		reader_data.ReplaceReader(
+		    MultiFileReader::CreateReader(context, *gstate.global_state, file, file_id, bind_data));
 	}
 
 	//! Make a copy of the global columns+column_ids, if we have equality deletes we will add columns to this
