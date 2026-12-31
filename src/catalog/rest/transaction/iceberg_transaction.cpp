@@ -121,6 +121,7 @@ namespace {
 struct SingleTableStagedCommit {
 	rest_api_objects::CommitTableRequest request;
 	vector<string> created_metadata_files;
+	vector<string> superseded_metadata_files;
 	bool retryable = false;
 	IcebergRetryConfig retry_config;
 };
@@ -128,6 +129,7 @@ struct SingleTableStagedCommit {
 struct MultiTableStagedCommit {
 	rest_api_objects::CommitTransactionRequest request;
 	vector<string> created_metadata_files;
+	vector<string> superseded_metadata_files;
 	unordered_set<IcebergEntryId, IcebergEntryIdHash> table_ids;
 	bool retryable = false;
 	IcebergRetryConfig retry_config;
@@ -360,6 +362,7 @@ static SingleTableStagedCommit StageSingleTableCommit(DatabaseInstance &db, Iceb
 	}
 
 	info.created_metadata_files = std::move(commit_state.created_metadata_files);
+	info.superseded_metadata_files = std::move(commit_state.superseded_metadata_files);
 	info.request = std::move(table_change);
 	return info;
 }
@@ -381,6 +384,9 @@ static MultiTableStagedCommit StageMultiTableCommit(DatabaseInstance &db, Iceber
 		info.created_metadata_files.insert(info.created_metadata_files.end(),
 		                                   table_transaction_info.created_metadata_files.begin(),
 		                                   table_transaction_info.created_metadata_files.end());
+		info.superseded_metadata_files.insert(info.superseded_metadata_files.end(),
+		                                      table_transaction_info.superseded_metadata_files.begin(),
+		                                      table_transaction_info.superseded_metadata_files.end());
 		info.table_ids.insert(updated_table.first);
 		transaction.table_changes.push_back(std::move(table_transaction_info.request));
 		//! Tables in one atomic transaction share a single retry loop, so fold their retry policies
@@ -742,6 +748,7 @@ void IcebergTransaction::DoMultiTableCommitUpdates(IcebergTransactionAlterUpdate
 		auto transaction_json = RESTObjectToJSONString(transaction_info.request);
 		auto result = IRCAPI::CommitMultiTableUpdate(context, catalog, transaction_json, commit_may_have_succeeded);
 		if (result.Success()) {
+			CleanupMetadataFiles(context, transaction_info.superseded_metadata_files);
 			return;
 		}
 		if (!CommitIsRetryable(transaction_info.retryable, transaction_info.retry_config.num_retries, result,
@@ -781,6 +788,7 @@ void IcebergTransaction::DoSingleTableCommitUpdates(IcebergTransactionAlterUpdat
 		auto result = IRCAPI::CommitTableUpdate(context, catalog, identifier._namespace.value, identifier.name,
 		                                        transaction_json, commit_may_have_succeeded);
 		if (result.Success()) {
+			CleanupMetadataFiles(context, table_transaction_info.superseded_metadata_files);
 			return;
 		}
 
