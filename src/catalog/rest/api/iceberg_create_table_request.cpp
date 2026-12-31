@@ -56,6 +56,7 @@ IcebergCreateTableRequest::CreateIcebergColumn(const ColumnDefinition &column_de
 	auto rest_type = IcebergSchemaJSON::CreateIcebergRestType(name.GetIdentifierName(), logical_type, required, "",
 	                                                          default_value, next_field_id, iceberg_version);
 	auto iceberg_column_def = IcebergColumnDefinition::ParseStructField(rest_type);
+	iceberg_column_def->ClearCatalogTypes();
 	return iceberg_column_def;
 }
 

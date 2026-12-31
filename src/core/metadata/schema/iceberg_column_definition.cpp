@@ -12,19 +12,59 @@
 #include "common/iceberg_default.hpp"
 #include "common/iceberg_fixed_type.hpp"
 #include "common/iceberg_type.hpp"
+#include "duckdb/common/error_data.hpp"
 
 namespace duckdb {
 
 // https://iceberg.apache.org/spec/#schemas
 
-LogicalType IcebergColumnDefinition::ParsePrimitiveType(const rest_api_objects::PrimitiveType &type) {
+LogicalType IcebergColumnDefinition::ParsePrimitiveType(const rest_api_objects::PrimitiveType &type,
+                                                        optional<string> *unsupported) {
 	auto &type_str = type.value;
-	return ParsePrimitiveTypeString(type_str);
+	return ParsePrimitiveTypeString(type_str, unsupported);
+}
+
+//! A GEOMETRY or GEOGRAPHY type with this CRS. Iceberg takes any text as a CRS, but DuckDB's CRS parser rejects some,
+//! e.g. `GEOGCRS[`. Such a field gets the type without a CRS and `unsupported` says why, so the table still loads.
+static LogicalType SpatialType(LogicalTypeId id, const string &type_str, const string &crs,
+                               optional<string> *unsupported) {
+	auto duckdb_crs = IcebergTypeHelper::DuckDBCRS(crs);
+	try {
+		return id == LogicalTypeId::GEOMETRY ? LogicalType::GEOMETRY(duckdb_crs) : LogicalType::GEOGRAPHY(duckdb_crs);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::INVALID_INPUT) {
+			throw;
+		}
+		if (unsupported) {
+			*unsupported =
+			    StringUtil::Format("DuckDB can't parse the CRS of type %s: %s", type_str, error.RawMessage());
+		}
+		return id == LogicalTypeId::GEOMETRY ? LogicalType::GEOMETRY() : LogicalType::GEOGRAPHY();
+	}
+}
+
+//! `geometry` or `geometry(<crs>)`. An omitted CRS means OGC:CRS84. As in Iceberg Java, the CRS is everything between
+//! the parentheses (commas included), and it can't be empty or contain `)`.
+LogicalType IcebergColumnDefinition::ParseGeometryType(const string &type_str, optional<string> *unsupported) {
+	if (type_str == "geometry") {
+		// An omitted Iceberg CRS means OGC:CRS84, not DuckDB's unspecified CRS.
+		return LogicalType::GEOMETRY(IcebergConstants::DefaultGeometryCRS);
+	}
+	if (!StringUtil::StartsWith(type_str, "geometry(") || type_str.back() != ')') {
+		throw InvalidConfigurationException("Invalid geometry type format: %s", type_str);
+	}
+	auto crs = type_str.substr(9, type_str.size() - 10);
+	StringUtil::Trim(crs);
+	if (crs.empty() || crs.find(')') != string::npos) {
+		throw InvalidConfigurationException("Invalid geometry type format: %s", type_str);
+	}
+	return SpatialType(LogicalTypeId::GEOMETRY, type_str, crs, unsupported);
 }
 
 //! `geography`, `geography(<crs>)` or `geography(<crs>, <algorithm>)`. An omitted CRS means OGC:CRS84 and an omitted
 //! algorithm means spherical. DuckDB's GEOGRAPHY has spherical edges, so the other edge algorithms are not supported.
-LogicalType IcebergColumnDefinition::ParseGeographyType(const string &type_str) {
+LogicalType IcebergColumnDefinition::ParseGeographyType(const string &type_str, optional<string> *unsupported) {
 	string crs = IcebergConstants::DefaultGeometryCRS;
 	string algorithm = IcebergConstants::DefaultGeographyAlgorithm;
 	if (type_str != "geography") {
@@ -56,18 +96,19 @@ LogicalType IcebergColumnDefinition::ParseGeographyType(const string &type_str) 
 		                              "spherical edges",
 		                              type_str);
 	}
-	return LogicalType::GEOGRAPHY(IcebergTypeHelper::DuckDBCRS(crs));
+	return SpatialType(LogicalTypeId::GEOGRAPHY, type_str, crs, unsupported);
 }
 
-LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type_str) {
-	auto type = TryParsePrimitiveTypeString(type_str);
+LogicalType IcebergColumnDefinition::ParsePrimitiveTypeString(const string &type_str, optional<string> *unsupported) {
+	auto type = TryParsePrimitiveTypeString(type_str, unsupported);
 	if (!type) {
 		throw InvalidConfigurationException("Unrecognized primitive type: %s", type_str);
 	}
 	return *type;
 }
 
-optional<LogicalType> IcebergColumnDefinition::TryParsePrimitiveTypeString(const string &type_str) {
+optional<LogicalType> IcebergColumnDefinition::TryParsePrimitiveTypeString(const string &type_str,
+                                                                           optional<string> *unsupported) {
 	if (type_str == "boolean") {
 		return LogicalType::BOOLEAN;
 	}
@@ -145,19 +186,10 @@ optional<LogicalType> IcebergColumnDefinition::TryParsePrimitiveTypeString(const
 		return LogicalType::SQLNULL;
 	}
 	if (StringUtil::StartsWith(type_str, "geometry")) {
-		// Geometry is an Iceberg v3 type stored as WKB binary in parquet.
-		// The type string may include a CRS parameter: geometry(<crs>)
-		if (type_str == "geometry") {
-			// An omitted Iceberg CRS means OGC:CRS84, not DuckDB's unspecified CRS.
-			return LogicalType::GEOMETRY(IcebergConstants::DefaultGeometryCRS);
-		}
-		if (type_str.size() > 9 && type_str[8] == '(' && type_str.back() == ')') {
-			return LogicalType::GEOMETRY(IcebergTypeHelper::DuckDBCRS(type_str.substr(9, type_str.size() - 10)));
-		}
-		throw InvalidConfigurationException("Invalid geometry type format: %s", type_str);
+		return ParseGeometryType(type_str, unsupported);
 	}
 	if (StringUtil::StartsWith(type_str, "geography")) {
-		return ParseGeographyType(type_str);
+		return ParseGeographyType(type_str, unsupported);
 	}
 	return nullopt;
 }
@@ -192,6 +224,32 @@ bool IcebergColumnDefinition::IsIcebergPrimitiveType() const {
 	}
 }
 
+string IcebergColumnDefinition::IcebergPrimitiveTypeString() const {
+	return catalog_type ? *catalog_type : IcebergTypeHelper::LogicalTypeToIcebergType(type);
+}
+
+optional_ptr<const IcebergColumnDefinition> IcebergColumnDefinition::FindUnsupported(string &path) const {
+	if (unsupported) {
+		path = name;
+		return this;
+	}
+	for (auto &child : children) {
+		auto result = child->FindUnsupported(path);
+		if (result) {
+			path = name + "." + path;
+			return result;
+		}
+	}
+	return nullptr;
+}
+
+void IcebergColumnDefinition::ClearCatalogTypes() {
+	catalog_type.reset();
+	for (auto &child : children) {
+		child->ClearCatalogTypes();
+	}
+}
+
 unique_ptr<IcebergColumnDefinition> IcebergColumnDefinition::Copy() const {
 	auto res = make_uniq<IcebergColumnDefinition>();
 	res->id = id;
@@ -206,6 +264,8 @@ unique_ptr<IcebergColumnDefinition> IcebergColumnDefinition::Copy() const {
 		res->write_default = make_uniq<Value>(write_default->Copy());
 	}
 	res->required = required;
+	res->catalog_type = catalog_type;
+	res->unsupported = unsupported;
 	for (auto &child : children) {
 		res->AddChild(child->Copy());
 	}
@@ -356,6 +416,10 @@ bool IcebergColumnDefinition::Equals(const IcebergColumnDefinition &other) const
 		return false;
 	}
 	if (type != other.type) {
+		return false;
+	}
+	// Fields DuckDB can't use all have the type without a CRS: only the catalog's type string tells them apart
+	if ((unsupported || other.unsupported) && catalog_type != other.catalog_type) {
 		return false;
 	}
 	if (required != other.required) {

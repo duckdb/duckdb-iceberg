@@ -579,6 +579,15 @@ static IcebergWriteLayout BuildWriteLayout(ClientContext &context, const Iceberg
 	// Parquet field IDs and file statistics both use column names. Even an omitted column can claim lineage statistics.
 	schema.VerifyRowLineageWrite(WriteRowId(copy_input.virtual_columns),
 	                             WriteSequenceNumber(copy_input.virtual_columns));
+	// A data file holds every field, so a field DuckDB can't write blocks every write to the table
+	for (auto &column : schema.columns) {
+		string path;
+		auto unsupported = column->FindUnsupported(path);
+		if (unsupported) {
+			throw NotImplementedException("Writing to a table with field \"%s\" is not supported: %s", path,
+			                              *unsupported->unsupported);
+		}
+	}
 
 	// Physical columns, in schema order. The child plan produces every schema column, so the source
 	// index is the schema index even when earlier columns are omitted.

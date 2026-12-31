@@ -80,7 +80,7 @@ SELECT count(*) FROM my_datalake.default.geography_strings;
 ----
 2
 
-# A schema change writes the fields back in DuckDB's spelling
+# A schema change writes the fields back as the catalog has them
 statement ok
 ALTER TABLE my_datalake.default.geography_strings ADD COLUMN c INTEGER;
 
@@ -91,7 +91,7 @@ SELECT
 	json_extract_string(body, '$.metadata.schemas[-1].fields[2].type')
 FROM iceberg_test_catalog_request('GET', '/v1/namespaces/default/tables/geography_strings', NULL);
 ----
-geography(OGC:CRS84, spherical)	geography(OGC:CRS84, spherical)	geography(OGC:CRS83, spherical)
+geography	geography(ogc:crs84, SPHERICAL)	geography( ogc:crs83 , spherical )
 
 # A spherical geography field can be moved
 statement ok
