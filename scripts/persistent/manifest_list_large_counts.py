@@ -20,6 +20,9 @@ CASES = {
         "deleted_data_files_count": INT32_MAX,
     },
     "rows_count_max": {"added_rows_count": INT64_MAX, "existing_rows_count": INT64_MAX},
+    # Counts that do not overflow, but whose sum is exactly INT64_MAX
+    "added_rows_count_max": {"added_rows_count": INT64_MAX, "existing_rows_count": 0},
+    "rows_count_sum_max": {"added_rows_count": INT64_MAX - 1, "existing_rows_count": 1},
 }
 
 

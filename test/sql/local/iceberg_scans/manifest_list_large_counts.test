@@ -4,7 +4,7 @@
 
 include test/sql/init_requires
 
-foreach count_case files_count_max rows_count_max
+foreach count_case files_count_max rows_count_max added_rows_count_max rows_count_sum_max
 
 query I
 SELECT count(*) FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/manifest_list_large_counts/metadata/{count_case}.metadata.json');
