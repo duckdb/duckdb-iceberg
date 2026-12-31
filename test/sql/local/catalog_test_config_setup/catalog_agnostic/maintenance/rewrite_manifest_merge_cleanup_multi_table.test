@@ -1,14 +1,19 @@
-# name: test/sql/local/native_catalog/rewrite_manifest_merge_cleanup_multi_table.test
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_manifest_merge_cleanup_multi_table.test
 # description: Atomic rewrites remove each merged manifest superseded in the same commit
-# group: [native_catalog]
+# group: [maintenance]
 
-require-env CATALOG_TEST_CONFIG_SETUP mock
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FILE_CLEANUP_SUPPORT
 
 require-env MULTI_TABLE_COMMIT_SUPPORT
 
 include test/sql/init_requires
 
 foreach table rewrite_manifest_merge_left rewrite_manifest_merge_right
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.{table};
 
 statement ok
 CREATE TABLE my_datalake.default.{table} (id INTEGER)
@@ -63,6 +68,14 @@ statement ok
 BEGIN;
 
 foreach table rewrite_manifest_merge_left rewrite_manifest_merge_right
+
+statement ok
+SET VARIABLE metadata_glob_{table} = (
+    SELECT parse_dirpath(manifest_list) || '/*.avro'
+    FROM iceberg_snapshots('my_datalake.default.{table}')
+    ORDER BY sequence_number DESC
+    LIMIT 1
+);
 
 query III
 WITH current_files AS (SELECT file FROM glob(getvariable('metadata_glob_{table}'))),

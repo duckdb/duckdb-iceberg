@@ -1,10 +1,15 @@
-# name: test/sql/local/native_catalog/rewrite_manifest_merge_cleanup.test
+# name: test/sql/local/catalog_test_config_setup/catalog_agnostic/maintenance/rewrite_manifest_merge_cleanup.test
 # description: Successful data-file rewrites clean up a merged manifest they supersede in the same commit
-# group: [native_catalog]
+# group: [maintenance]
 
-require-env CATALOG_TEST_CONFIG_SETUP mock
+require-env CATALOG_TEST_CONFIG_SETUP
+
+require-env FILE_CLEANUP_SUPPORT
 
 include test/sql/init_requires
+
+statement ok
+DROP TABLE IF EXISTS my_datalake.default.rewrite_manifest_merge_cleanup;
 
 statement ok
 CREATE TABLE my_datalake.default.rewrite_manifest_merge_cleanup (id INTEGER)
