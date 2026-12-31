@@ -22,9 +22,9 @@ void ServerSideScanPlanProvider::ReadDeleteManifests(const vector<idx_t> &manife
 		if (!delete_indexes[manifest_idx]) {
 			auto &manifest = plan.delete_manifests[manifest_idx];
 			auto &spec = metadata.partition_specs.at(manifest.GetManifest().partition_spec_id);
-			// Preserve the input if construction throws. Server plans are already materialized.
+			// The immutable server-planned entries stay available if index construction throws.
 			delete_indexes[manifest_idx] =
-			    make_shared_ptr<IcebergDeleteCandidateIndex>(context, manifest.GetManifestEntries(), spec);
+			    make_shared_ptr<IcebergDeleteCandidateIndex>(context, manifest.ShareManifestEntries(), spec);
 			builds++;
 		}
 	}

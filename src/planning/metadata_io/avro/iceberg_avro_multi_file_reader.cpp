@@ -14,6 +14,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 #include "planning/metadata_io/avro/iceberg_avro_multi_file_list.hpp"
+#include "planning/metadata_io/avro/iceberg_manifest_cache.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/schema/iceberg_table_schema.hpp"
@@ -517,12 +518,20 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 			lock_guard<mutex> manifest_guard(manifest_scan_info.GetManifestLock(file_idx));
 			auto &manifest_list_entry = manifest_scan_info.manifest_files[file_idx];
 			auto &descriptor = manifest_list_entry.GetFile();
-			if (!manifest_list_entry.manifest_metadata) {
-				auto manifest_path =
-				    descriptor.manifest_path.empty() ? reader_data.reader->GetFileName() : descriptor.manifest_path;
-				manifest_scan_info.SetManifestMetadata(file_idx, IcebergManifestMetadata::FromAvroMetadata(
-				                                                     reader_data.reader->GetMetadata(), manifest_path,
-				                                                     avro_scan_info.metadata, descriptor));
+			if (!manifest_list_entry.manifest_metadata ||
+			    (manifest_scan_info.retain_manifest_headers && !manifest_list_entry.manifest_header)) {
+				auto fields = reader_data.reader->GetMetadata();
+				if (!manifest_list_entry.manifest_metadata) {
+					auto manifest_path =
+					    descriptor.manifest_path.empty() ? reader_data.reader->GetFileName() : descriptor.manifest_path;
+					manifest_scan_info.SetManifestMetadata(
+					    file_idx, IcebergManifestMetadata::FromAvroMetadata(fields, manifest_path,
+					                                                        avro_scan_info.metadata, descriptor));
+				}
+				if (manifest_scan_info.retain_manifest_headers) {
+					manifest_list_entry.manifest_header =
+					    make_shared_ptr<IcebergManifestHeader>(context, std::move(fields));
+				}
 			}
 			auto &header = *manifest_list_entry.manifest_metadata;
 			if (header.content != descriptor.content ||
@@ -534,7 +543,6 @@ ReaderInitializeType IcebergAvroMultiFileReader::InitializeReader(
 			if (manifest_scan_info.project_file_paths) {
 				return result;
 			}
-			manifest_list_entry.manifest_header = reader_data.reader->GetMetadata();
 		}
 		for (auto &partition_spec : avro_scan_info.metadata.partition_specs) {
 			for (auto &spec_field : partition_spec.second.fields) {
