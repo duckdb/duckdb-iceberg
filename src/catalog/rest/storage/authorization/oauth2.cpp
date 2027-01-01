@@ -41,6 +41,22 @@ static const case_insensitive_map_t<LogicalType> &IcebergSecretOptions() {
 	return options;
 }
 
+//! Refresh a token read from another secret (e.g. a duckdb-azure EXPORT_TOKEN secret) 5 minutes before it expires, as
+//! the Azure SDK does (Azure.Core's BearerTokenAuthenticationPolicy). It is also the largest margin at which the az cli
+//! hands out a new token: MSAL returns its cached token until less than 5 minutes are left. Entra ID issues access
+//! tokens for 60-90 minutes by default and never for less than 10, but a source may return a cached token with less
+//! time left (managed identity tokens are cached for about 24 hours and cannot be refreshed early). So the margin is at
+//! most half the remaining lifetime: such a token is refreshed a few times before it expires, not on every request.
+constexpr int64_t TOKEN_SECRET_REFRESH_MARGIN_SECONDS = 5 * 60;
+//! After a failed refresh, keep using the token while it is valid and try again this much later (Azure.Core's
+//! tokenRefreshRetryDelay)
+constexpr int64_t TOKEN_SECRET_REFRESH_RETRY_SECONDS = 30;
+
+int64_t EpochSeconds() {
+	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+	    .count();
+}
+
 } // namespace
 
 OAuth2Authorization::OAuth2Authorization(AttachedDatabase &db)
@@ -250,6 +266,52 @@ OAuth2Authorization::FromAttachOptions(AttachedDatabase &db, ClientContext &cont
 			                                              : entry.second);
 		} else {
 			remaining_options.emplace(std::move(entry));
+		}
+	}
+
+	if (!secret.empty()) {
+		// A secret of another type that holds a bearer token, e.g. a duckdb-azure secret created with
+		// PROVIDER credential_chain and EXPORT_TOKEN true. Its token is used as is, and refreshed by
+		// re-creating the secret from its 'refresh_info' rather than through an OAuth2 token endpoint.
+		auto secret_entry = IcebergCatalog::GetIcebergSecret(context, secret);
+		if (secret_entry) {
+			auto secret_type = secret_entry->secret->GetType().GetIdentifierName();
+			if (!StringUtil::CIEquals(secret_type, "iceberg")) {
+				for (auto &entry : create_secret_options) {
+					if (entry.first != "extra_http_headers") {
+						throw InvalidConfigurationException(
+						    "Both 'secret' and the oauth2 option '%s' were given. These are mutually exclusive",
+						    entry.first);
+					}
+				}
+				auto &kv_token_secret = dynamic_cast<const KeyValueSecret &>(*secret_entry->secret);
+				if (kv_token_secret.TryGetValue("token").IsNull()) {
+					throw InvalidConfigurationException(
+					    "Secret '%s' of type '%s' holds no 'token' to use as the bearer token. For a duckdb-azure "
+					    "secret, create it with PROVIDER credential_chain and EXPORT_TOKEN true",
+					    secret, secret_type);
+				}
+				if (input.catalog_uri.empty()) {
+					throw InvalidConfigurationException(
+					    "No 'uri' was given to attach, and secret '%s' of type '%s' cannot provide one", secret,
+					    secret_type);
+				}
+				if (client_options) {
+					client_options->erase("secret");
+				}
+				auto result = make_uniq<OAuth2Authorization>(db);
+				{
+					annotated_lock_guard<annotated_mutex> lock(result->token_mutex);
+					result->token_secret = secret;
+					(void)result->LoadTokenSecretUnlocked(context);
+				}
+				auto headers_it = create_secret_options.find("extra_http_headers");
+				if (headers_it != create_secret_options.end()) {
+					IcebergAuthorization::ParseExtraHttpHeaders(headers_it->second, result->extra_http_headers);
+				}
+				input.options = std::move(remaining_options);
+				return result;
+			}
 		}
 	}
 
@@ -489,11 +551,16 @@ unique_ptr<HTTPResponse> OAuth2Authorization::Request(RequestType request_type, 
 	// Refresh I/O under lock is acceptable (rare, bounded by token lifetime).
 	// Threads that queue behind the mutex will re-check expiry, see the
 	// fresh token, and skip refresh.
+	// A token read from another secret stays in use while it is valid if its refresh fails.
 	string bearer_token;
 	{
 		annotated_lock_guard<annotated_mutex> lock(token_mutex);
 		if (IsTokenExpiredUnlocked(context) && CanRefreshUnlocked()) {
-			RefreshAccessTokenUnlocked(context);
+			if (token_secret.empty()) {
+				RefreshAccessTokenUnlocked(context);
+			} else {
+				TryRefreshTokenSecretUnlocked(context);
+			}
 		}
 		bearer_token = token;
 	}
@@ -587,12 +654,8 @@ void OAuth2Authorization::UpdateTokenState(const string &new_token, int32_t expi
 
 bool OAuth2Authorization::IsTokenExpiredUnlocked(ClientContext &context) const {
 	// Test hook to force token expiry (for test infrastructure)
-	Value force_expiry_val;
-	if (context.TryGetCurrentSetting("iceberg_test_force_token_expiry", force_expiry_val)) {
-		if (!force_expiry_val.IsNull() && force_expiry_val.type().id() == LogicalTypeId::BOOLEAN &&
-		    force_expiry_val.GetValue<bool>()) {
-			return true;
-		}
+	if (IcebergAuthorization::ForceTokenExpiry(context)) {
+		return true;
 	}
 
 	// Check normal expiry
@@ -607,13 +670,78 @@ bool OAuth2Authorization::IsTokenExpiredUnlocked(ClientContext &context) const {
 }
 
 bool OAuth2Authorization::CanRefreshUnlocked() const {
+	if (!token_secret.empty()) {
+		// A token secret without 'refresh_info' holds a static token
+		return token_secret_refreshable;
+	}
 	// Token-only configurations have no credentials with which to acquire a new token.
 	return credentials && !uri.empty();
+}
+
+unique_ptr<SecretEntry> OAuth2Authorization::LoadTokenSecretUnlocked(ClientContext &context) {
+	auto secret_entry = IcebergCatalog::GetIcebergSecret(context, token_secret);
+	if (!secret_entry) {
+		throw InvalidConfigurationException("Secret '%s', which holds the bearer token, no longer exists",
+		                                    token_secret);
+	}
+	auto &kv_secret = dynamic_cast<const KeyValueSecret &>(*secret_entry->secret);
+	auto new_token = kv_secret.TryGetValue("token");
+	if (new_token.IsNull()) {
+		throw InvalidConfigurationException("Secret '%s' no longer holds a 'token'", token_secret);
+	}
+	token = new_token.ToString();
+	token_secret_refreshable = !kv_secret.TryGetValue("refresh_info").IsNull();
+	auto expiration_ms = kv_secret.TryGetValue("expiration_epoch_ms");
+	if (expiration_ms.IsNull()) {
+		token_secret_expires_at = 0;
+		token_expires_at = 0;
+	} else {
+		token_secret_expires_at = expiration_ms.GetValue<int64_t>() / 1000;
+		auto remaining = MaxValue<int64_t>(token_secret_expires_at - EpochSeconds(), 0);
+		token_expires_at =
+		    token_secret_expires_at - MinValue<int64_t>(TOKEN_SECRET_REFRESH_MARGIN_SECONDS, remaining / 2);
+	}
+	return secret_entry;
+}
+
+void OAuth2Authorization::RefreshTokenSecretUnlocked(ClientContext &context) {
+	auto used_token = token;
+	auto secret_entry = LoadTokenSecretUnlocked(context);
+	if (token != used_token && !IsTokenExpiredUnlocked(context)) {
+		// Another catalog that uses the same secret has already re-created it
+		return;
+	}
+	if (IcebergAuthorization::ReplaySecretRefresh(context, *secret_entry)) {
+		(void)LoadTokenSecretUnlocked(context);
+	}
+}
+
+void OAuth2Authorization::TryRefreshTokenSecretUnlocked(ClientContext &context) {
+	try {
+		RefreshTokenSecretUnlocked(context);
+	} catch (std::exception &ex) {
+		auto now = EpochSeconds();
+		if (token_secret_expires_at != 0 && now >= token_secret_expires_at) {
+			throw;
+		}
+		// Like SigV4, keep the current token, which is still valid, and try again later
+		ErrorData error(ex);
+		DUCKDB_LOG_WARNING(context,
+		                   "Could not refresh the token of secret '%s', the current token is used until it expires: %s",
+		                   token_secret, error.RawMessage());
+		if (token_secret_expires_at != 0) {
+			token_expires_at = MinValue<int64_t>(now + TOKEN_SECRET_REFRESH_RETRY_SECONDS, token_secret_expires_at);
+		}
+	}
 }
 
 void OAuth2Authorization::RefreshAccessTokenUnlocked(ClientContext &context) {
 	if (!CanRefreshUnlocked()) {
 		throw HTTPException("Cannot refresh access token: no refresh_token and no client credentials available");
+	}
+	if (!token_secret.empty()) {
+		RefreshTokenSecretUnlocked(context);
+		return;
 	}
 
 	rest_api_objects::OAuthTokenResponse token_response;
