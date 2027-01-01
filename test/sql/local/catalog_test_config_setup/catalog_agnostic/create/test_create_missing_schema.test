@@ -122,6 +122,9 @@ WHERE catalog_name = 'my_datalake' AND schema_name = 'rolled_back_schema';
 # Uncommitted schemas must not leak to another connection, but the commit must
 # publish the same entry to that connection.
 statement ok
+drop table if exists my_datalake.connection_schema.target;
+
+statement ok
 drop schema if exists my_datalake.connection_schema;
 
 statement ok con1
@@ -144,8 +147,21 @@ WHERE catalog_name = 'my_datalake' AND schema_name = 'connection_schema';
 ----
 1
 
+# A missing-table lookup must leave the pending schema visible after commit.
+statement ok con1
+drop table if exists my_datalake.connection_schema.target;
+
 statement ok con1
 commit;
+
+# Use the shared schema entry before a schema listing can refresh it.
+statement ok
+create table my_datalake.connection_schema.target (i integer);
+
+query I con1
+select count(*) from my_datalake.connection_schema.target;
+----
+0
 
 query I
 SELECT count(*)
@@ -153,6 +169,9 @@ FROM information_schema.schemata
 WHERE catalog_name = 'my_datalake' AND schema_name = 'connection_schema';
 ----
 1
+
+statement ok
+drop table my_datalake.connection_schema.target;
 
 statement ok
 drop schema my_datalake.connection_schema;

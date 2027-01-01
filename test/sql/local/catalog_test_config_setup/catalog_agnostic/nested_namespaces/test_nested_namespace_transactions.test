@@ -12,6 +12,9 @@ statement ok
 drop table if exists my_datalake.nt_parent.nt_child.t;
 
 statement ok
+drop table if exists my_datalake.nt_parent.nt_child.nt_leaf.t;
+
+statement ok
 drop schema if exists my_datalake.nt_parent.nt_child.nt_leaf;
 
 statement ok
@@ -70,8 +73,18 @@ nt_child	nt_parent
 nt_leaf	nt_child
 nt_parent	NULL
 
+# The pending namespace is keyed by its full path.
+statement ok
+drop table if exists my_datalake.nt_parent.nt_child.nt_leaf.t;
+
 statement ok
 commit;
+
+statement ok
+create table my_datalake.nt_parent.nt_child.nt_leaf.t (i integer);
+
+statement ok
+drop table my_datalake.nt_parent.nt_child.nt_leaf.t;
 
 # a table in a nested namespace
 statement ok
