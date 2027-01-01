@@ -783,8 +783,9 @@ static void StoreVendedSecret(ClientContext &context, CreateSecretInput &info) {
 		throw InternalException("The Iceberg secret provider did not return a secret for type: %s", info.type);
 	}
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	// An unset storage type selects the default storage, as SecretManager::CreateSecret does
 	(void)secret_manager.RegisterSecret(transaction, std::move(secret), info.on_conflict, info.persist_type,
-	                                    info.storage_type.GetIdentifierName());
+	                                    info.storage_type.IsSet() ? info.storage_type.GetIdentifierName() : string());
 }
 
 void IcebergTable::LoadCredentials(ClientContext &context, IRCAPITableCredentials table_credentials,

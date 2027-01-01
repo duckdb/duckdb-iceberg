@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

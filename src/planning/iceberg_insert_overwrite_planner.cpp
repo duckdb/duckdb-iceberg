@@ -139,6 +139,12 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 		return;
 	}
 	auto &table = table_entry->Cast<TableCatalogEntry>();
+	if (!IcebergUtils::IsIcebergCatalog(table.ParentCatalog()) &&
+	    table.ParentCatalog().Supports(RemoteCapability::EXECUTE_QUERY_NODE)) {
+		//! The binder can push the statement as written to the remote catalog. If it binds the insert locally
+		//! instead, the post-bind hook rejects it
+		return;
+	}
 	VerifyIcebergTable(table);
 	auto &table_columns = table.GetColumns();
 
@@ -166,9 +172,8 @@ void BindStaticValues(PlannerExtensionInput &input, IcebergInsertOverwriteNode &
 			}
 		}
 
-		auto expression = entry.value->Copy();
 		ConstantBinder value_binder(input.binder, input.context, "PARTITION values");
-		auto bound = value_binder.Bind(expression);
+		auto bound = value_binder.Bind(*entry.value);
 		const auto has_parameter = bound->HasParameter();
 		Value value(column.Type());
 		if (has_parameter) {
@@ -321,6 +326,10 @@ void PostBindInsertOverwrite(PlannerExtensionInput &input, BoundStatement &state
 	//! A trigger on a table of another catalog adds inserts of its own
 	for (auto &bound_insert : inserts) {
 		VerifyIcebergTable(bound_insert.get()->Cast<LogicalInsert>().table);
+	}
+	if (inserts.empty()) {
+		//! The binder pushed the whole statement, overwrite included, to a remote catalog that executes it
+		return;
 	}
 	//! An Iceberg table has no triggers and the statement no other data-modifying part: the insert is its own
 	if (inserts.size() != 1) {

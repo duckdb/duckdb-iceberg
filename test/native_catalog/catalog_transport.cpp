@@ -8,6 +8,7 @@
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 namespace iceberg_test {
@@ -24,20 +25,16 @@ public:
 	}
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		auto result = Request("GET", info, "");
-		if (info.response_handler && !info.response_handler(*result)) {
-			throw IOException("Native catalog response callback rejected response");
+		string body = std::move(result->body);
+		result->body.clear();
+		if (info.OnResponseHeaders(std::move(result)) && !body.empty()) {
+			info.OnResponseContent(const_data_ptr_cast(body.data()), body.size());
 		}
-		if (info.content_handler &&
-		    !info.content_handler(reinterpret_cast<const_data_ptr_t>(result->body.data()), result->body.size())) {
-			throw IOException("Native catalog content callback rejected response");
-		}
-		return result;
+		return info.FinalizeResponse();
 	}
 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
-		auto result = Request(info.send_post_as_get_request ? "GET" : "POST", info,
-		                      string(reinterpret_cast<const char *>(info.buffer_in), info.buffer_in_len));
-		info.buffer_out = result->body;
-		return result;
+		return Request(info.send_post_as_get_request ? "GET" : "POST", info,
+		               string(reinterpret_cast<const char *>(info.buffer_in), info.buffer_in_len));
 	}
 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
 		return Request("HEAD", info, "");
@@ -215,37 +212,35 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
 	HTTPHeaders headers;
 	auto &body = arguments[2];
 	if (method == "GET") {
-		GetRequestInfo request(url, headers, params, nullptr, nullptr);
-		request.try_request = true;
+		GetRequestInfo request(url, headers, params);
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "POST") {
 		PostRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size());
-		request.try_request = true;
-		auto result = session.Request(request);
-		result->body = request.buffer_out;
-		return result;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+		return session.Request(request);
 	}
 	if (method == "DELETE") {
 		DeleteRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "HEAD") {
 		HeadRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "PUT") {
 		string content_type = "application/json";
 		PutRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size(),
 		                       content_type);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	if (method == "OPTIONS") {
 		OptionsRequestInfo request(url, headers, params);
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		return session.Request(request);
 	}
 	throw InvalidInputException("Unsupported native catalog request method '%s'", method);

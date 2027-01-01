@@ -6,6 +6,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "catalog/catalog_entry/table/iceberg_table.hpp"
 #include "catalog/catalog_entry/table/iceberg_table_schema_version.hpp"

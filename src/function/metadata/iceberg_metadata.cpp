@@ -24,6 +24,8 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"

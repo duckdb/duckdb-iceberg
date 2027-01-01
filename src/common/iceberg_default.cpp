@@ -23,8 +23,7 @@ Value IcebergDefaultBinder::Evaluate(optional_ptr<const ParsedExpression> expr, 
 	if (!expr) {
 		return Value(type);
 	}
-	auto expr_copy = expr->Copy();
-	auto bound_expr = constant_binder.Bind(expr_copy, nullptr);
+	auto bound_expr = constant_binder.Bind(*expr, nullptr);
 
 	if (!bound_expr->IsFoldable()) {
 		throw NotImplementedException("Only foldable expressions are allowed as DEFAULT values");

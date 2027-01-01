@@ -415,7 +415,7 @@ vector<IcebergNewView> IcebergCommitPlan::CreatedViews() const {
 		// the view's output columns
 		auto column_names = view_info->names;
 		for (idx_t i = 0; i < view_info->aliases.size(); i++) {
-			if (!view_info->aliases[i].empty()) {
+			if (view_info->aliases[i].IsSet()) {
 				column_names[i] = view_info->aliases[i];
 			}
 		}

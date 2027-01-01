@@ -193,7 +193,8 @@
     {
       "reason": "Requires HTTPFS to be absent, but fixture initialization loads it for catalog and storage access",
       "paths": [
-        "test/sql/extensions/extension_repository_from_host_no_httpfs.test"
+        "test/sql/extensions/extension_repository_from_host_no_httpfs.test",
+        "test/sql/peg_parser/transformer/load_statement.test"
       ]
     },
     {
@@ -831,7 +832,8 @@
         "test/sql/join/mark/large_mark_join.test_slow",
         "test/sql/join/natural/natural_join.test",
         "test/sql/join/pair_dependent_join_subquery.test",
-        "test/sql/join/right_outer/right_join_complex_null.test"
+        "test/sql/join/right_outer/right_join_complex_null.test",
+        "test/sql/aggregate/aggregates/test_count_struct_star_outer_join.test"
       ]
     },
     {
@@ -908,7 +910,8 @@
     {
       "reason": "Time-travel / AT clause - iceberg accepts but DuckDB tests expect failure",
       "paths": [
-        "test/sql/parser/table_at_clause.test"
+        "test/sql/parser/table_at_clause.test",
+        "test/sql/cte/cte_reference_at_clause.test"
       ]
     },
     {
@@ -922,14 +925,16 @@
       "paths": [
         "test/sql/storage/lazy_load/concurrent_lazy_append.test_slow",
         "test/sql/peg_parser/transformer/drop_statement.test",
-        "test/sql/transactions/rollback_drop_column.test"
+        "test/sql/transactions/rollback_drop_column.test",
+        "test/sql/transactions/concurrent_rollback_ddl_same_table.test"
       ]
     },
     {
       "reason": "DuckDB checkpoint / many_checkpoints semantics don't apply to Iceberg",
       "paths": [
         "test/sql/storage/create_table_checkpoint_lock.test",
-        "test/sql/storage/many_checkpoints.test"
+        "test/sql/storage/many_checkpoints.test",
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
       ]
     },
     {
@@ -1077,7 +1082,8 @@
         "test/sql/storage/commit_abort.test",
         "test/sql/storage/commit_abort_medium.test",
         "test/sql/transactions/commit_revert_failure.test",
-        "test/sql/transactions/test_index_large_aborted_append.test"
+        "test/sql/transactions/test_index_large_aborted_append.test",
+        "test/sql/transactions/test_runtime_error_after_write_invalidation.test"
       ]
     },
     {
@@ -1519,7 +1525,14 @@
         "test/sql/types/enum/test_enum_schema.test",
         "test/sql/catalog/dependencies/test_schema_dependency.test",
         "test/sql/catalog/did_you_mean.test",
-        "test/sql/storage/optimistic_write/optimistic_write_custom_row_group_size.test_slow"
+        "test/sql/storage/optimistic_write/optimistic_write_custom_row_group_size.test_slow",
+        "test/sql/alter/drop_col/test_drop_col_search_path.test",
+        "test/sql/catalog/dependencies/alter_in_place_preserves_dependencies.test",
+        "test/sql/catalog/dependencies/drop_type_nested_schema_dependency.test",
+        "test/sql/parser/single_quoted_qualified_names.test",
+        "test/sql/peg_parser/parser/support_unreserved_keywords.test",
+        "test/sql/storage/wal/wal_replay_alter_type_schema_search_path.test",
+        "test/sql/function/autocomplete/show.test"
       ]
     },
     {
@@ -1610,7 +1623,8 @@
         "test/sql/settings/test_disabled_local_filesystem_secrets.test",
         "test/sql/settings/test_external_access_metadata.test",
         "test/sql/secrets/drop_persistent_secret_if_exists.test",
-        "test/sql/settings/test_external_access_secrets.test"
+        "test/sql/settings/test_external_access_secrets.test",
+        "test/sql/secrets/persistent_secret_value_types.test"
       ]
     },
     {
@@ -1691,7 +1705,8 @@
         "test/sql/cte/recursive_inline_blocked_source.test",
         "test/sql/tpch/dbgen_target_tables.test",
         "test/sql/tpch/dbgen_transaction.test",
-        "test/sql/tpch/tpch_queries_sf.test"
+        "test/sql/tpch/tpch_queries_sf.test",
+        "test/sql/function/autocomplete/tpch.test"
       ]
     },
     {
@@ -1778,7 +1793,9 @@
         "test/sql/storage/adaptive_segment_allocation.test",
         "test/sql/storage/pragma_storage_info_scan_type.test",
         "test/sql/storage/metadata/partial_column_metadata_reuse.test",
-        "test/sql/storage/metadata/partial_column_metadata_reuse_v7.test"
+        "test/sql/storage/metadata/partial_column_metadata_reuse_v7.test",
+        "test/sql/storage/metadata/metadata_compaction_empty_tables.test",
+        "test/sql/storage/metadata/metadata_compaction_many_tables.test"
       ]
     },
     {
@@ -2146,7 +2163,8 @@
         "test/sql/storage/compression/string/inlined_string_comparison.test",
         "test/sql/storage/types/variant/variant_shredding_depth_limit.test",
         "test/sql/storage/update/dictionary_reset_updates.test",
-        "test/sql/types/geo/geometry_shred_filter.test"
+        "test/sql/types/geo/geometry_shred_filter.test",
+        "test/sql/update/update_string_null_merge_dict_fsst_empty_validity.test"
       ]
     },
     {
@@ -2258,7 +2276,14 @@
         "test/sql/optimizer/join_condition_verification_stats.test",
         "test/sql/optimizer/join_key_timestamp_domain_order.test",
         "test/sql/optimizer/predicate_factoring.test",
-        "test/sql/optimizer/scalar_aggregate_merge_plan.test"
+        "test/sql/optimizer/scalar_aggregate_merge_plan.test",
+        "test/sql/cte/materialized/cte_ancestor_join_filter.test",
+        "test/sql/cte/materialized/cte_runtime_filter_underestimated_build_plan.test",
+        "test/sql/join/semianti/exact_anti_scan_filter.test",
+        "test/sql/join/semianti/exact_prf_anti_scan_filter.test",
+        "test/sql/join/semianti/exact_prf_anti_scan_filter_plan.test",
+        "test/sql/join/semianti/perfect_hash_anti_scan_filter.test",
+        "test/sql/optimizer/statistics/unnest_cardinality_bounds.test"
       ]
     },
     {
@@ -2300,7 +2325,8 @@
       "paths": [
         "test/sql/catalog/system_functions/system_catalog_scanner_functions.test",
         "test/sql/sql_export/write_statements.test",
-        "test/sql/tpch/dbgen_search_path_shorthand.test"
+        "test/sql/tpch/dbgen_search_path_shorthand.test",
+        "test/sql/sql_export/empty_column_name_returning.test"
       ]
     },
     {
@@ -2339,7 +2365,9 @@
         "test/sql/optimizer/regex_range_filter.test",
         "test/sql/table_function/duckdb_columns_wide_decimal.test",
         "test/sql/types/decimal/wide_decimal_division.test",
-        "test/sql/types/variant/variant_stats_merge_constant.test"
+        "test/sql/types/variant/variant_stats_merge_constant.test",
+        "test/sql/storage/empty_column_name.test",
+        "test/sql/join/single_key_null_safe_pruning.test"
       ]
     },
     {
@@ -2359,7 +2387,8 @@
       "reason": "JSON statement execution in a separate connection cannot resolve the unqualified table in the fixture test namespace",
       "paths": [
         "test/sql/json/test_execute_serialized_inner_statement.test",
-        "test/sql/json/test_json_deserialize_invalid_shapes.test"
+        "test/sql/json/test_json_deserialize_invalid_shapes.test",
+        "test/sql/json/test_serialize_empty_alias.test"
       ]
     },
     {
@@ -2387,7 +2416,8 @@
     {
       "reason": "Expects an Iceberg column comment in duckdb_columns(); the fixture returns NULL on both core revisions",
       "paths": [
-        "test/sql/peg_parser/escape_string.test"
+        "test/sql/peg_parser/escape_string.test",
+        "test/sql/parser/empty_qualifier_names.test"
       ]
     },
     {
@@ -2440,6 +2470,28 @@
       "paths": [
         "test/sql/parser/recovery_rules/ddl.test",
         "test/sql/parser/recovery_rules/expressions.test"
+      ]
+    },
+    {
+      "reason": "Autocomplete suggestions include the fixture catalog's attached database, namespaces and tables left by other tests, so the expected native suggestions are ranked differently or missing",
+      "paths": [
+        "test/sql/function/autocomplete/alter_table.test",
+        "test/sql/function/autocomplete/create_table.test",
+        "test/sql/function/autocomplete/explain_sql.test",
+        "test/sql/function/autocomplete/select.test",
+        "test/sql/function/autocomplete/views.test"
+      ]
+    },
+    {
+      "reason": "Expects ADD COLUMN with a volatile DEFAULT to conflict with a concurrent insert; Iceberg stages the schema change and commits it optimistically, so the ALTER succeeds",
+      "paths": [
+        "test/sql/storage/add_column_default_concurrent_materialization.test"
+      ]
+    },
+    {
+      "reason": "The BOUNDED(5000) column type of the loadable demo extension is stored as INTEGER in Iceberg, so typeof(k) reports INTEGER",
+      "paths": [
+        "test/sql/join/semianti/perfect_hash_anti_filter_type_modifier.test"
       ]
     }
   ]

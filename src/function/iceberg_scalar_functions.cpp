@@ -17,6 +17,8 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 
 namespace duckdb {
 

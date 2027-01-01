@@ -4,6 +4,7 @@
 #include "catalog/iceberg_catalog.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

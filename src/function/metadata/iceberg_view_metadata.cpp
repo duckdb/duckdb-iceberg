@@ -17,6 +17,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

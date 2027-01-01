@@ -183,6 +183,8 @@ public:
 	static bool VerifyTableExistence(ClientContext &context, IcebergRestBackend &catalog,
 	                                 const vector<string> &namespace_items, const string &table);
 	static vector<string> ParseSchemaName(const string &namespace_name);
+	//! Report an unsuccessful API response with its HTTP context.
+	[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method);
 	static IcebergLoadTableResult GetTable(ClientContext &context, IcebergRestBackend &catalog,
 	                                       const vector<string> &namespace_items, const string &table_name,
 	                                       optional_ptr<const LoadTableCachePublication> publication = nullptr);

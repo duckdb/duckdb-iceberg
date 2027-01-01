@@ -1,6 +1,7 @@
 #include "core/metadata/schema/iceberg_table_schema.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "common/iceberg_utils.hpp"
 
 namespace duckdb {

@@ -8,6 +8,7 @@
 #include "storage/metadata/avro/iceberg_manifest_list_reader.hpp"
 #include "planning/metadata_io/manifest_list/iceberg_manifest_list_scan.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "function/iceberg_functions.hpp"
 #include "common/iceberg_utils.hpp"

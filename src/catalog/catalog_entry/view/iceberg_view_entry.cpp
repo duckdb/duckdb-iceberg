@@ -231,7 +231,7 @@ void IcebergViewEntry::CheckCreate(CreateViewInfo &info) {
 	// compare the names the view would store with the names * gives
 	auto stored_names = info.names;
 	for (idx_t i = 0; i < info.aliases.size() && i < stored_names.size(); i++) {
-		if (!info.aliases[i].empty()) {
+		if (info.aliases[i].IsSet()) {
 			stored_names[i] = info.aliases[i];
 		}
 	}

@@ -3,6 +3,7 @@
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "common/iceberg_type.hpp"
 #include "core/expression/iceberg_transform.hpp"

@@ -9,6 +9,7 @@
 #include "core/metadata/iceberg_table_metadata.hpp"
 #include "core/metadata/manifest/iceberg_manifest.hpp"
 #include "core/metadata/manifest/iceberg_manifest_list.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

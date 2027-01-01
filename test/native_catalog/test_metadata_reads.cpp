@@ -65,18 +65,18 @@ public:
 
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		auto response = Respond(info);
-		if (info.response_handler && !info.response_handler(*response)) {
-			return response;
-		}
-		if (info.content_handler) {
-			for (idx_t offset = 0; offset < response->body.size(); offset += 1023) {
-				auto length = MinValue<idx_t>(1023, response->body.size() - offset);
-				if (!info.content_handler(const_data_ptr_cast(response->body.data() + offset), length)) {
+		// Deliver the body in chunks through core, which buffers it when no content callback consumes it.
+		auto body = std::move(response->body);
+		response->body.clear();
+		if (info.OnResponseHeaders(std::move(response))) {
+			for (idx_t offset = 0; offset < body.size(); offset += 1023) {
+				auto length = MinValue<idx_t>(1023, body.size() - offset);
+				if (!info.OnResponseContent(const_data_ptr_cast(body.data() + offset), length)) {
 					break;
 				}
 			}
 		}
-		return response;
+		return info.FinalizeResponse();
 	}
 
 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
