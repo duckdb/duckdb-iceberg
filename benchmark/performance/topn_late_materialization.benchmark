@@ -1,0 +1,88 @@
+# name: benchmark/performance/topn_late_materialization.benchmark
+# description: ORDER BY ... LIMIT 10 over all columns of a v2 table with three wide string columns
+# group: [performance]
+
+name TopN late materialization
+group performance
+subgroup late_materialization
+
+require avro
+require parquet
+require iceberg
+require httpfs
+
+# 2,000,000 rows in 8 data files, with three 96-character string columns that compress poorly. The query returns
+# every column of the 10 rows with the smallest sort_key. With late materialization the TopN reads only sort_key and
+# the row positions, then fetches the wide columns of the 10 rows; without it the scan reads every column of every
+# row.
+load
+SET enable_external_file_cache=false;
+CREATE SECRET (
+    TYPE S3,
+    KEY_ID 'admin',
+    SECRET 'password',
+    ENDPOINT '127.0.0.1:9000',
+    URL_STYLE 'path',
+    USE_SSL 0
+);
+ATTACH '' AS my_datalake (
+    TYPE ICEBERG,
+    CLIENT_ID 'admin',
+    CLIENT_SECRET 'password',
+    URI 'http://127.0.0.1:8181'
+);
+CREATE SCHEMA IF NOT EXISTS my_datalake.default;
+DROP TABLE IF EXISTS my_datalake.default.topn_late_materialization;
+CREATE TABLE my_datalake.default.topn_late_materialization (
+    record_id BIGINT, sort_key BIGINT, payload_a VARCHAR, payload_b VARCHAR, payload_c VARCHAR
+) WITH ('format-version' = '2');
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(0, 250000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(250000, 500000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(500000, 750000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(750000, 1000000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(1000000, 1250000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(1250000, 1500000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(1500000, 1750000) t(i);
+INSERT INTO my_datalake.default.topn_late_materialization
+SELECT i, (i * 7919) % 2000003, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR),
+    md5((i * 3)::VARCHAR) || md5((i * 5)::VARCHAR) || md5((i * 7)::VARCHAR),
+    md5((i * 11)::VARCHAR) || md5((i * 13)::VARCHAR) || md5((i * 17)::VARCHAR)
+FROM range(1750000, 2000000) t(i);
+
+run
+SET threads=8;
+SET enable_external_file_cache=false;
+SELECT * FROM my_datalake.default.topn_late_materialization ORDER BY sort_key LIMIT 10;
+
+result_query II
+SELECT count(*), sum(record_id) FROM __answer;
+----
+10	5642135

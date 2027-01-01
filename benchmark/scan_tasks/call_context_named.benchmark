@@ -1,0 +1,6 @@
+# name: benchmark/scan_tasks/call_context_named.benchmark
+# description: 4096 scan tasks with the table metadata document passed once as a named argument
+# group: [scan_tasks]
+
+template benchmark/scan_tasks/call_context.benchmark.in
+CASE=named

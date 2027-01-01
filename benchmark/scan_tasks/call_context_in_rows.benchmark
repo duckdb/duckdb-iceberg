@@ -1,0 +1,6 @@
+# name: benchmark/scan_tasks/call_context_in_rows.benchmark
+# description: 4096 scan tasks that each carry the table metadata document
+# group: [scan_tasks]
+
+template benchmark/scan_tasks/call_context.benchmark.in
+CASE=in_rows
