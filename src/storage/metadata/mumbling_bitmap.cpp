@@ -1,4 +1,5 @@
 #include "storage/metadata/mumbling_bitmap.hpp"
+#include "common/iceberg_metadata_reservation.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/bitpacking.hpp"
@@ -152,7 +153,7 @@ void WriteDescriptorChunk(string &output, const uint8_t *lengths, idx_t count) {
 
 } // namespace
 
-roaring::Roaring DecodeMumblingBitmap(const string &bytes) {
+roaring::Roaring DecodeMumblingBitmap(const string &bytes, IcebergMetadataReservation *memory) {
 	BitmapBytes input(const_data_ptr_cast(bytes.data()), bytes.size());
 	auto header = ReadBytes(input, 6);
 	if (header[0] != 1) {
@@ -163,6 +164,12 @@ roaring::Roaring DecodeMumblingBitmap(const string &bytes) {
 	if (container_count > MAX_CONTAINERS || cardinality > container_count * CONTAINER_BITS) {
 		throw InvalidInputException("Invalid Mumbling bitmap header (%u containers, cardinality %u)", container_count,
 		                            cardinality);
+	}
+	if (memory) {
+		// One descriptor per Mumbling container. Each payload byte holds at most eight positions;
+		// the Roaring result stores at most four bytes per position plus a directory per 64K range.
+		auto positions = MinValue<idx_t>(container_count * CONTAINER_BITS, 8 * bytes.size());
+		memory->Grow(container_count + 4 * positions + 64 * (1 + container_count / 256));
 	}
 	vector<uint8_t> lengths(container_count);
 	for (idx_t i = 0; i < lengths.size(); i += PFOR_CHUNK_SIZE) {

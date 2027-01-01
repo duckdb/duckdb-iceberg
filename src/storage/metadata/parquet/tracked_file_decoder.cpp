@@ -30,6 +30,7 @@ using namespace tracked_file;
 struct Record {
 	const TrackedFileSchema &schema;
 	const vector<Value> &values;
+	IcebergMetadataReservation &bitmap_memory;
 
 	const Value &Get(int32_t id) const {
 		static const Value missing;
@@ -85,7 +86,7 @@ struct Record {
 			return nullopt;
 		}
 		CheckType(value, id, LogicalTypeId::BLOB);
-		auto bitmap = DecodeMumblingBitmap(StringValue::Get(value));
+		auto bitmap = DecodeMumblingBitmap(StringValue::Get(value), &bitmap_memory);
 		if (!bitmap.isEmpty() && bitmap.maximum() >= record_count) {
 			throw InvalidInputException("Position %u in manifest field %d exceeds the last entry (record_count %lld)",
 			                            bitmap.maximum(), id, record_count);
@@ -100,7 +101,7 @@ struct Record {
 	Record Struct(int32_t id) const {
 		auto &value = Get(id);
 		CheckType(value, id, LogicalTypeId::STRUCT);
-		return {ChildSchema(id), StructValue::GetChildren(value)};
+		return {ChildSchema(id), StructValue::GetChildren(value), bitmap_memory};
 	}
 
 	template <class FUNC>
@@ -238,7 +239,7 @@ optional<vector<IcebergColumnFile>> ReadColumnFiles(const Record &row) {
 	unordered_map<int32_t, idx_t> field_owners;
 	row.ForEachElement(
 	    COLUMN_FILES, 159, LogicalTypeId::STRUCT, [&](const Value &element, const TrackedFileSchema &schema) {
-		    Record column {schema, StructValue::GetChildren(element)};
+		    Record column {schema, StructValue::GetChildren(element), row.bitmap_memory};
 		    IcebergColumnFile file;
 		    file.location = column.Required<string>(160);
 		    column.ForEachElement(161, 162, LogicalTypeId::INTEGER, [&](const Value &id, const TrackedFileSchema &) {
@@ -370,7 +371,8 @@ void Append(const Record &row, vector<IcebergTrackedDataFile> &leaf) {
 }
 
 template <class ENTRY>
-void DecodeRows(const TrackedFileSchema &schema, DataChunk &chunk, idx_t first_position, vector<ENTRY> &entries) {
+void DecodeRows(const TrackedFileSchema &schema, DataChunk &chunk, idx_t first_position, vector<ENTRY> &entries,
+                IcebergMetadataReservation &bitmap_memory) {
 	auto column_count = chunk.ColumnCount() - 1;
 	vector<Value> values(column_count);
 	for (idx_t row = 0; row < chunk.size(); row++) {
@@ -382,7 +384,7 @@ void DecodeRows(const TrackedFileSchema &schema, DataChunk &chunk, idx_t first_p
 		for (idx_t col = 0; col < column_count; col++) {
 			values[col] = chunk.GetValue(col, row);
 		}
-		Append({schema, values}, entries);
+		Append({schema, values, bitmap_memory}, entries);
 	}
 }
 
@@ -435,12 +437,14 @@ TrackedFileDecoder::TrackedFileDecoder(const vector<MultiFileColumnDefinition> &
 	}
 }
 
-void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedFile> &root) const {
-	DecodeRows(schema, chunk, first_position, root);
+void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedFile> &root,
+                                IcebergMetadataReservation &bitmap_memory) const {
+	DecodeRows(schema, chunk, first_position, root, bitmap_memory);
 }
 
-void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedDataFile> &leaf) const {
-	DecodeRows(schema, chunk, first_position, leaf);
+void TrackedFileDecoder::Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedDataFile> &leaf,
+                                IcebergMetadataReservation &bitmap_memory) const {
+	DecodeRows(schema, chunk, first_position, leaf, bitmap_memory);
 }
 
 } // namespace duckdb

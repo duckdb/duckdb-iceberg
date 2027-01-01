@@ -21,8 +21,10 @@ public:
 	explicit TrackedFileDecoder(const vector<MultiFileColumnDefinition> &columns);
 	//! Known top-level fields, in scan output order.
 	vector<column_t> column_ids;
-	void Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedFile> &root) const;
-	void Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedDataFile> &leaf) const;
+	void Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedFile> &root,
+	            IcebergMetadataReservation &bitmap_memory) const;
+	void Decode(DataChunk &chunk, idx_t first_position, vector<IcebergTrackedDataFile> &leaf,
+	            IcebergMetadataReservation &bitmap_memory) const;
 
 private:
 	TrackedFileSchema schema;

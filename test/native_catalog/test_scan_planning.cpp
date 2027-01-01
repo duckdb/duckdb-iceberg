@@ -7,6 +7,7 @@
 #include "planning/pruning/iceberg_table_filter.hpp"
 #include "duckdb/main/context.hpp"
 #include "catch.hpp"
+#include "duckdb/storage/buffer/temporary_file_information.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -1758,7 +1759,7 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		// Give the two references disjoint bounds. The physical leaves have no per-file metrics.
 		auto &context = *connection.context;
 		auto root_path = manifest_dir + "/root.parquet";
-		auto root = make_shared_ptr<IcebergParsedRootManifest>();
+		auto root = make_shared_ptr<IcebergParsedRootManifest>(context);
 		root->manifest = ParquetManifestReader::ReadRoot(context, OpenFileInfo(root_path));
 		for (auto &entry : root->manifest.entries) {
 			if (auto leaf = std::get_if<IcebergDataManifestRef>(&entry)) {
@@ -1769,7 +1770,7 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		IcebergScanPlanContext plan_context {
 		    context, fs, manifest_dir, planner.GetOptions(), planner.GetSnapshot(), *metadata, *schema, nullptr, {}};
 		auto key = ParquetManifestCacheKey(plan_context, ParquetManifestBindingKey(plan_context), root_path, nullopt);
-		root->EstimateMemory(key.size(), manifest_dir.size());
+		root->EstimateMemory(key.size());
 		ObjectCache::GetObjectCache(context).PutWithTypePrefix<IcebergParsedRootManifest>(key, root);
 		auto type = LogicalType::STRUCT({{"id", LogicalType::INTEGER}});
 		auto a = planner.CreateView(Filters(context, type, "id=1"));
@@ -1799,11 +1800,18 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		auto binding = ParquetManifestBindingKey(context);
 		auto root_key = ParquetManifestCacheKey(context, binding, manifest_dir + "/root.parquet", nullopt);
 		auto &cache = ObjectCache::GetObjectCache(*connection.context);
+		auto used = [&] {
+			return BufferManager::GetBufferManager(context.context)
+			    .GetMemoryUsageInfo()[idx_t(MemoryTag::EXTENSION)]
+			    .size;
+		};
+		auto cold_bytes = used();
 		auto root = cache.GetWithTypePrefix<IcebergParsedRootManifest>(root_key);
 		REQUIRE(root);
 		REQUIRE(root->GetEstimatedCacheMemory().GetIndex() > sizeof(IcebergParsedRootManifest));
 		weak_ptr<IcebergParsedRootManifest> root_owner = root;
 		REQUIRE(planner.GetTotalFileCount() == 4101);
+		REQUIRE(used() == cold_bytes);
 		for (auto &entry : root->manifest.entries) {
 			auto leaf_ref = std::get_if<IcebergDataManifestRef>(&entry);
 			if (!leaf_ref) {
@@ -1814,6 +1822,8 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 			auto leaf = cache.GetWithTypePrefix<IcebergParsedLeafManifest>(leaf_key);
 			REQUIRE(leaf);
 			REQUIRE(leaf->manifest.entries.size() == 2050);
+			REQUIRE(leaf->manifest.memory->GetSize() >= 2050 * sizeof(IcebergTrackedDataFile));
+			REQUIRE(leaf->GetEstimatedCacheMemory().GetIndex() < leaf->manifest.memory->GetSize());
 			weak_ptr<IcebergParsedLeafManifest> owner = leaf;
 			leaf.reset();
 			cache.DeleteWithTypePrefix<IcebergParsedLeafManifest>(leaf_key);
@@ -1822,6 +1832,7 @@ TEST_CASE("Parquet leaf reads overlap and publish batches to independent scan vi
 		root.reset();
 		cache.DeleteWithTypePrefix<IcebergParsedRootManifest>(root_key);
 		REQUIRE(!root_owner.expired());
+		REQUIRE(used() == cold_bytes);
 		REQUIRE(view->GetTotalFileCount() == 4101);
 		REQUIRE(view->GetDataFileDescriptor(0)->first_row_id == 4100);
 	}

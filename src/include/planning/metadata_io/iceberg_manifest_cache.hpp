@@ -6,6 +6,7 @@
 #include "core/metadata/manifest/iceberg_root_manifest.hpp"
 #include "planning/deletes/iceberg_delete_candidate_index.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb/common/stl_allocator.hpp"
 
 namespace duckdb {
 
@@ -16,8 +17,13 @@ struct IcebergScanPlanContext;
 //! with the same path, schema and partition specs. A different root may make a previously masked file visible.
 class IcebergParsedParquetManifest : public ObjectCacheEntry {
 public:
+	explicit IcebergParsedParquetManifest(ClientContext &context)
+	    : projection_memory(context), data_files(BufferAllocator::Get(context)) {
+	}
+
 	const IcebergDataFile &DataFile(const IcebergScanPlanContext &context, idx_t position,
-	                                const IcebergTrackedDataFile &entry) const;
+	                                const IcebergTrackedDataFile &entry,
+	                                IcebergMetadataReservation *transient = nullptr) const;
 	optional_idx GetEstimatedCacheMemory() const override {
 		return estimated_memory;
 	}
@@ -27,30 +33,36 @@ protected:
 
 private:
 	mutable mutex lock;
-	mutable vector<unique_ptr<const IcebergDataFile>> data_files;
+	mutable IcebergMetadataReservation projection_memory;
+	mutable vector<unique_ptr<const IcebergDataFile>, true, stl_allocator<unique_ptr<const IcebergDataFile>>>
+	    data_files;
 };
 
 class IcebergParsedRootManifest : public IcebergParsedParquetManifest {
 public:
+	using IcebergParsedParquetManifest::IcebergParsedParquetManifest;
+
 	static string ObjectType() {
 		return "iceberg_parsed_root_manifest";
 	}
 	string GetObjectType() override {
 		return ObjectType();
 	}
-	void EstimateMemory(idx_t key_size, idx_t table_path_size);
+	void EstimateMemory(idx_t key_size);
 	IcebergRootManifest manifest;
 };
 
 class IcebergParsedLeafManifest : public IcebergParsedParquetManifest {
 public:
+	using IcebergParsedParquetManifest::IcebergParsedParquetManifest;
+
 	static string ObjectType() {
 		return "iceberg_parsed_leaf_manifest";
 	}
 	string GetObjectType() override {
 		return ObjectType();
 	}
-	void EstimateMemory(idx_t key_size, idx_t table_path_size);
+	void EstimateMemory(idx_t key_size);
 	IcebergLeafManifest manifest;
 };
 
