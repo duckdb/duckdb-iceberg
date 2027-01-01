@@ -19,6 +19,8 @@
 
 namespace duckdb {
 
+class IcebergMetadataReservation;
+
 class APIUtils {
 public:
 	static const string ACCESS_DELEGATION_HEADER;
@@ -27,7 +29,11 @@ public:
 	static void LoadHttpfs(ClientContext &context);
 	static unique_ptr<HTTPResponse> Request(RequestType request_type, ClientContext &context,
 	                                        const IRCEndpointBuilder &endpoint_builder, HTTPHeaders &headers,
-	                                        const string &data);
+	                                        const string &data,
+	                                        optional_ptr<IcebergMetadataReservation> body_memory = nullptr);
+	static unique_ptr<HTTPResponse> Send(RequestType request_type, ClientContext &context, const string &url,
+	                                     HTTPHeaders &headers, const string &data,
+	                                     optional_ptr<IcebergMetadataReservation> body_memory);
 };
 
 } // namespace duckdb

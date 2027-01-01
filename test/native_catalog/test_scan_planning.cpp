@@ -167,7 +167,8 @@ TEST_CASE("Iceberg server scan planning propagates internal request errors", "[i
 		using IcebergAuthorization::IcebergAuthorization;
 
 		unique_ptr<HTTPResponse> Request(RequestType, ClientContext &, const IRCEndpointBuilder &endpoint,
-		                                 HTTPHeaders &, const string &) override {
+		                                 HTTPHeaders &, const string &,
+		                                 optional_ptr<IcebergMetadataReservation>) override {
 			// Errors transported through ErrorData keep their type on a generic DuckDB Exception.
 			ErrorData(ExceptionType::INTERNAL, "Injected request failure at " + endpoint.GetURLEncoded()).Throw();
 		}

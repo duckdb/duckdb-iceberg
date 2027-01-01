@@ -115,20 +115,7 @@ idx_t IcebergUtils::CountOccurrences(const string &input, const string &to_find)
 	return count;
 }
 
-string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
-	// This function is used to read table metadata files (e.g., metadata.json).
-	//
-	// We intentionally avoid calling GetFileSize() to pre-allocate the result buffer because
-	// GetFileSize() triggers a HEAD request on object stores (S3, GCS, etc.), adding an extra
-	// round trip on the critical path of queries.
-	//
-	// Table metadata is typically small (a few KB) and there is only one per query, so
-	// progressively reallocating the result string has minimal cost compared to the latency
-	// of an additional network request.
-	//
-	// We read directly into the result string's buffer to avoid an intermediate copy,
-	// growing the buffer 2x when space runs out (amortized O(1) per byte).
-	//
+static unique_ptr<FileHandle> OpenWholeFile(const OpenFileInfo &file, FileSystem &fs) {
 	// Opening a remote file normally costs a HEAD request (httpfs needs the size for range reads) before the
 	// first GET. These files are read whole, so ask for a full download instead: httpfs then skips the HEAD and
 	// fetches the object with a single GET, serving the reads below from that download. File systems that do not
@@ -143,7 +130,11 @@ string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
 	    open_options.find("force_full_download") == open_options.end()) {
 		open_options["force_full_download"] = Value::BOOLEAN(true);
 	}
-	auto handle = fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
+	return fs.OpenFile(to_open, FileFlags::FILE_FLAGS_READ);
+}
+
+string IcebergUtils::FileToString(const OpenFileInfo &file, FileSystem &fs) {
+	auto handle = OpenWholeFile(file, fs);
 	string result;
 	idx_t capacity = 32768;
 	idx_t size = 0;
@@ -346,9 +337,10 @@ IcebergResolvedMetadata IcebergUtils::ResolveTableMetadata(ClientContext &contex
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto caching_fs = make_shared_ptr<CachingFileSystemWrapper>(fs, *context.db);
 	auto metadata_path = IcebergTableMetadata::GetMetaDataPath(context, table_location, fs, options);
-	auto table_metadata = IcebergTableMetadata::Parse(metadata_path, *caching_fs, options.metadata_compression_codec);
-	auto metadata =
-	    make_shared_ptr<const IcebergTableMetadata>(IcebergTableMetadata::FromTableMetadata(table_metadata));
+	auto table_metadata =
+	    IcebergTableMetadata::Parse(context, metadata_path, *caching_fs, options.metadata_compression_codec);
+	auto metadata = make_shared_ptr<const IcebergTableMetadata>(
+	    IcebergTableMetadata::FromTableMetadata(table_metadata.metadata, table_metadata.memory.get()));
 	if (table_location == metadata_path) {
 		table_location = metadata->GetLocation();
 		if (options.allow_moved_paths) {
@@ -369,11 +361,30 @@ string IcebergResolvedMetadata::ResolveStatisticsPath(const string &path, const 
 	return options.allow_moved_paths ? IcebergUtils::GetFullPath(table_location, path, fs) : path;
 }
 
-// Function to decompress a gz file content string
-string IcebergUtils::GzFileToString(const OpenFileInfo &file, FileSystem &fs) {
-	// Initialize zlib variables
-	string gzipped_string = FileToString(file, fs);
-	return GZipFileSystem::UncompressGZIPString(gzipped_string);
+AllocatedData IcebergUtils::ReadMetadataJSON(ClientContext &context, const OpenFileInfo &file, FileSystem &fs,
+                                             bool gzip, idx_t &size) {
+	auto &allocator = BufferAllocator::Get(context);
+	GZipFileSystem decompressor;
+	auto handle = OpenWholeFile(file, fs);
+	if (gzip) {
+		handle = decompressor.OpenCompressedFile(context, std::move(handle), false);
+	}
+	auto buffer = allocator.Allocate(32768);
+	size = 0;
+	while (true) {
+		context.InterruptCheck();
+		if (size == buffer.GetSize()) {
+			// Keep both buffers admitted until the copy completes, including for unknown expanded gzip sizes.
+			auto larger = allocator.Allocate(2 * size);
+			memcpy(larger.get(), buffer.get(), size);
+			buffer = std::move(larger);
+		}
+		auto count = handle->Read(buffer.get() + size, buffer.GetSize() - size);
+		if (!count) {
+			return buffer;
+		}
+		size += NumericCast<idx_t>(count);
+	}
 }
 
 string IcebergUtils::GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs) {

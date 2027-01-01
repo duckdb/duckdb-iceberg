@@ -458,8 +458,8 @@ int32_t IcebergTableMetadata::GetLastPartitionFieldId() const {
 
 //! ----------- Parse the Metadata JSON -----------
 
-rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &file, FileSystem &fs,
-                                                            const string &metadata_compression_codec) {
+IcebergParsedTableMetadata IcebergTableMetadata::Parse(ClientContext &context, const OpenFileInfo &file, FileSystem &fs,
+                                                       const string &metadata_compression_codec) {
 	// Metadata files are immutable, unlike version-hint.text. Reuse cached bytes without reopening for validation.
 	// Preserve an explicit per-file validation policy.
 	OpenFileInfo metadata_file = file;
@@ -469,20 +469,21 @@ rest_api_objects::TableMetadata IcebergTableMetadata::Parse(const OpenFileInfo &
 	}
 	metadata_file.extended_info->options.emplace("validate_external_file_cache", Value::BOOLEAN(false));
 
-	string json_content;
-	if (metadata_compression_codec == "gzip" || StringUtil::EndsWith(file.path, "gz.metadata.json")) {
-		json_content = IcebergUtils::GzFileToString(metadata_file, fs);
-	} else {
-		json_content = IcebergUtils::FileToString(metadata_file, fs);
-	}
-	auto doc = JSONDocument::Parse(json_content.c_str(), json_content.size());
-	return rest_api_objects::TableMetadata::FromJSON(doc->GetRoot());
+	auto gzip = metadata_compression_codec == "gzip" || StringUtil::EndsWith(file.path, "gz.metadata.json");
+	idx_t length;
+	auto input = IcebergUtils::ReadMetadataJSON(context, metadata_file, fs, gzip, length);
+	auto parser = IcebergTableMetadataMemory::ReserveParser(context, length);
+	auto doc = JSONDocument::Parse(const_char_ptr_cast(input.get()), length);
+	input.Reset();
+	auto memory = make_uniq<IcebergTableMetadataMemory>(context, doc->GetRoot(), false);
+	return {std::move(memory), rest_api_objects::TableMetadata::FromJSON(doc->GetRoot())};
 }
 
 IcebergTableMetadata::IcebergTableMetadata(IcebergTableMetadataSchemas schemas) : schemas(std::move(schemas)) {
 }
 
-IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata) {
+IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata,
+                                                             optional_ptr<const IcebergTableMetadataMemory> memory) {
 	if (table_metadata.format_version < 1) {
 		throw InvalidConfigurationException(
 		    "'format-version' %d in the metadata.json file is not a valid Iceberg format version",
@@ -498,6 +499,14 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 	}
 	if (table_metadata.encryption_keys && !table_metadata.encryption_keys->empty()) {
 		throw NotImplementedException("Iceberg table encryption is not supported (encryption-keys is not empty)");
+	}
+	shared_ptr<IcebergMetadataReservation> schema_memory;
+	unique_ptr<IcebergMetadataReservation> history_memory;
+	if (memory) {
+		schema_memory = make_shared_ptr<IcebergMetadataReservation>(memory->wire.EmptyLike());
+		schema_memory->Resize(memory->schemas);
+		history_memory = make_uniq<IcebergMetadataReservation>(memory->wire.EmptyLike());
+		history_memory->Resize(memory->history);
 	}
 	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
 	if (table_metadata.schemas) {
@@ -515,7 +524,8 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 		}
 		schemas.emplace(*schema.object_1.schema_id, IcebergTableSchema::ParseSchema(schema));
 	}
-	IcebergTableMetadata res(IcebergTableMetadataSchemas(std::move(schemas)));
+	IcebergTableMetadata res(IcebergTableMetadataSchemas(std::move(schemas), std::move(schema_memory)));
+	res.history_memory = std::move(history_memory);
 
 	res.table_uuid = table_metadata.table_uuid;
 	if (!table_metadata.location) {
@@ -608,7 +618,7 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 		auto &properties = *table_metadata.properties;
 		auto name_mapping = properties.find(IcebergFieldMapping::PROPERTY);
 		if (name_mapping != properties.end()) {
-			res.mappings = IcebergFieldMapping::Parse(name_mapping->second);
+			res.mappings = IcebergFieldMapping::Parse(name_mapping->second, res.history_memory.get());
 		}
 
 		// parse all table properties
@@ -679,7 +689,13 @@ IcebergTableMetadata IcebergTableMetadata::FromTableMetadata(const rest_api_obje
 }
 
 IcebergTableMetadata IcebergTableMetadata::Copy() const {
+	unique_ptr<IcebergMetadataReservation> copy_memory;
+	if (history_memory) {
+		copy_memory = make_uniq<IcebergMetadataReservation>(history_memory->EmptyLike());
+		copy_memory->Resize(history_memory->GetSize());
+	}
 	IcebergTableMetadata res(schemas);
+	res.history_memory = std::move(copy_memory);
 	res.table_uuid = table_uuid;
 	res.location = location;
 	res.iceberg_version = iceberg_version;

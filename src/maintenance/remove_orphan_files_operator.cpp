@@ -273,15 +273,15 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 	if (local && !fs.GetStatsIfExists(file)) {
 		return MISSING_METADATA_LOCATION;
 	}
-	auto contents =
-	    IcebergTableMetadata::Parse(file, fs, StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
+	auto contents = IcebergTableMetadata::Parse(context, file, fs,
+	                                            StringUtil::EndsWith(path, ".metadata.json.gz") ? "gzip" : "none");
 	// Each LoadTable response must agree with its own metadata file.
-	if (!CatalogMatchesMetadataFile(catalog, contents)) {
+	if (!CatalogMatchesMetadataFile(catalog, contents.metadata)) {
 		throw TransactionException("%s: metadata file and catalog describe different table versions",
 		                           REMOVE_ORPHAN_FILES_NAME);
 	}
-	auto metadata = IcebergTableMetadata::FromTableMetadata(contents);
-	RequireUniqueSnapshotIds(contents, metadata);
+	auto metadata = IcebergTableMetadata::FromTableMetadata(contents.metadata, contents.memory.get());
+	RequireUniqueSnapshotIds(contents.metadata, metadata);
 	(void)metadata.GetLatestSnapshot();
 	ValidateRetainedSnapshots(metadata, embedded);
 	if (!GCEnabled(metadata)) {
@@ -291,11 +291,11 @@ const char *ReferencedFileCollector::CollectFromMetadataFile(const string &path,
 		ValidateOrphanPath(path);
 		references.AddLocalFile(fs, path);
 	}
-	CollectMetadataFiles(contents);
+	CollectMetadataFiles(contents.metadata);
 	if (scan_manifests) {
 		ProtectMetadataDirectory(JoinOrphanPath(fs, table_location, "metadata"));
-		if (contents.snapshots) {
-			CollectSnapshots(metadata, *contents.snapshots);
+		if (contents.metadata.snapshots) {
+			CollectSnapshots(metadata, *contents.metadata.snapshots);
 		}
 	}
 	return nullptr;
@@ -484,7 +484,7 @@ RemoveOrphanFilesResult ExecuteRemoveOrphanFiles(ClientContext &context, const R
 		result.error_code = MISSING_METADATA_LOCATION;
 		return result;
 	}
-	auto latest = IcebergTableMetadata::FromTableMetadata(head.metadata);
+	auto latest = IcebergTableMetadata::FromTableMetadata(head.metadata, refreshed->memory.get());
 	RequireUniqueSnapshotIds(head.metadata, latest);
 	if (!GCEnabled(latest)) {
 		result.error_code = GC_DISABLED;

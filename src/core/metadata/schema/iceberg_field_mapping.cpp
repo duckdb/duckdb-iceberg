@@ -1,4 +1,5 @@
 #include "core/metadata/schema/iceberg_field_mapping.hpp"
+#include "core/metadata/iceberg_table_metadata_memory.hpp"
 #include "core/metadata/schema/iceberg_column_definition.hpp"
 
 namespace duckdb {
@@ -165,11 +166,35 @@ IcebergFieldMapping::Update(const string &mapping_json, const unordered_map<int3
 	return writer.ToString();
 }
 
-vector<IcebergFieldMapping> IcebergFieldMapping::Parse(const string &mapping_json) {
+static idx_t MappingMemory(JSONValue entries) {
+	idx_t bytes = 0;
+	entries.IterateArray([&](JSONValue entry) {
+		bytes += 2 * sizeof(IcebergFieldMapping);
+		entry.GetMember("names").IterateArray([&](JSONValue name) {
+			bytes += name.GetString().size() + 1 + sizeof(string) + sizeof(idx_t) + 4 * sizeof(void *);
+		});
+		auto children = entry.GetMember("fields");
+		if (children.IsArray()) {
+			bytes += MappingMemory(children);
+		}
+	});
+	return bytes;
+}
+
+vector<IcebergFieldMapping> IcebergFieldMapping::Parse(const string &mapping_json,
+                                                       IcebergMetadataReservation *history) {
+	unique_ptr<IcebergMetadataReservation> parser;
+	if (history) {
+		parser = make_uniq<IcebergMetadataReservation>(history->EmptyLike());
+		parser->Resize(IcebergTableMetadataMemory::ParserBudget(mapping_json.size()));
+	}
 	JSONParseError error;
 	auto doc = JSONDocument::TryParse(mapping_json.c_str(), mapping_json.size(), error);
 	if (!doc || !IsValidMapping(doc->GetRoot())) {
 		throw InvalidConfigurationException("Invalid Iceberg name mapping in '%s'", PROPERTY);
+	}
+	if (history) {
+		history->Grow(sizeof(IcebergFieldMapping) + MappingMemory(doc->GetRoot()));
 	}
 	vector<IcebergFieldMapping> mappings;
 	mappings.emplace_back();

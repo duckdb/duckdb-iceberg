@@ -1,0 +1,60 @@
+# name: test/sql/local/iceberg_scans/table_metadata_memory.test
+# description: Admit large snapshot and schema histories while reading plain and compressed table metadata
+# group: [iceberg_scans]
+
+include test/sql/init_requires
+
+require json
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE VIEW base AS SELECT content::JSON AS doc FROM read_text('data/persistent/iceberg/lineitem_iceberg/metadata/v2.metadata.json');
+
+statement ok
+COPY (
+	SELECT json_merge_patch(doc, json_object('snapshots', history, 'current-snapshot-id', 2048,
+		'last-sequence-number', 2048, 'snapshot-log', NULL, 'refs', NULL))
+	FROM base, (SELECT list({'snapshot-id': i, 'sequence-number': i, 'timestamp-ms': i, 'schema-id': 0,
+		'manifest-list': 'unused.avro', 'summary': {'operation': 'append', 'comment': repeat('x', 1024)}}) AS history
+		FROM range(1, 2049) r(i))
+) TO '{TEMP_DIR}/history.gz.metadata.json' (FORMAT CSV, COMPRESSION gzip, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (
+	SELECT json_merge_patch(doc, json_object('schemas',
+		(SELECT list(json_merge_patch(doc->'schemas'->0, json_object('schema-id', i))) FROM range(512) r(i))))
+	FROM base
+) TO '{TEMP_DIR}/schemas.metadata.json' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+SET memory_limit='4MiB';
+
+foreach file history.gz schemas
+
+statement error
+SELECT count(*) FROM iceberg_snapshots('{TEMP_DIR}/{file}.metadata.json');
+----
+Out of Memory
+
+# The failed load released its parser and any partially constructed history.
+query I
+SELECT count(*) FROM iceberg_snapshots('data/persistent/iceberg/lineitem_iceberg/metadata/v2.metadata.json');
+----
+2
+
+endloop
+
+statement ok
+SET memory_limit='256MiB';
+
+query III
+SELECT count(*), min(snapshot_id), max(snapshot_id) FROM iceberg_snapshots('{TEMP_DIR}/history.gz.metadata.json');
+----
+2048	1	2048
+
+query I
+SELECT count(*) FROM iceberg_snapshots('{TEMP_DIR}/schemas.metadata.json');
+----
+2

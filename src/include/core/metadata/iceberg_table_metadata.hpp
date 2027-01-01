@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/file_system.hpp"
+#include "core/metadata/iceberg_table_metadata_memory.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
@@ -72,8 +73,9 @@ public:
 struct IcebergTableMetadataSchemas {
 public:
 	IcebergTableMetadataSchemas() = default;
-	explicit IcebergTableMetadataSchemas(map<int32_t, shared_ptr<const IcebergTableSchema>> schemas_p)
-	    : schemas(std::move(schemas_p)) {
+	explicit IcebergTableMetadataSchemas(map<int32_t, shared_ptr<const IcebergTableSchema>> schemas_p,
+	                                     shared_ptr<IcebergMetadataReservation> memory_p = nullptr)
+	    : memory(std::move(memory_p)), schemas(std::move(schemas_p)) {
 		for (auto &[_, schema] : schemas) {
 			if (!schema) {
 				throw InternalException("Can't create IcebergTableMetadataSchemas from NULL schema(s)");
@@ -92,14 +94,23 @@ public:
 	const IcebergTableSchema &AddSchemaOrGetExisting(shared_ptr<IcebergTableSchema> schema);
 
 private:
+	shared_ptr<IcebergMetadataReservation> memory;
 	//! schema_id -> schema
 	map<int32_t, shared_ptr<const IcebergTableSchema>> schemas;
+};
+
+struct IcebergParsedTableMetadata {
+	unique_ptr<IcebergTableMetadataMemory> memory;
+	rest_api_objects::TableMetadata metadata;
 };
 
 //! A structure to store "LoadTableResult" information that changes as a transaction goes on
 //! Everything is parsed from a load table result, but if a transaction changes a schema, those schema
 //! updates are reflected here and never within the catalog that lives beyond transactions
 struct IcebergTableMetadata {
+private:
+	unique_ptr<IcebergMetadataReservation> history_memory;
+
 public:
 	IcebergTableMetadata(const IcebergTableMetadata &) = delete;
 	IcebergTableMetadata &operator=(const IcebergTableMetadata &) = delete;
@@ -108,9 +119,10 @@ public:
 
 public:
 	//! Opens `file` with its extended information, such as its named secret
-	static rest_api_objects::TableMetadata Parse(const OpenFileInfo &file, FileSystem &fs,
-	                                             const string &metadata_compression_codec);
-	static IcebergTableMetadata FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata);
+	static IcebergParsedTableMetadata Parse(ClientContext &context, const OpenFileInfo &file, FileSystem &fs,
+	                                        const string &metadata_compression_codec);
+	static IcebergTableMetadata FromTableMetadata(const rest_api_objects::TableMetadata &table_metadata,
+	                                              optional_ptr<const IcebergTableMetadataMemory> memory = nullptr);
 	IcebergTableMetadata Copy() const;
 	static string GetMetaDataPath(ClientContext &context, const string &path, FileSystem &fs,
 	                              const IcebergOptions &options);

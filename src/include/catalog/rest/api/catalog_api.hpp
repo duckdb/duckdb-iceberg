@@ -200,9 +200,9 @@ public:
 	                                            const vector<string> &namespace_items);
 	//! stage create = false, table is created immediately in the IRC
 	//! stage create = true, table is not created, but metadata is initialized and returned
-	static rest_api_objects::LoadTableResult CommitNewTable(ClientContext &context, IcebergCatalog &catalog,
-	                                                        const vector<string> &namespace_items,
-	                                                        const IcebergCreateTableRequest &request);
+	static shared_ptr<const IcebergLoadTableResponse> CommitNewTable(ClientContext &context, IcebergCatalog &catalog,
+	                                                                 const vector<string> &namespace_items,
+	                                                                 const IcebergCreateTableRequest &request);
 	static rest_api_objects::CatalogConfig GetCatalogConfig(ClientContext &context, IcebergCatalog &catalog,
 	                                                        const string &warehouse);
 
