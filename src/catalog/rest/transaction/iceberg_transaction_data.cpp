@@ -219,6 +219,10 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 	if (contains_overwrite) {
 		return false;
 	}
+	if (data_file_rewrite) {
+		//! A format upgrade or any other update on the same table vetoes replay.
+		return base_snapshot_id && updates.size() == 1;
+	}
 	if (updates.empty()) {
 		return false;
 	}
@@ -231,20 +235,29 @@ bool IcebergTransactionData::SupportsAppendRetry() const {
 }
 
 bool IcebergTransactionData::RetryStateMatches(const IcebergTable &table) const {
-	if (table.GetMetadata().table_uuid != initial_table_uuid) {
+	auto &metadata = table.GetMetadata();
+	if (data_file_rewrite) {
+		auto &fs = FileSystem::GetFileSystem(context);
+		if (metadata.iceberg_version != initial_format_version || metadata.location != data_file_rewrite->location ||
+		    metadata.GetDataPath(fs) != data_file_rewrite->data_path ||
+		    metadata.GetMetadataPath(fs) != data_file_rewrite->metadata_path) {
+			return false;
+		}
+	}
+	if (metadata.table_uuid != initial_table_uuid) {
 		return false;
 	}
-	if (table.GetMetadata().GetCurrentSchemaId() != initial_schema_id) {
+	if (metadata.GetCurrentSchemaId() != initial_schema_id) {
 		return false;
 	}
-	if (table.GetMetadata().default_spec_id != initial_default_spec_id) {
+	if (metadata.default_spec_id != initial_default_spec_id) {
 		return false;
 	}
-	if (table.GetMetadata().HasSortOrder() != initial_default_sort_order_id.IsValid()) {
+	if (metadata.HasSortOrder() != initial_default_sort_order_id.IsValid()) {
 		return false;
 	}
-	if (table.GetMetadata().HasSortOrder() &&
-	    table.GetMetadata().default_sort_order_id.GetIndex() != initial_default_sort_order_id.GetIndex()) {
+	if (metadata.HasSortOrder() &&
+	    metadata.default_sort_order_id.GetIndex() != initial_default_sort_order_id.GetIndex()) {
 		return false;
 	}
 	return true;
